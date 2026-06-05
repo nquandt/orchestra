@@ -6,6 +6,7 @@ obj/
 
 # Environment
 .env
+.deploy-outputs.json
 *.db
 
 # IDE
@@ -32,3 +33,4 @@ Thumbs.db
 # Temp
 /tmp/
 *.log
+.azure

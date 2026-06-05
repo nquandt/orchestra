@@ -8,20 +8,31 @@ No manual ARM/Bicep. No Kubernetes. No Terraform (for now).
 
 ---
 
-## Aspire AppHost Layout
+## Current State (Local Dev — Working ✅)
 
 ```
 Orchestra.AppHost/
-  Program.cs                    ← resource graph
+  AppHost.cs                    ← resource graph (API + Processor)
   Orchestra.AppHost.csproj
 
-Orchestra.Web/                  ← Frontend (Blazor or Node)
-Orchestra.Api/                  ← Orchestrator API (ASP.NET Core)
-Orchestra.Worker.Image/         ← Dockerfile for the pi worker sandbox
-Orchestra.ServiceDefaults/      ← Shared telemetry, health, resilience
+Orchestra.Api/                  ← ASP.NET Core API + serves React SPA
+Orchestra.Processor/            ← Background worker service
+Orchestra.Shared/               ← Domain models, DbContext (SQLite)
+Orchestra.Web/                  ← React SPA (built, served as static files)
+Orchestra.Worker/               ← Dockerfile for pi agent containers
+Orchestra.ServiceDefaults/      ← Shared telemetry, health
 ```
 
-### AppHost Resource Graph (Local)
+**How it runs today:**
+- `dotnet run --project src/Orchestra.AppHost` starts API + Processor via Aspire
+- API serves the built React SPA at `/` and API endpoints at `/api/*`
+- Worker containers are spawned as Docker containers per job by `DockerSandboxService`
+- SQLite database at repo root (`orchestra.db`)
+- Foundry credentials from `.env` file (API key auth)
+
+---
+
+## Cloud Deploy Plan (Phase 8)
 
 ```csharp
 // Program.cs sketch
@@ -66,16 +77,28 @@ azd provision # provisions Azure resources
 azd deploy    # builds + pushes container images, deploys to ACA
 ```
 
-**Cloud resource mapping:**
-| Aspire Resource | Azure Resource |
-|-----------------|---------------|
-| `Orchestra.Api` | Azure Container App |
-| `Orchestra.Web` | Azure Container App |
-| `sql` | Azure SQL Flexible Server |
-| `messaging` | Azure Service Bus (Standard) |
-| `artifacts` | Azure Storage Account |
+The cloud deploy creates a **dedicated resource group** with everything Orchestra needs:
 
-**Worker sandboxes** are NOT deployed by Aspire — they are provisioned at runtime by the Orchestrator API using the ACA Sandbox API. The worker Docker image is built and pushed to Azure Container Registry as part of `azd deploy`.
+| Resource | Purpose | Notes |
+|----------|---------|-------|
+| Resource Group | `orchestra-rg` | All Orchestra resources in one place |
+| Azure Container Apps Environment | Hosts API + Processor | Aspire publish target |
+| ACA Sandbox Group | Worker execution (pi agents) | New group, not the test `sandbox-group-c240` |
+| Azure AI Foundry | Model provider | New resource with `gpt-5.4-nano` deployed |
+| Azure SQL | Job/task/project state | Replaces SQLite |
+| Azure Container Registry | Worker image | Push `orchestra-worker` image here |
+| Entra ID App Registration | Auth (frontend + API) | MSAL login flow |
+| Azure Key Vault | ADO SP secret (future) | Accessed by API managed identity |
+
+### Key differences from local:
+
+| Concern | Local | Cloud |
+|---------|-------|-------|
+| Worker runtime | Docker containers via `DockerSandboxService` | ACA Sandboxes via `AcaSandboxService` |
+| Foundry auth | API key from `.env` | Managed identity (sandbox group MI) |
+| Database | SQLite file | Azure SQL |
+| Frontend | Static files from API | Same (built SPA served by API) |
+| Public access | Cloudflare tunnel (temp) | ACA ingress (permanent URL) |
 
 ---
 
@@ -129,9 +152,9 @@ docker run --rm -it \
 
 ---
 
-## Worker Image
+## Worker Image ✅ (Built & Tested)
 
-### Dockerfile (sketch)
+### Dockerfile
 
 ```dockerfile
 FROM node:24-bookworm-slim
@@ -140,19 +163,19 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     bash ca-certificates git ripgrep curl jq \
     && rm -rf /var/lib/apt/lists/*
 
-# Install pi and the Azure Foundry extension
-RUN npm install -g --ignore-scripts @earendil-works/pi-coding-agent
-RUN npm install -g pi-azure-foundry
+RUN npm install -g --ignore-scripts @earendil-works/pi-coding-agent @nquandt/pi-azure-foundry
 
-# Baked-in pi-azure-foundry config (no secrets)
-COPY azure-foundry.config.json /root/.pi/azure-foundry.config.json
+COPY package.json /opt/orchestra/package.json
+RUN cd /opt/orchestra && npm install --production
+ENV NODE_PATH=/opt/orchestra/node_modules
 
-# Startup script
-COPY entrypoint.sh /entrypoint.sh
-RUN chmod +x /entrypoint.sh
+COPY shim.js /opt/orchestra/shim.js
+COPY entrypoint.sh /opt/orchestra/entrypoint.sh
+RUN chmod +x /opt/orchestra/entrypoint.sh
 
 WORKDIR /workspace
-ENTRYPOINT ["/entrypoint.sh"]
+EXPOSE 8765
+ENTRYPOINT ["/opt/orchestra/entrypoint.sh"]
 ```
 
 ### entrypoint.sh (sketch)

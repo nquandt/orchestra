@@ -14,6 +14,17 @@
     <TargetFramework>net10.0</TargetFramework>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
+    <SpaRoot>../Orchestra.Web</SpaRoot>
   </PropertyGroup>
+
+  <!-- Build and include SPA in publish output -->
+  <Target Name="BuildSpa" BeforeTargets="Build" Condition="Exists('$(SpaRoot)/package.json')">
+    <Exec Command="npm ci --silent" WorkingDirectory="$(SpaRoot)" Condition="!Exists('$(SpaRoot)/node_modules')" />
+    <Exec Command="npm run build" WorkingDirectory="$(SpaRoot)" />
+  </Target>
+
+  <ItemGroup>
+    <Content Include="../Orchestra.Web/dist/**" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" LinkBase="wwwroot" />
+  </ItemGroup>
 
 </Project>

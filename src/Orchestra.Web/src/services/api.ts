@@ -76,3 +76,86 @@ export async function sendHitlResponse(jobId: string, payload: any): Promise<voi
     body: JSON.stringify({ payload }),
   });
 }
+
+// --- Tasks ---
+
+export type TaskStatus = 'Pending' | 'Ready' | 'Assigned' | 'WaitingHuman' | 'Completed' | 'Failed' | 'Cancelled';
+
+export interface AgentTask {
+  id: string;
+  projectId: string;
+  parentId?: string;
+  title: string;
+  description: string;
+  status: TaskStatus;
+  priority: number;
+  assignedJobId?: string;
+  roleId?: string;
+  mode: string;
+  dependencyIds?: string;
+  dependencyRule: string;
+  resultSummary?: string;
+  resultArtifacts?: string;
+  sessionId?: string;
+  gitBranch?: string;
+  createdBy: string;
+  createdAt: string;
+  startedAt?: string;
+  completedAt?: string;
+}
+
+export interface CreateTaskRequest {
+  title: string;
+  description: string;
+  projectId?: string;
+  parentId?: string;
+  roleId?: string;
+  mode?: string;
+  priority?: number;
+  dependencyIds?: string;
+}
+
+export async function fetchTasks(filters?: {
+  projectId?: string;
+  status?: string;
+  roleId?: string;
+}): Promise<AgentTask[]> {
+  const params = new URLSearchParams();
+  if (filters?.projectId) params.set('projectId', filters.projectId);
+  if (filters?.status) params.set('status', filters.status);
+  if (filters?.roleId) params.set('roleId', filters.roleId);
+  const qs = params.toString();
+  const res = await fetch(`${API_BASE}/api/tasks${qs ? `?${qs}` : ''}`);
+  if (!res.ok) return [];
+  return res.json();
+}
+
+export async function fetchTask(id: string): Promise<AgentTask> {
+  const res = await fetch(`${API_BASE}/api/tasks/${id}`);
+  return res.json();
+}
+
+export async function createTask(req: CreateTaskRequest): Promise<AgentTask> {
+  const res = await fetch(`${API_BASE}/api/tasks`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(req),
+  });
+  return res.json();
+}
+
+export async function completeTask(id: string, summary: string, artifacts?: string[]): Promise<void> {
+  await fetch(`${API_BASE}/api/tasks/${id}/complete`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ summary, artifacts }),
+  });
+}
+
+export async function failTask(id: string, reason: string, severity: string): Promise<void> {
+  await fetch(`${API_BASE}/api/tasks/${id}/fail`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ reason, severity }),
+  });
+}

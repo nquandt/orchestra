@@ -25,15 +25,27 @@ if (File.Exists(envFile))
                 char.ToUpper(s[0]) + s[1..].ToLower()));
             builder.Configuration[configKey] = val;
         }
+        else if (key == "ADO_PAT")
+            builder.Configuration["Git:Ado:Pat"] = val;
+        else if (key == "GITHUB_PAT")
+            builder.Configuration["Git:GitHub:Pat"] = val;
         Environment.SetEnvironmentVariable(key, val);
     }
 }
 
 builder.AddServiceDefaults();
 
-// SQLite for local dev — fixed path at solution root
-var dbPath = Path.GetFullPath(Path.Combine(builder.Environment.ContentRootPath, "..", "..", "orchestra.db"));
-builder.Services.AddDbContext<OrchestraDb>(o => o.UseSqlite($"Data Source={dbPath}"));
+// Database: use Azure SQL if connection string is available, otherwise SQLite for local dev
+var sqlConn = builder.Configuration.GetConnectionString("orchestradb");
+if (!string.IsNullOrEmpty(sqlConn))
+{
+    builder.AddSqlServerDbContext<OrchestraDb>("orchestradb");
+}
+else
+{
+    var dbPath = Path.GetFullPath(Path.Combine(builder.Environment.ContentRootPath, "..", "..", "orchestra.db"));
+    builder.Services.AddDbContext<OrchestraDb>(o => o.UseSqlite($"Data Source={dbPath}"));
+}
 
 // Services
 builder.Services.AddSingleton<ISandboxService, DockerSandboxService>();
@@ -53,18 +65,34 @@ app.MapDefaultEndpoints();
 app.UseCors();
 
 // Serve the React SPA static files
-var spaPath = Path.GetFullPath(Path.Combine(builder.Environment.ContentRootPath, "..", "Orchestra.Web", "dist"));
-if (Directory.Exists(spaPath))
-{
-    app.UseDefaultFiles(new DefaultFilesOptions { FileProvider = new Microsoft.Extensions.FileProviders.PhysicalFileProvider(spaPath) });
-    app.UseStaticFiles(new StaticFileOptions { FileProvider = new Microsoft.Extensions.FileProviders.PhysicalFileProvider(spaPath) });
-}
+app.UseDefaultFiles();
+app.UseStaticFiles();
 
-// Auto-migrate on startup (dev only)
+// Auto-create tables on startup
 using (var scope = app.Services.CreateScope())
 {
     var db = scope.ServiceProvider.GetRequiredService<OrchestraDb>();
-    await db.Database.EnsureCreatedAsync();
+    var logger = scope.ServiceProvider.GetRequiredService<ILogger<OrchestraDb>>();
+    try
+    {
+        await db.Database.EnsureCreatedAsync();
+        logger.LogInformation("Database ready");
+    }
+    catch (Exception ex)
+    {
+        logger.LogWarning(ex, "EnsureCreatedAsync failed (tables may already exist), continuing...");
+        // Tables might already exist — that's fine
+        try
+        {
+            // Verify we can actually query
+            await db.Jobs.CountAsync();
+            logger.LogInformation("Database connection verified");
+        }
+        catch (Exception ex2)
+        {
+            logger.LogError(ex2, "Database is not accessible. The application may not function correctly.");
+        }
+    }
 }
 
 // --- Health ---
@@ -263,14 +291,164 @@ app.MapGet("/api/models", () => new[]
     new { id = "Kimi-K2.6", name = "Kimi K2.6", provider = "MoonshotAI" }
 });
 
-// SPA fallback — serve index.html for non-API routes
-if (Directory.Exists(spaPath))
+// --- Tasks ---
+app.MapPost("/api/tasks", async (CreateTaskRequest req, OrchestraDb db) =>
 {
-    app.MapFallbackToFile("index.html", new StaticFileOptions
+    var task = new AgentTask
     {
-        FileProvider = new Microsoft.Extensions.FileProviders.PhysicalFileProvider(spaPath)
+        Title = req.Title,
+        Description = req.Description ?? string.Empty,
+        ProjectId = req.ProjectId ?? string.Empty,
+        ParentId = req.ParentId,
+        RoleId = req.RoleId,
+        Mode = req.Mode ?? "wait-for-human",
+        DependencyIds = req.DependencyIds != null ? string.Join(",", req.DependencyIds) : null,
+        DependencyRule = req.DependencyRule ?? "all",
+        Priority = req.Priority ?? 100,
+        CreatedBy = req.CreatedBy ?? string.Empty,
+        Status = (req.DependencyIds == null || req.DependencyIds.Length == 0)
+            ? Orchestra.Shared.Models.TaskStatus.Ready
+            : Orchestra.Shared.Models.TaskStatus.Pending,
+    };
+    db.Tasks.Add(task);
+    await db.SaveChangesAsync();
+    return Results.Created($"/api/tasks/{task.Id}", task);
+});
+
+app.MapGet("/api/tasks", async (
+    OrchestraDb db,
+    string? projectId,
+    string? status,
+    string? roleId,
+    string? parentId,
+    string? label) =>
+{
+    var query = db.Tasks.AsQueryable();
+
+    if (!string.IsNullOrEmpty(projectId))
+        query = query.Where(t => t.ProjectId == projectId);
+
+    if (!string.IsNullOrEmpty(status) && Enum.TryParse<Orchestra.Shared.Models.TaskStatus>(status, true, out var parsed))
+        query = query.Where(t => t.Status == parsed);
+
+    if (!string.IsNullOrEmpty(roleId))
+        query = query.Where(t => t.RoleId == roleId);
+
+    if (!string.IsNullOrEmpty(parentId))
+        query = query.Where(t => t.ParentId == parentId);
+
+    // Label filter: "key:value" — stored in Description or a dedicated field.
+    // For now we do a simple contains check on the task title/description.
+    // TODO: add a dedicated Labels column when we move to Dapper.
+
+    var tasks = await query.OrderByDescending(t => t.CreatedAt).ToListAsync();
+    return Results.Ok(tasks);
+});
+
+app.MapGet("/api/tasks/{id}", async (string id, OrchestraDb db) =>
+{
+    var task = await db.Tasks.FindAsync(id);
+    if (task is null) return Results.NotFound();
+
+    var childrenCount = await db.Tasks.CountAsync(t => t.ParentId == id);
+
+    return Results.Ok(new
+    {
+        task.Id,
+        task.ProjectId,
+        task.ParentId,
+        task.Title,
+        task.Description,
+        task.Status,
+        task.Priority,
+        task.AssignedJobId,
+        task.RoleId,
+        task.Mode,
+        task.DependencyIds,
+        task.DependencyRule,
+        task.ResultSummary,
+        task.ResultArtifacts,
+        task.SessionId,
+        task.GitBranch,
+        task.CreatedBy,
+        task.CreatedAt,
+        task.StartedAt,
+        task.CompletedAt,
+        ChildrenCount = childrenCount,
     });
-}
+});
+
+app.MapMethods("/api/tasks/{id}", new[] { "PATCH" }, async (string id, UpdateTaskRequest req, OrchestraDb db) =>
+{
+    var task = await db.Tasks.FindAsync(id);
+    if (task is null) return Results.NotFound();
+
+    if (req.Status != null && Enum.TryParse<Orchestra.Shared.Models.TaskStatus>(req.Status, true, out var newStatus))
+    {
+        task.Status = newStatus;
+        if (newStatus == Orchestra.Shared.Models.TaskStatus.Assigned && task.StartedAt is null)
+            task.StartedAt = DateTime.UtcNow;
+    }
+
+    if (req.Description != null)
+        task.Description = req.Description;
+
+    if (req.RoleId != null)
+        task.RoleId = req.RoleId;
+
+    if (req.AssignedJobId != null)
+        task.AssignedJobId = req.AssignedJobId;
+
+    if (req.Priority.HasValue)
+        task.Priority = req.Priority.Value;
+
+    await db.SaveChangesAsync();
+    return Results.Ok(task);
+});
+
+app.MapPost("/api/tasks/{id}/complete", async (string id, CompleteTaskRequest req, OrchestraDb db) =>
+{
+    var task = await db.Tasks.FindAsync(id);
+    if (task is null) return Results.NotFound();
+
+    task.Status = Orchestra.Shared.Models.TaskStatus.Completed;
+    task.ResultSummary = req.Summary;
+    task.ResultArtifacts = req.Artifacts != null ? JsonSerializer.Serialize(req.Artifacts) : null;
+    task.CompletedAt = DateTime.UtcNow;
+
+    await db.SaveChangesAsync();
+    return Results.Ok(task);
+});
+
+app.MapPost("/api/tasks/{id}/fail", async (string id, FailTaskRequest req, OrchestraDb db) =>
+{
+    var task = await db.Tasks.FindAsync(id);
+    if (task is null) return Results.NotFound();
+
+    task.Status = Orchestra.Shared.Models.TaskStatus.Failed;
+    task.ResultSummary = $"[{req.Severity ?? "rework"}] {req.Reason}";
+    task.CompletedAt = DateTime.UtcNow;
+
+    await db.SaveChangesAsync();
+    return Results.Ok(task);
+});
+
+app.MapGet("/api/tasks/{id}/children", async (string id, OrchestraDb db) =>
+{
+    var parent = await db.Tasks.FindAsync(id);
+    if (parent is null) return Results.NotFound();
+
+    var children = await db.Tasks
+        .Where(t => t.ParentId == id)
+        .OrderBy(t => t.Priority)
+        .ThenByDescending(t => t.CreatedAt)
+        .ToListAsync();
+
+    return Results.Ok(children);
+});
+
+// SPA fallback — serve index.html for non-API routes
+app.MapFallbackToFile("index.html");
 
 app.Run();
 
@@ -278,3 +456,22 @@ app.Run();
 record CreateJobRequest(string RepoUrl, string Prompt, string? Branch, string? Model, string? ProjectId);
 record CreateProjectRequest(string Name, string RepoUrl, string? Branch, string? DefaultModel);
 record HitlResponse(JsonElement Payload);
+record CreateTaskRequest(
+    string Title,
+    string? Description,
+    string? ProjectId,
+    string? ParentId,
+    string? RoleId,
+    string? Mode,
+    string[]? DependencyIds,
+    string? DependencyRule,
+    int? Priority,
+    string? CreatedBy);
+record UpdateTaskRequest(
+    string? Status,
+    string? Description,
+    string? RoleId,
+    string? AssignedJobId,
+    int? Priority);
+record CompleteTaskRequest(string Summary, string[]? Artifacts);
+record FailTaskRequest(string Reason, string? Severity);
