@@ -3,6 +3,8 @@
   "private": true,
   "dependencies": {
     "@azure/service-bus": "^7",
+    "@earendil-works/pi-coding-agent": "latest",
+    "@nquandt/pi-azure-foundry": "latest",
     "ws": "^8.0.0"
   }
 }

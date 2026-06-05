@@ -79,7 +79,7 @@ public class AcaSandboxService : ISandboxService
         {
             "sandbox", "create",
             "--disk-id", diskId,
-            "--entrypoint", "/opt/orchestra/entrypoint.sh",
+            "--egress-default", "Allow",
             "--label", $"job={job.Id}",
             "--label", "app=orchestra-worker",
             "-o", "json",
@@ -104,23 +104,33 @@ public class AcaSandboxService : ISandboxService
         if (!string.IsNullOrEmpty(sbConn))
             AddEnv("SERVICE_BUS_CONNECTION", sbConn);
 
-        // Foundry — use api-key from Key Vault since sandbox IMDS returns 500 (preview limitation)
-        // Key is stored in Key Vault as 'foundry-api-key' and loaded into IConfiguration at startup
+        // Foundry — prefer azure-identity using the worker MI injected into the sandbox
+        // Worker MI (orchestra-sandbox-worker-mi) has Cognitive Services OpenAI User on orchestra-project
         var foundryResource = _config["Foundry:ResourceId"];
         if (!string.IsNullOrEmpty(foundryResource))
         {
             AddEnv("FOUNDRY_RESOURCE_ID", foundryResource);
             AddEnv("FOUNDRY_PROJECT_ID", _config["Foundry:ProjectId"] ?? "");
-            // Try Key Vault key first, fall back to azure-identity
-            var foundryApiKey = _config["foundry-api-key"];
-            if (!string.IsNullOrEmpty(foundryApiKey))
+            // Use azure-identity if worker MI client ID is configured, else fall back to api-key
+            var workerMiClientId = _config["Sandbox:WorkerMiClientId"];
+            if (!string.IsNullOrEmpty(workerMiClientId))
             {
-                AddEnv("FOUNDRY_AUTH_TYPE", "api-key");
-                AddEnv("FOUNDRY_API_KEY", foundryApiKey);
+                AddEnv("FOUNDRY_AUTH_TYPE", "azure-identity");
+                // Inject the MI client ID so DefaultAzureCredential picks the right identity
+                AddEnv("AZURE_CLIENT_ID", workerMiClientId);
             }
             else
             {
-                AddEnv("FOUNDRY_AUTH_TYPE", "azure-identity");
+                var foundryApiKey = _config["foundry-api-key"];
+                if (!string.IsNullOrEmpty(foundryApiKey))
+                {
+                    AddEnv("FOUNDRY_AUTH_TYPE", "api-key");
+                    AddEnv("FOUNDRY_API_KEY", foundryApiKey);
+                }
+                else
+                {
+                    AddEnv("FOUNDRY_AUTH_TYPE", "azure-identity");
+                }
             }
         }
 
@@ -161,6 +171,19 @@ public class AcaSandboxService : ISandboxService
         }
 
         _logger.LogInformation("Sandbox created: {SandboxId}", sandboxId);
+
+        // ACA sandboxes always start with 'sleep infinity' — we must exec the entrypoint
+        // Run it in the background (nohup) so the exec call returns immediately
+        var execResult = await RunAcaAsync([
+            "sandbox", "exec",
+            "--id", sandboxId,
+            "-c", "nohup /opt/orchestra/entrypoint.sh > /tmp/worker.log 2>&1 &"
+        ], ct);
+
+        if (execResult.ExitCode != 0)
+            _logger.LogWarning("Entrypoint exec failed: {Err}", execResult.StdErr);
+        else
+            _logger.LogInformation("Entrypoint started in sandbox {Id}", sandboxId);
 
         // No port exposure needed — worker publishes events directly to Service Bus
         return new SandboxInfo(sandboxId, sandboxId, 0, null);

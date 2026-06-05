@@ -1,49 +1,43 @@
-import { useState } from 'react';
-import { Dashboard } from './pages/Dashboard';
-import { JobView } from './pages/JobView';
-import { TaskBoard } from './pages/TaskBoard';
-import { EventsFeed } from './pages/EventsFeed';
-
-type Tab = 'jobs' | 'tasks' | 'events';
+import { Outlet, useLocation, useNavigate } from '@tanstack/react-router'
+import { version } from '../package.json'
 
 function App() {
-  const [tab, setTab] = useState<Tab>('jobs');
-  const [selectedJobId, setSelectedJobId] = useState<string | null>(null);
+  const navigate = useNavigate()
+  const location = useLocation()
 
-  const handleSelectJob = (id: string) => {
-    setSelectedJobId(id);
-    setTab('jobs');
-  };
+  // Determine current tab based on route
+  const currentTab = location.pathname.split('/')[1] || 'jobs'
+
+  // Redirect root to /jobs
+  if (location.pathname === '/') {
+    navigate({ to: '/jobs' })
+    return null
+  }
 
   return (
     <div style={{ maxWidth: '1100px', margin: '0 auto', padding: '1rem' }}>
-      <header style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', marginBottom: '0', borderBottom: '1px solid #333', paddingBottom: '0.75rem' }}>
-        <span style={{ fontSize: '1.5rem' }}>🎵</span>
-        <h1 style={{ margin: 0, fontSize: '1.5rem' }}>Orchestra</h1>
-        <span style={{ color: '#888', fontSize: '0.85rem' }}>Agent Orchestration Platform</span>
+      <header style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', marginBottom: '0', borderBottom: '1px solid #333', paddingBottom: '0.75rem', justifyContent: 'space-between' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
+          <span style={{ fontSize: '1.5rem' }}>🎵</span>
+          <h1 style={{ margin: 0, fontSize: '1.5rem' }}>Orchestra</h1>
+          <span style={{ color: '#888', fontSize: '0.85rem' }}>Agent Orchestration Platform</span>
+        </div>
+        <div style={{ color: '#666', fontSize: '0.75rem', fontFamily: 'monospace' }}>v{version}</div>
       </header>
 
       {/* Tab Nav */}
-      {!selectedJobId && (
+      {!location.pathname.includes('/jobs/') && (
         <nav style={{ display: 'flex', gap: 0, borderBottom: '1px solid #333', marginBottom: '1rem' }}>
-          <TabButton label="Jobs" active={tab === 'jobs'} onClick={() => setTab('jobs')} />
-          <TabButton label="Tasks" active={tab === 'tasks'} onClick={() => setTab('tasks')} />
-          <TabButton label="Events" active={tab === 'events'} onClick={() => setTab('events')} />
+          <TabButton label="Jobs" active={currentTab === 'jobs'} onClick={() => navigate({ to: '/jobs' })} />
+          <TabButton label="Tasks" active={currentTab === 'tasks'} onClick={() => navigate({ to: '/tasks' })} />
+          <TabButton label="Events" active={currentTab === 'events'} onClick={() => navigate({ to: '/events' })} />
         </nav>
       )}
 
       {/* Content */}
-      {selectedJobId ? (
-        <JobView jobId={selectedJobId} onBack={() => setSelectedJobId(null)} />
-      ) : tab === 'jobs' ? (
-        <Dashboard onSelectJob={handleSelectJob} />
-      ) : tab === 'tasks' ? (
-        <TaskBoard onSelectJob={handleSelectJob} />
-      ) : (
-        <EventsFeed onSelectJob={handleSelectJob} />
-      )}
+      <Outlet />
     </div>
-  );
+  )
 }
 
 function TabButton({ label, active, onClick }: { label: string; active: boolean; onClick: () => void }) {
@@ -64,7 +58,7 @@ function TabButton({ label, active, onClick }: { label: string; active: boolean;
     >
       {label}
     </button>
-  );
+  )
 }
 
-export default App;
+export default App

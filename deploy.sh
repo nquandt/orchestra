@@ -110,30 +110,49 @@ step_app() {
 
 # --- Step 2: Bicep infra ---
 step_infra() {
-  log "=== Step 2: Bicep infra (sandbox group, RBAC) ==="
+  log "=== Step 2: Bicep infra (user MI, sandbox group, RBAC) ==="
   discover_mi
 
-  az deployment group create \
+  # Get KV resource ID
+  local KV_ID
+  KV_ID=$(az keyvault list -g "$RG" --query '[0].id' -o tsv 2>/dev/null || true)
+
+  DEPLOY_OUTPUT=$(az deployment group create \
     --resource-group "$RG" \
     --template-file infra/custom.bicep \
-    --parameters apiManagedIdentityPrincipalId="$API_MI_PRINCIPAL" \
-    -o none
+    --parameters \
+      apiManagedIdentityPrincipalId="$API_MI_PRINCIPAL" \
+    --query properties.outputs \
+    -o json)
 
-  SANDBOX_MI=$(az resource show \
-    --ids "/subscriptions/$SUBSCRIPTION/resourceGroups/$RG/providers/Microsoft.App/sandboxGroups/$SANDBOX_GROUP" \
-    --api-version 2026-02-01-preview \
-    --query identity.principalId -o tsv 2>/dev/null || echo "")
+  WORKER_MI_CLIENT=$(echo "$DEPLOY_OUTPUT" | python3 -c "import sys,json; print(json.load(sys.stdin)['workerMiClientId']['value'])" 2>/dev/null || true)
+  WORKER_MI_PRINCIPAL=$(echo "$DEPLOY_OUTPUT" | python3 -c "import sys,json; print(json.load(sys.stdin)['workerMiPrincipalId']['value'])" 2>/dev/null || true)
 
-  if [ -n "$SANDBOX_MI" ]; then
-    log "Sandbox MI: $SANDBOX_MI"
-    # Grant sandbox MI → Foundry
+  log "Worker MI: client=$WORKER_MI_CLIENT principal=$WORKER_MI_PRINCIPAL"
+
+  # Grant worker MI → Foundry (idempotent)
+  az role assignment create \
+    --role "Cognitive Services OpenAI User" \
+    --assignee "$WORKER_MI_PRINCIPAL" \
+    --scope "/subscriptions/$SUBSCRIPTION/resourceGroups/$RG/providers/Microsoft.CognitiveServices/accounts/orchestra-project" \
+    -o none 2>&1 || warn "Worker MI → Foundry role may already exist"
+
+  # Grant worker MI → Key Vault Secrets User (idempotent)
+  local KV_NAME
+  KV_NAME=$(az keyvault list -g "$RG" --query '[0].name' -o tsv 2>/dev/null || true)
+  if [ -n "$KV_NAME" ]; then
     az role assignment create \
-      --role "Cognitive Services OpenAI User" \
-      --assignee "$SANDBOX_MI" \
-      --scope "/subscriptions/$SUBSCRIPTION/resourceGroups/$RG/providers/Microsoft.CognitiveServices/accounts/$FOUNDRY_RESOURCE" \
-      -o none 2>&1 || warn "Foundry role may already exist"
-    log "Sandbox MI granted Foundry access"
+      --role "Key Vault Secrets User" \
+      --assignee "$WORKER_MI_PRINCIPAL" \
+      --scope "/subscriptions/$SUBSCRIPTION/resourceGroups/$RG/providers/Microsoft.KeyVault/vaults/$KV_NAME" \
+      -o none 2>&1 || warn "Worker MI → KV role may already exist"
   fi
+
+  # Grant sandbox data owner to API MI (for aca CLI calls)
+  aca sandboxgroup role create \
+    --role "Container Apps SandboxGroup Data Owner" \
+    --principal-id "$API_MI_PRINCIPAL" \
+    --group "$SANDBOX_GROUP" 2>&1 || warn "Sandbox role may already exist"
 
   log "Bicep infra deployed"
 }

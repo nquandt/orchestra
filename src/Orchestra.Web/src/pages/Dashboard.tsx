@@ -1,7 +1,9 @@
 import { useState, useEffect } from 'react';
+import { useNavigate } from '@tanstack/react-router';
 import { fetchJobs, createJob, cancelJob, fetchCredentials, type Job, type GitCredentialInfo } from '../services/api';
 
-export function Dashboard({ onSelectJob }: { onSelectJob: (id: string) => void }) {
+export function Dashboard() {
+  const navigate = useNavigate();
   const [jobs, setJobs] = useState<Job[]>([]);
   const [showForm, setShowForm] = useState(false);
 
@@ -14,6 +16,10 @@ export function Dashboard({ onSelectJob }: { onSelectJob: (id: string) => void }
     const interval = setInterval(loadJobs, 5000);
     return () => clearInterval(interval);
   }, []);
+
+  const handleSelectJob = (id: string) => {
+    navigate({ to: '/jobs/$jobId', params: { jobId: id } });
+  };
 
   return (
     <div>
@@ -41,7 +47,7 @@ export function Dashboard({ onSelectJob }: { onSelectJob: (id: string) => void }
           {jobs.map((job) => (
             <tr key={job.id} style={{ borderBottom: '1px solid #333' }}>
               <td style={td}>
-                <button onClick={() => onSelectJob(job.id)} style={linkBtn}>
+                <button onClick={() => handleSelectJob(job.id)} style={linkBtn}>
                   {job.id}
                 </button>
               </td>

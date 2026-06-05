@@ -1,73 +1,252 @@
-# React + TypeScript + Vite
+# Orchestra Web UI
 
-This template provides a minimal setup to get React working in Vite with HMR and some ESLint rules.
+The Orchestra Web UI is a React + TypeScript application for monitoring and managing distributed agent orchestration jobs, tasks, and events.
 
-Currently, two official plugins are available:
+## Technology Stack
 
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Oxc](https://oxc.rs)
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/)
+- **Framework:** React 19.2
+- **Language:** TypeScript 6.0
+- **Build Tool:** Vite 8.0
+- **Routing:** TanStack Router
+- **Styling:** CSS-in-JS (inline styles)
 
-## React Compiler
+## Project Structure
 
-The React Compiler is not enabled on this template because of its impact on dev & build performances. To add it, see [this documentation](https://react.dev/learn/react-compiler/installation).
-
-## Expanding the ESLint configuration
-
-If you are developing a production application, we recommend updating the configuration to enable type-aware lint rules:
-
-```js
-export default defineConfig([
-  globalIgnores(['dist']),
-  {
-    files: ['**/*.{ts,tsx}'],
-    extends: [
-      // Other configs...
-
-      // Remove tseslint.configs.recommended and replace with this
-      tseslint.configs.recommendedTypeChecked,
-      // Alternatively, use this for stricter rules
-      tseslint.configs.strictTypeChecked,
-      // Optionally, add this for stylistic rules
-      tseslint.configs.stylisticTypeChecked,
-
-      // Other configs...
-    ],
-    languageOptions: {
-      parserOptions: {
-        project: ['./tsconfig.node.json', './tsconfig.app.json'],
-        tsconfigRootDir: import.meta.dirname,
-      },
-      // other options...
-    },
-  },
-])
+```
+src/
+├── App.tsx                 # Root component with layout & routing
+├── main.tsx               # Application entry point
+├── router.tsx             # TanStack Router configuration
+├── index.css              # Global styles
+├── pages/
+│   ├── Dashboard.tsx      # Jobs list view
+│   ├── JobView.tsx        # Individual job details
+│   ├── TaskBoard.tsx      # Task kanban board
+│   └── EventsFeed.tsx     # Real-time event stream
+└── services/
+    └── api.ts             # API client
 ```
 
-You can also install [eslint-plugin-react-x](https://github.com/Rel1cx/eslint-react/tree/main/packages/plugins/eslint-plugin-react-x) and [eslint-plugin-react-dom](https://github.com/Rel1cx/eslint-react/tree/main/packages/plugins/eslint-plugin-react-dom) for React-specific lint rules:
+## Running the Application
 
-```js
-// eslint.config.js
-import reactX from 'eslint-plugin-react-x'
-import reactDom from 'eslint-plugin-react-dom'
+```bash
+# Development server (with HMR)
+npm run dev
 
-export default defineConfig([
-  globalIgnores(['dist']),
-  {
-    files: ['**/*.{ts,tsx}'],
-    extends: [
-      // Other configs...
-      // Enable lint rules for React
-      reactX.configs['recommended-typescript'],
-      // Enable lint rules for React DOM
-      reactDom.configs.recommended,
-    ],
-    languageOptions: {
-      parserOptions: {
-        project: ['./tsconfig.node.json', './tsconfig.app.json'],
-        tsconfigRootDir: import.meta.dirname,
-      },
-      // other options...
-    },
-  },
-])
+# Build for production
+npm run build
+
+# Preview production build
+npm run preview
+
+# Lint code
+npm lint
 ```
+
+The dev server runs on port 5173 (or `$PORT` environment variable).
+
+## Routing Architecture
+
+### URL-Based Navigation
+
+All navigation in the application is URL-based, powered by TanStack Router. This provides:
+
+- **Bookmarkable URLs** — Users can share direct links to any section
+- **Browser history** — Back/forward buttons work naturally
+- **Deep linking** — Load the app at any route
+- **Type-safe params** — Route parameters are type-checked at compile time
+
+### Routes
+
+| Path | Component | Purpose |
+|------|-----------|---------|
+| `/jobs` | Dashboard | List all jobs with filters and creation form |
+| `/jobs/:jobId` | JobView | View detailed job status, conversation, and logs |
+| `/tasks` | TaskBoard | Kanban board of tasks across all statuses |
+| `/events` | EventsFeed | Real-time event stream from all jobs |
+
+### Default Route
+
+The root path `/` automatically redirects to `/jobs`.
+
+## Version Display
+
+The application displays a version number in the top-right corner of the header, sourced from `package.json`.
+
+**To update the version:**
+```json
+{
+  "name": "orchestra-web",
+  "version": "0.1.0"
+}
+```
+
+The version is imported at runtime:
+```typescript
+import { version } from '../package.json'
+```
+
+And displayed as `v{version}` in the header footer-right corner (color: #666, font-size: 0.75rem).
+
+## Navigation Guide
+
+### Tab Navigation
+
+Tabs are implemented as buttons that use `useNavigate()` to update the URL:
+
+```typescript
+const navigate = useNavigate()
+<button onClick={() => navigate({ to: '/jobs' })}>Jobs</button>
+```
+
+### Link Navigation
+
+For clickable elements that link to routes:
+
+```typescript
+import { Link } from '@tanstack/react-router'
+
+<Link to="/jobs/$jobId" params={{ jobId: id }}>
+  View Job {id}
+</Link>
+```
+
+### Programmatic Navigation
+
+```typescript
+const navigate = useNavigate()
+
+// Navigate to a route
+navigate({ to: '/jobs' })
+
+// Navigate with params
+navigate({ to: '/jobs/$jobId', params: { jobId: 'abc123' } })
+```
+
+## Building Routes
+
+All routes are defined in `src/router.tsx`:
+
+```typescript
+// Define a route
+const jobsRoute = new Route({
+  getParentRoute: () => rootRoute,
+  path: '/jobs',
+  component: Dashboard,
+})
+
+// Add to route tree
+const routeTree = rootRoute.addChildren([
+  jobsRoute,
+  jobDetailRoute,
+  tasksRoute,
+  eventsRoute,
+])
+
+// Create router
+export const router = createRouter({ routeTree })
+```
+
+## API Integration
+
+The application connects to a backend API server via the `/api` proxy defined in `vite.config.ts`.
+
+**API endpoints are configured via environment variables:**
+
+```bash
+# Aspire: looks for services__api__https__0 or services__api__http__0
+# Fallback: http://localhost:5013
+```
+
+All API calls are defined in `src/services/api.ts`.
+
+## Development Workflow
+
+### Adding a New Page
+
+1. Create component in `src/pages/NewPage.tsx`
+2. Export as a named export
+3. Add route in `src/router.tsx`:
+   ```typescript
+   const newRoute = new Route({
+     getParentRoute: () => rootRoute,
+     path: '/new',
+     component: NewPage,
+   })
+   ```
+4. Add to route tree and nav tabs in `App.tsx`
+
+### Navigation Changes
+
+- **Tab navigation:** Edit `TabButton` rendering in `App.tsx`
+- **Route structure:** Modify `src/router.tsx`
+- **URL formatting:** Change `path` property in route definitions
+
+### Styling
+
+Currently uses inline CSS-in-JS objects. For consistency, style objects are defined as constants:
+
+```typescript
+const th: React.CSSProperties = { 
+  textAlign: 'left', 
+  padding: '8px', 
+  borderBottom: '2px solid #444' 
+}
+```
+
+## Type Safety
+
+This project uses TypeScript with strict mode enabled. All:
+- Routes are type-checked by TanStack Router
+- Route parameters must match defined paths
+- API responses are typed via service definitions
+- Component props are explicitly typed
+
+## Browser Support
+
+The application uses standard React 19 and browser APIs. Target support:
+- Chrome/Edge 90+
+- Firefox 88+
+- Safari 14+
+
+## Performance Considerations
+
+- **Code splitting:** Vite automatically splits code by route
+- **Lazy loading:** Routes use default preload strategy
+- **API polling:** Most pages auto-refresh (check individual components)
+- **Real-time:** EventsFeed uses WebSocket subscriptions where available
+
+## Testing
+
+Currently no automated tests are configured. To add tests:
+
+1. Install testing library:
+   ```bash
+   npm install -D vitest @testing-library/react
+   ```
+
+2. Configure in `vite.config.ts`
+3. Create `.test.tsx` files alongside components
+
+## Troubleshooting
+
+### Routes Not Working
+- Ensure route is added to route tree in `router.tsx`
+- Check TypeScript compilation: `npm run build`
+- Verify browser history is enabled (no hash routing)
+
+### API Calls Failing
+- Check dev server is running (`npm run dev`)
+- Verify backend API URL in `vite.config.ts` proxy
+- Check browser Network tab for failed requests
+
+### Styling Issues
+- Inline styles are scoped per component
+- Use existing color variables (#58a6ff for links, #8b949e for secondary text)
+- Check `index.css` for global styles (currently dark theme)
+
+## See Also
+
+- [Architecture Document](../../docs/architecture/ui.md) — Detailed UI architecture and design decisions
+- [TanStack Router Docs](https://tanstack.com/router/latest/docs/overview) — Official routing documentation
+- Backend API Documentation — See orchestration patterns and API specs

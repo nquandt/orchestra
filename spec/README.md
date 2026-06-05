@@ -18,6 +18,7 @@
 | [events-and-git.md](events-and-git.md) | Event-driven architecture, Service Bus topics, ADO webhooks, git branching, PR flow |
 | [worker-sdk.md](worker-sdk.md) | TypeScript SDK worker architecture (replaces shim) — bidirectional messaging |
 | [events-feed-ui.md](events-feed-ui.md) | Global events activity feed UI spec |
+| [ui-navigation.md](ui-navigation.md) | Web UI routing architecture, version display, navigation patterns |
 | [cli.md](cli.md) | `orca` CLI spec — agent-facing command interface for task management, git, and dogfooding |
 | [decisions.md](decisions.md) | Open questions, ADRs, trade-off log |
 

@@ -1,4 +1,5 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
+import { Link } from '@tanstack/react-router';
 import { fetchEvents, subscribeToAllEvents, type JobEventDto } from '../services/api';
 
 // ─── Category definitions ─────────────────────────────────────────────────────
@@ -87,10 +88,8 @@ function absoluteTime(iso: string): string {
 
 function EventRow({
   evt,
-  onSelectJob,
 }: {
   evt: JobEventDto;
-  onSelectJob: (id: string) => void;
 }) {
   const [expanded, setExpanded] = useState(false);
   const color = categoryColor(evt.eventType);
@@ -135,8 +134,9 @@ function EventRow({
         </span>
 
         {/* Job ID */}
-        <button
-          onClick={e => { e.stopPropagation(); onSelectJob(evt.jobId); }}
+        <Link
+          to="/jobs/$jobId"
+          params={{ jobId: evt.jobId }}
           style={{
             background: 'none',
             border: 'none',
@@ -146,11 +146,12 @@ function EventRow({
             fontSize: '0.8rem',
             padding: 0,
             flexShrink: 0,
+            textDecoration: 'underline',
           }}
           title="Open job"
         >
           {evt.jobId}
-        </button>
+        </Link>
 
         {/* Summary */}
         {summary && (
@@ -193,7 +194,7 @@ function EventRow({
 
 const CATEGORY_FILTERS = ['All', 'job', 'sandbox', 'agent', 'message', 'tool', 'task', 'error'] as const;
 
-export function EventsFeed({ onSelectJob }: { onSelectJob: (id: string) => void }) {
+export function EventsFeed() {
   const [events, setEvents] = useState<JobEventDto[]>([]);
   const [categoryFilter, setCategoryFilter] = useState<string>('All');
   const [jobFilter, setJobFilter] = useState<string>('');
@@ -349,7 +350,7 @@ export function EventsFeed({ onSelectJob }: { onSelectJob: (id: string) => void 
           </div>
         )}
         {filtered.map(evt => (
-          <EventRow key={evt.id} evt={evt} onSelectJob={onSelectJob} />
+          <EventRow key={evt.id} evt={evt} />
         ))}
       </div>
 

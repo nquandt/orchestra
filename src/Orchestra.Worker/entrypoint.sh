@@ -80,5 +80,5 @@ cat > /root/.pi/agent/settings.json <<EOF
 }
 EOF
 
-echo "[orchestra-worker] Starting Bun TypeScript worker..."
-exec bun /opt/orchestra/worker.ts
+echo "[orchestra-worker] Starting Node.js worker..."
+exec node /opt/orchestra/worker.mjs

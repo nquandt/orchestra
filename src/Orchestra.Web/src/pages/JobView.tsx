@@ -1,4 +1,5 @@
 import { useState, useEffect, useRef } from 'react';
+import { useNavigate } from '@tanstack/react-router';
 import { fetchJob, cancelJob, subscribeToEvents, sendHitlResponse, type Job } from '../services/api';
 
 interface ChatMessage {
@@ -17,7 +18,8 @@ interface RpcEvent {
   [key: string]: any;
 }
 
-export function JobView({ jobId, onBack }: { jobId: string; onBack: () => void }) {
+export function JobView({ jobId }: { jobId: string }) {
+  const navigate = useNavigate();
   const [job, setJob] = useState<Job | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [hitlPrompt, setHitlPrompt] = useState<RpcEvent | null>(null);
@@ -241,7 +243,7 @@ export function JobView({ jobId, onBack }: { jobId: string; onBack: () => void }
     <div style={{ display: 'flex', flexDirection: 'column', height: 'calc(100vh - 100px)' }}>
       {/* Header */}
       <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', padding: '0.5rem 0', borderBottom: '1px solid #333' }}>
-        <button onClick={onBack}>← Back</button>
+        <button onClick={() => navigate({ to: '/jobs' })}>← Back</button>
         <h2 style={{ margin: 0, fontSize: '1.1rem' }}>Job {jobId}</h2>
         {job && <StatusBadge status={job.status} />}
         <div style={{ marginLeft: 'auto', display: 'flex', gap: '0.5rem' }}>

@@ -17,7 +17,7 @@ const COLUMNS: { key: TaskStatus | 'active'; label: string; statuses: TaskStatus
 
 const ROLES = ['product-owner', 'architect', 'engineer', 'reviewer', 'integrator'];
 
-export function TaskBoard({ onSelectJob }: { onSelectJob?: (id: string) => void }) {
+export function TaskBoard() {
   const [tasks, setTasks] = useState<AgentTask[]>([]);
   const [showForm, setShowForm] = useState(false);
   const [expandedId, setExpandedId] = useState<string | null>(null);
@@ -104,7 +104,6 @@ export function TaskBoard({ onSelectJob }: { onSelectJob?: (id: string) => void 
                     task={task}
                     isExpanded={expandedId === task.id}
                     onToggle={() => setExpandedId(expandedId === task.id ? null : task.id)}
-                    onSelectJob={onSelectJob}
                     allTasks={tasks}
                   />
                 ))}
@@ -128,13 +127,11 @@ function TaskCard({
   task,
   isExpanded,
   onToggle,
-  onSelectJob,
   allTasks,
 }: {
   task: AgentTask;
   isExpanded: boolean;
   onToggle: () => void;
-  onSelectJob?: (id: string) => void;
   allTasks: AgentTask[];
 }) {
   const children = allTasks.filter((t) => t.parentId === task.id);
@@ -196,15 +193,6 @@ function TaskCard({
             <div style={{ fontSize: '0.75rem', color: '#8b949e', marginBottom: '0.25rem' }}>
               Depends on: {task.dependencyIds}
             </div>
-          )}
-
-          {task.assignedJobId && onSelectJob && (
-            <button
-              onClick={() => onSelectJob(task.assignedJobId!)}
-              style={{ ...linkBtnStyle, fontSize: '0.8rem', marginBottom: '0.25rem' }}
-            >
-              🔗 View Job {task.assignedJobId}
-            </button>
           )}
 
           {task.gitBranch && (
@@ -373,11 +361,3 @@ const inputStyle: React.CSSProperties = {
   borderRadius: '4px',
 };
 
-const linkBtnStyle: React.CSSProperties = {
-  background: 'none',
-  border: 'none',
-  color: '#58a6ff',
-  cursor: 'pointer',
-  padding: 0,
-  textDecoration: 'underline',
-};

@@ -42,6 +42,7 @@ var api = builder.AddProject<Projects.Orchestra_Api>("api")
     .WithEnvironment("ACA_SANDBOX_GROUP", "orchestra-sandbox-group")
     .WithEnvironment("ACA_REGION", "centralus")
     // ACA_SANDBOX_MANAGED_IDENTITY set to AZURE_CLIENT_ID at runtime via entrypoint.sh
+    .WithEnvironment("Sandbox__WorkerMiClientId", "5c7707a3-b0ad-4afc-b035-e8d1acd9eb82")
     // WorkerDiskId is auto-discovered from sandbox group disk images (label: name=orchestra-worker)
     .WithEnvironment("Foundry__ResourceId", "orchestra-project")
     .WithEnvironment("Foundry__ProjectId", "orchestra-project")
