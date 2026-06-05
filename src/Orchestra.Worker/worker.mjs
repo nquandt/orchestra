@@ -137,17 +137,23 @@ async function createSession() {
   const authStorage = AuthStorage.create();
   const modelRegistry = ModelRegistry.create(authStorage);
 
+  // Find the first available model (registered by pi-azure-foundry extension)
+  const available = await modelRegistry.getAvailable();
+  log(`Available models: ${available.map(m => `${m.provider}/${m.model?.id}`).join(', ') || 'none'}`);
+
+  const model = available[0];
+  if (!model) {
+    throw new Error('No models available. Check pi-azure-foundry config.');
+  }
+  log(`Using model: ${model.provider}/${model.model?.id}`);
+
   const result = await createAgentSession({
     sessionManager: SessionManager.inMemory(),
     cwd: "/workspace",
     authStorage,
     modelRegistry,
+    model: model.model,
   });
-  session = result.session;
-
-  // Log available models
-  const available = await modelRegistry.getAvailable();
-  log(`Available models: ${available.map(m => m.model?.id ?? m.id).join(', ') || 'none'}`);
 
   let eventCount = 0;
   session.subscribe(async (event) => {
