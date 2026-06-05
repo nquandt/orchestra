@@ -169,3 +169,46 @@ The pi SDK surfaces extension UI requests as events (`extension_ui_request`). Th
 | WQ-01 | Should `job-commands` be a Service Bus queue or session-aware topic? Queue-per-job is cleaner but creates many queues. Session-enabled queue on a shared queue filters by `sessionId=jobId`. |
 | WQ-02 | pi SDK extension loading in Bun — does `pi-azure-foundry` work without the global `pi` CLI install? Test in spike. |
 | WQ-03 | Session ID for SB commands — does Bun+ServiceBus support session receivers? |
+
+---
+
+## Sandbox Lifecycle & Continuations
+
+### Auto-shutdown
+ACA sandboxes auto-suspend after `autoSuspendPolicy.interval` seconds (default 600s = 10min).
+On `agent_end` / `worker.completed`, the worker process exits and the sandbox becomes idle → auto-suspends.
+The Processor marks the job Completed and should call `DeleteAsync` to fully clean up.
+
+### Explicit cleanup
+- `agent_end` or `worker.completed` → Processor marks job Complete, deletes sandbox (via aca CLI)
+- `worker.error` / `shim_event(pi_exit, code≠0)` → Processor marks job Failed, deletes sandbox
+- User cancels → API marks job Cancelled, deletes sandbox
+
+### Continuations (resuming a conversation)
+Two patterns:
+1. **Same sandbox, same session** — sandbox is still suspended (not deleted), worker still in memory.
+   Send a new prompt via `job-commands` queue `{ type: "follow_up", text: "..." }`.
+   The worker's `session.followUp()` continues the conversation.
+   
+2. **New sandbox, continued session** — job completed, sandbox deleted.
+   Create a new job with `parentJobId` pointing to the previous job.
+   Worker loads the previous session's messages from the DB (`JobEvent.data` for `message_start`/`message_end`)
+   and passes them to `createAgentSession({ messages: previousMessages })`.
+
+### Auto-idle settings (current)
+```js
+lifecycle: {
+  autoSuspendPolicy: {
+    enabled: true,
+    interval: 600,  // 10 min idle → suspend (not delete)
+    mode: "Memory"  // Memory = suspend to memory (fast resume)
+  }
+}
+```
+
+For long-running background agents that should keep working:
+- Set `interval` higher (e.g. 3600 for 1hr)
+- Or disable `autoSuspendPolicy` entirely
+
+For quick jobs (< 5min):
+- Default 10min is fine — sandbox suspends, then Processor deletes after job completion

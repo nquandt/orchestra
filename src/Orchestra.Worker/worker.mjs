@@ -121,14 +121,8 @@ try {
   const authStorage = AuthStorage.create();
   const modelRegistry = ModelRegistry.create(authStorage);
 
-  // Set a dummy API key so pi has a fallback model during init.
-  // pi-azure-foundry extension will register the real models from Foundry.
-  // Without this, getAvailable() returns empty in containers with no local API keys.
-  if (!process.env.ANTHROPIC_API_KEY) {
-    process.env.ANTHROPIC_API_KEY = 'sk-placeholder-for-extension-loading';
-  }
-
-  // createAgentSession loads extensions (pi-azure-foundry), which register models.
+  // Create session WITHOUT a model — extensions will load during creation
+  // and register their models (pi-azure-foundry registers azure-foundry/* models)
   const result = await createAgentSession({
     sessionManager: SessionManager.inMemory(),
     cwd: "/workspace",
@@ -136,6 +130,18 @@ try {
     modelRegistry,
   });
   session = result.session;
+
+  // After session creation, extensions have loaded. Find the azure-foundry model.
+  const available = await modelRegistry.getAvailable();
+  log(`Available models: ${available.map(m => `${m.provider}/${m.id}`).join(', ') || 'none'}`);
+
+  const foundryModel = available.find(m => m.provider === 'azure-foundry' && m.id === 'gpt-4o')
+    ?? available.find(m => m.provider === 'azure-foundry')
+    ?? available[0];
+  if (!foundryModel) throw new Error('No models available after extension load');
+
+  log(`Setting model: ${foundryModel.provider}/${foundryModel.id}`);
+  await session.setModel(foundryModel);
 
   // Log what model was selected
   log(`Pi session created ✓`);

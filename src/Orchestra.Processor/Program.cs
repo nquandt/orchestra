@@ -1,6 +1,7 @@
 using System.Text.Json;
 using Azure.Messaging.ServiceBus;
 using Orchestra.Shared.Data;
+using Orchestra.Shared.Messaging;
 using Orchestra.Shared.Models;
 
 var builder = Host.CreateApplicationBuilder(args);
@@ -72,10 +73,15 @@ public class JobEventProcessor : BackgroundService
 
                 foreach (var msg in messages)
                 {
-                    try { await ProcessAsync(msg, ct); await receiver.CompleteMessageAsync(msg, ct); }
+                    try 
+                    { 
+                        await ProcessAsync(msg, ct); 
+                        await receiver.CompleteMessageAsync(msg, ct); 
+                    }
                     catch (Exception ex)
                     {
-                        _logger.LogError(ex, "Failed to process message {MessageId}", msg.MessageId);
+                        _logger.LogError(ex, "Failed to process message {MessageId} body={Body}", 
+                            msg.MessageId, msg.Body.ToString().Length > 200 ? msg.Body.ToString()[..200] : msg.Body.ToString());
                         await receiver.AbandonMessageAsync(msg, cancellationToken: ct);
                     }
                 }
@@ -94,17 +100,32 @@ public class JobEventProcessor : BackgroundService
 
     private async Task ProcessAsync(ServiceBusReceivedMessage msg, CancellationToken ct)
     {
-        using var doc = JsonDocument.Parse(msg.Body);
-        var root = doc.RootElement;
+        var evt = JobEventMessage.FromMessageBody(msg.Body);
+        if (evt is null)
+        {
+            _logger.LogWarning("Could not deserialize message {Id}: {Body}", msg.MessageId, msg.Body.ToString()[..Math.Min(200, msg.Body.ToMemory().Length)]);
+            return;
+        }
 
-        var jobId = root.GetProperty("jobId").GetString() ?? "";
-        var eventType = root.GetProperty("eventType").GetString() ?? "";
-        var data = root.GetProperty("data").GetString() ?? "{}";
-
-        if (eventType != "agent_end" && eventType != "shim_event") return;
+        var jobId = evt.JobId;
+        var eventType = evt.EventType;
+        var data = evt.Data;
 
         using var scope = _scopeFactory.CreateScope();
         var jobs = scope.ServiceProvider.GetRequiredService<JobRepository>();
+        var events = scope.ServiceProvider.GetRequiredService<JobEventRepository>();
+
+        // Persist ALL events to DB so SSE stream can replay them
+        await events.AppendAsync(new JobEvent
+        {
+            JobId = jobId,
+            EventType = eventType,
+            Data = data,
+            CreatedAt = DateTime.UtcNow
+        });
+
+        // Handle lifecycle events
+        if (eventType != "agent_end" && eventType != "shim_event" && eventType != "worker_error") return;
 
         var job = await jobs.GetByIdAsync(jobId);
         if (job is null) { _logger.LogWarning("Job {JobId} not found", jobId); return; }
@@ -116,12 +137,20 @@ public class JobEventProcessor : BackgroundService
             job.CompletedAt = DateTime.UtcNow;
             _logger.LogInformation("Job {JobId} completed (agent_end)", jobId);
         }
-        else
+        else if (eventType == "worker_error")
+        {
+            using var errDoc = JsonDocument.Parse(data);
+            var errMsg = errDoc.RootElement.TryGetProperty("error", out var e) ? e.GetString() : "Worker error";
+            job.Status = JobStatus.Failed;
+            job.ErrorMessage = errMsg;
+            job.CompletedAt = DateTime.UtcNow;
+            _logger.LogError("Job {JobId} failed (worker_error): {Error}", jobId, errMsg);
+        }
+        else // shim_event
         {
             using var dataDoc = JsonDocument.Parse(data);
             var shimEvt = dataDoc.RootElement.TryGetProperty("event", out var e) ? e.GetString() : null;
             if (shimEvt != "pi_exit") return;
-
             var code = dataDoc.RootElement.TryGetProperty("code", out var c) ? c.GetInt32() : -1;
             job.Status = code == 0 ? JobStatus.Completed : JobStatus.Failed;
             job.ErrorMessage = code != 0 ? $"pi exited with code {code}" : null;

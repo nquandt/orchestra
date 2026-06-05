@@ -292,8 +292,8 @@ app.MapPost("/api/projects", async (CreateProjectRequest req, ProjectRepository 
 // --- Models ---
 app.MapGet("/api/models", () => new[]
 {
-    new { id = "gpt-5.4-nano", name = "GPT 5.4 Nano", provider = "OpenAI" },
-    new { id = "Kimi-K2.6", name = "Kimi K2.6", provider = "MoonshotAI" }
+    new { id = "gpt-4o", name = "GPT-4o", provider = "OpenAI" },
+    new { id = "gpt-5.4-nano", name = "GPT 5.4 Nano (limited)", provider = "OpenAI" },
 });
 
 // --- Credentials ---

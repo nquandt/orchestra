@@ -129,3 +129,9 @@
 - [ ] GET /api/events + GET /api/events/stream endpoints
 - [ ] EventsFeed.tsx page (global activity log, live, filterable)
 - [ ] Add Events tab to App.tsx nav
+
+## Phase 11: Lifecycle & Continuations
+- [ ] Processor: delete sandbox on job completion (call AcaSandboxService.DeleteAsync)
+- [ ] Sandbox cleanup on job failure/cancel
+- [ ] Continuation jobs: load previous session messages from DB
+- [ ] `gpt-5.4-nano` fix: wait for pi SDK update that supports max_completion_tokens, or patch
