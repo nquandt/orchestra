@@ -103,6 +103,7 @@ public class DockerSandboxService : ISandboxService
 
         envArgs.AddRange(["-e", "ORCHESTRA_AUTONOMOUS=true"]);
         envArgs.AddRange(["-e", $"JOB_IDLE_TIMEOUT_MS={_config["Orchestra:JobIdleTimeoutMs"] ?? "300000"}"]);
+        envArgs.AddRange(["-e", $"JOB_WAITING_HUMAN_TIMEOUT_MS={_config["Orchestra:JobWaitingHumanTimeoutMs"] ?? "86400000"}"]);
 
         var args = new List<string>
         {

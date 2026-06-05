@@ -26,6 +26,12 @@ function redactSecrets(text: string): string {
     .replace(/https:\/\/pat:[^@\s/]+@/gi, 'https://pat:[REDACTED]@');
 }
 
+const NEEDS_HUMAN_RE = /\[\[\[ORCHESTRA:NEEDS_HUMAN(?::[^\]]*)?\]\]\]/g;
+
+function stripNeedsHumanToken(text: string): string {
+  return text.replace(NEEDS_HUMAN_RE, '').trim();
+}
+
 // ── Event → Turn assembler ────────────────────────────────────────────────────
 // Converts an ordered list of raw pi SDK events into display messages.
 // Handles both replayed history and live incremental events.
@@ -50,7 +56,7 @@ function assembleMessages(events: RpcEvent[], idBase: number): ChatMessage[] {
         // Update in-place
         const existing = msgs.find(m => m.id === assistantId);
         if (existing) {
-          existing.content = assistantBuf;
+          existing.content = stripNeedsHumanToken(assistantBuf);
           existing.model = assistantModel;
           existing.isStreaming = streaming;
         }
@@ -59,7 +65,7 @@ function assembleMessages(events: RpcEvent[], idBase: number): ChatMessage[] {
         msgs.push({
           id: assistantId,
           role: 'assistant',
-          content: assistantBuf,
+          content: stripNeedsHumanToken(assistantBuf),
           model: assistantModel,
           timestamp: assistantTs,
           isStreaming: streaming,
@@ -280,7 +286,14 @@ function assembleMessages(events: RpcEvent[], idBase: number): ChatMessage[] {
 
       case 'agent_end':
         flushAssistant(false);
-        msgs.push({ id: nextId(), role: 'system', content: '✅ Agent session completed', timestamp: Date.now() });
+        msgs.push({
+          id: nextId(),
+          role: 'system',
+          content: evt.needsHuman
+            ? `🙋 Agent needs your input${evt.reason ? `: ${evt.reason}` : ''}`
+            : '✅ Agent turn completed',
+          timestamp: Date.now(),
+        });
         break;
 
       case 'worker.error':
@@ -356,7 +369,7 @@ export function JobView({ jobId, onBack }: { jobId: string; onBack: () => void }
   const [sendingFollowUp, setSendingFollowUp] = useState(false);
   const chatRef = useRef<HTMLDivElement>(null);
 
-  const canSendInput = job?.status === 'Running' || job?.status === 'Paused';
+  const canSendInput = job?.status === 'Running' || job?.status === 'Paused' || job?.status === 'WaitingHuman';
 
   const messages = useMemo(() => {
     const assembled = assembleMessages(rawEvents, 0);
@@ -400,8 +413,12 @@ export function JobView({ jobId, onBack }: { jobId: string; onBack: () => void }
     if (!evt.type) return;
     if (['job.created', 'job.running', 'sandbox.created', 'stream_end'].includes(evt.type)) return;
     // HITL
-    if (evt.type === 'extension_ui_request' && ['confirm','select','input'].includes(evt.request?.type)) {
-      setHitlPrompt(evt); return;
+    if (evt.type === 'extension_ui_request') {
+      const method = evt.method || evt.request?.type;
+      if (['confirm', 'select', 'input', 'editor'].includes(method)) {
+        setHitlPrompt(evt);
+        return;
+      }
     }
     // Dedupe echoed user.message (optimistic UI + worker replay)
     if (evt.type === 'user.message') {
@@ -454,10 +471,15 @@ export function JobView({ jobId, onBack }: { jobId: string; onBack: () => void }
     });
   };
 
-  const handleHitlRespond = async (value: any) => {
-    await sendHitlResponse(jobId, value);
+  const handleHitlRespond = async (value: Record<string, unknown>) => {
+    const hitlId = hitlPrompt?.id || hitlPrompt?.request?.id;
+    const payload = hitlId && !value.id ? { ...value, id: hitlId } : value;
+    await sendHitlResponse(jobId, payload);
     setHitlPrompt(null);
     setHitlInput('');
+    setJob(prev => prev && (prev.status === 'Paused' || prev.status === 'WaitingHuman')
+      ? { ...prev, status: 'Running' }
+      : prev);
   };
 
   const handleFollowUp = async () => {
@@ -468,7 +490,9 @@ export function JobView({ jobId, onBack }: { jobId: string; onBack: () => void }
     setFollowUpText('');
     try {
       await followUpJob(jobId, text);
-      if (job?.status === 'Paused') setJob(prev => prev ? { ...prev, status: 'Running' } : prev);
+      if (job?.status === 'Paused' || job?.status === 'WaitingHuman') {
+        setJob(prev => prev ? { ...prev, status: 'Running' } : prev);
+      }
     } catch (err) {
       console.error(err);
       alert(err instanceof Error ? err.message : 'Failed to send message');
@@ -516,7 +540,7 @@ export function JobView({ jobId, onBack }: { jobId: string; onBack: () => void }
               🔀 Open Pull Request
             </button>
           )}
-          {job && ['Running', 'Queued', 'Provisioning'].includes(job.status) && (
+          {job && ['Running', 'Queued', 'Provisioning', 'WaitingHuman', 'Paused'].includes(job.status) && (
             <button onClick={async () => { await cancelJob(jobId); fetchJob(jobId).then(setJob); }}>Cancel</button>
           )}
         </div>
@@ -560,6 +584,8 @@ export function JobView({ jobId, onBack }: { jobId: string; onBack: () => void }
           <div style={{ color: '#666', textAlign: 'center', padding: '2rem' }}>
             {job?.status === 'Provisioning' ? '⏳ Provisioning worker...'
               : job?.status === 'Running' ? '⏳ Waiting for agent output...'
+              : job?.status === 'WaitingHuman' ? '🙋 Agent is waiting for your input — reply below'
+              : job?.status === 'Paused' ? 'Agent turn finished — send a follow-up to continue'
               : job?.status === 'Queued' ? '⏳ Queued...'
               : 'No messages'}
           </div>
@@ -617,9 +643,13 @@ export function JobView({ jobId, onBack }: { jobId: string; onBack: () => void }
           <textarea
             value={followUpText}
             onChange={e => setFollowUpText(e.target.value)}
-            placeholder={job?.status === 'Paused'
-              ? 'Agent finished this turn — send a follow-up to continue...'
-              : 'Send a message to the agent...'}
+            placeholder={
+              job?.status === 'WaitingHuman'
+                ? 'Agent needs your input — reply to continue...'
+                : job?.status === 'Paused'
+                  ? 'Agent finished this turn — send a follow-up to continue...'
+                  : 'Send a message to the agent...'
+            }
             rows={2}
             style={{
               flex: 1, resize: 'vertical', minHeight: 44, maxHeight: 120,
@@ -649,11 +679,14 @@ export function JobView({ jobId, onBack }: { jobId: string; onBack: () => void }
 function StatusBadge({ status }: { status: string }) {
   const colors: Record<string, string> = {
     Queued: '#666', Provisioning: '#f59e0b', Running: '#22c55e',
-    Paused: '#3b82f6', Completed: '#06b6d4', Failed: '#ef4444', Cancelled: '#888',
+    Paused: '#3b82f6',
+    WaitingHuman: '#f59e0b',
+    Completed: '#06b6d4', Failed: '#ef4444', Cancelled: '#888',
   };
+  const label = status === 'WaitingHuman' ? 'Needs input' : status;
   return (
     <span style={{ padding: '2px 8px', borderRadius: 4, backgroundColor: colors[status] || '#666', color: '#fff', fontSize: '0.8rem' }}>
-      {status}
+      {label}
     </span>
   );
 }

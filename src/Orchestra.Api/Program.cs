@@ -368,7 +368,7 @@ app.MapPost("/api/jobs/{id}/hitl/respond", async (
     HitlResponse req,
     ServiceBusClient? sbClient,
     JobRepository jobs) =>
-    await SendJobCommandAsync(id, req.Payload, sbClient, jobs, "hitl_response"));
+    await SendJobCommandAsync(id, new { type = "hitl_response", payload = req.Payload }, sbClient, jobs, "hitl_response"));
 
 app.MapPost("/api/jobs/{id}/follow-up", async (
     string id,
@@ -587,7 +587,7 @@ static async Task<IResult> SendJobCommandAsync(
 {
     var job = await jobs.GetByIdAsync(id);
     if (job is null) return Results.NotFound();
-    if (job.Status is not (JobStatus.Running or JobStatus.Paused))
+    if (job.Status is not (JobStatus.Running or JobStatus.Paused or JobStatus.WaitingHuman))
         return Results.BadRequest(new { error = $"Job is not accepting input (status={job.Status})" });
     if (sbClient is null)
         return Results.Problem("Service Bus not configured");

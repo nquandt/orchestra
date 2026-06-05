@@ -182,25 +182,40 @@ public class JobEventProcessor : BackgroundService
         // Lifecycle handling — only terminal events from worker process exit
         if (evt.EventType != "shim_event" && evt.EventType != "worker_error" && evt.EventType != "worker.completed")
         {
-            // agent_end = turn finished, worker still alive for follow-ups
             if (evt.EventType == "agent_end")
             {
                 var idleJob = await jobs.GetByIdAsync(evt.JobId);
                 if (idleJob is not null && idleJob.Status == JobStatus.Running)
                 {
-                    idleJob.Status = JobStatus.Paused;
+                    var needsHuman = ParseAgentEndNeedsHuman(evt.Data);
+                    idleJob.Status = needsHuman ? JobStatus.WaitingHuman : JobStatus.Paused;
                     await jobs.UpdateAsync(idleJob);
-                    _logger.LogInformation("Job {JobId} → Paused (agent turn complete, awaiting follow-up or idle timeout)", evt.JobId);
+                    _logger.LogInformation(
+                        "Job {JobId} → {Status} (agent turn complete, needsHuman={NeedsHuman})",
+                        evt.JobId, idleJob.Status, needsHuman);
                 }
             }
-            else if (evt.EventType == "worker.follow_up")
+            else if (evt.EventType == "extension_ui_request")
+            {
+                if (IsBlockingExtensionUiRequest(evt.Data))
+                {
+                    var hitlJob = await jobs.GetByIdAsync(evt.JobId);
+                    if (hitlJob is not null && hitlJob.Status == JobStatus.Running)
+                    {
+                        hitlJob.Status = JobStatus.WaitingHuman;
+                        await jobs.UpdateAsync(hitlJob);
+                        _logger.LogInformation("Job {JobId} → WaitingHuman (HITL dialog)", evt.JobId);
+                    }
+                }
+            }
+            else if (evt.EventType is "worker.follow_up" or "worker.hitl_respond")
             {
                 var activeJob = await jobs.GetByIdAsync(evt.JobId);
-                if (activeJob is not null && activeJob.Status == JobStatus.Paused)
+                if (activeJob is not null && activeJob.Status is JobStatus.Paused or JobStatus.WaitingHuman)
                 {
                     activeJob.Status = JobStatus.Running;
                     await jobs.UpdateAsync(activeJob);
-                    _logger.LogInformation("Job {JobId} → Running (follow-up received)", evt.JobId);
+                    _logger.LogInformation("Job {JobId} → Running ({Event})", evt.JobId, evt.EventType);
                 }
             }
             return;
@@ -252,6 +267,40 @@ public class JobEventProcessor : BackgroundService
         _logger.LogInformation("Job {JobId} update complete", evt.JobId);
 
         await TryDeleteSandboxAsync(scope, job, ct);
+    }
+
+    private static bool ParseAgentEndNeedsHuman(string? data)
+    {
+        if (string.IsNullOrEmpty(data)) return false;
+        try
+        {
+            using var doc = JsonDocument.Parse(data);
+            return doc.RootElement.TryGetProperty("needsHuman", out var nh) && nh.GetBoolean();
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static bool IsBlockingExtensionUiRequest(string? data)
+    {
+        if (string.IsNullOrEmpty(data)) return false;
+        try
+        {
+            using var doc = JsonDocument.Parse(data);
+            var root = doc.RootElement;
+            string? method = null;
+            if (root.TryGetProperty("method", out var m))
+                method = m.GetString();
+            else if (root.TryGetProperty("request", out var req) && req.TryGetProperty("type", out var t))
+                method = t.GetString();
+            return method is "confirm" or "select" or "input" or "editor";
+        }
+        catch
+        {
+            return false;
+        }
     }
 
     private static async Task TryUpdateJobModelAsync(JobEventMessage evt, JobRepository jobs)

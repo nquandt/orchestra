@@ -101,11 +101,59 @@ const sbEnabled = sbConn.includes("Endpoint=");
 const WORKER_TIMEOUT_MS = parseInt(process.env.WORKER_TIMEOUT_MS ?? "600000");
 const PROMPT_TIMEOUT_MS = parseInt(process.env.PROMPT_TIMEOUT_MS ?? "480000");
 const JOB_IDLE_TIMEOUT_MS = parseInt(process.env.JOB_IDLE_TIMEOUT_MS ?? "300000");
+const JOB_WAITING_HUMAN_TIMEOUT_MS = parseInt(process.env.JOB_WAITING_HUMAN_TIMEOUT_MS ?? "86400000");
+
+const NEEDS_HUMAN_RE = /\[\[\[ORCHESTRA:NEEDS_HUMAN(?::([^\]]*))?\]\]\]/g;
+const BLOCKING_UI = new Set(["confirm", "select", "input", "editor"]);
 
 const AUTONOMOUS_DIRECTIVE = `ORCHESTRA AUTONOMOUS MODE — follow strictly:
-- Do NOT ask the user clarifying questions. Make reasonable decisions and proceed.
+- Do NOT ask the user clarifying questions in prose. Make reasonable decisions and proceed.
 - When choosing file locations or similar ambiguities, pick the best option and implement it.
-- Write files and commit-worthy changes; do not only propose plans unless truly blocked.`;
+- Write files and commit-worthy changes; do not only propose plans unless truly blocked.
+- If you are TRULY blocked and cannot proceed without a human decision, end your last message with exactly:
+  [[[ORCHESTRA:NEEDS_HUMAN]]]
+  Optionally include a short reason on the line above. Do not use this token unless genuinely blocked.`;
+
+function stripNeedsHumanToken(text) {
+  if (!text) return text;
+  return String(text).replace(NEEDS_HUMAN_RE, "").trim();
+}
+
+function detectNeedsHuman(text) {
+  NEEDS_HUMAN_RE.lastIndex = 0;
+  const match = NEEDS_HUMAN_RE.exec(text ?? "");
+  if (!match) return { needsHuman: false, reason: null };
+  return { needsHuman: true, reason: match[1]?.trim() || null };
+}
+
+function extractAssistantText(message) {
+  if (!message) return "";
+  if (typeof message.content === "string") return message.content;
+  return (message.content ?? [])
+    .filter((c) => c.type === "text")
+    .map((c) => c.text || "")
+    .join("");
+}
+
+function lastAssistantFromMessages(messages) {
+  if (!Array.isArray(messages)) return "";
+  for (let i = messages.length - 1; i >= 0; i--) {
+    if (messages[i]?.role === "assistant") {
+      return extractAssistantText(messages[i]);
+    }
+  }
+  return "";
+}
+
+function classifyTurnOutcome({ lastAssistantText, pendingHitlCount, agentEndMessages }) {
+  if (pendingHitlCount > 0) {
+    return { needsHuman: true, reason: "HITL dialog pending", source: "hitl" };
+  }
+  const text = lastAssistantText || lastAssistantFromMessages(agentEndMessages);
+  const { needsHuman, reason } = detectNeedsHuman(text);
+  if (needsHuman) return { needsHuman: true, reason, source: "token" };
+  return { needsHuman: false, reason: null, source: "none" };
+}
 
 function buildPrompt(userPrompt) {
   if (process.env.ORCHESTRA_AUTONOMOUS === "false") return userPrompt;
@@ -173,7 +221,10 @@ async function connectServiceBus() {
 
 // ── Follow-up queue (while worker idle after a turn) ──────────────────────────
 const followUpQueue = [];
+const pendingHitl = new Map();
 let idleWake = null;
+let lastAssistantText = "";
+let lastTurnNeedsHuman = false;
 
 function wakeIdleWaiter() {
   if (idleWake) {
@@ -206,9 +257,88 @@ async function handleJobCommand(cmd) {
   } else if (cmd.type === "follow_up" && cmd.text) {
     followUpQueue.push(cmd.text);
     wakeIdleWaiter();
+  } else if (cmd.type === "hitl_response" && cmd.payload) {
+    await respondToHitl(cmd.payload);
+  } else if (cmd.type === "extension_ui_response" || cmd.type === "confirm_response" || cmd.type === "input_response") {
+    await respondToHitl(cmd);
   } else if (cmd.type === "cancel") {
     await session?.abort();
   }
+}
+
+async function respondToHitl(payload) {
+  const raw = payload?.type === "extension_ui_response" ? payload : payload;
+  const id = raw.id || raw.requestId || [...pendingHitl.keys()].at(-1);
+  if (!id) {
+    logError("HITL response with no pending request id");
+    return;
+  }
+
+  const response = { type: "extension_ui_response", id };
+  if (raw.cancelled) response.cancelled = true;
+  else if (raw.confirmed !== undefined) response.confirmed = raw.confirmed;
+  else if (raw.value !== undefined) response.value = raw.value;
+  else if (raw.type === "confirm_response") response.confirmed = raw.confirmed;
+  else if (raw.type === "input_response") response.value = raw.value;
+
+  pendingHitl.delete(id);
+  log(`HITL response for ${id}`);
+
+  let delivered = false;
+  if (typeof session?.respondExtensionUi === "function") {
+    await session.respondExtensionUi(response);
+    delivered = true;
+  } else if (session?.extensionUi && typeof session.extensionUi.respond === "function") {
+    await session.extensionUi.respond(response);
+    delivered = true;
+  } else if (typeof session?.send === "function") {
+    await session.send(response);
+    delivered = true;
+  }
+
+  if (!delivered) {
+    const fallback = response.value ?? (response.confirmed === true ? "Yes" : response.confirmed === false ? "No" : "");
+    if (fallback) {
+      log("HITL SDK API unavailable — queuing follow-up fallback");
+      followUpQueue.push(String(fallback));
+      wakeIdleWaiter();
+    } else {
+      logError("HITL SDK API unavailable and no fallback value");
+    }
+  }
+
+  agentEnded = false;
+  lastTurnNeedsHuman = true;
+  await emit("worker.hitl_respond", { type: "worker.hitl_respond", jobId, requestId: id });
+}
+
+async function handleExtensionUiRequest(event) {
+  const method = event.method || event.request?.type;
+  const req = {
+    type: "extension_ui_request",
+    id: event.id,
+    method,
+    message: event.message ?? event.request?.message,
+    title: event.title ?? event.request?.title,
+    options: event.options,
+    request: {
+      type: method,
+      id: event.id,
+      message: event.message ?? event.request?.message,
+      title: event.title ?? event.request?.title,
+      options: event.options,
+    },
+  };
+  if (method && BLOCKING_UI.has(method)) {
+    pendingHitl.set(event.id, req);
+    lastTurnNeedsHuman = true;
+  }
+  await emit("extension_ui_request", req);
+}
+
+function logContinuationTaskHint(reason) {
+  if (!process.env.ORCA_API_URL || !process.env.ORCA_TOKEN) return;
+  log(`Needs human input${reason ? `: ${reason}` : ""}. Continuation option: orca task create --mode wait-for-human --title "Follow-up" --description "..."`);
 }
 
 // ── Pi session ────────────────────────────────────────────────────────────────
@@ -458,12 +588,17 @@ try {
       case "message_end":
         await flushAllStreams();
         if (event.message?.role === "assistant") {
+          lastAssistantText = extractAssistantText(event.message);
           await emit("message_end", {
             type: "message_end",
             turnId: currentTurnId,
             message: event.message,
           });
         }
+        break;
+
+      case "extension_ui_request":
+        await handleExtensionUiRequest(event);
         break;
 
       case "tool_execution_start":
@@ -507,15 +642,32 @@ try {
         break;
       }
 
-      case "agent_end":
+      case "agent_end": {
         await flushAllStreams();
         agentEnded = true;
+        const outcome = classifyTurnOutcome({
+          lastAssistantText,
+          pendingHitlCount: pendingHitl.size,
+          agentEndMessages: event.messages,
+        });
+        lastTurnNeedsHuman = outcome.needsHuman;
+        if (outcome.needsHuman) logContinuationTaskHint(outcome.reason);
         await emit("agent_end", {
           type: "agent_end",
           turnCount: currentTurnId,
           messageCount: event.messages?.length ?? 0,
+          needsHuman: outcome.needsHuman,
+          reason: outcome.reason,
+          source: outcome.source,
         });
         await pushBranchIfChanged("agent_end");
+        break;
+      }
+
+      default:
+        if (event.type?.includes?.("extension_ui")) {
+          await handleExtensionUiRequest(event);
+        }
         break;
     }
   });
@@ -532,14 +684,17 @@ try {
 
   // Stay alive for follow-up messages until idle timeout or worker timeout
   while (Date.now() - startTime < WORKER_TIMEOUT_MS - 5000) {
-    log(`Idle — waiting for follow-up (${JOB_IDLE_TIMEOUT_MS / 1000}s)...`);
-    const next = await waitForFollowUp(JOB_IDLE_TIMEOUT_MS);
+    const idleMs = lastTurnNeedsHuman ? JOB_WAITING_HUMAN_TIMEOUT_MS : JOB_IDLE_TIMEOUT_MS;
+    log(`Idle — waiting for follow-up (${Math.round(idleMs / 1000)}s, needsHuman=${lastTurnNeedsHuman})...`);
+    const next = await waitForFollowUp(idleMs);
     if (!next) {
       log("Idle timeout — no follow-up received");
       break;
     }
     log(`Follow-up received (${next.length} chars)`);
     agentEnded = false;
+    lastTurnNeedsHuman = false;
+    lastAssistantText = "";
     await emit("user.message", { type: "user.message", content: next, timestamp: Date.now() });
     await emit("worker.follow_up", { type: "worker.follow_up", jobId, textLength: next.length });
     const followUpPromise = session.followUp(next);

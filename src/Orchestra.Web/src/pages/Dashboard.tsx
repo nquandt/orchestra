@@ -77,6 +77,7 @@ function StatusBadge({ status }: { status: string }) {
     Provisioning: '#f59e0b',
     Running: '#22c55e',
     Paused: '#3b82f6',
+    WaitingHuman: '#f59e0b',
     Completed: '#06b6d4',
     Failed: '#ef4444',
     Cancelled: '#888',
@@ -89,7 +90,7 @@ function StatusBadge({ status }: { status: string }) {
       color: '#fff',
       fontSize: '0.8rem',
     }}>
-      {status}
+      {status === 'WaitingHuman' ? 'Needs input' : status}
     </span>
   );
 }

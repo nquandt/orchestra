@@ -149,6 +149,7 @@ public class AcaSandboxService : ISandboxService
 
         AddEnv("ORCHESTRA_AUTONOMOUS", "true");
         AddEnv("JOB_IDLE_TIMEOUT_MS", _config["Orchestra:JobIdleTimeoutMs"] ?? "300000");
+        AddEnv("JOB_WAITING_HUMAN_TIMEOUT_MS", _config["Orchestra:JobWaitingHumanTimeoutMs"] ?? "86400000");
 
         _logger.LogInformation("Creating ACA sandbox for job {JobId} (disk={DiskId})", job.Id, diskId);
 

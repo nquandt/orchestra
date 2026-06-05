@@ -6,6 +6,7 @@ public enum JobStatus
     Provisioning,
     Running,
     Paused,
+    WaitingHuman,
     Completed,
     Failed,
     Cancelled
