@@ -1,9 +1,11 @@
 import { Outlet, useLocation, useNavigate } from '@tanstack/react-router'
+import { useState } from 'react'
 import { version } from '../package.json'
 
 function App() {
   const navigate = useNavigate()
   const location = useLocation()
+  const [showVersionTooltip, setShowVersionTooltip] = useState(false)
 
   // Determine current tab based on route
   const currentTab = location.pathname.split('/')[1] || 'jobs'
@@ -14,6 +16,11 @@ function App() {
     return null
   }
 
+  // Determine source of build (Docker or Git)
+  const isDockerBuild = __DOCKER_IMAGE_ID__ !== 'unknown'
+  const buildSource = isDockerBuild ? __DOCKER_IMAGE_ID__ : __GIT_COMMIT_HASH__
+  const buildSourceLabel = isDockerBuild ? 'docker' : 'git'
+
   return (
     <div style={{ maxWidth: '1100px', margin: '0 auto', padding: '1rem' }}>
       <header style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', marginBottom: '0', borderBottom: '1px solid #333', paddingBottom: '0.75rem', justifyContent: 'space-between' }}>
@@ -22,7 +29,14 @@ function App() {
           <h1 style={{ margin: 0, fontSize: '1.5rem' }}>Orchestra</h1>
           <span style={{ color: '#888', fontSize: '0.85rem' }}>Agent Orchestration Platform</span>
         </div>
-        <div style={{ color: '#666', fontSize: '0.75rem', fontFamily: 'monospace' }}>v{version}</div>
+        <VersionDisplay 
+          version={version}
+          buildSource={buildSource}
+          buildSourceLabel={buildSourceLabel}
+          showTooltip={showVersionTooltip}
+          onMouseEnter={() => setShowVersionTooltip(true)}
+          onMouseLeave={() => setShowVersionTooltip(false)}
+        />
       </header>
 
       {/* Tab Nav */}
@@ -36,6 +50,83 @@ function App() {
 
       {/* Content */}
       <Outlet />
+    </div>
+  )
+}
+
+function VersionDisplay({
+  version,
+  buildSource,
+  buildSourceLabel,
+  showTooltip,
+  onMouseEnter,
+  onMouseLeave,
+}: {
+  version: string
+  buildSource: string
+  buildSourceLabel: 'docker' | 'git'
+  showTooltip: boolean
+  onMouseEnter: () => void
+  onMouseLeave: () => void
+}) {
+  const isShort = buildSource.length <= 12
+  const displayHash = isShort ? buildSource : buildSource.substring(0, 12)
+
+  return (
+    <div
+      style={{ position: 'relative' }}
+      onMouseEnter={onMouseEnter}
+      onMouseLeave={onMouseLeave}
+    >
+      <div
+        style={{
+          color: '#666',
+          fontSize: '0.75rem',
+          fontFamily: 'monospace',
+          cursor: 'help',
+          padding: '4px 8px',
+          borderRadius: '4px',
+          border: '1px solid transparent',
+          transition: 'all 0.15s',
+          ...(showTooltip && {
+            backgroundColor: '#1a1a1a',
+            borderColor: '#444',
+          }),
+        }}
+      >
+        v{version} ({buildSourceLabel}: {displayHash})
+      </div>
+
+      {/* Tooltip */}
+      {showTooltip && (
+        <div
+          style={{
+            position: 'absolute',
+            bottom: '100%',
+            right: 0,
+            marginBottom: '8px',
+            backgroundColor: '#0d1117',
+            border: '1px solid #30363d',
+            borderRadius: '6px',
+            padding: '12px',
+            fontSize: '0.7rem',
+            fontFamily: 'monospace',
+            whiteSpace: 'nowrap',
+            zIndex: 1000,
+            boxShadow: '0 8px 24px rgba(0,0,0,0.5)',
+            color: '#8b949e',
+          }}
+        >
+          <div>Version: {version}</div>
+          <div>{buildSourceLabel}: {buildSource}</div>
+          {__GIT_COMMIT_DATE__ !== 'unknown' && (
+            <div>Date: {__GIT_COMMIT_DATE__}</div>
+          )}
+          {__APP_BUILD_TIME__ !== 'unknown' && (
+            <div>Built: {new Date(__APP_BUILD_TIME__).toLocaleString()}</div>
+          )}
+        </div>
+      )}
     </div>
   )
 }

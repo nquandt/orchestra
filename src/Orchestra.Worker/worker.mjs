@@ -8,7 +8,7 @@
  *   SB_CONNECT_TIMEOUT - max time waiting for SB connection (default 30s)
  */
 
-import { createAgentSession, SessionManager } from "@earendil-works/pi-coding-agent";
+import { createAgentSession, SessionManager, AuthStorage, ModelRegistry } from "@earendil-works/pi-coding-agent";
 import { ServiceBusClient } from "@azure/service-bus";
 import { readFileSync, existsSync } from "fs";
 
@@ -85,9 +85,11 @@ async function emit(eventType, data) {
 }
 
 async function connectServiceBus() {
-  log("Connecting to Service Bus...");
+  log("Connecting to Service Bus over WebSocket (port 443)...");
+  const { default: WebSocket } = await import('ws');
   sbClient = new ServiceBusClient(sbConn, {
-    retryOptions: { maxRetries: 3, retryDelayInMs: 1000 },
+    webSocketOptions: { webSocket: WebSocket },
+    retryOptions: { maxRetries: 3, retryDelayInMs: 2000, timeoutInMs: 30000 },
   });
   sender = sbClient.createSender(JOB_EVENTS_QUEUE);
 
@@ -132,11 +134,20 @@ async function createSession() {
   log("Creating pi agent session...");
   log(`CWD: /workspace, SessionManager: inMemory`);
 
+  const authStorage = AuthStorage.create();
+  const modelRegistry = ModelRegistry.create(authStorage);
+
   const result = await createAgentSession({
     sessionManager: SessionManager.inMemory(),
     cwd: "/workspace",
+    authStorage,
+    modelRegistry,
   });
   session = result.session;
+
+  // Log available models
+  const available = await modelRegistry.getAvailable();
+  log(`Available models: ${available.map(m => m.model?.id ?? m.id).join(', ') || 'none'}`);
 
   let eventCount = 0;
   session.subscribe(async (event) => {

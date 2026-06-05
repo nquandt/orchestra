@@ -7,7 +7,7 @@ resource messaging 'Microsoft.ServiceBus/namespaces@2024-01-01' = {
   name: take('messaging-${uniqueString(resourceGroup().id)}', 50)
   location: location
   properties: {
-    disableLocalAuth: true
+    disableLocalAuth: false // Workers in ACA sandboxes use SAS keys (no MI for SB)
     publicNetworkAccess: 'Enabled'
   }
   sku: {

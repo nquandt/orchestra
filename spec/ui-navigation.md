@@ -50,24 +50,46 @@ The `$jobId` syntax indicates a dynamic segment that becomes a required paramete
 
 ### Implementation
 
-Version is sourced from `package.json` and displayed in the header footer-right corner:
+The version display combines multiple build identifiers to provide full traceability:
 
 ```typescript
 // src/App.tsx
 import { version } from '../package.json'
 
-// In header
-<div style={{ color: '#666', fontSize: '0.75rem', fontFamily: 'monospace' }}>
-  v{version}
-</div>
+// At build time, these globals are injected by Vite
+// - __GIT_COMMIT_HASH__: short commit hash (e.g., "abc1234")
+// - __DOCKER_IMAGE_ID__: Docker image ID if available (e.g., "sha256:abc...")
+// - __GIT_COMMIT_DATE__: commit date (e.g., "2026-06-05 10:30:00")
+// - __APP_BUILD_TIME__: build timestamp (e.g., "2026-06-05T10:30:00.000Z")
+```
+
+### Display Format
+
+**Main Display (always visible):**
+```
+v0.0.0 (git: abc1234)
+```
+
+Or if Docker build:
+```
+v0.0.0 (docker: sha256:abc...)
+```
+
+**Tooltip (on hover):**
+```
+Version: 0.0.0
+git: abc1234
+Date: 2026-06-05 10:30:00
+Built: 6/5/2026, 10:30:00 AM
 ```
 
 ### Styling
 
 - **Position:** Top-right corner of main header
-- **Format:** `v{version}` (e.g., `v0.0.0`)
-- **Color:** #666 (secondary gray)
-- **Font:** monospace, 0.75rem
+- **Styling:** Monospace font, small text (0.75rem)
+- **Color:** #666 (secondary gray) with hover effect
+- **Tooltip:** Dark popup on hover, positioned above version display
+- **Cursor:** Help cursor to indicate interactivity
 
 ### Updating Version
 
@@ -81,6 +103,59 @@ Update the `version` field in `src/Orchestra.Web/package.json`:
 ```
 
 This version is automatically displayed at runtime without requiring a rebuild.
+
+### Build Configuration
+
+Version info is injected at build time via `vite.config.ts`:
+
+```typescript
+// Git commit info (extracted during build)
+let gitCommitHash = execSync('git rev-parse --short HEAD').toString().trim()
+let gitCommitDate = execSync('git log -1 --format=%ai').toString().trim()
+
+// Docker image ID (from environment variable)
+const dockerImageId = process.env.DOCKER_IMAGE_ID || 'unknown'
+
+// Inject as build-time globals
+export default defineConfig({
+  define: {
+    __GIT_COMMIT_HASH__: JSON.stringify(gitCommitHash),
+    __GIT_COMMIT_DATE__: JSON.stringify(gitCommitDate),
+    __DOCKER_IMAGE_ID__: JSON.stringify(dockerImageId),
+    __APP_BUILD_TIME__: JSON.stringify(new Date().toISOString()),
+  },
+})
+```
+
+### Docker Builds
+
+When building with Docker, pass the image ID:
+
+```bash
+# Using image hash
+DOCKER_IMAGE_ID=$(docker build -q .) npm run build
+
+# Or in Dockerfile
+ARG DOCKER_IMAGE_ID=unknown
+ENV DOCKER_IMAGE_ID=$DOCKER_IMAGE_ID
+RUN npm run build
+
+# Build with image ID
+docker build --build-arg DOCKER_IMAGE_ID=myimage:v0.1.0 .
+```
+
+See `Dockerfile.example` for a complete Docker build example.
+
+### Git-Based Builds
+
+When building locally or in CI/CD without Docker:
+
+1. Automatically extracts git commit hash: `git rev-parse --short HEAD`
+2. Extracts commit date: `git log -1 --format=%ai`
+3. Displays git hash in version indicator
+4. Includes full metadata in tooltip
+
+No additional configuration needed — the build process automatically detects git repo.
 
 ## Navigation Patterns
 
@@ -365,6 +440,23 @@ npm run dev
 ```
 
 ## Troubleshooting
+
+### Version Display Issues
+
+**Problem:** Version shows "unknown" for Docker/Git hash.
+
+**Solution:**
+- For **git builds:** Ensure you're in a git repository. Run `git log` to verify.
+- For **Docker builds:** Pass `DOCKER_IMAGE_ID` as build argument: `docker build --build-arg DOCKER_IMAGE_ID=myimage:v1.0.0 .`
+- Check `vite.config.ts` is correctly configured with `define` plugin
+- Run `npm run build` to regenerate build-time variables
+
+**Problem:** Tooltip shows "unknown" for dates/times.
+
+**Solution:**
+- Git date info requires `git log` command availability
+- Build time is captured at build start — check build logs
+- In non-git environments (Docker), these values may remain unknown
 
 ### Route Not Found
 

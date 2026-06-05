@@ -1,0 +1,31 @@
+# Example Dockerfile for Orchestra Web UI
+# Shows how to pass Docker image ID to the build
+
+FROM node:24-alpine AS builder
+
+WORKDIR /app
+
+# Copy package files
+COPY package.json package-lock.json ./
+
+# Install dependencies
+RUN npm ci
+
+# Copy source
+COPY . .
+
+# Build with Docker image ID
+# Can be set via --build-arg DOCKER_IMAGE_ID=<hash>
+ARG DOCKER_IMAGE_ID=unknown
+ENV DOCKER_IMAGE_ID=$DOCKER_IMAGE_ID
+
+RUN npm run build
+
+# Serve with nginx
+FROM nginx:alpine
+
+COPY --from=builder /app/dist /usr/share/nginx/html
+
+EXPOSE 80
+
+CMD ["nginx", "-g", "daemon off;"]

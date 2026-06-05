@@ -71,22 +71,48 @@ The root path `/` automatically redirects to `/jobs`.
 
 ## Version Display
 
-The application displays a version number in the top-right corner of the header, sourced from `package.json`.
+The application displays a version indicator in the top-right corner combining package version with build metadata.
 
-**To update the version:**
+**Display format:** `v{version} ({source}: {hash})`
+
+Example: `v0.0.0 (git: abc1234)`
+
+### Version Sources
+
+- **Package version** — From `package.json` `version` field
+- **Git commit hash** — Auto-detected from git repository (`git rev-parse --short HEAD`)
+- **Docker image ID** — Passed via `DOCKER_IMAGE_ID` environment variable at build time
+- **Commit date** — From git log (`git log -1 --format=%ai`)
+- **Build time** — Captured at build start
+
+### Hover Tooltip
+
+Hover over the version indicator to see full build metadata:
+```
+Version: 0.0.0
+git: abc1234def5
+Date: 2026-06-05 10:30:00
+Built: 6/5/2026, 10:30:00 AM
+```
+
+### Updating Version
+
 ```json
+// src/Orchestra.Web/package.json
 {
-  "name": "orchestra-web",
   "version": "0.1.0"
 }
 ```
 
-The version is imported at runtime:
-```typescript
-import { version } from '../package.json'
+### Docker Builds
+
+Pass image ID to build:
+
+```bash
+docker build --build-arg DOCKER_IMAGE_ID=myimage:v0.1.0 .
 ```
 
-And displayed as `v{version}` in the header footer-right corner (color: #666, font-size: 0.75rem).
+See `Dockerfile.example` for complete Docker configuration.
 
 ## Navigation Guide
 
