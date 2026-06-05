@@ -8,7 +8,10 @@ var builder = Host.CreateApplicationBuilder(args);
 
 builder.AddServiceDefaults();
 
-// Database — SQL Server via Aspire or SQLite fallback
+// Increase log verbosity for diagnostics
+builder.Logging.SetMinimumLevel(LogLevel.Debug);
+
+// Database
 var sqlConn = builder.Configuration.GetConnectionString("orchestradb");
 var connStr = !string.IsNullOrEmpty(sqlConn)
     ? sqlConn
@@ -21,6 +24,12 @@ builder.Services.AddScoped<JobEventRepository>();
 
 // Service Bus
 var sbConn = builder.Configuration.GetConnectionString("messaging");
+var logger = LoggerFactory.Create(b => b.AddConsole().SetMinimumLevel(LogLevel.Debug)).CreateLogger("Startup");
+logger.LogInformation("Processor starting. SB connection present: {HasSb}, SQL: {HasSql}",
+    !string.IsNullOrEmpty(sbConn), !string.IsNullOrEmpty(sqlConn));
+logger.LogDebug("SB endpoint: {Endpoint}", sbConn?.Split(';')[0] ?? "none");
+logger.LogDebug("SQL host: {Host}", sqlConn?.Split(';').FirstOrDefault(s => s.StartsWith("Server=")) ?? connStr[..Math.Min(50, connStr.Length)]);
+
 if (!string.IsNullOrEmpty(sbConn))
 {
     builder.AddAzureServiceBusClient("messaging");
@@ -28,29 +37,22 @@ if (!string.IsNullOrEmpty(sbConn))
 }
 else
 {
-    var logger = LoggerFactory.Create(b => b.AddConsole()).CreateLogger("Startup");
-    logger.LogWarning("Processor: No Service Bus connection — job lifecycle processing disabled");
+    logger.LogWarning("Processor: No Service Bus connection string — disabled");
 }
 
 var host = builder.Build();
 host.Run();
 
-
-/// <summary>
-/// Subscribes to Service Bus "job-events" queue and handles job lifecycle:
-///   - agent_end     → mark Completed
-///   - shim_event (pi_exit, code != 0) → mark Failed
-/// </summary>
 public class JobEventProcessor : BackgroundService
 {
     private readonly ILogger<JobEventProcessor> _logger;
     private readonly ServiceBusClient _sbClient;
     private readonly IServiceScopeFactory _scopeFactory;
+    private long _received = 0;
+    private long _completed = 0;
+    private long _failed = 0;
 
-    public JobEventProcessor(
-        ILogger<JobEventProcessor> logger,
-        ServiceBusClient sbClient,
-        IServiceScopeFactory scopeFactory)
+    public JobEventProcessor(ILogger<JobEventProcessor> logger, ServiceBusClient sbClient, IServiceScopeFactory scopeFactory)
     {
         _logger = logger;
         _sbClient = sbClient;
@@ -59,10 +61,21 @@ public class JobEventProcessor : BackgroundService
 
     protected override async Task ExecuteAsync(CancellationToken ct)
     {
-        _logger.LogInformation("JobEventProcessor starting");
+        _logger.LogInformation("JobEventProcessor starting. SB namespace: {Ns}", 
+            _sbClient.FullyQualifiedNamespace);
 
-        var receiver = _sbClient.CreateReceiver("job-events",
-            new ServiceBusReceiverOptions { ReceiveMode = ServiceBusReceiveMode.PeekLock });
+        ServiceBusReceiver receiver;
+        try
+        {
+            receiver = _sbClient.CreateReceiver("job-events",
+                new ServiceBusReceiverOptions { ReceiveMode = ServiceBusReceiveMode.PeekLock });
+            _logger.LogInformation("Receiver created for queue: job-events");
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Failed to create receiver");
+            return;
+        }
 
         while (!ct.IsCancellationRequested)
         {
@@ -71,93 +84,136 @@ public class JobEventProcessor : BackgroundService
                 var messages = await receiver.ReceiveMessagesAsync(
                     maxMessages: 10, maxWaitTime: TimeSpan.FromSeconds(5), cancellationToken: ct);
 
+                if (messages.Count > 0)
+                    _logger.LogInformation("Received {Count} messages (total received={Total})", 
+                        messages.Count, _received + messages.Count);
+
                 foreach (var msg in messages)
                 {
-                    try 
-                    { 
-                        await ProcessAsync(msg, ct); 
-                        await receiver.CompleteMessageAsync(msg, ct); 
+                    _received++;
+                    var bodyPreview = msg.Body.ToString();
+                    bodyPreview = bodyPreview.Length > 100 ? bodyPreview[..100] : bodyPreview;
+                    _logger.LogInformation(
+                        "Processing msg #{Seq} id={Id} deliveryCount={DC} bodyPreview={Body}",
+                        _received, msg.MessageId, msg.DeliveryCount, bodyPreview);
+
+                    try
+                    {
+                        await ProcessAsync(msg, ct);
+                        await receiver.CompleteMessageAsync(msg, ct);
+                        _completed++;
+                        _logger.LogInformation("Completed msg {Id} (completed={C} failed={F})", 
+                            msg.MessageId, _completed, _failed);
                     }
                     catch (Exception ex)
                     {
-                        _logger.LogError(ex, "Failed to process message {MessageId} body={Body}", 
-                            msg.MessageId, msg.Body.ToString().Length > 200 ? msg.Body.ToString()[..200] : msg.Body.ToString());
+                        _failed++;
+                        _logger.LogError(ex, 
+                            "FAILED msg {Id} deliveryCount={DC} body={Body} (completed={C} failed={F})",
+                            msg.MessageId, msg.DeliveryCount,
+                            msg.Body.ToString().Length > 300 ? msg.Body.ToString()[..300] : msg.Body.ToString(),
+                            _completed, _failed);
                         await receiver.AbandonMessageAsync(msg, cancellationToken: ct);
                     }
                 }
+
+                // Periodic stats log
+                if (_received % 50 == 0 && _received > 0)
+                    _logger.LogInformation("Stats: received={R} completed={C} failed={F}", 
+                        _received, _completed, _failed);
             }
             catch (OperationCanceledException) { break; }
             catch (Exception ex)
             {
-                _logger.LogError(ex, "Error receiving from Service Bus");
+                _logger.LogError(ex, "Error in receive loop");
                 await Task.Delay(5000, ct);
             }
         }
 
         await receiver.DisposeAsync();
-        _logger.LogInformation("JobEventProcessor stopped");
+        _logger.LogInformation("JobEventProcessor stopped. received={R} completed={C} failed={F}",
+            _received, _completed, _failed);
     }
 
     private async Task ProcessAsync(ServiceBusReceivedMessage msg, CancellationToken ct)
     {
+        _logger.LogDebug("Deserializing body type={ContentType} encoding={Encoding}",
+            msg.ContentType, msg.Subject);
+
         var evt = JobEventMessage.FromMessageBody(msg.Body);
         if (evt is null)
         {
-            _logger.LogWarning("Could not deserialize message {Id}: {Body}", msg.MessageId, msg.Body.ToString()[..Math.Min(200, msg.Body.ToMemory().Length)]);
+            _logger.LogError("Deserialization returned null for message {Id}. Raw body: {Body}",
+                msg.MessageId, msg.Body.ToString()[..Math.Min(500, msg.Body.ToMemory().Length)]);
+            // Complete it so it doesn't keep failing — log and discard
             return;
         }
 
-        var jobId = evt.JobId;
-        var eventType = evt.EventType;
-        var data = evt.Data;
+        _logger.LogDebug("Event: jobId={JobId} type={Type} dataLen={Len}",
+            evt.JobId, evt.EventType, evt.Data?.Length ?? 0);
 
         using var scope = _scopeFactory.CreateScope();
         var jobs = scope.ServiceProvider.GetRequiredService<JobRepository>();
         var events = scope.ServiceProvider.GetRequiredService<JobEventRepository>();
 
-        // Persist ALL events to DB so SSE stream can replay them
+        // Persist to DB
+        _logger.LogDebug("Appending event {Type} for job {JobId}", evt.EventType, evt.JobId);
         await events.AppendAsync(new JobEvent
         {
-            JobId = jobId,
-            EventType = eventType,
-            Data = data,
+            JobId = evt.JobId,
+            EventType = evt.EventType,
+            Data = evt.Data ?? "{}",
             CreatedAt = DateTime.UtcNow
         });
+        _logger.LogDebug("Event appended successfully");
 
-        // Handle lifecycle events
-        if (eventType != "agent_end" && eventType != "shim_event" && eventType != "worker_error") return;
+        // Lifecycle handling
+        if (evt.EventType != "agent_end" && evt.EventType != "shim_event" && evt.EventType != "worker_error")
+            return;
 
-        var job = await jobs.GetByIdAsync(jobId);
-        if (job is null) { _logger.LogWarning("Job {JobId} not found", jobId); return; }
-        if (job.Status is JobStatus.Completed or JobStatus.Failed or JobStatus.Cancelled) return;
+        _logger.LogInformation("Lifecycle event: {Type} for job {JobId}", evt.EventType, evt.JobId);
 
-        if (eventType == "agent_end")
+        var job = await jobs.GetByIdAsync(evt.JobId);
+        if (job is null)
+        {
+            _logger.LogWarning("Job {JobId} not found in DB for lifecycle update", evt.JobId);
+            return;
+        }
+        if (job.Status is JobStatus.Completed or JobStatus.Failed or JobStatus.Cancelled)
+        {
+            _logger.LogDebug("Job {JobId} already in terminal state {Status}, skipping", evt.JobId, job.Status);
+            return;
+        }
+
+        if (evt.EventType == "agent_end")
         {
             job.Status = JobStatus.Completed;
             job.CompletedAt = DateTime.UtcNow;
-            _logger.LogInformation("Job {JobId} completed (agent_end)", jobId);
+            _logger.LogInformation("Job {JobId} → Completed (agent_end)", evt.JobId);
         }
-        else if (eventType == "worker_error")
+        else if (evt.EventType == "worker_error")
         {
-            using var errDoc = JsonDocument.Parse(data);
+            using var errDoc = JsonDocument.Parse(evt.Data ?? "{}");
             var errMsg = errDoc.RootElement.TryGetProperty("error", out var e) ? e.GetString() : "Worker error";
             job.Status = JobStatus.Failed;
             job.ErrorMessage = errMsg;
             job.CompletedAt = DateTime.UtcNow;
-            _logger.LogError("Job {JobId} failed (worker_error): {Error}", jobId, errMsg);
+            _logger.LogError("Job {JobId} → Failed (worker_error): {Error}", evt.JobId, errMsg);
         }
         else // shim_event
         {
-            using var dataDoc = JsonDocument.Parse(data);
+            using var dataDoc = JsonDocument.Parse(evt.Data ?? "{}");
             var shimEvt = dataDoc.RootElement.TryGetProperty("event", out var e) ? e.GetString() : null;
             if (shimEvt != "pi_exit") return;
             var code = dataDoc.RootElement.TryGetProperty("code", out var c) ? c.GetInt32() : -1;
             job.Status = code == 0 ? JobStatus.Completed : JobStatus.Failed;
             job.ErrorMessage = code != 0 ? $"pi exited with code {code}" : null;
             job.CompletedAt = DateTime.UtcNow;
-            _logger.LogInformation("Job {JobId} {Status} (pi_exit code={Code})", jobId, job.Status, code);
+            _logger.LogInformation("Job {JobId} → {Status} (pi_exit code={Code})", evt.JobId, job.Status, code);
         }
 
+        _logger.LogInformation("Updating job {JobId} status to {Status}", evt.JobId, job.Status);
         await jobs.UpdateAsync(job);
+        _logger.LogInformation("Job {JobId} update complete", evt.JobId);
     }
 }

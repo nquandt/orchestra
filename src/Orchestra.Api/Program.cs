@@ -1,6 +1,9 @@
 using System.Text.Json;
 using Azure.Identity;
 using Azure.Messaging.ServiceBus;
+using Microsoft.AspNetCore.Authentication.JwtBearer;
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.Identity.Web;
 using Orchestra.Api.Services;
 using Orchestra.Shared.Data;
 using Orchestra.Shared.Models;
@@ -25,6 +28,13 @@ if (File.Exists(envFile))
                 char.ToUpper(s[0]) + s[1..].ToLower()));
             builder.Configuration[configKey] = val;
         }
+        // AZURE_AD_TENANT_ID → AzureAd:TenantId, AZURE_AD_CLIENT_ID → AzureAd:ClientId
+        if (key.StartsWith("AZURE_AD_"))
+        {
+            var configKey = "AzureAd:" + string.Join("", key[9..].Split('_').Select(s =>
+                char.ToUpper(s[0]) + s[1..].ToLower()));
+            builder.Configuration[configKey] = val;
+        }
         Environment.SetEnvironmentVariable(key, val);
     }
 }
@@ -37,6 +47,31 @@ if (!string.IsNullOrEmpty(kvUri))
     builder.Configuration.AddAzureKeyVault(new Uri(kvUri), new DefaultAzureCredential());
 
 builder.AddServiceDefaults();
+
+// --- Authentication & Authorization ---
+builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
+    .AddMicrosoftIdentityWebApi(builder.Configuration.GetSection("AzureAd"));
+
+// Allow SSE endpoints to pass the token as ?access_token= query parameter
+// because EventSource does not support custom request headers.
+builder.Services.PostConfigure<JwtBearerOptions>(JwtBearerDefaults.AuthenticationScheme, options =>
+{
+    var existing = options.Events?.OnMessageReceived;
+    options.Events ??= new JwtBearerEvents();
+    options.Events.OnMessageReceived = async ctx =>
+    {
+        if (existing != null) await existing(ctx);
+        if (string.IsNullOrEmpty(ctx.Token) &&
+            ctx.Request.Query.TryGetValue("access_token", out var queryToken))
+            ctx.Token = queryToken;
+    };
+});
+
+// All routes require auth by default; individual endpoints opt out with .AllowAnonymous()
+builder.Services.AddAuthorizationBuilder()
+    .SetFallbackPolicy(new AuthorizationPolicyBuilder()
+        .RequireAuthenticatedUser()
+        .Build());
 
 // Database: build connection string — SQL Server via Aspire or SQLite fallback
 var sqlConn = builder.Configuration.GetConnectionString("orchestradb");
@@ -80,6 +115,8 @@ var app = builder.Build();
 
 app.MapDefaultEndpoints();
 app.UseCors();
+app.UseAuthentication();
+app.UseAuthorization();
 app.UseDefaultFiles();
 if (Directory.Exists(Path.Combine(builder.Environment.ContentRootPath, "wwwroot")))
     app.UseStaticFiles();
@@ -96,8 +133,16 @@ catch (Exception ex)
     startupLogger.LogError(ex, "Database migration failed — app may not function correctly");
 }
 
+// --- Auth config (anonymous — consumed by the SPA and CLI to initialize MSAL) ---
+app.MapGet("/api/auth/config", (IConfiguration cfg) => new
+{
+    tenantId = cfg["AzureAd:TenantId"],
+    clientId = cfg["AzureAd:ClientId"],
+    scopes = new[] { $"api://{cfg["AzureAd:ClientId"]}/user_impersonation" }
+}).AllowAnonymous();
+
 // --- Health ---
-app.MapGet("/api/health", () => new { service = "Orchestra.Api", status = "running" });
+app.MapGet("/api/health", () => new { service = "Orchestra.Api", status = "running" }).AllowAnonymous();
 
 // --- Jobs ---
 app.MapGet("/api/jobs", async (JobRepository jobs) =>
@@ -225,6 +270,7 @@ app.MapDelete("/api/jobs/{id}", async (
 // --- SSE Event Stream (SQL polling) ---
 app.MapGet("/api/jobs/{id}/events", async (
     string id,
+    string? since,
     JobRepository jobs,
     JobEventRepository events,
     HttpContext ctx) =>
@@ -234,7 +280,8 @@ app.MapGet("/api/jobs/{id}/events", async (
     ctx.Response.Headers.Connection = "keep-alive";
 
     var ct = ctx.RequestAborted;
-    DateTime? lastSeen = null;
+    // Client passes ?since=<ISO> to resume without replaying history
+    DateTime? lastSeen = since is not null && DateTime.TryParse(since, out var dt) ? dt : null;
     var noNewEventsSince = DateTime.UtcNow;
 
     try
@@ -260,7 +307,14 @@ app.MapGet("/api/jobs/{id}/events", async (
 
             var isTerminal = job.Status is JobStatus.Completed or JobStatus.Failed or JobStatus.Cancelled;
             if (isTerminal && (DateTime.UtcNow - noNewEventsSince).TotalSeconds >= 2)
+            {
+                // Send a terminal signal so the client knows to stop reconnecting
+                await ctx.Response.WriteAsync(
+                    $"data: {{\"type\":\"stream_end\",\"jobStatus\":\"{job.Status}\"}}"
+                    + "\n\n", ct);
+                await ctx.Response.Body.FlushAsync(ct);
                 break;
+            }
 
             await Task.Delay(500, ct);
         }

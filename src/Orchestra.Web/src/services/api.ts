@@ -1,4 +1,41 @@
+import { getAccessToken } from '../auth/msalConfig';
+
 const API_BASE = '';
+
+// ---------------------------------------------------------------------------
+// Internal helpers
+// ---------------------------------------------------------------------------
+
+/**
+ * Wraps fetch, automatically attaching the Bearer token from MSAL.
+ * Falls back to an unauthenticated request if token acquisition fails
+ * (which will result in a 401 from the API).
+ */
+async function apiFetch(path: string, init?: RequestInit): Promise<Response> {
+  let token: string | null = null;
+  try {
+    token = await getAccessToken();
+  } catch {
+    // No authenticated user — the API will return 401.
+  }
+
+  const authHeader: Record<string, string> = token
+    ? { Authorization: `Bearer ${token}` }
+    : {};
+
+  return fetch(`${API_BASE}${path}`, {
+    ...init,
+    headers: {
+      'Content-Type': 'application/json',
+      ...authHeader,
+      ...(init?.headers as Record<string, string> | undefined),
+    },
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Types
+// ---------------------------------------------------------------------------
 
 export interface Job {
   id: string;
@@ -22,13 +59,17 @@ export interface Model {
   provider: string;
 }
 
+// ---------------------------------------------------------------------------
+// Jobs
+// ---------------------------------------------------------------------------
+
 export async function fetchJobs(): Promise<Job[]> {
-  const res = await fetch(`${API_BASE}/api/jobs`);
+  const res = await apiFetch('/api/jobs');
   return res.json();
 }
 
 export async function fetchJob(id: string): Promise<Job> {
-  const res = await fetch(`${API_BASE}/api/jobs/${id}`);
+  const res = await apiFetch(`/api/jobs/${id}`);
   return res.json();
 }
 
@@ -39,25 +80,34 @@ export async function createJob(req: {
   model?: string;
   credentialName?: string;
 }): Promise<Job> {
-  const res = await fetch(`${API_BASE}/api/jobs`, {
+  const res = await apiFetch('/api/jobs', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(req),
   });
   return res.json();
 }
 
 export async function cancelJob(id: string): Promise<void> {
-  await fetch(`${API_BASE}/api/jobs/${id}`, { method: 'DELETE' });
+  await apiFetch(`/api/jobs/${id}`, { method: 'DELETE' });
 }
 
-export async function fetchModels(): Promise<Model[]> {
-  const res = await fetch(`${API_BASE}/api/models`);
-  return res.json();
-}
+// ---------------------------------------------------------------------------
+// SSE — EventSource does not support custom headers, so we pass the token as
+// a query parameter (?access_token=...). The API extracts it in the JWT Bearer
+// OnMessageReceived handler.
+// ---------------------------------------------------------------------------
 
-export function subscribeToEvents(jobId: string, onEvent: (data: any) => void): () => void {
-  const es = new EventSource(`${API_BASE}/api/jobs/${jobId}/events`);
+export async function subscribeToEvents(
+  jobId: string,
+  onEvent: (data: unknown) => void,
+): Promise<() => void> {
+  let url = `${API_BASE}/api/jobs/${jobId}/events`;
+  try {
+    const token = await getAccessToken();
+    url += `?access_token=${encodeURIComponent(token)}`;
+  } catch { /* proceed without token — API will reject with 401 */ }
+
+  const es = new EventSource(url);
   es.onmessage = (e) => {
     try {
       onEvent(JSON.parse(e.data));
@@ -65,21 +115,50 @@ export function subscribeToEvents(jobId: string, onEvent: (data: any) => void): 
       onEvent({ raw: e.data });
     }
   };
-  es.onerror = () => {
-    // Will auto-reconnect
+  return () => es.close();
+}
+
+export async function subscribeToAllEvents(
+  onEvent: (evt: JobEventDto) => void,
+): Promise<() => void> {
+  let url = `${API_BASE}/api/events/stream`;
+  try {
+    const token = await getAccessToken();
+    url += `?access_token=${encodeURIComponent(token)}`;
+  } catch { /* proceed without token */ }
+
+  const es = new EventSource(url);
+  es.onmessage = (e) => {
+    try {
+      onEvent(JSON.parse(e.data));
+    } catch {}
   };
   return () => es.close();
 }
 
-export async function sendHitlResponse(jobId: string, payload: any): Promise<void> {
-  await fetch(`${API_BASE}/api/jobs/${jobId}/hitl/respond`, {
+// ---------------------------------------------------------------------------
+// Models
+// ---------------------------------------------------------------------------
+
+export async function fetchModels(): Promise<Model[]> {
+  const res = await apiFetch('/api/models');
+  return res.json();
+}
+
+// ---------------------------------------------------------------------------
+// HITL
+// ---------------------------------------------------------------------------
+
+export async function sendHitlResponse(jobId: string, payload: unknown): Promise<void> {
+  await apiFetch(`/api/jobs/${jobId}/hitl/respond`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ payload }),
   });
 }
 
-// --- Credentials ---
+// ---------------------------------------------------------------------------
+// Credentials
+// ---------------------------------------------------------------------------
 
 export interface GitCredentialInfo {
   name: string;
@@ -87,12 +166,14 @@ export interface GitCredentialInfo {
 }
 
 export async function fetchCredentials(): Promise<GitCredentialInfo[]> {
-  const res = await fetch(`${API_BASE}/api/credentials`);
+  const res = await apiFetch('/api/credentials');
   if (!res.ok) return [];
   return res.json();
 }
 
-// --- Tasks ---
+// ---------------------------------------------------------------------------
+// Tasks
+// ---------------------------------------------------------------------------
 
 export type TaskStatus = 'Pending' | 'Ready' | 'Assigned' | 'WaitingHuman' | 'Completed' | 'Failed' | 'Cancelled';
 
@@ -140,42 +221,41 @@ export async function fetchTasks(filters?: {
   if (filters?.status) params.set('status', filters.status);
   if (filters?.roleId) params.set('roleId', filters.roleId);
   const qs = params.toString();
-  const res = await fetch(`${API_BASE}/api/tasks${qs ? `?${qs}` : ''}`);
+  const res = await apiFetch(`/api/tasks${qs ? `?${qs}` : ''}`);
   if (!res.ok) return [];
   return res.json();
 }
 
 export async function fetchTask(id: string): Promise<AgentTask> {
-  const res = await fetch(`${API_BASE}/api/tasks/${id}`);
+  const res = await apiFetch(`/api/tasks/${id}`);
   return res.json();
 }
 
 export async function createTask(req: CreateTaskRequest): Promise<AgentTask> {
-  const res = await fetch(`${API_BASE}/api/tasks`, {
+  const res = await apiFetch('/api/tasks', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(req),
   });
   return res.json();
 }
 
 export async function completeTask(id: string, summary: string, artifacts?: string[]): Promise<void> {
-  await fetch(`${API_BASE}/api/tasks/${id}/complete`, {
+  await apiFetch(`/api/tasks/${id}/complete`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ summary, artifacts }),
   });
 }
 
 export async function failTask(id: string, reason: string, severity: string): Promise<void> {
-  await fetch(`${API_BASE}/api/tasks/${id}/fail`, {
+  await apiFetch(`/api/tasks/${id}/fail`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ reason, severity }),
   });
 }
 
-// --- Global Events Feed ---
+// ---------------------------------------------------------------------------
+// Global Events Feed
+// ---------------------------------------------------------------------------
 
 export interface JobEventDto {
   id: string;
@@ -196,23 +276,18 @@ export async function fetchEvents(params?: {
   if (params?.eventType) qs.set('eventType', params.eventType);
   if (params?.since) qs.set('since', params.since);
   if (params?.limit) qs.set('limit', String(params.limit));
-  const res = await fetch(`${API_BASE}/api/events${qs.toString() ? '?' + qs : ''}`);
+  const res = await apiFetch(`/api/events${qs.toString() ? '?' + qs : ''}`);
   if (!res.ok) return [];
   return res.json();
 }
 
-export function subscribeToAllEvents(onEvent: (evt: JobEventDto) => void): () => void {
-  const es = new EventSource(`${API_BASE}/api/events/stream`);
-  es.onmessage = (e) => {
-    try { onEvent(JSON.parse(e.data)); } catch {}
-  };
-  return () => es.close();
-}
+// ---------------------------------------------------------------------------
+// Steer
+// ---------------------------------------------------------------------------
 
 export async function steerJob(jobId: string, text: string): Promise<void> {
-  await fetch(`${API_BASE}/api/jobs/${jobId}/steer`, {
+  await apiFetch(`/api/jobs/${jobId}/steer`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ text }),
   });
 }

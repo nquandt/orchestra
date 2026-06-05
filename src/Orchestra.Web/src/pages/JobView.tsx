@@ -37,7 +37,15 @@ export function JobView({ jobId }: { jobId: string }) {
   }, [jobId]);
 
   useEffect(() => {
-    const unsub = subscribeToEvents(jobId, (evt: RpcEvent) => {
+    const TERMINAL = ['Completed', 'Failed', 'Cancelled'];
+
+    // Stop SSE if job is already terminal when page loads
+    if (job && TERMINAL.includes(job.status)) {
+      // Still load history once, but don't keep polling
+    }
+
+    let cleanup: (() => void) | undefined;
+    subscribeToEvents(jobId, (evt: RpcEvent) => {
       switch (evt.type) {
         case 'message_start':
           if (evt.message?.role === 'user') {
@@ -57,26 +65,35 @@ export function JobView({ jobId }: { jobId: string }) {
           }
           break;
 
-        case 'message_update':
-          if (evt.assistantMessageEvent?.type === 'text_delta') {
-            const delta = evt.assistantMessageEvent.delta || evt.delta?.text || '';
-            currentAssistantMsg.current += delta;
-            const model = evt.message?.model || evt.assistantMessageEvent?.partial?.model || '';
+        case 'message_update': {
+          const ame = evt.assistantMessageEvent;
+          const model = evt.message?.model || ame?.partial?.model || '';
 
+          // Handle all text event types from pi SDK
+          let textChunk = '';
+          if (ame?.type === 'text_delta') {
+            textChunk = ame.delta || '';
+          } else if (ame?.type === 'text_end') {
+            // Non-streaming model returns full text at once
+            textChunk = ame.content || '';
+          } else if (ame?.type === 'text_start') {
+            textChunk = ame.text || '';
+          } else if (evt.delta?.type === 'text_delta') {
+            textChunk = evt.delta.text || '';
+          }
+
+          if (textChunk) {
+            currentAssistantMsg.current += textChunk;
             setMessages(prev => {
               const existing = prev.findIndex(m => m.isStreaming && m.role === 'assistant');
               if (existing >= 0) {
                 const updated = [...prev];
-                updated[existing] = {
-                  ...updated[existing],
-                  content: currentAssistantMsg.current,
-                  model,
-                };
+                updated[existing] = { ...updated[existing], content: currentAssistantMsg.current, model };
                 return updated;
               }
               return [...prev, {
                 id: nextId(),
-                role: 'assistant',
+                role: 'assistant' as const,
                 content: currentAssistantMsg.current,
                 timestamp: Date.now(),
                 model,
@@ -84,27 +101,8 @@ export function JobView({ jobId }: { jobId: string }) {
               }];
             });
           }
-          // Also handle direct delta format
-          if (evt.delta?.type === 'text_delta' && evt.message?.role === 'assistant') {
-            const delta = evt.delta.text || '';
-            currentAssistantMsg.current += delta;
-            setMessages(prev => {
-              const existing = prev.findIndex(m => m.isStreaming && m.role === 'assistant');
-              if (existing >= 0) {
-                const updated = [...prev];
-                updated[existing] = { ...updated[existing], content: currentAssistantMsg.current };
-                return updated;
-              }
-              return [...prev, {
-                id: nextId(),
-                role: 'assistant',
-                content: currentAssistantMsg.current,
-                timestamp: Date.now(),
-                isStreaming: true,
-              }];
-            });
-          }
           break;
+        }
 
         case 'message_end':
           if (evt.message?.role === 'assistant') {
@@ -164,6 +162,11 @@ export function JobView({ jobId }: { jobId: string }) {
           }]);
           break;
 
+        case 'stream_end':
+          // Server closed the stream — job is terminal, stop reconnecting
+          unsub();
+          break;
+
         case 'agent_end':
           setMessages(prev => [...prev, {
             id: nextId(),
@@ -203,11 +206,9 @@ export function JobView({ jobId }: { jobId: string }) {
           }
           break;
       }
-    });
+    }).then(unsub => { cleanup = unsub; });
 
-    return () => {
-      unsub();
-    };
+    return () => { cleanup?.(); };
   }, [jobId]);
 
   // Auto-scroll
