@@ -1,37 +1,22 @@
-# Progress — Task API Endpoints
+# Progress
 
-## Status: ✅ Complete
+## TypeScript SDK Worker Implementation
 
-## Implemented Endpoints
+### Status: ✅ Complete
 
-| Method | Route | Description |
-|--------|-------|-------------|
-| POST | `/api/tasks` | Create a task with title, description, role, mode, dependencies, etc. |
-| GET | `/api/tasks` | List tasks with filters: `?projectId=&status=&roleId=&parentId=` |
-| GET | `/api/tasks/{id}` | Get task by ID, includes `childrenCount` |
-| PATCH | `/api/tasks/{id}` | Update task fields (status, description, roleId, assignedJobId, priority) |
-| POST | `/api/tasks/{id}/complete` | Mark completed with summary + artifacts array |
-| POST | `/api/tasks/{id}/fail` | Mark failed with reason + severity (rework/redesign) |
-| GET | `/api/tasks/{id}/children` | List child tasks ordered by priority |
+### Files Changed
+- `src/Orchestra.Worker/worker.ts` — NEW: Bun TypeScript worker using pi SDK + Service Bus
+- `src/Orchestra.Worker/package.json` — Updated: added @azure/service-bus, kept ws for compat
+- `src/Orchestra.Worker/Dockerfile` — Updated: added Bun install, copies worker.ts, removed shim, no EXPOSE 8765
+- `src/Orchestra.Worker/entrypoint.sh` — Updated: runs `bun worker.ts`, handles large prompts via file
+- `src/Orchestra.Api/Services/AcaSandboxService.cs` — Updated: removed shim env vars, added JOB_PROMPT + SERVICE_BUS_CONNECTION, removed port exposure
+- `src/Orchestra.Api/Program.cs` — Updated: removed RpcBridgeService, steer uses SB, hitl stub 501
+- `src/Orchestra.AppHost/AppHost.cs` — Updated: added job-commands queue
+- `infra/messaging/messaging.module.bicep` — Updated: added job-commands queue resource
 
-## DTOs Added
+### Files Deleted
+- `src/Orchestra.Api/Services/RpcBridgeService.cs` — removed
+- `src/Orchestra.Worker/shim.js` — removed
 
-- `CreateTaskRequest` — Title, Description, ProjectId, ParentId, RoleId, Mode, DependencyIds[], DependencyRule, Priority, CreatedBy
-- `UpdateTaskRequest` — Status, Description, RoleId, AssignedJobId, Priority
-- `CompleteTaskRequest` — Summary, Artifacts[]
-- `FailTaskRequest` — Reason, Severity
-
-## Key Design Decisions
-
-- Tasks with no dependencies start as `Ready`; tasks with dependencies start as `Pending`
-- `CompletedAt` is set on both complete and fail
-- Fail stores reason as `[severity] reason` in ResultSummary
-- PATCH uses `MapMethods` with `PATCH` verb (minimal API pattern)
-- Status transitions set `StartedAt` when moving to `Assigned`
-- Children endpoint orders by priority (ascending) then created date (descending)
-
-## Files Changed
-- `src/Orchestra.Api/Program.cs` — 7 new endpoints + 4 new DTOs
-
-## Build
-- ✅ `dotnet build` succeeds with 0 errors
+### Build Status
+- `dotnet build`: 0 errors, 0 warnings ✅

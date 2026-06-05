@@ -1,5 +1,6 @@
 using System.Text.Json;
 using Azure.Identity;
+using Azure.Messaging.ServiceBus;
 using Orchestra.Api.Services;
 using Orchestra.Shared.Data;
 using Orchestra.Shared.Models;
@@ -57,7 +58,16 @@ if (builder.Configuration["Sandbox:Provider"] == "aca" ||
 else
     builder.Services.AddSingleton<ISandboxService, DockerSandboxService>();
 
-builder.Services.AddSingleton<RpcBridgeService>();
+// Service Bus client for sending job commands (steer, cancel)
+builder.Services.AddSingleton(sp =>
+{
+    var cfg = sp.GetRequiredService<IConfiguration>();
+    var conn = cfg.GetConnectionString("messaging") ?? cfg["SERVICE_BUS_CONNECTION"] ?? "";
+    return string.IsNullOrEmpty(conn)
+        ? null!
+        : new ServiceBusClient(conn);
+});
+
 builder.Services.AddSingleton<CredentialService>();
 
 builder.Services.AddCors(o => o.AddDefaultPolicy(p =>
@@ -100,7 +110,6 @@ app.MapPost("/api/jobs", async (
     CreateJobRequest req,
     JobRepository jobs,
     ISandboxService sandbox,
-    RpcBridgeService rpc,
     ILogger<Program> logger) =>
 {
     var job = new Job
@@ -114,6 +123,21 @@ app.MapPost("/api/jobs", async (
         Status = JobStatus.Queued,
     };
     await jobs.CreateAsync(job);
+
+    // Emit synthetic job.created event
+    var eventsRepo = app.Services.GetRequiredService<IServiceScopeFactory>();
+    _ = Task.Run(async () =>
+    {
+        using var s = eventsRepo.CreateScope();
+        await s.ServiceProvider.GetRequiredService<JobEventRepository>().AppendAsync(new Orchestra.Shared.Models.JobEvent
+        {
+            Id = Guid.NewGuid().ToString("N")[..12],
+            JobId = job.Id,
+            EventType = "job.created",
+            Data = System.Text.Json.JsonSerializer.Serialize(new { jobId = job.Id, repoUrl = job.RepoUrl, prompt = job.Prompt[..Math.Min(100, job.Prompt.Length)] }),
+            CreatedAt = DateTime.UtcNow
+        });
+    });
 
     var jobId = job.Id;
     var scopeFactory = app.Services.GetRequiredService<IServiceScopeFactory>();
@@ -139,15 +163,35 @@ app.MapPost("/api/jobs", async (
             bgJob.ContainerHost = info.Host;
             bgJob.ContainerPort = info.Port;
 
+            // Emit sandbox.created event
+            var bgEvents = scope.ServiceProvider.GetRequiredService<JobEventRepository>();
+            await bgEvents.AppendAsync(new Orchestra.Shared.Models.JobEvent
+            {
+                Id = Guid.NewGuid().ToString("N")[..12],
+                JobId = bgJob.Id,
+                EventType = "sandbox.created",
+                Data = System.Text.Json.JsonSerializer.Serialize(new { jobId = bgJob.Id, sandboxId = info.ContainerId }),
+                CreatedAt = DateTime.UtcNow
+            });
+
             await Task.Delay(5000);
-            await rpc.ConnectAsync(bgJob.Id, info.Host, info.Port, info.Secret);
+            // Worker handles its own lifecycle via Service Bus — no RPC connection needed
 
             bgJob.Status = JobStatus.Running;
             bgJob.StartedAt = DateTime.UtcNow;
             await bgJobs.UpdateAsync(bgJob);
 
-            await rpc.SendCommandAsync(bgJob.Id, new { type = "prompt", message = bgJob.Prompt });
-            logger.LogInformation("Job {JobId} is running", bgJob.Id);
+            // Emit job.running event
+            await bgEvents.AppendAsync(new Orchestra.Shared.Models.JobEvent
+            {
+                Id = Guid.NewGuid().ToString("N")[..12],
+                JobId = bgJob.Id,
+                EventType = "job.running",
+                Data = System.Text.Json.JsonSerializer.Serialize(new { jobId = bgJob.Id, sandboxId = info.ContainerId }),
+                CreatedAt = DateTime.UtcNow
+            });
+
+            logger.LogInformation("Job {JobId} sandbox provisioned: {SandboxId}", bgJob.Id, info.ContainerId);
         }
         catch (Exception ex)
         {
@@ -164,13 +208,11 @@ app.MapPost("/api/jobs", async (
 app.MapDelete("/api/jobs/{id}", async (
     string id,
     JobRepository jobs,
-    ISandboxService sandbox,
-    RpcBridgeService rpc) =>
+    ISandboxService sandbox) =>
 {
     var job = await jobs.GetByIdAsync(id);
     if (job is null) return Results.NotFound();
 
-    await rpc.DisconnectAsync(id);
     if (!string.IsNullOrEmpty(job.ContainerId))
         try { await sandbox.DeleteAsync(job.ContainerId); } catch { }
 
@@ -226,12 +268,9 @@ app.MapGet("/api/jobs/{id}/events", async (
     catch (OperationCanceledException) { }
 });
 
-// --- HITL ---
-app.MapPost("/api/jobs/{id}/hitl/respond", async (string id, HitlResponse response, RpcBridgeService rpc) =>
-{
-    try { await rpc.SendCommandAsync(id, response.Payload); return Results.Ok(); }
-    catch (InvalidOperationException) { return Results.NotFound(); }
-});
+// --- HITL (legacy stub — now handled via job-commands Service Bus queue) ---
+app.MapPost("/api/jobs/{id}/hitl/respond", () =>
+    Results.StatusCode(501));
 
 // --- Projects ---
 app.MapGet("/api/projects", async (ProjectRepository projects) =>
@@ -357,6 +396,74 @@ app.MapGet("/api/tasks/{id}/children", async (string id, TaskRepository tasks) =
     return Results.Ok(await tasks.GetChildrenAsync(id));
 });
 
+// --- Global Events Feed ---
+app.MapGet("/api/events", async (
+    JobEventRepository events,
+    string? jobId,
+    string? eventType,
+    DateTime? since,
+    int limit = 100) =>
+{
+    var result = await events.GetRecentAsync(jobId, eventType, since, Math.Min(limit, 500));
+    return Results.Ok(result);
+});
+
+app.MapGet("/api/events/stream", async (JobEventRepository events, HttpContext ctx) =>
+{
+    ctx.Response.ContentType = "text/event-stream";
+    ctx.Response.Headers.CacheControl = "no-cache";
+    ctx.Response.Headers.Connection = "keep-alive";
+    var ct = ctx.RequestAborted;
+    var lastSeen = DateTime.UtcNow.AddSeconds(-1);
+    try
+    {
+        while (!ct.IsCancellationRequested)
+        {
+            await Task.Delay(500, ct);
+            var newEvts = await events.GetRecentAsync(null, null, lastSeen, 50);
+            foreach (var evt in newEvts.OrderBy(e => e.CreatedAt))
+            {
+                await ctx.Response.WriteAsync(
+                    $"data: {System.Text.Json.JsonSerializer.Serialize(evt)}\n\n", ct);
+                await ctx.Response.Body.FlushAsync(ct);
+                if (evt.CreatedAt > lastSeen) lastSeen = evt.CreatedAt;
+            }
+        }
+    }
+    catch (OperationCanceledException) { }
+});
+
+// --- Steer running job (publishes to job-commands Service Bus queue) ---
+app.MapPost("/api/jobs/{id}/steer", async (
+    string id,
+    SteerRequest req,
+    ServiceBusClient? sbClient,
+    JobRepository jobs) =>
+{
+    var job = await jobs.GetByIdAsync(id);
+    if (job is null) return Results.NotFound();
+    if (job.Status != JobStatus.Running)
+        return Results.BadRequest(new { error = $"Job is not running (status={job.Status})" });
+    if (sbClient is null)
+        return Results.Problem("Service Bus not configured");
+
+    try
+    {
+        var sender = sbClient.CreateSender("job-commands");
+        await sender.SendMessagesAsync([new ServiceBusMessage(
+            System.Text.Json.JsonSerializer.Serialize(new { type = "steer", text = req.Text }))
+        {
+            ApplicationProperties = { ["jobId"] = id }
+        }]);
+        await sender.CloseAsync();
+        return Results.Ok();
+    }
+    catch (Exception ex)
+    {
+        return Results.Problem($"Failed to send steer command: {ex.Message}");
+    }
+});
+
 // SPA fallback
 app.MapFallbackToFile("index.html");
 
@@ -374,3 +481,4 @@ record UpdateTaskRequest(string? Status, string? Description, string? RoleId, st
 record CompleteTaskRequest(string Summary, string[]? Artifacts);
 record FailTaskRequest(string Reason, string? Severity);
 record CreateCredentialRequest(string Name, string Type, string Pat);
+record SteerRequest(string Text);

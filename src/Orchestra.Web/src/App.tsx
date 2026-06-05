@@ -2,8 +2,9 @@ import { useState } from 'react';
 import { Dashboard } from './pages/Dashboard';
 import { JobView } from './pages/JobView';
 import { TaskBoard } from './pages/TaskBoard';
+import { EventsFeed } from './pages/EventsFeed';
 
-type Tab = 'jobs' | 'tasks';
+type Tab = 'jobs' | 'tasks' | 'events';
 
 function App() {
   const [tab, setTab] = useState<Tab>('jobs');
@@ -27,6 +28,7 @@ function App() {
         <nav style={{ display: 'flex', gap: 0, borderBottom: '1px solid #333', marginBottom: '1rem' }}>
           <TabButton label="Jobs" active={tab === 'jobs'} onClick={() => setTab('jobs')} />
           <TabButton label="Tasks" active={tab === 'tasks'} onClick={() => setTab('tasks')} />
+          <TabButton label="Events" active={tab === 'events'} onClick={() => setTab('events')} />
         </nav>
       )}
 
@@ -35,8 +37,10 @@ function App() {
         <JobView jobId={selectedJobId} onBack={() => setSelectedJobId(null)} />
       ) : tab === 'jobs' ? (
         <Dashboard onSelectJob={handleSelectJob} />
-      ) : (
+      ) : tab === 'tasks' ? (
         <TaskBoard onSelectJob={handleSelectJob} />
+      ) : (
+        <EventsFeed onSelectJob={handleSelectJob} />
       )}
     </div>
   );

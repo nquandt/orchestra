@@ -16,6 +16,8 @@
 | [tasks.md](tasks.md) | Self-orchestrating work queue, task graph, scheduler |
 | [roles.md](roles.md) | Agent roles (PO, Architect, Engineer, Reviewer), team model, feedback loops |
 | [events-and-git.md](events-and-git.md) | Event-driven architecture, Service Bus topics, ADO webhooks, git branching, PR flow |
+| [worker-sdk.md](worker-sdk.md) | TypeScript SDK worker architecture (replaces shim) — bidirectional messaging |
+| [events-feed-ui.md](events-feed-ui.md) | Global events activity feed UI spec |
 | [cli.md](cli.md) | `orca` CLI spec — agent-facing command interface for task management, git, and dogfooding |
 | [decisions.md](decisions.md) | Open questions, ADRs, trade-off log |
 

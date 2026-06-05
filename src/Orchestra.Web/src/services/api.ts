@@ -174,3 +174,45 @@ export async function failTask(id: string, reason: string, severity: string): Pr
     body: JSON.stringify({ reason, severity }),
   });
 }
+
+// --- Global Events Feed ---
+
+export interface JobEventDto {
+  id: string;
+  jobId: string;
+  eventType: string;
+  data: string;  // raw JSON string
+  createdAt: string;
+}
+
+export async function fetchEvents(params?: {
+  jobId?: string;
+  eventType?: string;
+  since?: string;
+  limit?: number;
+}): Promise<JobEventDto[]> {
+  const qs = new URLSearchParams();
+  if (params?.jobId) qs.set('jobId', params.jobId);
+  if (params?.eventType) qs.set('eventType', params.eventType);
+  if (params?.since) qs.set('since', params.since);
+  if (params?.limit) qs.set('limit', String(params.limit));
+  const res = await fetch(`${API_BASE}/api/events${qs.toString() ? '?' + qs : ''}`);
+  if (!res.ok) return [];
+  return res.json();
+}
+
+export function subscribeToAllEvents(onEvent: (evt: JobEventDto) => void): () => void {
+  const es = new EventSource(`${API_BASE}/api/events/stream`);
+  es.onmessage = (e) => {
+    try { onEvent(JSON.parse(e.data)); } catch {}
+  };
+  return () => es.close();
+}
+
+export async function steerJob(jobId: string, text: string): Promise<void> {
+  await fetch(`${API_BASE}/api/jobs/${jobId}/steer`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ text }),
+  });
+}

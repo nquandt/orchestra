@@ -12,6 +12,7 @@ var messaging = builder.AddAzureServiceBus("messaging")
     .RunAsEmulator();
 messaging.AddServiceBusQueue("job-events");
 messaging.AddServiceBusQueue("task-events");
+messaging.AddServiceBusQueue("job-commands");
 
 // Storage: for session artifacts
 var storage = builder.AddAzureStorage("storage")

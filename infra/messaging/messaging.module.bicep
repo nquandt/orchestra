@@ -28,6 +28,11 @@ resource task_events 'Microsoft.ServiceBus/namespaces/queues@2024-01-01' = {
   parent: messaging
 }
 
+resource job_commands 'Microsoft.ServiceBus/namespaces/queues@2024-01-01' = {
+  name: 'job-commands'
+  parent: messaging
+}
+
 output serviceBusEndpoint string = messaging.properties.serviceBusEndpoint
 
 output serviceBusHostName string = split(replace(messaging.properties.serviceBusEndpoint, 'https://', ''), ':')[0]

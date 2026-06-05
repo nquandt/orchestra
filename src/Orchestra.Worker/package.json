@@ -1,7 +1,8 @@
 {
-  "name": "orchestra-worker-shim",
+  "name": "orchestra-worker",
   "private": true,
   "dependencies": {
+    "@azure/service-bus": "^7",
     "ws": "^8.0.0"
   }
 }

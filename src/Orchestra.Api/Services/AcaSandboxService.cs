@@ -73,7 +73,6 @@ public class AcaSandboxService : ISandboxService
     public async Task<SandboxInfo> ProvisionAsync(Job job, GitCredential? credential = null, CancellationToken ct = default)
     {
         await EnsureConfiguredAsync(ct);
-        var secret = Guid.NewGuid().ToString("N");
         var diskId = await GetWorkerDiskIdAsync(ct);
 
         var args = new List<string>
@@ -88,9 +87,17 @@ public class AcaSandboxService : ISandboxService
         // Environment variables
         void AddEnv(string key, string value) => args.AddRange(["--env", $"{key}={value}"]);
 
-        AddEnv("SHIM_SECRET", secret);
-        AddEnv("SHIM_PORT", "8765");
+        // Core job context
         AddEnv("JOB_ID", job.Id);
+
+        // Prompt — write to env var; entrypoint.sh spills to file if >1000 chars
+        var promptValue = job.Prompt ?? "";
+        AddEnv("JOB_PROMPT", promptValue);
+
+        // Service Bus connection for event publishing and command receiving
+        var sbConn = _config.GetConnectionString("messaging") ?? _config["SERVICE_BUS_CONNECTION"] ?? "";
+        if (!string.IsNullOrEmpty(sbConn))
+            AddEnv("SERVICE_BUS_CONNECTION", sbConn);
 
         // Foundry — use api-key from Key Vault since sandbox IMDS returns 500 (preview limitation)
         // Key is stored in Key Vault as 'foundry-api-key' and loaded into IConfiguration at startup
@@ -150,51 +157,8 @@ public class AcaSandboxService : ISandboxService
 
         _logger.LogInformation("Sandbox created: {SandboxId}", sandboxId);
 
-        // Expose port 8765
-        var portResult = await RunAcaAsync([
-            "sandbox", "port", "add",
-            "--id", sandboxId,
-            "--port", "8765",
-            "--anonymous",
-            "-o", "json"
-        ], ct);
-
-        string host = sandboxId;
-        int port = 443;
-
-        if (portResult.ExitCode == 0)
-        {
-            try
-            {
-                var portJson = JsonDocument.Parse(portResult.StdOut);
-                var url = portJson.RootElement.GetProperty("url").GetString() ?? "";
-                if (!string.IsNullOrEmpty(url))
-                {
-                    host = new Uri(url).Host;
-                    _logger.LogInformation("Port exposed at: {Url}", url);
-                }
-            }
-            catch
-            {
-                // Try to find URL in port list
-                var listResult = await RunAcaAsync(["sandbox", "port", "list", "--id", sandboxId, "-o", "json"], ct);
-                if (listResult.ExitCode == 0)
-                {
-                    var ports = JsonDocument.Parse(listResult.StdOut);
-                    foreach (var entry in ports.RootElement.EnumerateArray())
-                    {
-                        var url = entry.GetProperty("url").GetString() ?? "";
-                        if (url.Contains("8765")) { host = new Uri(url).Host; break; }
-                    }
-                }
-            }
-        }
-        else
-        {
-            _logger.LogWarning("Port expose failed: {Err}", portResult.StdErr);
-        }
-
-        return new SandboxInfo(sandboxId, host, port, secret);
+        // No port exposure needed — worker publishes events directly to Service Bus
+        return new SandboxInfo(sandboxId, sandboxId, 0, null);
     }
 
     public async Task StopAsync(string sandboxId, CancellationToken ct = default)

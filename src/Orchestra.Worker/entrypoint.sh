@@ -41,6 +41,14 @@ if [ -n "$REPO_URL" ]; then
     fi
 fi
 
+# --- Write large prompt to file if needed (avoid env var size limits) ---
+if [ -n "$JOB_PROMPT" ] && [ ${#JOB_PROMPT} -gt 1000 ]; then
+    echo "[orchestra-worker] Writing large prompt to file (${#JOB_PROMPT} chars)"
+    echo "$JOB_PROMPT" > /tmp/job_prompt.txt
+    export JOB_PROMPT_FILE=/tmp/job_prompt.txt
+    unset JOB_PROMPT
+fi
+
 # --- Foundry Config ---
 if [ -n "$FOUNDRY_RESOURCE_ID" ]; then
     mkdir -p /root/.pi
@@ -72,5 +80,5 @@ cat > /root/.pi/agent/settings.json <<EOF
 }
 EOF
 
-echo "[orchestra-worker] Starting WebSocket shim on port ${SHIM_PORT:-8765}"
-exec node /opt/orchestra/shim.js
+echo "[orchestra-worker] Starting Bun TypeScript worker..."
+exec bun /opt/orchestra/worker.ts

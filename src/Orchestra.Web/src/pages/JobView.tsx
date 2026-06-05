@@ -3,7 +3,7 @@ import { fetchJob, cancelJob, subscribeToEvents, sendHitlResponse, type Job } fr
 
 interface ChatMessage {
   id: string;
-  role: 'user' | 'assistant' | 'tool' | 'system';
+  role: 'user' | 'assistant' | 'tool' | 'system' | 'log';
   content: string;
   timestamp: number;
   model?: string;
@@ -150,6 +150,16 @@ export function JobView({ jobId, onBack }: { jobId: string; onBack: () => void }
 
         case 'turn_start':
           // Visual separator
+          break;
+
+        case 'agent_log':
+          // pi stderr forwarded by the shim — show as collapsible log in the feed
+          setMessages(prev => [...prev, {
+            id: nextId(),
+            role: 'log',
+            content: evt.message || '',
+            timestamp: Date.now(),
+          }]);
           break;
 
         case 'agent_end':
@@ -323,7 +333,7 @@ export function JobView({ jobId, onBack }: { jobId: string; onBack: () => void }
               width: '28px', height: '28px', borderRadius: '50%', flexShrink: 0,
               display: 'flex', alignItems: 'center', justifyContent: 'center',
               fontSize: '0.85rem',
-              backgroundColor: msg.role === 'user' ? '#1f6feb' : msg.role === 'assistant' ? '#238636' : msg.role === 'tool' ? '#6e40c9' : '#333',
+              backgroundColor: msg.role === 'user' ? '#1f6feb' : msg.role === 'assistant' ? '#238636' : msg.role === 'tool' ? '#6e40c9' : msg.role === 'log' ? '#444' : '#333',
             }}>
               {msg.role === 'user' ? '👤' : msg.role === 'assistant' ? '🤖' : msg.role === 'tool' ? '⚙️' : 'ℹ️'}
             </div>
