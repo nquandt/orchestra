@@ -171,29 +171,24 @@ try {
       case 'message_update': {
         const ame = event.assistantMessageEvent;
         if (!ame) break;
-        // Accumulate model name
+        // Only track model name from updates — don't accumulate text here
+        // We use message_end.message.content as the authoritative source
         const m = ame.partial?.model || event.message?.model;
         if (m) assistantModel = m;
-        // Accumulate text
-        if (ame.type === 'text_delta')  assistantText += ame.delta  ?? '';
-        if (ame.type === 'text_end')    assistantText += ame.content ?? '';
-        if (ame.type === 'text_start')  assistantText += ame.text    ?? '';
         break;
       }
 
       case 'message_end':
-        // Flush completed assistant message as one event
+        // Use the authoritative content array from message_end (avoids delta double-counting)
         if (event.message?.role === 'assistant') {
-          // Fallback: grab text from content array if buffer empty
-          if (!assistantText) {
-            assistantText = (event.message.content ?? [])
-              .filter(c => c.type === 'text').map(c => c.text || '').join('');
-          }
-          if (assistantText) {
+          const finalText = (event.message.content ?? [])
+            .filter(c => c.type === 'text').map(c => c.text || '').join('');
+          if (finalText) {
             await emit('assistant_message', {
+              type: 'assistant_message',
               turnId: currentTurnId,
               model: assistantModel || event.message.model,
-              content: assistantText,
+              content: finalText,
               usage: event.message.usage,
             });
           }
@@ -213,6 +208,7 @@ try {
 
       case 'tool_execution_end':
         await emit('tool_call', {
+          type: 'tool_call',
           turnId: currentTurnId,
           toolName: currentToolName,
           args: currentToolArgs,
@@ -225,6 +221,7 @@ try {
 
       case 'agent_end':
         await emit('agent_end', {
+          type: 'agent_end',
           turnCount: currentTurnId,
           messageCount: event.messages?.length ?? 0,
         });

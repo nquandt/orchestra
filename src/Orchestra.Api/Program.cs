@@ -306,8 +306,21 @@ app.MapGet("/api/jobs/{id}/events", async (
             var newEvents = await events.GetByJobIdAsync(id, lastId);
             foreach (var evt in newEvents)
             {
-                await ctx.Response.WriteAsync($"data: {evt.Data}", ct);
-                // Include event ID so client can resume from here
+                // Inject eventType as "type" field if not already present
+                // This ensures the frontend assembler can always switch on event.type
+                string data;
+                if (evt.Data.Contains("\"type\":"))
+                {
+                    data = evt.Data;
+                }
+                else
+                {
+                    var typeJson = $"\"type\":\"{evt.EventType}\"";
+                    data = evt.Data.Length > 1 && evt.Data.StartsWith("{")
+                        ? $"{{{typeJson},{evt.Data[1..]}" 
+                        : $"{{{typeJson}}}";
+                }
+                await ctx.Response.WriteAsync($"data: {data}", ct);
                 await ctx.Response.WriteAsync($"\nid: {evt.Id}\n\n", ct);
                 await ctx.Response.Body.FlushAsync(ct);
                 lastId = evt.Id;
