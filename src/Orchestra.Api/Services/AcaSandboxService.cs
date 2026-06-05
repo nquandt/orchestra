@@ -79,6 +79,7 @@ public class AcaSandboxService : ISandboxService
         {
             "sandbox", "create",
             "--disk-id", diskId,
+            "--entrypoint", "/opt/orchestra/entrypoint.sh",
             "--label", $"job={job.Id}",
             "--label", "app=orchestra-worker",
             "-o", "json",
@@ -95,9 +96,10 @@ public class AcaSandboxService : ISandboxService
         AddEnv("JOB_PROMPT", promptValue);
 
         // Service Bus connection for event publishing and command receiving
-        var sbConn = _config.GetConnectionString("messaging") 
-            ?? _config["service-bus-connection"]  // from Key Vault
+        // Prefer the SAS connection string from Key Vault (MI endpoint won't work inside sandbox)
+        var sbConn = _config["service-bus-connection"]  // from Key Vault - full SAS conn string
             ?? _config["SERVICE_BUS_CONNECTION"] 
+            ?? _config.GetConnectionString("messaging")  // Aspire MI endpoint (won't work in sandbox)
             ?? "";
         if (!string.IsNullOrEmpty(sbConn))
             AddEnv("SERVICE_BUS_CONNECTION", sbConn);

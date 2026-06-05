@@ -245,6 +245,16 @@ export function JobView({ jobId, onBack }: { jobId: string; onBack: () => void }
         <h2 style={{ margin: 0, fontSize: '1.1rem' }}>Job {jobId}</h2>
         {job && <StatusBadge status={job.status} />}
         <div style={{ marginLeft: 'auto', display: 'flex', gap: '0.5rem' }}>
+          {job?.containerId && (
+            <a
+              href={`https://sandboxes.azure.com/sandbox-groups/32eb45e9-dda3-45f8-9574-c6f85cafee1a/rg-orchestra-v2/orchestra-sandbox-group/sandboxes/${job.containerId}`}
+              target="_blank"
+              rel="noreferrer"
+              style={{ fontSize: '0.85rem', padding: '6px 14px', border: '1px solid #444', borderRadius: '4px', backgroundColor: '#21262d', color: '#c9d1d9', textDecoration: 'none' }}
+            >
+              🖥 Sandbox
+            </a>
+          )}
           {job?.status === 'Completed' && (
             <button onClick={handleOpenPR} style={{ backgroundColor: '#1a7f37', borderColor: '#1a7f37' }}>
               🔀 Open Pull Request
