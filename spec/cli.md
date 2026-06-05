@@ -1,0 +1,339 @@
+# Orchestra CLI — Agent-Facing Command Interface
+
+## Philosophy
+
+Orchestra's dogfooding loop depends on agents being able to interact with the platform **from inside their sandbox**. The CLI is the primary interface — not MCP, not a REST wrapper, not a pi extension directly. A good CLI with `--help` on every command is universally usable by any agent, any shell, any automation. The pi skill/extension is a thin wrapper that just calls the CLI.
+
+**CLI first. Always.**
+
+---
+
+## Name
+
+```
+orca
+```
+
+Short, memorable, fits the "orchestra" theme.
+
+---
+
+## Design Principles
+
+1. **Every command has `--help`** — agents read help text better than API docs
+2. **JSON output by default** when stdout is not a TTY, human-friendly when it is
+3. **Exit codes matter** — 0 = success, 1 = error, 2 = validation error
+4. **Idempotent where possible** — re-running a command shouldn't break things
+5. **No interactive prompts** — agents can't answer prompts; use flags
+6. **Auth via environment** — `ORCA_API_URL` and `ORCA_TOKEN` (injected at sandbox start)
+7. **Offline-safe help** — `--help` works without network/auth
+
+---
+
+## Command Surface
+
+```
+orca — Orchestra CLI for agent workloads
+
+COMMANDS:
+  task          Manage tasks (create, list, update, complete, fail)
+  job           Manage jobs (list, status, logs)
+  project       Manage projects
+  git           Git helpers (branch, push, pr)
+  whoami        Show current agent identity and context
+  version       Show CLI version
+
+FLAGS:
+  --api-url     Orchestra API URL (default: $ORCA_API_URL)
+  --token       Auth token (default: $ORCA_TOKEN)
+  --format      Output format: json, table, plain (default: auto-detect)
+  --help        Show help for any command
+```
+
+---
+
+### `orca task` — Task Management
+
+```
+orca task create          Create a new task (child of current task)
+orca task list            List tasks for the current project
+orca task get <id>        Get task details
+orca task update <id>     Update task status/result
+orca task complete        Mark the current task as completed
+orca task fail            Mark the current task as failed
+orca task children        List child tasks of the current task
+orca task wait <id...>    Wait for tasks to complete (poll with backoff)
+```
+
+#### `orca task create`
+
+The most important command — this is how agents spawn subtasks.
+
+```
+orca task create \
+  --title "Implement user settings API" \
+  --description "Build GET/PUT /api/settings endpoints with validation" \
+  --role engineer \
+  --mode auto-continue \
+  --depends-on t-0042,t-0043 \
+  --label component=api \
+  --label priority=high
+
+# Output:
+{
+  "id": "t-0044",
+  "title": "Implement user settings API",
+  "status": "pending",
+  "parentId": "t-0041",
+  "roleId": "engineer",
+  "dependencies": ["t-0042", "t-0043"]
+}
+```
+
+#### `orca task complete`
+
+```
+orca task complete \
+  --summary "Implemented settings API with GET/PUT endpoints, added validation, wrote 12 unit tests" \
+  --artifact "src/Orchestra.Api/Controllers/SettingsController.cs" \
+  --artifact "tests/SettingsTests.cs"
+
+# Automatically:
+# - Sets status to Completed
+# - Records the result summary and artifacts
+# - Triggers dependent task evaluation in the scheduler
+```
+
+#### `orca task fail`
+
+```
+orca task fail \
+  --reason "Could not resolve the database schema conflict" \
+  --severity rework
+
+# severity: rework (retry with feedback) or redesign (kick to architect)
+```
+
+#### `orca task list`
+
+```
+orca task list                          # All tasks in current project
+orca task list --status ready           # Only ready tasks
+orca task list --role engineer          # Tasks for engineers
+orca task list --label component=api    # Filter by label
+orca task list --tree                   # Show dependency tree
+```
+
+---
+
+### `orca job` — Job Management
+
+```
+orca job list             List jobs
+orca job status <id>      Get job status
+orca job logs <id>        Stream job logs (SSE events)
+orca job cancel <id>      Cancel a running job
+```
+
+---
+
+### `orca git` — Git Helpers
+
+Agents work on branches. These commands standardize the git workflow.
+
+```
+orca git branch           Show current branch name (orchestra/<jobId>)
+orca git push             Stage, commit, and push current changes
+orca git pr               Create a pull request from current branch to default branch
+orca git diff             Show current diff summary
+```
+
+#### `orca git push`
+
+```
+orca git push --message "Add settings API endpoints"
+
+# Equivalent to:
+# git add -A
+# git commit -m "[orchestra:t-0044] Add settings API endpoints"
+# git push origin orchestra/<jobId>
+```
+
+#### `orca git pr`
+
+```
+orca git pr \
+  --title "Add user settings page" \
+  --description "Implements settings API and UI components"
+
+# Creates PR via ADO or GitHub API
+# Returns PR URL and ID
+```
+
+---
+
+### `orca whoami` — Agent Identity
+
+```
+orca whoami
+
+# Output:
+{
+  "jobId": "7d92b8d7e7c8",
+  "taskId": "t-0044",
+  "projectId": "proj-001",
+  "role": "engineer",
+  "branch": "orchestra/7d92b8d7e7c8",
+  "repoUrl": "https://dev.azure.com/myorg/myproject/_git/myrepo",
+  "apiUrl": "https://api.whitesand-cfabba7d.centralus.azurecontainerapps.io"
+}
+```
+
+---
+
+## Environment Variables (Injected by Orchestrator)
+
+| Variable | Description |
+|----------|-------------|
+| `ORCA_API_URL` | Orchestra API base URL |
+| `ORCA_TOKEN` | Auth token for API calls |
+| `ORCA_JOB_ID` | Current job ID |
+| `ORCA_TASK_ID` | Current task ID (if task-driven) |
+| `ORCA_PROJECT_ID` | Current project ID |
+| `ORCA_ROLE` | Agent's role (engineer, architect, etc.) |
+
+---
+
+## Implementation
+
+### Technology
+
+**Node.js CLI** — same runtime as pi, no additional dependency in the worker image.
+
+```
+src/Orchestra.Cli/
+  package.json
+  src/
+    index.ts          ← entry point, command routing
+    commands/
+      task.ts         ← task subcommands
+      job.ts          ← job subcommands
+      git.ts          ← git helpers
+      whoami.ts       ← identity
+    lib/
+      api.ts          ← HTTP client for Orchestra API
+      output.ts       ← JSON/table/plain formatting
+      config.ts       ← env var + flag resolution
+```
+
+Use `commander` or `yargs` for arg parsing — both produce excellent `--help` output.
+
+### Installation in Worker Image
+
+```dockerfile
+# In Orchestra.Worker/Dockerfile
+COPY cli/ /opt/orchestra/cli/
+RUN cd /opt/orchestra/cli && npm install --production
+RUN ln -s /opt/orchestra/cli/bin/orca /usr/local/bin/orca
+```
+
+### Pi Skill (thin wrapper)
+
+The pi skill just documents that `orca` is available and provides usage examples:
+
+```markdown
+# Orchestra CLI Skill
+
+The `orca` command is available in this environment for interacting with
+the Orchestra task system.
+
+## Common patterns
+
+### Create a subtask
+\`\`\`bash
+orca task create --title "Fix the login bug" --role engineer --mode auto-continue
+\`\`\`
+
+### Mark current task done
+\`\`\`bash
+orca task complete --summary "Fixed the login bug by updating the auth middleware"
+\`\`\`
+
+### Push changes and create PR
+\`\`\`bash
+orca git push --message "Fix login bug"
+orca git pr --title "Fix login authentication"
+\`\`\`
+
+Run `orca --help` or `orca <command> --help` for full usage.
+```
+
+The skill is NOT an extension — it doesn't register tools. It just tells pi that `orca` exists and how to use it. Pi will naturally call it via `bash` tool.
+
+---
+
+## API Endpoints Required
+
+The CLI calls the Orchestra API. These endpoints are needed:
+
+```
+# Task endpoints (new)
+POST   /api/tasks                    → create task
+GET    /api/tasks                    → list tasks (with filters)
+GET    /api/tasks/{id}               → get task
+PATCH  /api/tasks/{id}               → update task
+POST   /api/tasks/{id}/complete      → mark completed with result
+POST   /api/tasks/{id}/fail          → mark failed with reason
+
+# Git/PR endpoints (new)
+POST   /api/jobs/{id}/pr             → create PR for job's branch
+
+# Existing endpoints (already built)
+GET    /api/jobs                     → list jobs
+GET    /api/jobs/{id}                → get job
+DELETE /api/jobs/{id}                → cancel job
+```
+
+---
+
+## Dogfooding Flow
+
+```
+1. Human creates root task: "Add user settings feature"
+
+2. PO agent runs, calls:
+   orca task create --title "Design settings API" --role architect
+   orca task create --title "Build settings API" --role engineer --depends-on <design-id>
+   orca task create --title "Build settings UI" --role engineer --depends-on <design-id>
+   orca task create --title "Review & integrate" --role integrator --depends-on <api-id>,<ui-id>
+   orca task complete --summary "Decomposed into 4 subtasks"
+
+3. Scheduler sees design task is ready → provisions sandbox → architect agent runs
+
+4. Architect agent calls:
+   orca task complete --summary "Designed API: GET/PUT /settings" --artifact "docs/settings-api.md"
+
+5. Scheduler sees API and UI tasks are ready → provisions 2 sandboxes in parallel
+
+6. Engineer agents each call:
+   orca git push --message "Implement settings API"
+   orca git pr --title "Settings API implementation"
+   orca task complete --summary "Built and tested settings API"
+
+7. Scheduler sees integrator task is ready → provisions sandbox
+
+8. Integrator agent merges branches, runs tests, calls:
+   orca task complete --summary "Merged and tested, all green"
+```
+
+---
+
+## Open Questions
+
+| # | Question |
+|---|---------|
+| CQ-01 | Should `orca` be a standalone npm package published to the registry, or bundled in the worker image only? |
+| CQ-02 | Token auth for the CLI — should we use the sandbox's managed identity, a job-scoped JWT, or a simple shared secret? |
+| CQ-03 | Should `orca git pr` call the ADO/GitHub API directly, or go through the Orchestra API (which proxies the call)? Going through Orchestra is cleaner for auth but adds latency. |
+| CQ-04 | Should `orca task wait` block the agent (polling) or should the scheduler handle dependency resolution entirely? |
+| CQ-05 | Rate limiting — should the CLI enforce a max tasks-per-minute to prevent runaway decomposition? |

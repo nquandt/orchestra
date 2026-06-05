@@ -30,6 +30,7 @@ public class DockerSandboxService : ISandboxService
         {
             "-e", $"SHIM_SECRET={secret}",
             "-e", $"SHIM_PORT=8765",
+            "-e", $"JOB_ID={job.Id}",
         };
 
         // Pass Foundry config if available
@@ -53,12 +54,14 @@ public class DockerSandboxService : ISandboxService
             envArgs.AddRange(["-e", $"REPO_BRANCH={job.Branch}"]);
         }
 
-        // Pass ADO PAT if configured
-        var adoPat = _config["Ado:Pat"];
+        // Pass git credentials
+        var adoPat = _config["Git:Ado:Pat"] ?? _config["Ado:Pat"];
         if (!string.IsNullOrEmpty(adoPat))
-        {
             envArgs.AddRange(["-e", $"ADO_PAT={adoPat}"]);
-        }
+
+        var githubPat = _config["Git:GitHub:Pat"];
+        if (!string.IsNullOrEmpty(githubPat))
+            envArgs.AddRange(["-e", $"GITHUB_PAT={githubPat}"]);
 
         var args = new List<string>
         {

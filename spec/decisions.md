@@ -90,9 +90,28 @@ Options considered:
 
 **Decision:** ACA for both Orchestrator and Frontend. Subscription: `32eb45e9-dda3-45f8-9574-c6f85cafee1a`. Sandbox group already exists.
 
+### ADR-06: Data Access — Dapper + DbUp over EF Core
+
+**Status:** ✅ Decided (pending implementation)
+
+**Decision:** Replace EF Core with **Dapper** for SQL access and **DbUp** for schema migrations.
+
+**Rationale:**
+- Dapper gives explicit control over SQL, better performance, no magic
+- DbUp provides simple, versioned migration scripts (plain SQL files) — easier to review and reason about than EF migrations
+- EF Core's change tracking and LINQ translation add complexity we don't need for this workload
+- Current EF Core usage is thin (basic CRUD) — migration cost is low
+
+**Implementation plan:**
+1. Add `Dapper` and `DbUp` NuGet packages to `Orchestra.Shared`
+2. Create `migrations/` folder with numbered SQL scripts (`001_initial.sql`, etc.)
+3. Run DbUp on startup (same as current `EnsureCreatedAsync` pattern)
+4. Replace `OrchestraDb` DbContext with a `IDbConnectionFactory` that returns `SqlConnection` / `SqliteConnection`
+5. Write repository classes with raw SQL via Dapper
+6. Remove EF Core packages
+
 ---
 
-## Accepted Trade-offs
 
 | Trade-off | Rationale |
 |-----------|-----------|

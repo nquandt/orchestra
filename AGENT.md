@@ -56,7 +56,7 @@ spikes/                      → Completed spike experiments
 ## Development commands
 
 ```bash
-# Start everything (API + Processor via Aspire)
+# Start everything locally (API + Processor via Aspire)
 dotnet run --project src/Orchestra.AppHost
 
 # Rebuild React frontend after changes
@@ -67,6 +67,18 @@ cd src/Orchestra.Worker && docker build -t orchestra-worker .
 
 # Public tunnel (optional)
 cloudflared tunnel --no-autoupdate --url http://127.0.0.1:5013
+
+# Deploy to Azure (everything)
+./deploy.sh
+
+# Deploy only infra (Bicep: sandbox group, Foundry, ACR, RBAC)
+./deploy.sh --infra-only
+
+# Deploy only worker image to ACR
+./deploy.sh --worker-only
+
+# Deploy only Aspire app (API + Processor to ACA)
+./deploy.sh --app-only
 ```
 
 ## Azure configuration
@@ -100,9 +112,16 @@ cloudflared tunnel --no-autoupdate --url http://127.0.0.1:5013
 
 ## What's NOT done yet (see TODO.md)
 
-- Entra ID auth (no login yet — open access)
-- ADO repo browser (currently user types repo URL manually)
-- Pause/resume endpoints
+**Phase 8 — Cloud Deployment (current focus):**
+- Dedicated Azure resource group + Foundry resource + ACA sandbox group
+- `AcaSandboxService` (swap Docker for ACA sandboxes)
+- Worker image pushed to Azure Container Registry
+- Aspire publish to ACA
+- Azure SQL for production
+- Entra ID auth
+
+**Phase 9 — Polish:**
+- Pause/resume (snapshot sandbox)
+- ADO repo browser
 - Task system / scheduler in Processor
 - Role-based agent execution
-- Azure deploy (currently local Docker only)

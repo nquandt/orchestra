@@ -1,0 +1,15 @@
+{
+  "name": "@orchestra/cli",
+  "version": "0.1.0",
+  "description": "Orchestra CLI — agent-facing command interface for task management, git, and dogfooding",
+  "private": true,
+  "bin": {
+    "orca": "./bin/orca.js"
+  },
+  "dependencies": {
+    "commander": "^13.0.0"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

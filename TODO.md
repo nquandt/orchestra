@@ -6,7 +6,7 @@
 - [x] Processor project (Orchestra.Processor)
 - [x] React SPA (Orchestra.Web) via Vite
 - [x] ServiceDefaults wired up
-- [x] All projects building and running
+- [x] All projects building and running via Aspire
 
 ## Phase 2: Domain Model & Database ✅
 - [x] Shared library project (Orchestra.Shared) for domain types
@@ -18,63 +18,98 @@
 
 ## Phase 3: Worker Image ✅
 - [x] Dockerfile: node:24 + pi + @nquandt/pi-azure-foundry
-- [x] entrypoint.sh: clone repo → start pi RPC
-- [x] WebSocket shim (shim.js)
+- [x] entrypoint.sh: clone repo → configure pi-azure-foundry → start shim
+- [x] WebSocket shim (shim.js) with auth
 - [x] Image builds and runs correctly
-- [x] Shim accepts WebSocket connections with auth
+- [x] pi-azure-foundry loads and discovers Foundry deployments
 
 ## Phase 4: API Endpoints ✅
-- [x] POST /api/jobs — create a job (provisions worker container)
+- [x] POST /api/jobs — create job + provision worker container
 - [x] GET /api/jobs — list jobs
 - [x] GET /api/jobs/{id} — job detail + status
-- [x] DELETE /api/jobs/{id} — cancel + cleanup
+- [x] DELETE /api/jobs/{id} — cancel + cleanup container
 - [x] GET /api/jobs/{id}/events — SSE stream of RPC events
-- [x] POST /api/jobs/{id}/hitl/respond — send HITL response to agent
-- [x] GET /api/models — list available models
-- [x] GET /api/projects + POST /api/projects
-- [ ] POST /api/jobs/{id}/pause — pause/stop worker
-- [ ] POST /api/jobs/{id}/resume — resume worker
+- [x] POST /api/jobs/{id}/hitl/respond — relay human input to agent
+- [x] GET /api/models — list available Foundry models
+- [x] GET/POST /api/projects
+- [x] GET /api/health
 
 ## Phase 5: Sandbox/Container Service ✅
 - [x] ISandboxService interface
 - [x] DockerSandboxService (local dev — runs worker image via Docker)
-- [x] RPC bridge: WebSocket client connecting to worker shim
-- [x] Event forwarding: worker events → SSE to frontend
+- [x] RPC bridge with multi-subscriber event broadcasting
+- [x] Event forwarding: worker → WebSocket → Channel → SSE to frontend
 - [x] Secret-based auth between orchestrator and shim
-- [ ] HITL relay: frontend response → API → worker RPC stdin (wired but untested)
+- [x] Auto-complete: monitor agent_end/pi_exit → mark job Completed
+- [x] Auto-cleanup: delete container on job completion
 
-## Phase 6: Frontend Shell 🟡
-- [x] Layout / nav shell
+## Phase 6: Frontend ✅
+- [x] App shell with nav
 - [x] Dashboard page (job list with status badges)
-- [x] New Job form (repo URL + branch + task description + model picker)
-- [x] Job View page (streaming output, tool call panel)
+- [x] New Job form (repo URL + branch + task + model picker)
+- [x] Job View page (streaming output, tool indicators)
 - [x] HITL dialog widgets (confirm, select, input)
-- [x] Pause / Resume / Cancel buttons
+- [x] Cancel button
 - [x] SSE client for real-time event streaming
-- [ ] Verify frontend works end-to-end with live agent output
+- [x] Raw events viewer (collapsible)
+- [x] SPA served as static files from API (no separate frontend server)
 
-## Phase 7: Integration & Polish 🟡
-- [x] End-to-end: submit job → worker starts → RPC connected → events flow through SSE
-- [ ] Test with actual LLM (need API key or Foundry MI passed to container)
-- [ ] Error handling (failed sandbox, agent crash)
-- [ ] Job cleanup on cancel/complete (container deletion)
-- [ ] Fix Aspire AppHost DCP crash (or use direct dotnet run for now)
+## Phase 7: Integration ✅
+- [x] End-to-end: submit job → worker starts → pi runs → events stream → job completes
+- [x] Azure AI Foundry working via API key (local) and managed identity (cloud)
+- [x] Cloudflare tunnel for public access
+- [x] Git repo set up (github.com/nquandt/orchestra)
+- [x] AGENT.md and DEVELOPMENT.md
 
-## Known Issues
-- Aspire `aspire start` DCP crashes ("Watch task terminated unexpectedly") — works with `dotnet run` directly
-- pi needs an API key (ANTHROPIC_API_KEY or similar) or Foundry MI to actually complete prompts
-- Worker `rm -rf /workspace/.pi` is a hack — need better project-level extension isolation
+## Phase 8: Cloud Deployment ✅
+- [x] Create dedicated Azure resource group
+- [x] Aspire publish config targeting ACA
+- [x] Azure SQL provisioned
+- [x] Service Bus provisioned
+- [x] SPA embedded in API publish output
+- [x] Deployed and accessible at public URL
+- [ ] Create dedicated Foundry resource + deploy model
+- [ ] Create dedicated ACA sandbox group with system MI
+- [ ] Grant sandbox MI → Foundry RBAC
+- [ ] AcaSandboxService implementation
+- [ ] Push worker image to ACR
+- [ ] Environment-based config (Docker vs ACA sandbox toggle)
 
-## How to run (current state)
-```bash
-# Terminal 1: API
-cd src/Orchestra.Api && dotnet run --urls "http://localhost:5013"
+## Phase 8.5: Git & Credentials 🟡 ← CURRENT
+- [ ] Git credential system (ADO PAT, GitHub PAT, extensible)
+- [ ] Secure credential injection into worker containers
+- [ ] ADO PAT configuration in API settings / .env
+- [ ] GitHub PAT support (future)
+- [ ] "Open Pull Request" button on job view (ADO API)
+- [ ] Auto-create branch per job: `orchestra/<jobId>/<slug>`
 
-# Terminal 2: Frontend
-cd src/Orchestra.Web && npm run dev -- --port 5173
+## Phase 8.6: Live Chat Feed 🟡
+- [ ] Fix RPC event parsing in frontend (assistantMessageEvent structure)
+- [ ] Chat-style message feed (user prompt → agent response → tool calls)
+- [ ] Tool call display (name, args, output)
+- [ ] File diff preview for edit tool calls
+- [ ] Streaming text with cursor indicator
 
-# Browser: http://localhost:5173
+## Phase 9: Task System
+- [ ] Task API endpoints (CRUD + status transitions)
+- [ ] Task board UI (kanban view)
+- [ ] Scheduler in Processor (poll ready tasks, provision sandboxes)
+- [ ] Agent task skill (pi skill so agents can create/update tasks)
 
-# To test with an actual model, set ANTHROPIC_API_KEY env var before starting API
-# (it gets passed through to worker containers)
-```
+## Phase 9: Task System & CLI
+- [ ] Task API endpoints (CRUD + status transitions + complete/fail)
+- [ ] `orca` CLI (Node.js) — task create/complete/fail, job list, git push/pr, whoami
+- [ ] Install `orca` in worker Docker image
+- [ ] Pi skill documenting `orca` usage
+- [ ] Inject ORCA_API_URL + ORCA_TOKEN into sandbox env
+- [ ] PR creation endpoint (POST /api/jobs/{id}/pr)
+- [ ] Scheduler in Processor (poll ready tasks, provision sandboxes)
+- [ ] End-to-end: agent spawns subtasks via `orca task create`
+
+## Phase 10: Polish & Hardening
+- [ ] Refactor off EF Core → Dapper for SQL access + DbUp for migrations
+- [ ] Pause/resume endpoints (snapshot sandbox)
+- [ ] Error handling UI (failed jobs, agent crashes)
+- [ ] ADO repo browser (replace manual URL input)
+- [ ] Entra ID login (MSAL)
+- [ ] Role-based agent execution
