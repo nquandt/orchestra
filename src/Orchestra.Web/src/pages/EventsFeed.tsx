@@ -217,15 +217,16 @@ export function EventsFeed() {
   // Live subscription
   useEffect(() => {
     if (!live) return;
-    const unsub = subscribeToAllEvents(evt => {
+    let cleanup: (() => void) | undefined;
+    subscribeToAllEvents(evt => {
       setEvents(prev => {
         // Deduplicate by id
         if (prev.some(e => e.id === evt.id)) return prev;
         return [evt, ...prev];
       });
       setTotal(t => t + 1);
-    });
-    return unsub;
+    }).then(unsub => { cleanup = unsub; });
+    return () => { cleanup?.(); };
   }, [live]);
 
   // Load more

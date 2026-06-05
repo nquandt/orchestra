@@ -1,6 +1,8 @@
 import { Outlet, useLocation, useNavigate } from '@tanstack/react-router'
 import { useState } from 'react'
+import { useMsal } from '@azure/msal-react'
 import { version } from '../package.json'
+import { AuthGuard } from './auth/AuthGuard'
 
 function App() {
   const navigate = useNavigate()
@@ -22,6 +24,7 @@ function App() {
   const buildSourceLabel = isDockerBuild ? 'docker' : 'git'
 
   return (
+    <AuthGuard>
     <div style={{ maxWidth: '1100px', margin: '0 auto', padding: '1rem' }}>
       <header style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', marginBottom: '0', borderBottom: '1px solid #333', paddingBottom: '0.75rem', justifyContent: 'space-between' }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
@@ -29,14 +32,17 @@ function App() {
           <h1 style={{ margin: 0, fontSize: '1.5rem' }}>Orchestra</h1>
           <span style={{ color: '#888', fontSize: '0.85rem' }}>Agent Orchestration Platform</span>
         </div>
-        <VersionDisplay 
-          version={version}
-          buildSource={buildSource}
-          buildSourceLabel={buildSourceLabel}
-          showTooltip={showVersionTooltip}
-          onMouseEnter={() => setShowVersionTooltip(true)}
-          onMouseLeave={() => setShowVersionTooltip(false)}
-        />
+        <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
+          <UserInfo />
+          <VersionDisplay 
+            version={version}
+            buildSource={buildSource}
+            buildSourceLabel={buildSourceLabel}
+            showTooltip={showVersionTooltip}
+            onMouseEnter={() => setShowVersionTooltip(true)}
+            onMouseLeave={() => setShowVersionTooltip(false)}
+          />
+        </div>
       </header>
 
       {/* Tab Nav */}
@@ -51,6 +57,7 @@ function App() {
       {/* Content */}
       <Outlet />
     </div>
+    </AuthGuard>
   )
 }
 
@@ -150,6 +157,30 @@ function TabButton({ label, active, onClick }: { label: string; active: boolean;
       {label}
     </button>
   )
+}
+
+function UserInfo() {
+  const { instance, accounts } = useMsal();
+  const account = accounts[0];
+  if (!account) return null;
+
+  const handleSignOut = () => {
+    instance.logoutRedirect({ postLogoutRedirectUri: window.location.origin });
+  };
+
+  return (
+    <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+      <span style={{ fontSize: '0.8rem', color: '#8b949e', maxWidth: '200px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+        {account.name || account.username}
+      </span>
+      <button
+        onClick={handleSignOut}
+        style={{ fontSize: '0.75rem', padding: '3px 10px', backgroundColor: 'transparent', border: '1px solid #444', color: '#8b949e' }}
+      >
+        Sign out
+      </button>
+    </div>
+  );
 }
 
 export default App

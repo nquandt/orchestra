@@ -10,6 +10,8 @@
     "preview": "vite preview"
   },
   "dependencies": {
+    "@azure/msal-browser": "^3",
+    "@azure/msal-react": "^2",
     "@tanstack/react-router": "^1.170.11",
     "react": "^19.2.6",
     "react-dom": "^19.2.6"

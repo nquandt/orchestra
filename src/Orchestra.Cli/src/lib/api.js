@@ -3,6 +3,11 @@
 /**
  * HTTP client for the Orchestra API.
  * Uses native fetch (Node 20+).
+ *
+ * Token resolution order:
+ *   1. opts.token (explicit, covers ORCA_TOKEN injected by orchestrator)
+ *   2. Stored MSAL token from ~/.orca/token-cache.json (orca login)
+ *   3. No token → API returns 401 → helpful error message
  */
 
 const { error } = require("./output");
@@ -25,8 +30,18 @@ async function request(apiUrl, path, opts = {}) {
     Accept: "application/json",
   };
 
-  if (opts.token) {
-    headers["Authorization"] = `Bearer ${opts.token}`;
+  // Prefer explicit token (ORCA_TOKEN / --token flag), then fall back to
+  // the token cached by `orca login`.
+  let token = opts.token;
+  if (!token) {
+    try {
+      const { getStoredToken } = require("./auth");
+      token = await getStoredToken(apiUrl);
+    } catch { /* auth module unavailable */ }
+  }
+
+  if (token) {
+    headers["Authorization"] = `Bearer ${token}`;
   }
 
   let url = `${apiUrl}${path}`;
@@ -50,6 +65,13 @@ async function request(apiUrl, path, opts = {}) {
     });
   } catch (err) {
     error(`Failed to connect to Orchestra API at ${apiUrl}: ${err.message}`);
+  }
+
+  if (res.status === 401) {
+    error(
+      'Unauthorized. Run "orca login" to authenticate (or set ORCA_TOKEN).',
+      1
+    );
   }
 
   if (res.status === 404) {

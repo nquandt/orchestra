@@ -6,6 +6,147 @@ Orchestra uses **managed identity everywhere**. No static credentials are stored
 
 ---
 
+## Entra ID Authentication
+
+All user-facing surfaces (web app, CLI) require authentication against the Orchestra Entra ID app registration. Any valid member of the configured tenant can use the platform — no explicit role assignment is required.
+
+### App Registration Setup (Azure Portal)
+
+A **single app registration** covers both the SPA and the API:
+
+| Setting | Value |
+|---------|-------|
+| Name | `Orchestra` (or similar) |
+| Supported account types | **Single tenant** (this org only) |
+| Platform | **Single-page application** — add redirect URIs for all environments |
+| Redirect URIs | `http://localhost:5173` (Vite dev), `https://<prod-url>` |
+| Expose an API | Add scope: `user_impersonation` → full URI becomes `api://<clientId>/user_impersonation` |
+| Access token version | **2** (default for SPA) |
+
+No client secret is needed — the SPA and CLI are both **public clients**.
+
+Required config values (see [Configuration](#configuration) below):
+- **Tenant ID** — found on the Entra ID overview page
+- **Client ID** — the app registration's Application (client) ID
+
+### `/api/auth/config` — Anonymous Config Endpoint
+
+The API exposes `/api/auth/config` without authentication. It returns the MSAL configuration so that neither the SPA bundle nor the CLI binary need to have Entra IDs baked in at build time:
+
+```json
+{
+  "tenantId": "<tenant-id>",
+  "clientId": "<client-id>",
+  "scopes": ["api://<client-id>/user_impersonation"]
+}
+```
+
+The SPA fetches this on startup (`initializeMsal()` in `main.tsx`) before React renders. The CLI fetches it before every `orca login` and before every silent token refresh.
+
+### Web App Authentication Flow
+
+```
+1. Browser loads / from Orchestra API (SPA static files)
+2. main.tsx: fetch /api/auth/config → initialize MSAL PublicClientApplication
+3. MSAL handles any pending redirect result (handleRedirectPromise)
+4. App renders → AuthGuard checks useIsAuthenticated()
+5. If not authenticated → instance.loginRedirect({ scopes }) → Entra ID login page
+6. After login Entra redirects back to redirectUri (window.location.origin)
+7. handleRedirectPromise() processes the code → stores tokens in sessionStorage
+8. AuthGuard sees isAuthenticated = true → renders the app
+9. api.ts apiFetch(): calls getAccessToken() → acquireTokenSilent() → attaches
+   Authorization: Bearer <access_token> to every API request
+10. API validates JWT: signature, issuer (single tenant), audience (api://<clientId>)
+```
+
+**SSE endpoints** (`/api/jobs/{id}/events`, `/api/events/stream`) use `EventSource`, which does not support custom headers. The token is passed as a `?access_token=` query parameter instead. The JWT Bearer middleware's `OnMessageReceived` event extracts it from the query string before validation.
+
+### CLI Authentication Flow (Human Users)
+
+The CLI uses the **OAuth 2.0 Device Code flow** — no browser required on the same machine:
+
+```bash
+$ orca login
+Starting device code authentication...
+
+To sign in, use a web browser to open https://microsoft.com/devicelogin
+and enter the code XXXXXXXXX to authenticate.
+
+✓ Logged in as Jane Smith <jane@yourcompany.com>
+```
+
+The token cache is stored at `~/.orca/token-cache.json` (MSAL serialized format). On subsequent commands, `getStoredToken()` in `src/lib/auth.js` silently refreshes the access token using the stored refresh token. The token is attached to every API request automatically — no need to set `ORCA_TOKEN` manually.
+
+```bash
+orca logout   # removes ~/.orca/token-cache.json
+```
+
+`orca whoami` shows both the environment context (job/task/project IDs) and the resolved Entra identity.
+
+### CLI Authentication Flow (Worker Sandboxes)
+
+Worker sandboxes run `orca` as part of the agent workflow. They do **not** use `orca login` — the orchestrator injects a pre-acquired token as an environment variable:
+
+```
+ORCA_TOKEN=<access_token>
+```
+
+`ORCA_TOKEN` takes priority over any cached token in `api.js`. The token is never written to disk inside the sandbox.
+
+> **TODO (orchestrator):** Before provisioning each sandbox, `DockerSandboxService` / `AcaSandboxService` must acquire an access token for the API using the orchestrator's managed identity (`DefaultAzureCredential` with scope `api://<clientId>/.default`) and inject it as `ORCA_TOKEN` into the sandbox environment. This is a required follow-up before workers can call `orca task` commands.
+
+### API Authorization
+
+All `/api/*` routes require authentication via a **fallback authorization policy** (`RequireAuthenticatedUser`). Two endpoints are explicitly exempted with `.AllowAnonymous()`:
+
+| Endpoint | Reason |
+|----------|--------|
+| `GET /api/health` | Health probes from infrastructure |
+| `GET /api/auth/config` | Required by SPA and CLI before they can obtain a token |
+
+### Configuration
+
+The API reads Entra configuration from `AzureAd:*` in `IConfiguration`:
+
+```json
+// appsettings.json
+{
+  "AzureAd": {
+    "Instance": "https://login.microsoftonline.com/",
+    "TenantId": "<YOUR-TENANT-ID>",
+    "ClientId": "<YOUR-CLIENT-ID>",
+    "Audience": "api://<YOUR-CLIENT-ID>"
+  }
+}
+```
+
+For local development, add these to `.env` (gitignored):
+
+```bash
+AZURE_AD_TENANT_ID=<your-tenant-id>
+AZURE_AD_CLIENT_ID=<your-client-id>
+```
+
+The `.env` loader in `Program.cs` maps `AZURE_AD_TENANT_ID` → `AzureAd:TenantId` and `AZURE_AD_CLIENT_ID` → `AzureAd:ClientId`.
+
+In Azure (ACA), set as environment variables or Key Vault references:
+
+```
+AzureAd__TenantId=<tenant-id>
+AzureAd__ClientId=<client-id>
+```
+
+### Roles (Future)
+
+Currently any authenticated member of the tenant has full access. To add role-based restrictions later:
+
+1. Define App Roles in the app registration manifest (e.g. `Orchestra.User`, `Orchestra.Admin`)
+2. Assign users or groups to roles in Azure Portal → Enterprise Applications → your app → Users and Groups
+3. Add `.RequireRole("Orchestra.User")` to the fallback authorization policy or individual endpoints
+4. The `roles` claim will be present in the JWT automatically
+
+---
+
 ## Identity Principals
 
 | Principal | Type | Purpose |

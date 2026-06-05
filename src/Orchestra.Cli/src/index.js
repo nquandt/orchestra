@@ -5,6 +5,8 @@ const { registerTaskCommands } = require("./commands/task");
 const { registerJobCommands } = require("./commands/job");
 const { registerGitCommands } = require("./commands/git");
 const { registerWhoamiCommand } = require("./commands/whoami");
+const { registerLoginCommand } = require("./commands/login");
+const { registerLogoutCommand } = require("./commands/logout");
 const pkg = require("../package.json");
 
 const program = new Command();
@@ -29,6 +31,8 @@ Environment Variables:
 
 Examples:
   orca whoami                                  Show agent identity
+  orca login                                   Authenticate via device code
+  orca logout                                  Clear stored credentials
   orca task create --title "Fix the bug"       Create a subtask
   orca task complete --summary "Done"          Mark current task completed
   orca git push --message "Add feature"        Commit and push changes
@@ -40,6 +44,8 @@ registerTaskCommands(program);
 registerJobCommands(program);
 registerGitCommands(program);
 registerWhoamiCommand(program);
+registerLoginCommand(program);
+registerLogoutCommand(program);
 
 program.parseAsync(process.argv).catch((err) => {
   console.error(`error: ${err.message}`);

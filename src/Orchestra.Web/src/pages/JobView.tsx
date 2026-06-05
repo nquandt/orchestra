@@ -45,7 +45,8 @@ export function JobView({ jobId }: { jobId: string }) {
     }
 
     let cleanup: (() => void) | undefined;
-    subscribeToEvents(jobId, (evt: RpcEvent) => {
+    subscribeToEvents(jobId, (data: unknown) => {
+      const evt = data as RpcEvent;
       switch (evt.type) {
         case 'message_start':
           if (evt.message?.role === 'user') {
@@ -163,8 +164,7 @@ export function JobView({ jobId }: { jobId: string }) {
           break;
 
         case 'stream_end':
-          // Server closed the stream — job is terminal, stop reconnecting
-          unsub();
+          // Server signaled stream is done — stop will happen via cleanup
           break;
 
         case 'agent_end':
