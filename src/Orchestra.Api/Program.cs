@@ -295,20 +295,22 @@ app.MapGet("/api/jobs/{id}/events", async (
     ctx.Response.Headers.Connection = "keep-alive";
 
     var ct = ctx.RequestAborted;
-    // Client passes ?since=<ISO> to resume without replaying history
-    DateTime? lastSeen = since is not null && DateTime.TryParse(since, out var dt) ? dt : null;
+    // Track by last seen ID to avoid timestamp tie issues
+    string? lastId = since; // ?since= now carries the last event ID
     var noNewEventsSince = DateTime.UtcNow;
 
     try
     {
         while (!ct.IsCancellationRequested)
         {
-            var newEvents = await events.GetByJobIdAsync(id, lastSeen);
+            var newEvents = await events.GetByJobIdAsync(id, lastId);
             foreach (var evt in newEvents)
             {
-                await ctx.Response.WriteAsync($"data: {evt.Data}\n\n", ct);
+                await ctx.Response.WriteAsync($"data: {evt.Data}", ct);
+                // Include event ID so client can resume from here
+                await ctx.Response.WriteAsync($"\nid: {evt.Id}\n\n", ct);
                 await ctx.Response.Body.FlushAsync(ct);
-                lastSeen = evt.CreatedAt;
+                lastId = evt.Id;
                 noNewEventsSince = DateTime.UtcNow;
             }
 

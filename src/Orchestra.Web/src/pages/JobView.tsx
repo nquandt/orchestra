@@ -121,8 +121,9 @@ function assembleMessages(events: RpcEvent[], idBase: number): ChatMessage[] {
 
         let chunk = '';
         if (ame.type === 'text_delta')  chunk = ame.delta ?? '';
-        if (ame.type === 'text_end')    chunk = ame.content ?? '';   // non-streaming model
-        if (ame.type === 'text_start')  chunk = ame.text ?? '';
+        // text_end: only use if we have NO delta content yet (non-streaming model)
+        if (ame.type === 'text_end' && !assistantBuf) chunk = ame.content ?? '';
+        // text_start is just an empty marker — skip it
 
         if (chunk) {
           assistantBuf += chunk;
@@ -133,14 +134,15 @@ function assembleMessages(events: RpcEvent[], idBase: number): ChatMessage[] {
 
       case 'message_end':
         if (evt.message?.role === 'assistant') {
-          // Finalize — if model sent content in message_end.content[], use that as fallback
-          const content = (evt.message.content ?? [])
+          // message_end.message.content is the authoritative complete text
+          const finalText = (evt.message.content ?? [])
             .filter((c: any) => c.type === 'text')
             .map((c: any) => c.text || '')
             .join('');
-          if (content && !assistantBuf) assistantBuf = content;
+          // Use finalText if buffer is empty (non-streaming) or if it's longer (more reliable)
+          if (finalText && finalText.length >= assistantBuf.length) assistantBuf = finalText;
           if (!assistantModel && evt.message.model) assistantModel = evt.message.model;
-          flushAssistant(false);  // finalize
+          flushAssistant(false);
         }
         break;
 
@@ -229,13 +231,16 @@ export function JobView({ jobId, onBack }: { jobId: string; onBack: () => void }
     subscribeToEvents(jobId, (data: unknown) => {
       const evt = data as RpcEvent;
 
-      // Handle HITL separately (doesn't go in rawEvents)
+      // Skip synthetic/infrastructure events (no type field or known non-display types)
+      if (!evt.type || evt.type === 'stream_end') return;
+      if (['job.created','job.running','sandbox.created','worker.started','worker.completed'].includes(evt.type)) return;
+
+      // Handle HITL separately
       if (evt.type === 'extension_ui_request' &&
           ['confirm', 'select', 'input'].includes(evt.request?.type)) {
         setHitlPrompt(evt);
         return;
       }
-      if (evt.type === 'stream_end') return;
 
       setRawEvents(prev => [...prev, evt]);
     }).then(unsub => { cleanup = unsub; });

@@ -18,17 +18,24 @@ public class JobEventRepository
             """, evt);
     }
 
-    public async Task<IEnumerable<JobEvent>> GetByJobIdAsync(string jobId, DateTime? since = null)
+    public async Task<IEnumerable<JobEvent>> GetByJobIdAsync(string jobId, string? afterId = null)
     {
         using var conn = _factory.CreateConnection();
-        if (since.HasValue)
+        if (afterId != null)
         {
+            // Use ID-based pagination to avoid timestamp tie issues
             return await conn.QueryAsync<JobEvent>(
-                "SELECT * FROM JobEvents WHERE JobId = @JobId AND CreatedAt > @Since ORDER BY CreatedAt",
-                new { JobId = jobId, Since = since.Value });
+                @"SELECT * FROM JobEvents 
+                  WHERE JobId = @JobId 
+                  AND CreatedAt > (SELECT CreatedAt FROM JobEvents WHERE Id = @AfterId)
+                  OR (JobId = @JobId AND Id != @AfterId 
+                      AND CreatedAt = (SELECT CreatedAt FROM JobEvents WHERE Id = @AfterId)
+                      AND Id > @AfterId)
+                  ORDER BY CreatedAt, Id",
+                new { JobId = jobId, AfterId = afterId });
         }
         return await conn.QueryAsync<JobEvent>(
-            "SELECT * FROM JobEvents WHERE JobId = @JobId ORDER BY CreatedAt",
+            "SELECT * FROM JobEvents WHERE JobId = @JobId ORDER BY CreatedAt, Id",
             new { JobId = jobId });
     }
 

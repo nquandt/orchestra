@@ -26,7 +26,7 @@ const jobDetailRoute = new Route({
 
 function JobDetailView() {
   const params = jobDetailRoute.useParams()
-  return <JobView jobId={params.jobId} />
+  return <JobView jobId={params.jobId} onBack={() => window.history.back()} />
 }
 
 // Tasks route
