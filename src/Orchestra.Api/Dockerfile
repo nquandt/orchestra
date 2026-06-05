@@ -18,7 +18,7 @@ COPY Orchestra.Shared/ Orchestra.Shared/
 COPY Orchestra.Api/ Orchestra.Api/
 COPY Orchestra.Web/ Orchestra.Web/
 
-RUN cd Orchestra.Web && npm ci --silent && npm run build
+RUN cd Orchestra.Web && npm ci --legacy-peer-deps --silent && npm run build
 RUN dotnet publish Orchestra.Api/Orchestra.Api.csproj -c Release -o /app/publish
 
 # Runtime image with aca CLI
