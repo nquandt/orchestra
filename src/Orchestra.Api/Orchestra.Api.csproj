@@ -22,7 +22,9 @@
   </PropertyGroup>
 
   <!-- Build and include SPA in publish output -->
-  <Target Name="BuildSpa" BeforeTargets="Build" Condition="Exists('$(SpaRoot)/package.json')">
+  <!-- SPA is built by the Dockerfile before dotnet publish; skip here to avoid hash conflicts -->
+  <Target Name="BuildSpa" BeforeTargets="Build"
+          Condition="Exists('$(SpaRoot)/package.json') AND '$(DOTNET_RUNNING_IN_CONTAINER)' != 'true'">
     <Exec Command="npm ci --silent" WorkingDirectory="$(SpaRoot)" Condition="!Exists('$(SpaRoot)/node_modules')" />
     <Exec Command="npm run build" WorkingDirectory="$(SpaRoot)" />
   </Target>

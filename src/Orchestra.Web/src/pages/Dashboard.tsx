@@ -1,6 +1,6 @@
 import { useState, useEffect } from 'react';
 import { useNavigate } from '@tanstack/react-router';
-import { fetchJobs, createJob, cancelJob, fetchCredentials, type Job, type GitCredentialInfo } from '../services/api';
+import { fetchJobs, createJob, cancelJob, fetchCredentials, fetchModels, type Job, type GitCredentialInfo, type Model } from '../services/api';
 
 export function Dashboard() {
   const navigate = useNavigate();
@@ -98,13 +98,18 @@ function NewJobForm({ onCreated }: { onCreated: () => void }) {
   const [repoUrl, setRepoUrl] = useState('https://github.com/nquandt/orchestra');
   const [prompt, setPrompt] = useState('');
   const [branch, setBranch] = useState('main');
-  const [model, setModel] = useState('gpt-4o');
+  const [model, setModel] = useState('');
   const [credentialName, setCredentialName] = useState('');
   const [credentials, setCredentials] = useState<GitCredentialInfo[]>([]);
+  const [models, setModels] = useState<Model[]>([]);
   const [submitting, setSubmitting] = useState(false);
 
   useEffect(() => {
     fetchCredentials().then(setCredentials);
+    fetchModels().then(ms => {
+      setModels(ms);
+      if (ms.length > 0 && !model) setModel(ms[0].id);
+    });
   }, []);
 
   // Auto-select credential based on repo URL type
@@ -165,8 +170,10 @@ function NewJobForm({ onCreated }: { onCreated: () => void }) {
       <div style={{ marginBottom: '0.5rem' }}>
         <label>Model</label>
         <select value={model} onChange={(e) => setModel(e.target.value)} style={input}>
-          <option value="gpt-5.4-nano">GPT 5.4 Nano</option>
-          <option value="Kimi-K2.6">Kimi K2.6</option>
+          {models.length === 0 && <option value="">Loading models...</option>}
+          {models.map(m => (
+            <option key={m.id} value={m.id}>{m.name} ({m.provider})</option>
+          ))}
         </select>
       </div>
       <button type="submit" disabled={submitting}>

@@ -290,10 +290,37 @@ app.MapPost("/api/projects", async (CreateProjectRequest req, ProjectRepository 
 });
 
 // --- Models ---
-app.MapGet("/api/models", () => new[]
+// --- Models (dynamic from Foundry) ---
+app.MapGet("/api/models", async (IConfiguration cfg) =>
 {
-    new { id = "gpt-4o", name = "GPT-4o", provider = "OpenAI" },
-    new { id = "gpt-5.4-nano", name = "GPT 5.4 Nano (limited)", provider = "OpenAI" },
+    var resourceId = cfg["Foundry:ResourceId"];
+    var projectId = cfg["Foundry:ProjectId"];
+    var apiKey = cfg["foundry-api-key"];
+
+    if (string.IsNullOrEmpty(resourceId) || string.IsNullOrEmpty(apiKey))
+        return Results.Ok(Array.Empty<object>());
+
+    try
+    {
+        using var http = new HttpClient();
+        http.DefaultRequestHeaders.Add("api-key", apiKey);
+        var url = $"https://{resourceId}.services.ai.azure.com/api/projects/{projectId}/deployments?api-version=v1";
+        var resp = await http.GetFromJsonAsync<JsonElement>(url);
+        var deployments = resp.GetProperty("value").EnumerateArray()
+            .Select(d => new
+            {
+                id = d.GetProperty("name").GetString(),
+                name = d.TryGetProperty("modelName", out var mn) ? mn.GetString() : d.GetProperty("name").GetString(),
+                provider = d.TryGetProperty("modelPublisher", out var mp) ? mp.GetString() : "OpenAI",
+            })
+            .ToArray();
+        return Results.Ok(deployments);
+    }
+    catch (Exception ex)
+    {
+        app.Logger.LogWarning(ex, "Failed to fetch models from Foundry");
+        return Results.Ok(Array.Empty<object>());
+    }
 });
 
 // --- Credentials ---
