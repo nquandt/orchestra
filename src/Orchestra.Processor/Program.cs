@@ -1,6 +1,5 @@
 using System.Text.Json;
 using Azure.Messaging.ServiceBus;
-using Microsoft.EntityFrameworkCore;
 using Orchestra.Shared.Data;
 using Orchestra.Shared.Models;
 
@@ -8,17 +7,16 @@ var builder = Host.CreateApplicationBuilder(args);
 
 builder.AddServiceDefaults();
 
-// Database
+// Database — SQL Server via Aspire or SQLite fallback
 var sqlConn = builder.Configuration.GetConnectionString("orchestradb");
-if (!string.IsNullOrEmpty(sqlConn))
-{
-    builder.AddSqlServerDbContext<OrchestraDb>("orchestradb");
-}
-else
-{
-    var dbPath = Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "..", "orchestra.db");
-    builder.Services.AddDbContext<OrchestraDb>(o => o.UseSqlite($"Data Source={dbPath}"));
-}
+var connStr = !string.IsNullOrEmpty(sqlConn)
+    ? sqlConn
+    : $"Data Source={Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "..", "orchestra.db")}";
+
+DataServiceExtensions.RegisterDapperTypeHandlers();
+builder.Services.AddSingleton<IDbConnectionFactory>(new DbConnectionFactory(connStr));
+builder.Services.AddScoped<JobRepository>();
+builder.Services.AddScoped<JobEventRepository>();
 
 // Service Bus
 var sbConn = builder.Configuration.GetConnectionString("messaging");
@@ -30,7 +28,7 @@ if (!string.IsNullOrEmpty(sbConn))
 else
 {
     var logger = LoggerFactory.Create(b => b.AddConsole()).CreateLogger("Startup");
-    logger.LogWarning("Processor: No Service Bus connection string — job lifecycle processing disabled");
+    logger.LogWarning("Processor: No Service Bus connection — job lifecycle processing disabled");
 }
 
 var host = builder.Build();
@@ -38,10 +36,9 @@ host.Run();
 
 
 /// <summary>
-/// Subscribes to the "job-events" Service Bus queue and handles job lifecycle:
-/// - agent_end → mark Completed
-/// - shim_event(pi_exit, code != 0) → mark Failed
-/// Also deletes the sandbox container on completion.
+/// Subscribes to Service Bus "job-events" queue and handles job lifecycle:
+///   - agent_end     → mark Completed
+///   - shim_event (pi_exit, code != 0) → mark Failed
 /// </summary>
 public class JobEventProcessor : BackgroundService
 {
@@ -70,16 +67,12 @@ public class JobEventProcessor : BackgroundService
         {
             try
             {
-                var messages = await receiver.ReceiveMessagesAsync(maxMessages: 10,
-                    maxWaitTime: TimeSpan.FromSeconds(5), cancellationToken: ct);
+                var messages = await receiver.ReceiveMessagesAsync(
+                    maxMessages: 10, maxWaitTime: TimeSpan.FromSeconds(5), cancellationToken: ct);
 
                 foreach (var msg in messages)
                 {
-                    try
-                    {
-                        await ProcessMessageAsync(msg, ct);
-                        await receiver.CompleteMessageAsync(msg, ct);
-                    }
+                    try { await ProcessAsync(msg, ct); await receiver.CompleteMessageAsync(msg, ct); }
                     catch (Exception ex)
                     {
                         _logger.LogError(ex, "Failed to process message {MessageId}", msg.MessageId);
@@ -99,7 +92,7 @@ public class JobEventProcessor : BackgroundService
         _logger.LogInformation("JobEventProcessor stopped");
     }
 
-    private async Task ProcessMessageAsync(ServiceBusReceivedMessage msg, CancellationToken ct)
+    private async Task ProcessAsync(ServiceBusReceivedMessage msg, CancellationToken ct)
     {
         using var doc = JsonDocument.Parse(msg.Body);
         var root = doc.RootElement;
@@ -108,25 +101,14 @@ public class JobEventProcessor : BackgroundService
         var eventType = root.GetProperty("eventType").GetString() ?? "";
         var data = root.GetProperty("data").GetString() ?? "{}";
 
-        _logger.LogDebug("Processing event type={EventType} job={JobId}", eventType, jobId);
-
-        // Only handle terminal events
-        if (eventType != "agent_end" && eventType != "shim_event")
-            return;
+        if (eventType != "agent_end" && eventType != "shim_event") return;
 
         using var scope = _scopeFactory.CreateScope();
-        var db = scope.ServiceProvider.GetRequiredService<OrchestraDb>();
+        var jobs = scope.ServiceProvider.GetRequiredService<JobRepository>();
 
-        var job = await db.Jobs.FindAsync(new object[] { jobId }, ct);
-        if (job is null)
-        {
-            _logger.LogWarning("Job {JobId} not found for event {EventType}", jobId, eventType);
-            return;
-        }
-
-        // Skip if already terminal
-        if (job.Status is JobStatus.Completed or JobStatus.Failed or JobStatus.Cancelled)
-            return;
+        var job = await jobs.GetByIdAsync(jobId);
+        if (job is null) { _logger.LogWarning("Job {JobId} not found", jobId); return; }
+        if (job.Status is JobStatus.Completed or JobStatus.Failed or JobStatus.Cancelled) return;
 
         if (eventType == "agent_end")
         {
@@ -134,24 +116,19 @@ public class JobEventProcessor : BackgroundService
             job.CompletedAt = DateTime.UtcNow;
             _logger.LogInformation("Job {JobId} completed (agent_end)", jobId);
         }
-        else if (eventType == "shim_event")
+        else
         {
             using var dataDoc = JsonDocument.Parse(data);
-            var shimEvent = dataDoc.RootElement.TryGetProperty("event", out var evtProp)
-                ? evtProp.GetString() : null;
+            var shimEvt = dataDoc.RootElement.TryGetProperty("event", out var e) ? e.GetString() : null;
+            if (shimEvt != "pi_exit") return;
 
-            if (shimEvent == "pi_exit")
-            {
-                var code = dataDoc.RootElement.TryGetProperty("code", out var codeProp)
-                    ? codeProp.GetInt32() : -1;
-
-                job.Status = code == 0 ? JobStatus.Completed : JobStatus.Failed;
-                job.ErrorMessage = code != 0 ? $"pi exited with code {code}" : null;
-                job.CompletedAt = DateTime.UtcNow;
-                _logger.LogInformation("Job {JobId} {Status} (pi_exit code={Code})", jobId, job.Status, code);
-            }
+            var code = dataDoc.RootElement.TryGetProperty("code", out var c) ? c.GetInt32() : -1;
+            job.Status = code == 0 ? JobStatus.Completed : JobStatus.Failed;
+            job.ErrorMessage = code != 0 ? $"pi exited with code {code}" : null;
+            job.CompletedAt = DateTime.UtcNow;
+            _logger.LogInformation("Job {JobId} {Status} (pi_exit code={Code})", jobId, job.Status, code);
         }
 
-        await db.SaveChangesAsync(ct);
+        await jobs.UpdateAsync(job);
     }
 }

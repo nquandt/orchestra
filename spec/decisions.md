@@ -134,3 +134,15 @@ These are small, time-boxed experiments to resolve blocking questions.
 | S-03: ADO clone in sandbox | Confirm git clone via personal PAT injected at start | OQ-02, OQ-04 |
 | S-04: WebSocket shim | Implement shim, expose port, connect from outside sandbox, verify RPC round-trip | OQ-06, OQ-09 |
 | S-05: Snapshot + resume | Snapshot running sandbox, resume it, confirm pi RPC process is still alive | OQ-07 |
+
+---
+
+### ADR-07: Foundry Auth in ACA Sandboxes
+
+**Status:** ✅ Decided (workaround in place)
+
+**Current:** Foundry API key stored in Azure Key Vault (`foundry-api-key`), loaded into `IConfiguration` at API startup via the KV config provider, injected as `FOUNDRY_API_KEY` env var into each sandbox at provisioning time.
+
+**Why not managed identity:** ACA Sandboxes expose `IDENTITY_ENDPOINT` + `IDENTITY_HEADER` env vars (not the standard IMDS `169.254.169.254`). `DefaultAzureCredential` in Node.js doesn't handle this format — the token endpoint returns HTTP 500. Azure's docs claim sandbox groups support system-assigned MI for this use case.
+
+**Future spike (S-06):** Investigate if the 500 is a role assignment propagation issue, a sandbox group config issue, or a genuine preview limitation. If fixed, switch `FOUNDRY_AUTH_TYPE` back to `azure-identity` and remove the key injection in `AcaSandboxService`. The RBAC grant is already in place (`orchestra-sandbox-group` MI → `Cognitive Services OpenAI User` on `orchestra-project`).

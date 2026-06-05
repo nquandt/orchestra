@@ -7,9 +7,6 @@ public class Project
     public string RepoUrl { get; set; } = string.Empty;
     public string Branch { get; set; } = "main";
     public string DefaultModel { get; set; } = "gpt-5.4-nano";
-    public string DefaultMode { get; set; } = "wait-for-human"; // or "auto-continue"
+    public string DefaultMode { get; set; } = "wait-for-human";
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
-
-    public ICollection<AgentTask> Tasks { get; set; } = [];
-    public ICollection<Job> Jobs { get; set; } = [];
 }
