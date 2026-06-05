@@ -52,8 +52,21 @@ builder.AddServiceDefaults();
 builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
     .AddMicrosoftIdentityWebApi(builder.Configuration.GetSection("AzureAd"));
 
+// Accept both api://<clientId> and <clientId> as valid audiences
+// (v1 tokens use the clientId directly, v2 tokens use api://<clientId>)
+builder.Services.PostConfigure<JwtBearerOptions>(JwtBearerDefaults.AuthenticationScheme, options =>
+{
+    var clientId = builder.Configuration["AzureAd:ClientId"] ?? "";
+    options.TokenValidationParameters.ValidAudiences = new[]
+    {
+        clientId,
+        $"api://{clientId}",
+    };
+    options.TokenValidationParameters.LogValidationExceptions = true;
+});
+
 // Allow SSE endpoints to pass the token as ?access_token= query parameter
-// because EventSource does not support custom request headers.
+builder.Services.PostConfigure<JwtBearerOptions>(JwtBearerDefaults.AuthenticationScheme + "_SSE", _ => { });
 builder.Services.PostConfigure<JwtBearerOptions>(JwtBearerDefaults.AuthenticationScheme, options =>
 {
     var existing = options.Events?.OnMessageReceived;
