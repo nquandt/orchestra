@@ -121,8 +121,14 @@ try {
   const authStorage = AuthStorage.create();
   const modelRegistry = ModelRegistry.create(authStorage);
 
+  // Set a dummy API key so pi has a fallback model during init.
+  // pi-azure-foundry extension will register the real models from Foundry.
+  // Without this, getAvailable() returns empty in containers with no local API keys.
+  if (!process.env.ANTHROPIC_API_KEY) {
+    process.env.ANTHROPIC_API_KEY = 'sk-placeholder-for-extension-loading';
+  }
+
   // createAgentSession loads extensions (pi-azure-foundry), which register models.
-  // We don't pass a model — pi auto-selects the first available one.
   const result = await createAgentSession({
     sessionManager: SessionManager.inMemory(),
     cwd: "/workspace",
