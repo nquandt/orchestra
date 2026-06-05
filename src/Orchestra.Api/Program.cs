@@ -115,11 +115,13 @@ var app = builder.Build();
 
 app.MapDefaultEndpoints();
 app.UseCors();
-app.UseAuthentication();
-app.UseAuthorization();
+// Static files must be served BEFORE auth middleware
 app.UseDefaultFiles();
 if (Directory.Exists(Path.Combine(builder.Environment.ContentRootPath, "wwwroot")))
     app.UseStaticFiles();
+
+app.UseAuthentication();
+app.UseAuthorization();
 
 // Run DbUp migrations
 var startupLogger = app.Services.GetRequiredService<ILogger<Program>>();
@@ -546,7 +548,7 @@ app.MapPost("/api/jobs/{id}/steer", async (
 });
 
 // SPA fallback
-app.MapFallbackToFile("index.html");
+app.MapFallbackToFile("index.html").AllowAnonymous();
 
 app.Run();
 
