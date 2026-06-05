@@ -165,8 +165,8 @@ step_worker() {
   local SHA; SHA=$(git rev-parse --short HEAD 2>/dev/null || echo 'dev')
   local IMG="$ACR_SERVER/orchestra-worker"
 
-  log "Building worker (linux/amd64)..."
-  docker build --platform linux/amd64 \
+  log "Building worker (linux/amd64, --no-cache to pick up latest npm packages)..."
+  docker build --platform linux/amd64 --no-cache \
     -t "$IMG:latest" -t "$IMG:$SHA" \
     -f src/Orchestra.Worker/Dockerfile src/
 
@@ -191,7 +191,7 @@ except: pass
 
   [ -n "$OLD_ID" ] && {
     log "Deleting old disk: $OLD_ID"
-    aca sandboxgroup disk delete --id "$OLD_ID" --yes 2>&1 || true
+    echo "y" | aca sandboxgroup disk delete --id "$OLD_ID" 2>&1 || true
   }
 
   local DISK_ID
