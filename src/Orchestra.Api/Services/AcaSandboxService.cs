@@ -95,7 +95,10 @@ public class AcaSandboxService : ISandboxService
         AddEnv("JOB_PROMPT", promptValue);
 
         // Service Bus connection for event publishing and command receiving
-        var sbConn = _config.GetConnectionString("messaging") ?? _config["SERVICE_BUS_CONNECTION"] ?? "";
+        var sbConn = _config.GetConnectionString("messaging") 
+            ?? _config["service-bus-connection"]  // from Key Vault
+            ?? _config["SERVICE_BUS_CONNECTION"] 
+            ?? "";
         if (!string.IsNullOrEmpty(sbConn))
             AddEnv("SERVICE_BUS_CONNECTION", sbConn);
 
