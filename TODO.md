@@ -81,7 +81,7 @@
 - [ ] ADO PAT configuration in API settings / .env
 - [ ] GitHub PAT support (future)
 - [ ] "Open Pull Request" button on job view (ADO API)
-- [ ] Auto-create branch per job: `orchestra/<jobId>/<slug>`
+- [x] Auto-create branch per job: `orchestra/<jobId>` + auto-push on completion
 
 ## Phase 8.7: EDA Event Streaming ✅
 - [x] JobEvent entity + SQL table
@@ -107,7 +107,7 @@
 - [ ] `orca` CLI (Node.js) — task create/complete/fail, job list, git push/pr, whoami
 - [ ] Install `orca` in worker Docker image
 - [ ] Pi skill documenting `orca` usage
-- [ ] Inject ORCA_API_URL + ORCA_TOKEN into sandbox env
+- [x] Inject ORCA_API_URL + ORCA_TOKEN into sandbox env
 - [ ] PR creation endpoint (POST /api/jobs/{id}/pr)
 - [ ] Scheduler in Processor (poll ready tasks, provision sandboxes)
 - [ ] End-to-end: agent spawns subtasks via `orca task create`
@@ -131,7 +131,7 @@
 - [ ] Add Events tab to App.tsx nav
 
 ## Phase 11: Lifecycle & Continuations
-- [ ] Processor: delete sandbox on job completion (call AcaSandboxService.DeleteAsync)
+- [x] Processor: delete sandbox on job completion (call AcaSandboxService.DeleteAsync)
 - [ ] Sandbox cleanup on job failure/cancel
 - [ ] Continuation jobs: load previous session messages from DB
 - [ ] `gpt-5.4-nano` fix: wait for pi SDK update that supports max_completion_tokens, or patch

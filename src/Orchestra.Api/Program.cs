@@ -7,6 +7,7 @@ using Microsoft.Identity.Web;
 using Orchestra.Api.Services;
 using Orchestra.Shared.Data;
 using Orchestra.Shared.Models;
+using Orchestra.Shared.Services;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -213,11 +214,12 @@ app.MapPost("/api/jobs", async (
             bgJob.Status = JobStatus.Provisioning;
             await bgJobs.UpdateAsync(bgJob);
 
-            var info = await sandbox.ProvisionAsync(bgJob,
-                bgJob.CredentialName != null
-                    ? await scope.ServiceProvider.GetRequiredService<CredentialService>()
-                        .GetCredentialAsync(bgJob.CredentialName)
-                    : null);
+            var creds = scope.ServiceProvider.GetRequiredService<CredentialService>();
+            var gitCredential = await creds.ResolveCredentialAsync(bgJob.CredentialName, bgJob.RepoUrl);
+            if (gitCredential is null)
+                logger.LogWarning("Job {JobId}: no git credential resolved for {Repo}", bgJob.Id, bgJob.RepoUrl);
+
+            var info = await sandbox.ProvisionAsync(bgJob, gitCredential);
 
             bgJob.ContainerId = info.ContainerId;
             bgJob.ContainerHost = info.Host;
@@ -360,11 +362,28 @@ app.MapGet("/api/jobs/{id}/events", async (
     catch (OperationCanceledException) { }
 });
 
-// --- HITL (legacy stub — now handled via job-commands Service Bus queue) ---
-app.MapPost("/api/jobs/{id}/hitl/respond", () =>
-    Results.StatusCode(501));
+// --- HITL + job commands (steer, follow-up, extension UI responses) ---
+app.MapPost("/api/jobs/{id}/hitl/respond", async (
+    string id,
+    HitlResponse req,
+    ServiceBusClient? sbClient,
+    JobRepository jobs) =>
+    await SendJobCommandAsync(id, req.Payload, sbClient, jobs, "hitl_response"));
 
-// --- Projects ---
+app.MapPost("/api/jobs/{id}/follow-up", async (
+    string id,
+    SteerRequest req,
+    ServiceBusClient? sbClient,
+    JobRepository jobs) =>
+    await SendJobCommandAsync(id, new { type = "follow_up", text = req.Text }, sbClient, jobs, "follow_up"));
+
+// --- Steer running job (publishes to job-commands Service Bus queue) ---
+app.MapPost("/api/jobs/{id}/steer", async (
+    string id,
+    SteerRequest req,
+    ServiceBusClient? sbClient,
+    JobRepository jobs) =>
+    await SendJobCommandAsync(id, new { type = "steer", text = req.Text }, sbClient, jobs, "steer"));
 app.MapGet("/api/projects", async (ProjectRepository projects) =>
     await projects.ListAsync());
 
@@ -552,25 +571,34 @@ app.MapGet("/api/events/stream", async (JobEventRepository events, HttpContext c
     catch (OperationCanceledException) { }
 });
 
-// --- Steer running job (publishes to job-commands Service Bus queue) ---
-app.MapPost("/api/jobs/{id}/steer", async (
+// --- Projects ---
+app.MapFallbackToFile("index.html").AllowAnonymous();
+
+app.MapFallbackToFile("index.html").AllowAnonymous();
+
+app.Run();
+
+static async Task<IResult> SendJobCommandAsync(
     string id,
-    SteerRequest req,
+    object body,
     ServiceBusClient? sbClient,
-    JobRepository jobs) =>
+    JobRepository jobs,
+    string commandName)
 {
     var job = await jobs.GetByIdAsync(id);
     if (job is null) return Results.NotFound();
-    if (job.Status != JobStatus.Running)
-        return Results.BadRequest(new { error = $"Job is not running (status={job.Status})" });
+    if (job.Status is not (JobStatus.Running or JobStatus.Paused))
+        return Results.BadRequest(new { error = $"Job is not accepting input (status={job.Status})" });
     if (sbClient is null)
         return Results.Problem("Service Bus not configured");
 
     try
     {
+        var json = body is JsonElement el
+            ? el.GetRawText()
+            : System.Text.Json.JsonSerializer.Serialize(body);
         var sender = sbClient.CreateSender("job-commands");
-        await sender.SendMessagesAsync([new ServiceBusMessage(
-            System.Text.Json.JsonSerializer.Serialize(new { type = "steer", text = req.Text }))
+        await sender.SendMessagesAsync([new ServiceBusMessage(json)
         {
             ApplicationProperties = { ["jobId"] = id }
         }]);
@@ -579,14 +607,9 @@ app.MapPost("/api/jobs/{id}/steer", async (
     }
     catch (Exception ex)
     {
-        return Results.Problem($"Failed to send steer command: {ex.Message}");
+        return Results.Problem($"Failed to send {commandName} command: {ex.Message}");
     }
-});
-
-// SPA fallback
-app.MapFallbackToFile("index.html").AllowAnonymous();
-
-app.Run();
+}
 
 // --- DTOs ---
 record CreateJobRequest(string RepoUrl, string Prompt, string? Branch, string? Model, string? ProjectId, string? CredentialName);

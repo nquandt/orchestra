@@ -1,7 +1,14 @@
 #!/bin/bash
 set -e
 
-echo "[orchestra-worker] Starting..."
+LOG_FILE=/tmp/orchestra.log
+: > "$LOG_FILE"
+log() {
+    echo "[orchestra-worker] $*"
+    echo "[orchestra-worker] $*" >> "$LOG_FILE"
+}
+
+log "Starting..."
 
 # --- Git Credentials ---
 git config --global credential.helper store
@@ -12,38 +19,66 @@ git config --global user.name "Orchestra Agent"
 if [ -n "$ADO_PAT" ]; then
     echo "https://pat:${ADO_PAT}@dev.azure.com" >> ~/.git-credentials
     echo "https://pat:${ADO_PAT}@*.visualstudio.com" >> ~/.git-credentials
-    echo "[orchestra-worker] ADO credentials configured"
+    log "ADO credentials configured"
 fi
 
 # GitHub credentials
 if [ -n "$GITHUB_PAT" ]; then
     echo "https://x-access-token:${GITHUB_PAT}@github.com" >> ~/.git-credentials
-    echo "[orchestra-worker] GitHub credentials configured"
+    log "GitHub credentials configured"
 fi
 
-# --- Clone Repo ---
-if [ -n "$REPO_URL" ]; then
-    echo "[orchestra-worker] Cloning $REPO_URL (branch: ${REPO_BRANCH:-main})"
+# --- Prepare Repo ---
+prepare_repo() {
+    if [ -z "$REPO_URL" ]; then
+        return 0
+    fi
 
-    git clone --branch "${REPO_BRANCH:-main}" --single-branch "$REPO_URL" /workspace 2>&1 || {
-        echo "[orchestra-worker] WARNING: git clone failed, continuing with empty workspace"
-    }
-    # Remove workspace-level pi config to avoid conflicts with global
+    local TRUNK="${REPO_BRANCH:-main}"
+    export ORCHESTRA_BRANCH="orchestra/${JOB_ID}"
+
+    if [ -d /workspace/.git ]; then
+        log "Refreshing existing workspace from $REPO_URL ($TRUNK)"
+        cd /workspace
+        rm -f .git/shallow.lock .git/index.lock .git/HEAD.lock 2>/dev/null || true
+        git remote set-url origin "$REPO_URL" 2>/dev/null || git remote add origin "$REPO_URL"
+        # Strip any embedded credentials from a previous sandbox session
+        CLEAN=$(echo "$REPO_URL" | sed -E 's|https://[^@/]+@|https://|')
+        git remote set-url origin "$CLEAN" 2>/dev/null || true
+        git fetch origin "$TRUNK" --depth=1 2>&1 || {
+            log "WARNING: git fetch failed"
+        }
+        git checkout -B "$TRUNK" "origin/$TRUNK" 2>&1 || git checkout -B "$TRUNK" 2>&1 || true
+        git reset --hard "origin/$TRUNK" 2>/dev/null || true
+        git clean -fd 2>&1 || true
+    else
+        log "Cloning $REPO_URL (branch: $TRUNK)"
+        rm -rf /workspace/*
+        git clone --branch "$TRUNK" --single-branch --depth=1 "$REPO_URL" /workspace 2>&1 || {
+            log "WARNING: git clone failed, continuing with empty workspace"
+            return 1
+        }
+        cd /workspace
+    fi
+
     rm -rf /workspace/.pi
 
-    # Create a working branch for this agent session
-    if [ -n "$JOB_ID" ] && [ -d /workspace/.git ]; then
-        cd /workspace
-        BRANCH_NAME="orchestra/${JOB_ID}"
-        git checkout -b "$BRANCH_NAME" 2>&1 || true
-        echo "[orchestra-worker] Working on branch: $BRANCH_NAME"
-        cd /
+    if [ -n "$JOB_ID" ]; then
+        git checkout -B "$ORCHESTRA_BRANCH" 2>&1 || {
+            log "WARNING: failed to create branch $ORCHESTRA_BRANCH"
+            return 1
+        }
+        log "Working on branch: $ORCHESTRA_BRANCH"
     fi
-fi
+
+    cd /
+}
+
+prepare_repo || true
 
 # --- Write large prompt to file if needed (avoid env var size limits) ---
 if [ -n "$JOB_PROMPT" ] && [ ${#JOB_PROMPT} -gt 1000 ]; then
-    echo "[orchestra-worker] Writing large prompt to file (${#JOB_PROMPT} chars)"
+    log "Writing large prompt to file (${#JOB_PROMPT} chars)"
     echo "$JOB_PROMPT" > /tmp/job_prompt.txt
     export JOB_PROMPT_FILE=/tmp/job_prompt.txt
     unset JOB_PROMPT
@@ -69,7 +104,7 @@ EOF
 }
 EOF
     fi
-    echo "[orchestra-worker] pi-azure-foundry configured (resource: $FOUNDRY_RESOURCE_ID, auth: ${FOUNDRY_AUTH_TYPE:-azure-identity})"
+    log "pi-azure-foundry configured (resource: $FOUNDRY_RESOURCE_ID, auth: ${FOUNDRY_AUTH_TYPE:-azure-identity})"
 fi
 
 # --- Pi Settings ---
@@ -80,5 +115,12 @@ cat > /root/.pi/agent/settings.json <<EOF
 }
 EOF
 
-echo "[orchestra-worker] Starting Node.js worker..."
-exec node /opt/orchestra/worker.mjs
+log "Starting Node.js worker..."
+set +e
+node /opt/orchestra/worker.mjs
+WORKER_EXIT=$?
+set -e
+if [ "$WORKER_EXIT" -ne 0 ]; then
+    echo "[orchestra-worker] ERROR: worker exited with code $WORKER_EXIT" >&2
+fi
+exit "$WORKER_EXIT"

@@ -93,7 +93,7 @@ ORCA_TOKEN=<access_token>
 
 `ORCA_TOKEN` takes priority over any cached token in `api.js`. The token is never written to disk inside the sandbox.
 
-> **TODO (orchestrator):** Before provisioning each sandbox, `DockerSandboxService` / `AcaSandboxService` must acquire an access token for the API using the orchestrator's managed identity (`DefaultAzureCredential` with scope `api://<clientId>/.default`) and inject it as `ORCA_TOKEN` into the sandbox environment. This is a required follow-up before workers can call `orca task` commands.
+> **Orchestrator (implemented):** Before provisioning each sandbox, `AcaSandboxService` acquires an access token for the API using the API container app's managed identity (`DefaultAzureCredential` with scope `api://<clientId>/.default`) and injects it as `ORCA_TOKEN`. Run `./deploy.sh --entra` to configure Entra: creates `Orchestra.Worker` app role on the Orchestra app registration and assigns it to the API MI. Managed identities cannot be added to Expose API → Authorized client applications (that list only accepts other app registrations).
 
 ### API Authorization
 

@@ -3,6 +3,7 @@ using Azure.Messaging.ServiceBus;
 using Orchestra.Shared.Data;
 using Orchestra.Shared.Messaging;
 using Orchestra.Shared.Models;
+using Orchestra.Shared.Services;
 
 var builder = Host.CreateApplicationBuilder(args);
 
@@ -35,6 +36,11 @@ if (!string.IsNullOrEmpty(sbConn))
     builder.AddAzureServiceBusClient("messaging");
     builder.Services.AddHostedService<JobEventProcessor>();
 }
+
+if (builder.Configuration["Sandbox:Provider"] == "aca" ||
+    (!string.IsNullOrEmpty(builder.Configuration["Sandbox:Group"]) &&
+     builder.Configuration["Sandbox:Provider"] != "docker"))
+    builder.Services.AddSingleton<ISandboxService, AcaSandboxService>();
 else
 {
     logger.LogWarning("Processor: No Service Bus connection string — disabled");
@@ -167,9 +173,38 @@ public class JobEventProcessor : BackgroundService
         });
         _logger.LogDebug("Event appended successfully");
 
-        // Lifecycle handling
-        if (evt.EventType != "agent_end" && evt.EventType != "shim_event" && evt.EventType != "worker_error" && evt.EventType != "worker.completed")
+        if (evt.EventType == "worker.started" || evt.EventType == "assistant_message")
+        {
+            await TryUpdateJobModelAsync(evt, jobs);
+            if (evt.EventType == "worker.started") return;
+        }
+
+        // Lifecycle handling — only terminal events from worker process exit
+        if (evt.EventType != "shim_event" && evt.EventType != "worker_error" && evt.EventType != "worker.completed")
+        {
+            // agent_end = turn finished, worker still alive for follow-ups
+            if (evt.EventType == "agent_end")
+            {
+                var idleJob = await jobs.GetByIdAsync(evt.JobId);
+                if (idleJob is not null && idleJob.Status == JobStatus.Running)
+                {
+                    idleJob.Status = JobStatus.Paused;
+                    await jobs.UpdateAsync(idleJob);
+                    _logger.LogInformation("Job {JobId} → Paused (agent turn complete, awaiting follow-up or idle timeout)", evt.JobId);
+                }
+            }
+            else if (evt.EventType == "worker.follow_up")
+            {
+                var activeJob = await jobs.GetByIdAsync(evt.JobId);
+                if (activeJob is not null && activeJob.Status == JobStatus.Paused)
+                {
+                    activeJob.Status = JobStatus.Running;
+                    await jobs.UpdateAsync(activeJob);
+                    _logger.LogInformation("Job {JobId} → Running (follow-up received)", evt.JobId);
+                }
+            }
             return;
+        }
 
         _logger.LogInformation("Lifecycle event: {Type} for job {JobId}", evt.EventType, evt.JobId);
 
@@ -185,11 +220,11 @@ public class JobEventProcessor : BackgroundService
             return;
         }
 
-        if (evt.EventType == "agent_end" || evt.EventType == "worker.completed")
+        if (evt.EventType == "worker.completed")
         {
             job.Status = JobStatus.Completed;
             job.CompletedAt = DateTime.UtcNow;
-            _logger.LogInformation("Job {JobId} → Completed (agent_end)", evt.JobId);
+            _logger.LogInformation("Job {JobId} → Completed (worker.completed)", evt.JobId);
         }
         else if (evt.EventType == "worker_error")
         {
@@ -215,5 +250,45 @@ public class JobEventProcessor : BackgroundService
         _logger.LogInformation("Updating job {JobId} status to {Status}", evt.JobId, job.Status);
         await jobs.UpdateAsync(job);
         _logger.LogInformation("Job {JobId} update complete", evt.JobId);
+
+        await TryDeleteSandboxAsync(scope, job, ct);
+    }
+
+    private static async Task TryUpdateJobModelAsync(JobEventMessage evt, JobRepository jobs)
+    {
+        using var doc = JsonDocument.Parse(evt.Data ?? "{}");
+        string? model = null;
+
+        if (evt.EventType == "worker.started" && doc.RootElement.TryGetProperty("model", out var startedModel))
+            model = startedModel.GetString();
+        else if (evt.EventType == "assistant_message" && doc.RootElement.TryGetProperty("model", out var msgModel))
+            model = msgModel.GetString();
+
+        if (string.IsNullOrWhiteSpace(model)) return;
+
+        var modelId = model.Contains('/') ? model.Split('/').Last() : model;
+        var job = await jobs.GetByIdAsync(evt.JobId);
+        if (job is null || job.Model == modelId) return;
+
+        job.Model = modelId;
+        await jobs.UpdateAsync(job);
+    }
+
+    private async Task TryDeleteSandboxAsync(IServiceScope scope, Job job, CancellationToken ct)
+    {
+        if (string.IsNullOrEmpty(job.ContainerId)) return;
+
+        var sandbox = scope.ServiceProvider.GetService<ISandboxService>();
+        if (sandbox is null) return;
+
+        try
+        {
+            await sandbox.DeleteAsync(job.ContainerId, ct);
+            _logger.LogInformation("Deleted sandbox {SandboxId} for job {JobId}", job.ContainerId, job.Id);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Failed to delete sandbox {SandboxId} for job {JobId}", job.ContainerId, job.Id);
+        }
     }
 }

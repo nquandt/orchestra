@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef, useMemo } from 'react';
-import { fetchJob, cancelJob, subscribeToEvents, sendHitlResponse, fetchEvents, type Job } from '../services/api';
+import { fetchJob, cancelJob, subscribeToEvents, sendHitlResponse, fetchEvents, followUpJob, type Job } from '../services/api';
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
@@ -12,10 +12,19 @@ interface ChatMessage {
   toolName?: string;
   toolArgs?: string;
   isStreaming?: boolean;
+  logLevel?: 'info' | 'error';
 }
 
 // Raw pi SDK event — we only care about the shape we use
 type RpcEvent = Record<string, any>;
+
+function redactSecrets(text: string): string {
+  return text
+    .replace(/github_pat_[A-Za-z0-9_]+/g, 'github_pat_[REDACTED]')
+    .replace(/ghp_[A-Za-z0-9]+/g, 'ghp_[REDACTED]')
+    .replace(/https:\/\/x-access-token:[^@\s/]+@/gi, 'https://x-access-token:[REDACTED]@')
+    .replace(/https:\/\/pat:[^@\s/]+@/gi, 'https://pat:[REDACTED]@');
+}
 
 // ── Event → Turn assembler ────────────────────────────────────────────────────
 // Converts an ordered list of raw pi SDK events into display messages.
@@ -32,8 +41,8 @@ function assembleMessages(events: RpcEvent[], idBase: number): ChatMessage[] {
   let assistantId: string | null = null;
   let assistantTs = Date.now();
 
-  // Current streaming tool
-  let toolId: string | null = null;
+  // Track in-flight tools by pi toolCallId (parallel tool calls)
+  const toolsByCallId = new Map<string, string>();
 
   const flushAssistant = (streaming = false) => {
     if (assistantBuf || assistantId) {
@@ -66,6 +75,63 @@ function assembleMessages(events: RpcEvent[], idBase: number): ChatMessage[] {
 
   for (const evt of events) {
     switch (evt.type) {
+
+      case 'turn_start':
+        flushAssistant(false);
+        msgs.push({
+          id: nextId(),
+          role: 'system',
+          content: `▶ Turn ${evt.turnId ?? '?'} started`,
+          timestamp: evt.timestamp || Date.now(),
+        });
+        break;
+
+      case 'turn_end':
+        flushAssistant(false);
+        msgs.push({
+          id: nextId(),
+          role: 'system',
+          content: `■ Turn ${evt.turnId ?? '?'} completed`,
+          timestamp: evt.timestamp || Date.now(),
+        });
+        break;
+
+      case 'worker.started':
+        msgs.push({
+          id: nextId(),
+          role: 'log',
+          content: `Worker started · model ${evt.model ?? 'unknown'}`,
+          timestamp: evt.timestamp || Date.now(),
+        });
+        break;
+
+      case 'worker.completed':
+        msgs.push({
+          id: nextId(),
+          role: 'log',
+          content: 'Worker finished',
+          timestamp: evt.timestamp || Date.now(),
+        });
+        break;
+
+      case 'worker.error':
+        msgs.push({
+          id: nextId(),
+          role: 'log',
+          content: `Worker error: ${evt.error || 'unknown'}`,
+          timestamp: evt.timestamp || Date.now(),
+          logLevel: 'error',
+        });
+        break;
+
+      case 'user.message':
+        msgs.push({
+          id: nextId(),
+          role: 'user',
+          content: evt.content || '',
+          timestamp: evt.timestamp || Date.now(),
+        });
+        break;
 
       case 'assistant_message':
         // Coarse-grained: full assistant message buffered by worker
@@ -151,33 +217,64 @@ function assembleMessages(events: RpcEvent[], idBase: number): ChatMessage[] {
         break;
 
       case 'tool_execution_start': {
-        toolId = nextId();
+        flushAssistant(false);
+        const callId = evt.toolCallId || `tool-${msgIdCounter}`;
+        const id = nextId();
+        toolsByCallId.set(callId, id);
+        const args = evt.args ?? evt.tool?.input;
         msgs.push({
-          id: toolId,
+          id,
           role: 'tool',
           content: '',
-          toolName: evt.tool?.name || evt.name || 'tool',
-          toolArgs: evt.tool?.input ? JSON.stringify(evt.tool.input, null, 2).slice(0, 500) : '',
-          timestamp: Date.now(),
+          toolName: evt.toolName || evt.tool?.name || evt.name || 'tool',
+          toolArgs: args ? JSON.stringify(args, null, 2).slice(0, 500) : '',
+          timestamp: evt.timestamp || Date.now(),
           isStreaming: true,
         });
         break;
       }
 
       case 'tool_execution_update': {
-        const tool = toolId ? msgs.find(m => m.id === toolId) : null;
-        if (tool) tool.content += evt.output || evt.data || '';
+        const id = evt.toolCallId ? toolsByCallId.get(evt.toolCallId) : undefined;
+        const tool = id ? msgs.find(m => m.id === id) : null;
+        if (tool) {
+          const chunk = evt.partialResult ?? evt.output ?? evt.data ?? '';
+          if (chunk) tool.content += chunk;
+          tool.isStreaming = true;
+        }
         break;
       }
 
       case 'tool_execution_end': {
-        const tool = toolId ? msgs.find(m => m.id === toolId) : null;
-        if (tool) {
-          if (!tool.content && evt.output) tool.content = evt.output;
-          if (!tool.content) tool.content = '(completed)';
-          tool.isStreaming = false;
+        let id = evt.toolCallId ? toolsByCallId.get(evt.toolCallId) : undefined;
+        if (!id) {
+          // Start event missing or reordered — create entry from end
+          id = nextId();
+          const callId = evt.toolCallId || id;
+          toolsByCallId.set(callId, id);
+          const args = evt.args ?? evt.tool?.input;
+          msgs.push({
+            id,
+            role: 'tool',
+            content: '',
+            toolName: evt.toolName || evt.tool?.name || 'unknown',
+            toolArgs: args ? JSON.stringify(args, null, 2).slice(0, 500) : '',
+            timestamp: evt.timestamp || Date.now(),
+            isStreaming: false,
+          });
         }
-        toolId = null;
+        const tool = msgs.find(m => m.id === id);
+        if (tool) {
+          const result = typeof evt.result === 'string'
+            ? evt.result
+            : evt.result != null ? JSON.stringify(evt.result, null, 2) : '';
+          if (result && result.length >= tool.content.length) tool.content = result;
+          if (!tool.content && evt.output) tool.content = evt.output;
+          if (!tool.content) tool.content = evt.isError ? '(error)' : '(completed)';
+          tool.isStreaming = false;
+          if (evt.toolName && evt.toolName !== 'unknown') tool.toolName = evt.toolName;
+        }
+        if (evt.toolCallId) toolsByCallId.delete(evt.toolCallId);
         break;
       }
 
@@ -194,8 +291,36 @@ function assembleMessages(events: RpcEvent[], idBase: number): ChatMessage[] {
         break;
       }
 
-      case 'agent_log':
-        msgs.push({ id: nextId(), role: 'log', content: evt.message || '', timestamp: Date.now() });
+      case 'agent_log': {
+        const text = evt.message || '';
+        // Skip internal emit traces if they slip through older workers
+        if (text.includes('→ emit:')) break;
+        msgs.push({
+          id: nextId(),
+          role: 'log',
+          content: text,
+          timestamp: evt.timestamp || Date.now(),
+          logLevel: evt.level === 'error' ? 'error' : 'info',
+        });
+        break;
+      }
+
+      case 'git.branch-pushed':
+        msgs.push({
+          id: nextId(),
+          role: 'system',
+          content: `📤 Pushed branch \`${evt.branch}\` (${evt.commitSha?.slice(0, 7) ?? '?'})`,
+          timestamp: Date.now(),
+        });
+        break;
+
+      case 'git.push-failed':
+        msgs.push({
+          id: nextId(),
+          role: 'system',
+          content: `⚠️ Git push failed: ${evt.error || 'unknown error'}`,
+          timestamp: Date.now(),
+        });
         break;
 
       case 'response':
@@ -215,12 +340,17 @@ export function JobView({ jobId, onBack }: { jobId: string; onBack: () => void }
   const [rawEvents, setRawEvents] = useState<RpcEvent[]>([]);
   const [hitlPrompt, setHitlPrompt] = useState<RpcEvent | null>(null);
   const [hitlInput, setHitlInput] = useState('');
+  const [showWorkerLogs, setShowWorkerLogs] = useState(
+    () => localStorage.getItem('orchestra.showWorkerLogs') !== 'false'
+  );
+  const [followUpText, setFollowUpText] = useState('');
+  const [sendingFollowUp, setSendingFollowUp] = useState(false);
   const chatRef = useRef<HTMLDivElement>(null);
 
-  // Assemble display messages, prepend user prompt from job if not in events
+  const canSendInput = job?.status === 'Running' || job?.status === 'Paused';
+
   const messages = useMemo(() => {
     const assembled = assembleMessages(rawEvents, 0);
-    // If no user message from events and job has a prompt, prepend it
     if (job?.prompt && !assembled.find(m => m.role === 'user')) {
       assembled.unshift({
         id: 'job-prompt',
@@ -231,6 +361,16 @@ export function JobView({ jobId, onBack }: { jobId: string; onBack: () => void }
     }
     return assembled;
   }, [rawEvents, job?.prompt, job?.createdAt]);
+
+  const visibleMessages = useMemo(
+    () => showWorkerLogs ? messages : messages.filter(m => m.role !== 'log'),
+    [messages, showWorkerLogs]
+  );
+
+  const scrollKey = useMemo(
+    () => visibleMessages.map(m => `${m.content.length}:${m.isStreaming ? 1 : 0}`).join('|'),
+    [visibleMessages]
+  );
 
   useEffect(() => {
     fetchJob(jobId).then(setJob);
@@ -247,12 +387,17 @@ export function JobView({ jobId, onBack }: { jobId: string; onBack: () => void }
       if (seenEventIds.current.has(sseId)) return;
       seenEventIds.current.add(sseId);
     }
-    // Skip infrastructure
+    // Skip infra-only events (still stored in DB / events feed)
     if (!evt.type) return;
-    if (['job.created','job.running','sandbox.created','worker.started','worker.completed','stream_end'].includes(evt.type)) return;
+    if (['job.created', 'job.running', 'sandbox.created', 'stream_end'].includes(evt.type)) return;
     // HITL
     if (evt.type === 'extension_ui_request' && ['confirm','select','input'].includes(evt.request?.type)) {
       setHitlPrompt(evt); return;
+    }
+    // Dedupe echoed user.message (optimistic UI + worker replay)
+    if (evt.type === 'user.message') {
+      const last = rawEventsRef.current[rawEventsRef.current.length - 1];
+      if (last?.type === 'user.message' && last.content === evt.content) return;
     }
     rawEventsRef.current = [...rawEventsRef.current, evt];
     setRawEvents([...rawEventsRef.current]);
@@ -287,15 +432,40 @@ export function JobView({ jobId, onBack }: { jobId: string; onBack: () => void }
     });
   }, [jobId]);
 
-  // Auto-scroll
+  // Auto-scroll on new content (including streaming deltas)
   useEffect(() => {
     if (chatRef.current) chatRef.current.scrollTop = chatRef.current.scrollHeight;
-  }, [messages.length]);
+  }, [scrollKey]);
+
+  const toggleWorkerLogs = () => {
+    setShowWorkerLogs(prev => {
+      const next = !prev;
+      localStorage.setItem('orchestra.showWorkerLogs', String(next));
+      return next;
+    });
+  };
 
   const handleHitlRespond = async (value: any) => {
     await sendHitlResponse(jobId, value);
     setHitlPrompt(null);
     setHitlInput('');
+  };
+
+  const handleFollowUp = async () => {
+    const text = followUpText.trim();
+    if (!text || sendingFollowUp) return;
+    setSendingFollowUp(true);
+    addEvent({ type: 'user.message', content: text, timestamp: Date.now() });
+    setFollowUpText('');
+    try {
+      await followUpJob(jobId, text);
+      if (job?.status === 'Paused') setJob(prev => prev ? { ...prev, status: 'Running' } : prev);
+    } catch (err) {
+      console.error(err);
+      alert(err instanceof Error ? err.message : 'Failed to send message');
+    } finally {
+      setSendingFollowUp(false);
+    }
   };
 
   const handleOpenPR = () => {
@@ -316,7 +486,15 @@ export function JobView({ jobId, onBack }: { jobId: string; onBack: () => void }
         <button onClick={onBack}>← Back</button>
         <h2 style={{ margin: 0, fontSize: '1.1rem' }}>Job {jobId}</h2>
         {job && <StatusBadge status={job.status} />}
-        <div style={{ marginLeft: 'auto', display: 'flex', gap: '0.5rem' }}>
+        <div style={{ marginLeft: 'auto', display: 'flex', gap: '0.5rem', alignItems: 'center' }}>
+          <label style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', fontSize: '0.8rem', color: '#8b949e', cursor: 'pointer', userSelect: 'none' }}>
+            <input
+              type="checkbox"
+              checked={showWorkerLogs}
+              onChange={toggleWorkerLogs}
+            />
+            Worker logs
+          </label>
           {job?.containerId && (
             <a
               href={`https://sandboxes.azure.com/sandbox-groups/32eb45e9-dda3-45f8-9574-c6f85cafee1a/rg-orchestra-v2/orchestra-sandbox-group/sandboxes/${job.containerId}`}
@@ -369,7 +547,7 @@ export function JobView({ jobId, onBack }: { jobId: string; onBack: () => void }
 
       {/* Chat feed */}
       <div ref={chatRef} style={{ flex: 1, overflow: 'auto', padding: '0.75rem 0', display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
-        {messages.length === 0 && (
+        {visibleMessages.length === 0 && (
           <div style={{ color: '#666', textAlign: 'center', padding: '2rem' }}>
             {job?.status === 'Provisioning' ? '⏳ Provisioning worker...'
               : job?.status === 'Running' ? '⏳ Waiting for agent output...'
@@ -378,7 +556,7 @@ export function JobView({ jobId, onBack }: { jobId: string; onBack: () => void }
           </div>
         )}
 
-        {messages.map(msg => (
+        {visibleMessages.map(msg => (
           <div key={msg.id} style={{ display: 'flex', gap: '0.5rem' }}>
             <div style={{
               width: 28, height: 28, borderRadius: '50%', flexShrink: 0,
@@ -386,12 +564,12 @@ export function JobView({ jobId, onBack }: { jobId: string; onBack: () => void }
               backgroundColor: msg.role === 'user' ? '#1f6feb' : msg.role === 'assistant' ? '#238636'
                 : msg.role === 'tool' ? '#6e40c9' : msg.role === 'log' ? '#444' : '#333',
             }}>
-              {msg.role === 'user' ? '👤' : msg.role === 'assistant' ? '🤖' : msg.role === 'tool' ? '⚙️' : 'ℹ️'}
+              {msg.role === 'user' ? '👤' : msg.role === 'assistant' ? '🤖' : msg.role === 'tool' ? '⚙️' : msg.role === 'log' ? '📋' : 'ℹ️'}
             </div>
             <div style={{ flex: 1, minWidth: 0 }}>
               <div style={{ fontSize: '0.75rem', color: '#8b949e', marginBottom: 2 }}>
                 <span style={{ fontWeight: 600, color: '#c9d1d9' }}>
-                  {msg.role === 'user' ? 'You' : msg.role === 'assistant' ? `Agent` : msg.role === 'tool' ? msg.toolName : 'System'}
+                  {msg.role === 'user' ? 'You' : msg.role === 'assistant' ? `Agent` : msg.role === 'tool' ? msg.toolName : msg.role === 'log' ? 'Worker' : 'System'}
                 </span>
                 {msg.model && <span> · {msg.model}</span>}
                 {msg.isStreaming && <span style={{ color: '#f59e0b' }}> ●</span>}
@@ -403,8 +581,16 @@ export function JobView({ jobId, onBack }: { jobId: string; onBack: () => void }
                     {msg.content.slice(0, 2000)}{msg.content.length > 2000 ? '\n...' : ''}
                   </pre>
                 </div>
-              ) : msg.role === 'system' || msg.role === 'log' ? (
-                <div style={{ color: msg.role === 'log' ? '#666' : '#8b949e', fontStyle: 'italic', fontSize: '0.85rem' }}>{msg.content}</div>
+              ) : msg.role === 'log' ? (
+                <div style={{
+                  color: msg.logLevel === 'error' ? '#f85149' : '#6e7681',
+                  fontFamily: 'monospace',
+                  fontSize: '0.78rem',
+                  whiteSpace: 'pre-wrap',
+                  wordBreak: 'break-word',
+                }}>{redactSecrets(msg.content)}</div>
+              ) : msg.role === 'system' ? (
+                <div style={{ color: '#8b949e', fontStyle: 'italic', fontSize: '0.85rem' }}>{redactSecrets(msg.content)}</div>
               ) : (
                 <div style={{ whiteSpace: 'pre-wrap', wordBreak: 'break-word', lineHeight: 1.5, fontSize: '0.9rem' }}>
                   {msg.content}
@@ -415,6 +601,38 @@ export function JobView({ jobId, onBack }: { jobId: string; onBack: () => void }
           </div>
         ))}
       </div>
+
+      {/* Follow-up input */}
+      {canSendInput && (
+        <div style={{ borderTop: '1px solid #333', padding: '0.75rem 0', display: 'flex', gap: '0.5rem' }}>
+          <textarea
+            value={followUpText}
+            onChange={e => setFollowUpText(e.target.value)}
+            placeholder={job?.status === 'Paused'
+              ? 'Agent finished this turn — send a follow-up to continue...'
+              : 'Send a message to the agent...'}
+            rows={2}
+            style={{
+              flex: 1, resize: 'vertical', minHeight: 44, maxHeight: 120,
+              padding: '8px', backgroundColor: '#161b22', color: '#c9d1d9',
+              border: '1px solid #30363d', borderRadius: 6, fontSize: '0.9rem',
+            }}
+            onKeyDown={e => {
+              if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
+                e.preventDefault();
+                handleFollowUp();
+              }
+            }}
+          />
+          <button
+            onClick={handleFollowUp}
+            disabled={!followUpText.trim() || sendingFollowUp}
+            style={{ alignSelf: 'flex-end', backgroundColor: '#1f6feb', minWidth: 72 }}
+          >
+            {sendingFollowUp ? '…' : 'Send'}
+          </button>
+        </div>
+      )}
     </div>
   );
 }

@@ -1,12 +1,16 @@
 using System.Diagnostics;
 using System.Text.Json;
+using Azure.Core;
+using Azure.Identity;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.Logging;
 using Orchestra.Shared.Models;
 
-namespace Orchestra.Api.Services;
+namespace Orchestra.Shared.Services;
 
 /// <summary>
 /// Cloud sandbox service — provisions worker containers as ACA Sandboxes via the aca CLI.
-/// The aca CLI is installed in the API container image (see Dockerfile).
+/// The aca CLI must be installed in the host container image (see Api/Processor Dockerfiles).
 /// Auth uses managed identity (configured at startup).
 /// </summary>
 public class AcaSandboxService : ISandboxService
@@ -25,9 +29,6 @@ public class AcaSandboxService : ISandboxService
     {
         if (_configured) return;
 
-        // All aca config comes from env vars set in the Dockerfile entrypoint and AppHost:
-        // ACA_SUBSCRIPTION, ACA_RESOURCE_GROUP, ACA_SANDBOX_GROUP, ACA_REGION, ACA_SANDBOX_MANAGED_IDENTITY
-        // Just verify aca is reachable
         var result = await RunAcaAsync(["--version"], ct);
         _logger.LogInformation("aca CLI version: {Ver} (MI={Mi})",
             result.StdOut.Trim(),
@@ -38,11 +39,9 @@ public class AcaSandboxService : ISandboxService
 
     private async Task<string> GetWorkerDiskIdAsync(CancellationToken ct)
     {
-        // Check config first
         var configured = _config["Sandbox:WorkerDiskId"];
         if (!string.IsNullOrEmpty(configured)) return configured;
 
-        // Discover by listing disk images
         await EnsureConfiguredAsync(ct);
         var result = await RunAcaAsync(["sandboxgroup", "disk", "list", "-o", "json"], ct);
         if (result.ExitCode == 0)
@@ -85,38 +84,30 @@ public class AcaSandboxService : ISandboxService
             "-o", "json",
         };
 
-        // Environment variables
         void AddEnv(string key, string value) => args.AddRange(["--env", $"{key}={value}"]);
 
-        // Core job context
         AddEnv("JOB_ID", job.Id);
+        AddEnv("JOB_MODEL", job.Model);
 
-        // Prompt — write to env var; entrypoint.sh spills to file if >1000 chars
         var promptValue = job.Prompt ?? "";
         AddEnv("JOB_PROMPT", promptValue);
 
-        // Service Bus connection for event publishing and command receiving
-        // Prefer the SAS connection string from Key Vault (MI endpoint won't work inside sandbox)
-        var sbConn = _config["service-bus-connection"]  // from Key Vault - full SAS conn string
-            ?? _config["SERVICE_BUS_CONNECTION"] 
-            ?? _config.GetConnectionString("messaging")  // Aspire MI endpoint (won't work in sandbox)
+        var sbConn = _config["service-bus-connection"]
+            ?? _config["SERVICE_BUS_CONNECTION"]
+            ?? _config.GetConnectionString("messaging")
             ?? "";
         if (!string.IsNullOrEmpty(sbConn))
             AddEnv("SERVICE_BUS_CONNECTION", sbConn);
 
-        // Foundry — prefer azure-identity using the worker MI injected into the sandbox
-        // Worker MI (orchestra-sandbox-worker-mi) has Cognitive Services OpenAI User on orchestra-project
         var foundryResource = _config["Foundry:ResourceId"];
         if (!string.IsNullOrEmpty(foundryResource))
         {
             AddEnv("FOUNDRY_RESOURCE_ID", foundryResource);
             AddEnv("FOUNDRY_PROJECT_ID", _config["Foundry:ProjectId"] ?? "");
-            // Use azure-identity if worker MI client ID is configured, else fall back to api-key
             var workerMiClientId = _config["Sandbox:WorkerMiClientId"];
             if (!string.IsNullOrEmpty(workerMiClientId))
             {
                 AddEnv("FOUNDRY_AUTH_TYPE", "azure-identity");
-                // Inject the MI client ID so DefaultAzureCredential picks the right identity
                 AddEnv("AZURE_CLIENT_ID", workerMiClientId);
             }
             else
@@ -134,19 +125,30 @@ public class AcaSandboxService : ISandboxService
             }
         }
 
-        // Repo
         if (!string.IsNullOrEmpty(job.RepoUrl))
         {
             AddEnv("REPO_URL", job.RepoUrl);
             AddEnv("REPO_BRANCH", job.Branch);
         }
 
-        // Git credentials
         if (credential != null)
         {
+            AddEnv("GIT_CREDENTIAL_NAME", credential.Name);
+            AddEnv("GIT_CREDENTIAL_TYPE", credential.Type);
             if (credential.Type == "ado") AddEnv("ADO_PAT", credential.Pat);
             else if (credential.Type == "github") AddEnv("GITHUB_PAT", credential.Pat);
+            _logger.LogInformation("Job {JobId}: injected {Type} git credential {Name}",
+                job.Id, credential.Type, credential.Name);
         }
+        else
+        {
+            _logger.LogWarning("Job {JobId}: no git credential injected — push/clone may fail", job.Id);
+        }
+
+        await TryAddOrcaEnvAsync(AddEnv, job, ct);
+
+        AddEnv("ORCHESTRA_AUTONOMOUS", "true");
+        AddEnv("JOB_IDLE_TIMEOUT_MS", _config["Orchestra:JobIdleTimeoutMs"] ?? "300000");
 
         _logger.LogInformation("Creating ACA sandbox for job {JobId} (disk={DiskId})", job.Id, diskId);
 
@@ -154,7 +156,6 @@ public class AcaSandboxService : ISandboxService
         if (createResult.ExitCode != 0)
             throw new InvalidOperationException($"aca sandbox create failed (exit {createResult.ExitCode}): {createResult.StdErr}");
 
-        // Parse sandbox ID - aca CLI outputs "Created sandbox: <id>" or JSON
         string sandboxId;
         var stdout = createResult.StdOut.Trim();
         try
@@ -165,15 +166,12 @@ public class AcaSandboxService : ISandboxService
         }
         catch
         {
-            // aca CLI text output: "Created sandbox: <uuid>"
-            sandboxId = stdout.Split(new[]{' ', '\n', '\r'}, StringSplitOptions.RemoveEmptyEntries).Last();
+            sandboxId = stdout.Split(new[] { ' ', '\n', '\r' }, StringSplitOptions.RemoveEmptyEntries).Last();
             _logger.LogInformation("Parsed sandbox ID from text: {Id}", sandboxId);
         }
 
         _logger.LogInformation("Sandbox created: {SandboxId}", sandboxId);
 
-        // ACA sandboxes always start with 'sleep infinity' — we must exec the entrypoint
-        // Run it in the background (nohup) so the exec call returns immediately
         var execResult = await RunAcaAsync([
             "sandbox", "exec",
             "--id", sandboxId,
@@ -185,8 +183,36 @@ public class AcaSandboxService : ISandboxService
         else
             _logger.LogInformation("Entrypoint started in sandbox {Id}", sandboxId);
 
-        // No port exposure needed — worker publishes events directly to Service Bus
         return new SandboxInfo(sandboxId, sandboxId, 0, null);
+    }
+
+    private async Task TryAddOrcaEnvAsync(Action<string, string> addEnv, Job job, CancellationToken ct)
+    {
+        var clientId = _config["AzureAd:ClientId"];
+        if (string.IsNullOrEmpty(clientId))
+        {
+            _logger.LogWarning("AzureAd:ClientId not configured — skipping ORCA_TOKEN injection");
+            return;
+        }
+
+        try
+        {
+            var credential = new DefaultAzureCredential();
+            var token = await credential.GetTokenAsync(
+                new TokenRequestContext(new[] { $"api://{clientId}/.default" }), ct);
+            addEnv("ORCA_TOKEN", token.Token);
+            _logger.LogInformation("Injected ORCA_TOKEN for job {JobId}", job.Id);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Failed to acquire ORCA_TOKEN for job {JobId}", job.Id);
+        }
+
+        var apiUrl = _config["Orchestra:ApiUrl"]
+            ?? Environment.GetEnvironmentVariable("ORCHESTRA_API_URL")
+            ?? "http://localhost:5000";
+        addEnv("ORCA_API_URL", apiUrl);
+        addEnv("ORCA_JOB_ID", job.Id);
     }
 
     public async Task StopAsync(string sandboxId, CancellationToken ct = default)

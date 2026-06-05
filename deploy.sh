@@ -17,14 +17,18 @@ set -euo pipefail
 #   2. infra — Bicep (sandbox group + RBAC)
 #   3. roles — aca CLI role assignments for API MI
 #   4. worker — build linux/amd64, push to ACR, update sandbox disk image
-#   5. api   — build linux/amd64 with aca CLI, push to ACR, update Container App
+#   5. api        — build linux/amd64 with aca CLI, push to ACR, update Container App
+#   6. processor  — build linux/amd64 with aca CLI, push to ACR, update Container App
+#   7. entra      — authorize API MI on Orchestra app registration (ORCA_TOKEN)
 #
 # Usage:
 #   ./deploy.sh              # full deploy
 #   ./deploy.sh --app        # azd only
 #   ./deploy.sh --infra      # Bicep only
 #   ./deploy.sh --worker     # worker image + sandbox disk
-#   ./deploy.sh --api        # API image
+#   ./deploy.sh --api        # API image (+ entra auth)
+#   ./deploy.sh --processor  # Processor image (aca CLI for sandbox cleanup)
+#   ./deploy.sh --entra      # Entra only (Expose API + app role for API MI)
 #
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -39,6 +43,9 @@ SANDBOX_GROUP="orchestra-sandbox-group"
 FOUNDRY_RESOURCE="orchestra-project"
 FOUNDRY_PROJECT="orchestra-project"
 ACA_SANDBOX_MANAGED_IDENTITY=""  # set after azd discovers the MI
+ENTRA_APP_CLIENT_ID="74c31f09-333d-408c-b53e-fc0cb2f4efca"
+ENTRA_TENANT_ID="324f02a1-b901-46ec-867e-a62e49604dbb"
+ENTRA_APP_ROLE="Orchestra.Worker"
 
 # --- Helpers ---
 RED='\033[0;31m'; GREEN='\033[0;32m'; YELLOW='\033[1;33m'; NC='\033[0m'
@@ -47,20 +54,24 @@ warn() { echo -e "${YELLOW}[orchestra]${NC} $1"; }
 die()  { echo -e "${RED}[orchestra][ERROR]${NC} $1" >&2; exit 1; }
 
 # --- Parse args ---
-DO_APP=false; DO_INFRA=false; DO_WORKER=false; DO_API=false; DO_ALL=false
+DO_APP=false; DO_INFRA=false; DO_WORKER=false; DO_API=false; DO_PROCESSOR=false; DO_ENTRA=false; DO_ALL=false
 if [ $# -eq 0 ]; then DO_ALL=true; fi
 for arg in "$@"; do
   case $arg in
     --app)    DO_APP=true ;;
     --infra)  DO_INFRA=true ;;
     --worker) DO_WORKER=true ;;
-    --api)    DO_API=true ;;
+    --api)       DO_API=true ;;
+    --processor) DO_PROCESSOR=true ;;
+    --entra)     DO_ENTRA=true ;;
     --help|-h)
-      echo "Usage: $0 [--app|--infra|--worker|--api]"
-      echo "  --app     azd up (Aspire provision + deploy Processor)"
-      echo "  --infra   Bicep (sandbox group, RBAC)"
-      echo "  --worker  Worker OCI + sandbox disk image"
-      echo "  --api     API OCI (with aca CLI) + update Container App"
+      echo "Usage: $0 [--app|--infra|--worker|--api|--processor|--entra]"
+      echo "  --app       azd up (Aspire provision + deploy Processor)"
+      echo "  --infra     Bicep (sandbox group, RBAC)"
+      echo "  --worker    Worker OCI + sandbox disk image"
+      echo "  --api       API OCI (with aca CLI) + update Container App (+ entra)"
+      echo "  --processor Processor OCI (with aca CLI) + update Container App"
+      echo "  --entra     Authorize API MI on Entra app (Expose API + app role)"
       exit 0 ;;
   esac
 done
@@ -98,6 +109,16 @@ discover_mi() {
   ACA_SANDBOX_MANAGED_IDENTITY="$MI_CLIENT_ID"
   API_MI_PRINCIPAL="$MI_PRINCIPAL_ID"
   log "API MI client=$MI_CLIENT_ID principal=$MI_PRINCIPAL_ID"
+}
+
+# Discover Processor MI
+discover_processor_mi() {
+  PROCESSOR_MI_CLIENT=$(az containerapp show -n processor -g "$RG" \
+    --query 'properties.template.containers[0].env[?name==`AZURE_CLIENT_ID`].value' \
+    -o tsv 2>/dev/null) || die "Processor container app not found in $RG — run --app first"
+  PROCESSOR_MI_PRINCIPAL=$(az identity list -g "$RG" \
+    --query "[?clientId=='$PROCESSOR_MI_CLIENT'].principalId" -o tsv 2>/dev/null | head -1)
+  log "Processor MI client=$PROCESSOR_MI_CLIENT principal=$PROCESSOR_MI_PRINCIPAL"
 }
 
 # --- Step 1: Aspire app ---
@@ -169,7 +190,13 @@ step_roles() {
   aca sandboxgroup role create \
     --role "Container Apps SandboxGroup Data Owner" \
     --principal-id "$API_MI_PRINCIPAL" \
-    --group "$SANDBOX_GROUP" 2>&1 || warn "Role may already exist"
+    --group "$SANDBOX_GROUP" 2>&1 || warn "API sandbox role may already exist"
+
+  discover_processor_mi
+  aca sandboxgroup role create \
+    --role "Container Apps SandboxGroup Data Owner" \
+    --principal-id "$PROCESSOR_MI_PRINCIPAL" \
+    --group "$SANDBOX_GROUP" 2>&1 || warn "Processor sandbox role may already exist"
 
   log "Sandbox roles assigned"
 }
@@ -244,6 +271,10 @@ step_api() {
   log "API image pushed: $IMG:$SHA"
 
   log "Updating Container App..."
+  local API_URL
+  API_URL=$(az containerapp show -n api -g "$RG" --query 'properties.configuration.ingress.fqdn' -o tsv 2>/dev/null || true)
+  [ -n "$API_URL" ] && API_URL="https://$API_URL"
+
   az containerapp update -n api -g "$RG" \
     --image "$IMG:$SHA" \
     --set-env-vars \
@@ -254,9 +285,129 @@ step_api() {
       "ACA_SANDBOX_MANAGED_IDENTITY=$ACA_SANDBOX_MANAGED_IDENTITY" \
       "Foundry__ResourceId=$FOUNDRY_RESOURCE" \
       "Foundry__ProjectId=$FOUNDRY_PROJECT" \
+      "Orchestra__ApiUrl=${API_URL:-https://api.whitesand-cfabba7d.centralus.azurecontainerapps.io}" \
     -o none
 
   log "API deployed: $IMG:$SHA"
+}
+
+# --- Step 6: Processor image ---
+step_processor() {
+  log "=== Step 6: Processor image (with aca CLI) ==="
+  discover_acr
+  discover_mi
+  discover_processor_mi
+  az acr login --name "$ACR_NAME"
+
+  local SHA; SHA=$(git rev-parse --short HEAD 2>/dev/null || echo 'dev')
+  local IMG="$ACR_SERVER/orchestra-processor"
+
+  log "Building Processor image (linux/amd64)..."
+  docker build --platform linux/amd64 \
+    -t "$IMG:latest" -t "$IMG:$SHA" \
+    -f src/Orchestra.Processor/Dockerfile src/
+
+  docker push "$IMG:latest"
+  docker push "$IMG:$SHA"
+  log "Processor image pushed: $IMG:$SHA"
+
+  log "Updating Processor Container App..."
+  az containerapp update -n processor -g "$RG" \
+    --image "$IMG:$SHA" \
+    --set-env-vars \
+      "ACA_SUBSCRIPTION=$SUBSCRIPTION" \
+      "ACA_RESOURCE_GROUP=$RG" \
+      "ACA_SANDBOX_GROUP=$SANDBOX_GROUP" \
+      "ACA_REGION=$LOCATION" \
+      "ACA_SANDBOX_MANAGED_IDENTITY=$PROCESSOR_MI_CLIENT" \
+      "Sandbox__Provider=aca" \
+      "Sandbox__Group=$SANDBOX_GROUP" \
+      "Sandbox__ResourceGroup=$RG" \
+      "Sandbox__SubscriptionId=$SUBSCRIPTION" \
+      "Sandbox__Region=$LOCATION" \
+    -o none
+
+  log "Processor deployed: $IMG:$SHA"
+}
+
+# --- Step 7: Entra — authorize API MI for ORCA_TOKEN ---
+# Entra app registrations are tenant-scoped (not RG/Bicep). Uses Microsoft Graph via az cli.
+# Two mechanisms:
+#   1. App role assignment — lets API MI acquire api://<clientId>/.default tokens (client credentials)
+#   2. preAuthorizedApplications — Expose API "Authorized client applications" (admin-consent bypass)
+step_entra_auth() {
+  log "=== Step 7: Entra auth (ORCA_TOKEN for API MI) ==="
+  discover_mi
+
+  local APP_OBJECT_ID APP_SP_ID MI_SP_ID
+  APP_OBJECT_ID=$(az ad app show --id "$ENTRA_APP_CLIENT_ID" --query id -o tsv) \
+    || die "Orchestra app registration $ENTRA_APP_CLIENT_ID not found"
+  APP_SP_ID=$(az ad sp show --id "$ENTRA_APP_CLIENT_ID" --query id -o tsv 2>/dev/null || true)
+  if [ -z "$APP_SP_ID" ]; then
+    log "Creating service principal for Orchestra app registration..."
+    APP_SP_ID=$(az ad sp create --id "$ENTRA_APP_CLIENT_ID" --query id -o tsv)
+  fi
+
+  # MI SP may take a few minutes to propagate after first container app deploy
+  MI_SP_ID=$(az ad sp show --id "$ACA_SANDBOX_MANAGED_IDENTITY" --query id -o tsv 2>/dev/null || true)
+  if [ -z "$MI_SP_ID" ]; then
+    warn "API MI SP not found for client $ACA_SANDBOX_MANAGED_IDENTITY — retry after a few minutes"
+    return 1
+  fi
+  log "API MI client=$ACA_SANDBOX_MANAGED_IDENTITY sp=$MI_SP_ID"
+
+  # --- 1. Ensure application app role exists ---
+  local APP_ROLE_ID
+  APP_ROLE_ID=$(az ad app show --id "$ENTRA_APP_CLIENT_ID" \
+    --query "appRoles[?value=='$ENTRA_APP_ROLE'].id | [0]" -o tsv)
+  if [ -z "$APP_ROLE_ID" ] || [ "$APP_ROLE_ID" = "None" ]; then
+    APP_ROLE_ID=$(uuidgen | tr '[:upper:]' '[:lower:]')
+    local EXISTING_ROLES
+    EXISTING_ROLES=$(az ad app show --id "$ENTRA_APP_CLIENT_ID" --query appRoles -o json)
+    python3 - "$ENTRA_APP_CLIENT_ID" "$APP_ROLE_ID" "$ENTRA_APP_ROLE" "$EXISTING_ROLES" <<'PY'
+import json, subprocess, sys
+app_id, role_id, role_value, existing_json = sys.argv[1:5]
+roles = json.loads(existing_json) if existing_json and existing_json != "null" else []
+roles.append({
+    "allowedMemberTypes": ["Application"],
+    "description": "Allows Orchestra API MI to mint ORCA_TOKEN for worker sandboxes",
+    "displayName": "Orchestra Worker",
+    "id": role_id,
+    "isEnabled": True,
+    "value": role_value,
+})
+subprocess.run(["az", "ad", "app", "update", "--id", app_id, "--app-roles", json.dumps(roles)], check=True)
+PY
+    log "Created app role: $ENTRA_APP_ROLE ($APP_ROLE_ID)"
+    # Refresh SP so new app role is visible
+    APP_SP_ID=$(az ad sp show --id "$ENTRA_APP_CLIENT_ID" --query id -o tsv)
+    APP_ROLE_ID=$(az ad app show --id "$ENTRA_APP_CLIENT_ID" \
+      --query "appRoles[?value=='$ENTRA_APP_ROLE'].id | [0]" -o tsv)
+  else
+    log "App role $ENTRA_APP_ROLE already exists ($APP_ROLE_ID)"
+  fi
+
+  # Assign app role to API MI (idempotent)
+  local EXISTING_ASSIGNMENT
+  EXISTING_ASSIGNMENT=$(az rest --method GET \
+    --uri "https://graph.microsoft.com/v1.0/servicePrincipals/$MI_SP_ID/appRoleAssignments" \
+    --query "value[?appRoleId=='$APP_ROLE_ID'].id | [0]" -o tsv 2>/dev/null || true)
+  if [ -z "$EXISTING_ASSIGNMENT" ] || [ "$EXISTING_ASSIGNMENT" = "None" ]; then
+    az rest --method POST \
+      --uri "https://graph.microsoft.com/v1.0/servicePrincipals/$MI_SP_ID/appRoleAssignments" \
+      --headers "Content-Type=application/json" \
+      --body "{\"principalId\":\"$MI_SP_ID\",\"resourceId\":\"$APP_SP_ID\",\"appRoleId\":\"$APP_ROLE_ID\"}" \
+      -o none
+    log "Assigned app role $ENTRA_APP_ROLE to API MI"
+  else
+    log "App role already assigned to API MI"
+  fi
+
+  # Note: "Expose API → Authorized client applications" (preAuthorizedApplications) only
+  # accepts other app registrations, not managed identity client IDs. For ORCA_TOKEN the
+  # app role assignment above is the correct mechanism (api://<clientId>/.default).
+
+  log "Entra auth configured for ORCA_TOKEN (app role $ENTRA_APP_ROLE → API MI)"
 }
 
 # --- Execute ---
@@ -266,6 +417,8 @@ if $DO_ALL; then
   step_roles
   step_worker
   step_api
+  step_processor
+  step_entra_auth
   log ""
   log "================================"
   log "  Orchestra deployed! 🎵"
@@ -275,5 +428,7 @@ else
   $DO_INFRA  && step_infra
   $DO_INFRA  && step_roles
   $DO_WORKER && step_worker
-  $DO_API    && step_api
+  $DO_API       && step_api
+  $DO_PROCESSOR && step_processor
+  if $DO_ENTRA || $DO_API; then step_entra_auth; fi
 fi

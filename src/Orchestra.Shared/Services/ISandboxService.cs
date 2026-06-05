@@ -1,6 +1,6 @@
 using Orchestra.Shared.Models;
 
-namespace Orchestra.Api.Services;
+namespace Orchestra.Shared.Services;
 
 public interface ISandboxService
 {

@@ -1,8 +1,7 @@
 using System.Text.Json;
+using Orchestra.Shared.Models;
 
 namespace Orchestra.Api.Services;
-
-public record GitCredential(string Name, string Type, string Pat);
 
 /// <summary>
 /// Manages git credentials.
@@ -71,6 +70,47 @@ public class CredentialService
     {
         var all = await ListCredentialsAsync(ct);
         return all.FirstOrDefault(c => c.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
+    }
+
+    /// <summary>
+    /// Resolve credential by explicit name, or auto-match PAT type from repo URL.
+    /// </summary>
+    public async Task<GitCredential?> ResolveCredentialAsync(string? name, string? repoUrl, CancellationToken ct = default)
+    {
+        if (!string.IsNullOrWhiteSpace(name))
+        {
+            var cred = await GetCredentialAsync(name, ct);
+            if (cred != null) return cred;
+            _logger.LogWarning("Credential {Name} not found", name);
+        }
+
+        var all = await ListCredentialsAsync(ct);
+        if (all.Count == 0) return null;
+
+        var wantType = InferCredentialType(repoUrl);
+        if (wantType != null)
+        {
+            var match = all.FirstOrDefault(c => c.Type.Equals(wantType, StringComparison.OrdinalIgnoreCase));
+            if (match != null)
+            {
+                _logger.LogInformation("Auto-selected {Type} credential {Name} for repo {Repo}",
+                    match.Type, match.Name, repoUrl);
+                return match;
+            }
+            _logger.LogWarning("No {Type} credential found for repo {Repo}", wantType, repoUrl);
+        }
+
+        return all[0];
+    }
+
+    public static string? InferCredentialType(string? repoUrl)
+    {
+        if (string.IsNullOrEmpty(repoUrl)) return null;
+        if (repoUrl.Contains("github.com", StringComparison.OrdinalIgnoreCase)) return "github";
+        if (repoUrl.Contains("dev.azure.com", StringComparison.OrdinalIgnoreCase)
+            || repoUrl.Contains("visualstudio.com", StringComparison.OrdinalIgnoreCase))
+            return "ado";
+        return null;
     }
 
     private static GitCredential? ParseCredential(string json)

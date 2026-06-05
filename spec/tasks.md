@@ -276,10 +276,10 @@ The task tool (`create_task`) is available in every agent session. With `mode: w
 
 ## Open Questions
 
-| # | Question |
-|---|---------|
-| TQ-01 | Max task graph depth? Unlimited self-spawning could create runaway cost. Need a configurable depth limit. |
-| TQ-02 | Should the agent tool be an extension, MCP server, or skill? Extension is cleanest but requires publishing a package. |
-| TQ-03 | How does branching work? If "Build API" spawns a subtask that modifies the same files as "Build UI," they'll conflict. Do we need per-task branches + merge? |
-| TQ-04 | Cost controls — max concurrent sandboxes, max task depth, max tokens per task? |
-| TQ-05 | Should completed task results be injected as context into dependent tasks automatically? |
+| # | Question | Status |
+|---|---------|--------|
+| TQ-01 | Max task graph depth? | → See [limits-and-concurrency.md](limits-and-concurrency.md) (`MaxTaskDepth`, spawn limits) |
+| TQ-02 | Should the agent tool be an extension, MCP server, or skill? Extension is cleanest but requires publishing a package. | Open |
+| TQ-03 | How does branching work? If "Build API" spawns a subtask that modifies the same files as "Build UI," they'll conflict. Do we need per-task branches + merge? | Open |
+| TQ-04 | Cost controls — max concurrent sandboxes, max task depth, max tokens per task? | → See [limits-and-concurrency.md](limits-and-concurrency.md) |
+| TQ-05 | Should completed task results be injected as context into dependent tasks automatically? | Open |

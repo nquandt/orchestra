@@ -14,6 +14,7 @@
 | [security.md](security.md) | Identity, managed identity, egress, secrets |
 | [infra.md](infra.md) | Aspire AppHost, Azure resources, local vs cloud |
 | [tasks.md](tasks.md) | Self-orchestrating work queue, task graph, scheduler |
+| [limits-and-concurrency.md](limits-and-concurrency.md) | **Draft outline** — limits, feature gating, concurrency (to be written by agent dogfood) |
 | [roles.md](roles.md) | Agent roles (PO, Architect, Engineer, Reviewer), team model, feedback loops |
 | [events-and-git.md](events-and-git.md) | Event-driven architecture, Service Bus topics, ADO webhooks, git branching, PR flow |
 | [worker-sdk.md](worker-sdk.md) | TypeScript SDK worker architecture (replaces shim) — bidirectional messaging |

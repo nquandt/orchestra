@@ -49,11 +49,21 @@ var api = builder.AddProject<Projects.Orchestra_Api>("api")
     // WorkerDiskId is auto-discovered from sandbox group disk images (label: name=orchestra-worker)
     .WithEnvironment("Foundry__ResourceId", "orchestra-project")
     .WithEnvironment("Foundry__ProjectId", "orchestra-project")
+    .WithEnvironment("Orchestra__ApiUrl", "https://api.whitesand-cfabba7d.centralus.azurecontainerapps.io")
     .WithExternalHttpEndpoints();
 
 var processor = builder.AddProject<Projects.Orchestra_Processor>("processor")
     .WithReference(sql)
     .WithReference(messaging)
-    .WaitFor(sql);
+    .WaitFor(sql)
+    .WithEnvironment("Sandbox__Provider", "aca")
+    .WithEnvironment("Sandbox__Group", "orchestra-sandbox-group")
+    .WithEnvironment("Sandbox__ResourceGroup", "rg-orchestra-v2")
+    .WithEnvironment("Sandbox__SubscriptionId", "32eb45e9-dda3-45f8-9574-c6f85cafee1a")
+    .WithEnvironment("Sandbox__Region", "centralus")
+    .WithEnvironment("ACA_SUBSCRIPTION", "32eb45e9-dda3-45f8-9574-c6f85cafee1a")
+    .WithEnvironment("ACA_RESOURCE_GROUP", "rg-orchestra-v2")
+    .WithEnvironment("ACA_SANDBOX_GROUP", "orchestra-sandbox-group")
+    .WithEnvironment("ACA_REGION", "centralus");
 
 builder.Build().Run();

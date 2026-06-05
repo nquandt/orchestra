@@ -57,6 +57,7 @@ public class JobRepository
         await conn.ExecuteAsync("""
             UPDATE Jobs SET
                 Status = @Status,
+                Model = @Model,
                 ContainerId = @ContainerId,
                 ContainerHost = @ContainerHost,
                 ContainerPort = @ContainerPort,

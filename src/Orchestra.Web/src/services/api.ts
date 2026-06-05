@@ -296,3 +296,14 @@ export async function steerJob(jobId: string, text: string): Promise<void> {
     body: JSON.stringify({ text }),
   });
 }
+
+export async function followUpJob(jobId: string, text: string): Promise<void> {
+  const res = await apiFetch(`/api/jobs/${jobId}/follow-up`, {
+    method: 'POST',
+    body: JSON.stringify({ text }),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.error || `Follow-up failed (${res.status})`);
+  }
+}

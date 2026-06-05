@@ -33,10 +33,10 @@ The core loop is working end-to-end:
 ## Deploy Commands
 
 ```bash
-./deploy.sh --api      # build + push API image (Dockerfile with aca CLI)
-./deploy.sh --worker   # build linux/amd64 worker, push to ACR, update sandbox disk image
-./deploy.sh --infra    # deploy Bicep (sandbox group, RBAC)
-azd deploy processor   # deploy Processor container app
+./deploy.sh --api        # build + push API image (Dockerfile with aca CLI)
+./deploy.sh --processor  # build + push Processor image (aca CLI for sandbox cleanup)
+./deploy.sh --worker     # build linux/amd64 worker, push to ACR, update sandbox disk image
+./deploy.sh --infra      # deploy Bicep (sandbox group, RBAC)
 ```
 
 **Important:** `az account set --subscription 32eb45e9-dda3-45f8-9574-c6f85cafee1a` before any Azure commands.
@@ -44,21 +44,21 @@ azd deploy processor   # deploy Processor container app
 ## Active Issues / TODO
 
 ### High Priority
-- [ ] **Job header shows wrong model** — shows submitted model (e.g. `gpt-5.4-nano`) not the actual model the worker used (`gpt-4o`). Need to either update `Job.Model` when worker selects it, or derive from first `assistant_message` event.
-- [ ] **Worker ORCA_TOKEN injection** — workers get 401 when calling `orca` CLI commands against the API (e.g. `orca task complete`). Need the API to mint a token for the sandbox MI and inject as `ORCA_TOKEN` env var at provisioning time.
-- [ ] **Sandbox cleanup** — Processor doesn't call `AcaSandboxService.DeleteAsync` after job completion/failure. Sandboxes pile up and auto-suspend but don't get deleted.
-- [ ] **gpt-5.4-nano broken** — returns empty response due to `max_tokens` vs `max_completion_tokens` mismatch in pi SDK 0.78.1. Model is deployed but unusable. Either wait for pi SDK fix or report to pi-azure-foundry team.
+- [x] **Job header shows wrong model** — worker now honors `JOB_MODEL` env var; `worker.started` emits resolved model; Processor persists `Job.Model` from `worker.started`/`assistant_message` events.
+- [x] **Worker ORCA_TOKEN injection** — `AcaSandboxService` acquires API token via `DefaultAzureCredential` and injects `ORCA_TOKEN`, `ORCA_API_URL`, `ORCA_JOB_ID` at provisioning. **Requires Entra:** `./deploy.sh --entra` assigns `Orchestra.Worker` app role to API MI (managed identities cannot be added to Expose API → Authorized clients).
+- [x] **Sandbox cleanup** — Processor registers `AcaSandboxService`, calls `DeleteAsync` on job completion/failure. Deploy via `./deploy.sh --processor` (custom Dockerfile with aca CLI).
+- [ ] **gpt-5.4-nano broken** — returns empty response due to `max_tokens` vs `max_completion_tokens` mismatch in pi SDK 0.78.1. Worker now honors submitted model, but fix still needed in `@nquandt/pi-azure-foundry` (`compat.maxTokensField: "max_completion_tokens"`).
 
 ### Medium Priority
 - [ ] **Task system** — `AgentTask` entity exists, 7 CRUD endpoints exist, Task Board UI exists, but the Processor scheduler (auto-picking up `Ready` tasks and provisioning sandboxes) is not implemented.
-- [ ] **`orca` CLI task commands** — `orca task create/complete/fail` work syntactically but will get 401 until ORCA_TOKEN is injected.
+- [ ] **`orca` CLI task commands** — ORCA_TOKEN is now injected; verify end-to-end after Entra MI authorization is configured.
 - [ ] **Sandbox auto-suspend policy** — currently 600s (10min). Should be configurable per job. Long-running jobs will suspend mid-work.
-- [ ] **Processor sandbox cleanup** — `Program.cs` in Processor has no ISandboxService reference. Add it and call `DeleteAsync` on `agent_end`.
+- [x] **Processor sandbox cleanup** — implemented in `Orchestra.Processor/Program.cs`.
 - [ ] **CORS** — currently `AllowAnyOrigin()`. Should be locked to ACA hostname.
 
 ### Low Priority
 - [ ] **Token expiry on long SSE** — access tokens expire in 1hr; EventSource doesn't re-acquire. Fine for now.
-- [ ] **Job branch not created in cloud** — `entrypoint.sh` tries to create `orchestra/<jobId>` branch but the `/workspace` already exists from the disk image. Clone fails gracefully but branch creation may also fail silently.
+- [x] **Job branch + auto-push** — `entrypoint.sh` refreshes pre-existing `/workspace`, creates `orchestra/<jobId>`; `worker.mjs` commits and pushes on completion (emits `git.branch-pushed`). Redeploy worker disk image to pick up.
 
 ## Architecture Quick Reference
 
@@ -97,13 +97,14 @@ Frontend (React SPA + MSAL)
 
 | File | Purpose |
 |------|---------|
-| `src/Orchestra.Api/Services/AcaSandboxService.cs` | Provisions ACA sandboxes via aca CLI |
+| `src/Orchestra.Shared/Services/AcaSandboxService.cs` | Provisions ACA sandboxes via aca CLI; injects JOB_MODEL + ORCA_TOKEN |
 | `src/Orchestra.Api/Services/CredentialService.cs` | Loads git credentials from Key Vault |
 | `src/Orchestra.Api/Program.cs` | All API endpoints, auth, SSE, DI |
 | `src/Orchestra.Worker/worker.mjs` | pi SDK worker — buffers events, publishes to SB |
 | `src/Orchestra.Worker/entrypoint.sh` | Sandbox startup: clone, configure, start worker |
 | `src/Orchestra.Worker/Dockerfile` | Builds linux/amd64 worker image |
-| `src/Orchestra.Processor/Program.cs` | SB subscriber, persists events, marks jobs done |
+| `src/Orchestra.Processor/Program.cs` | SB subscriber, persists events, marks jobs done, deletes sandboxes |
+| `src/Orchestra.Processor/Dockerfile` | Processor image with aca CLI for sandbox cleanup |
 | `src/Orchestra.Web/src/pages/JobView.tsx` | Chat feed, event assembler |
 | `src/Orchestra.Web/src/services/api.ts` | API client, MSAL token, SSE subscription |
 | `deploy.sh` | Full deploy script |

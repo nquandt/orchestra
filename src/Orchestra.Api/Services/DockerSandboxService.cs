@@ -1,5 +1,8 @@
 using System.Diagnostics;
+using Azure.Core;
+using Azure.Identity;
 using Orchestra.Shared.Models;
+using Orchestra.Shared.Services;
 
 namespace Orchestra.Api.Services;
 
@@ -31,7 +34,28 @@ public class DockerSandboxService : ISandboxService
             "-e", $"SHIM_SECRET={secret}",
             "-e", $"SHIM_PORT=8765",
             "-e", $"JOB_ID={job.Id}",
+            "-e", $"JOB_MODEL={job.Model}",
+            "-e", $"ORCA_JOB_ID={job.Id}",
         };
+
+        var apiUrl = _config["Orchestra:ApiUrl"] ?? "http://host.docker.internal:5000";
+        envArgs.AddRange(["-e", $"ORCA_API_URL={apiUrl}"]);
+
+        var clientId = _config["AzureAd:ClientId"];
+        if (!string.IsNullOrEmpty(clientId))
+        {
+            try
+            {
+                var azureCredential = new DefaultAzureCredential();
+                var token = await azureCredential.GetTokenAsync(
+                    new TokenRequestContext(new[] { $"api://{clientId}/.default" }), ct);
+                envArgs.AddRange(["-e", $"ORCA_TOKEN={token.Token}"]);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "Failed to acquire ORCA_TOKEN for local sandbox job {JobId}", job.Id);
+            }
+        }
 
         // Pass Foundry config if available
         var foundryResource = _config["Foundry:ResourceId"];
@@ -57,10 +81,14 @@ public class DockerSandboxService : ISandboxService
         // Pass git credentials (explicit credential or fallback to config)
         if (credential != null)
         {
+            envArgs.AddRange(["-e", $"GIT_CREDENTIAL_NAME={credential.Name}"]);
+            envArgs.AddRange(["-e", $"GIT_CREDENTIAL_TYPE={credential.Type}"]);
             if (credential.Type == "ado")
                 envArgs.AddRange(["-e", $"ADO_PAT={credential.Pat}"]);
             else if (credential.Type == "github")
                 envArgs.AddRange(["-e", $"GITHUB_PAT={credential.Pat}"]);
+            _logger.LogInformation("Job {JobId}: injected {Type} git credential {Name}",
+                job.Id, credential.Type, credential.Name);
         }
         else
         {
@@ -72,6 +100,9 @@ public class DockerSandboxService : ISandboxService
             if (!string.IsNullOrEmpty(githubPat))
                 envArgs.AddRange(["-e", $"GITHUB_PAT={githubPat}"]);
         }
+
+        envArgs.AddRange(["-e", "ORCHESTRA_AUTONOMOUS=true"]);
+        envArgs.AddRange(["-e", $"JOB_IDLE_TIMEOUT_MS={_config["Orchestra:JobIdleTimeoutMs"] ?? "300000"}"]);
 
         var args = new List<string>
         {
