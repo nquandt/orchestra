@@ -1,6 +1,7 @@
-import { useState, useEffect, useRef } from 'react';
-import { useNavigate } from '@tanstack/react-router';
+import { useState, useEffect, useRef, useMemo } from 'react';
 import { fetchJob, cancelJob, subscribeToEvents, sendHitlResponse, type Job } from '../services/api';
+
+// ── Types ─────────────────────────────────────────────────────────────────────
 
 interface ChatMessage {
   id: string;
@@ -13,22 +14,209 @@ interface ChatMessage {
   isStreaming?: boolean;
 }
 
-interface RpcEvent {
-  type: string;
-  [key: string]: any;
+// Raw pi SDK event — we only care about the shape we use
+type RpcEvent = Record<string, any>;
+
+// ── Event → Turn assembler ────────────────────────────────────────────────────
+// Converts an ordered list of raw pi SDK events into display messages.
+// Handles both replayed history and live incremental events.
+
+function assembleMessages(events: RpcEvent[], idBase: number): ChatMessage[] {
+  const msgs: ChatMessage[] = [];
+  let msgIdCounter = idBase;
+  const nextId = () => `msg-${msgIdCounter++}`;
+
+  // Accumulate assistant text across message_update events within one turn
+  let assistantBuf = '';
+  let assistantModel = '';
+  let assistantId: string | null = null;
+  let assistantTs = Date.now();
+
+  // Current streaming tool
+  let toolId: string | null = null;
+
+  const flushAssistant = (streaming = false) => {
+    if (assistantBuf || assistantId) {
+      if (assistantId) {
+        // Update in-place
+        const existing = msgs.find(m => m.id === assistantId);
+        if (existing) {
+          existing.content = assistantBuf;
+          existing.model = assistantModel;
+          existing.isStreaming = streaming;
+        }
+      } else if (assistantBuf) {
+        assistantId = nextId();
+        msgs.push({
+          id: assistantId,
+          role: 'assistant',
+          content: assistantBuf,
+          model: assistantModel,
+          timestamp: assistantTs,
+          isStreaming: streaming,
+        });
+      }
+    }
+    if (!streaming) {
+      assistantBuf = '';
+      assistantModel = '';
+      assistantId = null;
+    }
+  };
+
+  for (const evt of events) {
+    switch (evt.type) {
+
+      case 'assistant_message':
+        // Coarse-grained: full assistant message buffered by worker
+        msgs.push({
+          id: nextId(),
+          role: 'assistant',
+          content: evt.content || '',
+          model: evt.model || '',
+          timestamp: evt.timestamp || Date.now(),
+          isStreaming: false,
+        });
+        break;
+
+      case 'tool_call':
+        // Coarse-grained: complete tool call + result
+        msgs.push({
+          id: nextId(),
+          role: 'tool',
+          content: evt.output || '',
+          toolName: evt.toolName || 'tool',
+          toolArgs: evt.args ? JSON.stringify(evt.args, null, 2).slice(0, 500) : '',
+          timestamp: evt.timestamp || Date.now(),
+          isStreaming: false,
+        });
+        break;
+
+      case 'message_start':
+        if (evt.message?.role === 'user') {
+          const text = (evt.message.content ?? [])
+            .map((c: any) => c.text || c.content || '')
+            .join('');
+          if (text) msgs.push({
+            id: nextId(),
+            role: 'user',
+            content: text,
+            timestamp: evt.message.timestamp || Date.now(),
+          });
+        } else if (evt.message?.role === 'assistant') {
+          // New assistant turn — reset buffer
+          assistantBuf = '';
+          assistantId = null;
+          assistantTs = evt.message.timestamp || Date.now();
+          assistantModel = evt.message.model || '';
+        }
+        break;
+
+      case 'message_update': {
+        const ame = evt.assistantMessageEvent;
+        if (!ame) break;
+
+        const model = ame.partial?.model || evt.message?.model || assistantModel;
+        if (model) assistantModel = model;
+
+        let chunk = '';
+        if (ame.type === 'text_delta')  chunk = ame.delta ?? '';
+        if (ame.type === 'text_end')    chunk = ame.content ?? '';   // non-streaming model
+        if (ame.type === 'text_start')  chunk = ame.text ?? '';
+
+        if (chunk) {
+          assistantBuf += chunk;
+          flushAssistant(true);  // streaming = true while building
+        }
+        break;
+      }
+
+      case 'message_end':
+        if (evt.message?.role === 'assistant') {
+          // Finalize — if model sent content in message_end.content[], use that as fallback
+          const content = (evt.message.content ?? [])
+            .filter((c: any) => c.type === 'text')
+            .map((c: any) => c.text || '')
+            .join('');
+          if (content && !assistantBuf) assistantBuf = content;
+          if (!assistantModel && evt.message.model) assistantModel = evt.message.model;
+          flushAssistant(false);  // finalize
+        }
+        break;
+
+      case 'turn_end':
+        flushAssistant(false);
+        break;
+
+      case 'tool_execution_start': {
+        toolId = nextId();
+        msgs.push({
+          id: toolId,
+          role: 'tool',
+          content: '',
+          toolName: evt.tool?.name || evt.name || 'tool',
+          toolArgs: evt.tool?.input ? JSON.stringify(evt.tool.input, null, 2).slice(0, 500) : '',
+          timestamp: Date.now(),
+          isStreaming: true,
+        });
+        break;
+      }
+
+      case 'tool_execution_update': {
+        const tool = toolId ? msgs.find(m => m.id === toolId) : null;
+        if (tool) tool.content += evt.output || evt.data || '';
+        break;
+      }
+
+      case 'tool_execution_end': {
+        const tool = toolId ? msgs.find(m => m.id === toolId) : null;
+        if (tool) {
+          if (!tool.content && evt.output) tool.content = evt.output;
+          if (!tool.content) tool.content = '(completed)';
+          tool.isStreaming = false;
+        }
+        toolId = null;
+        break;
+      }
+
+      case 'agent_end':
+        flushAssistant(false);
+        msgs.push({ id: nextId(), role: 'system', content: '✅ Agent session completed', timestamp: Date.now() });
+        break;
+
+      case 'worker.error':
+      case 'shim_event': {
+        const code = evt.code ?? evt.data?.code;
+        if (evt.event === 'pi_exit' && code !== 0)
+          msgs.push({ id: nextId(), role: 'system', content: `❌ Agent process exited (code ${code})`, timestamp: Date.now() });
+        break;
+      }
+
+      case 'agent_log':
+        msgs.push({ id: nextId(), role: 'log', content: evt.message || '', timestamp: Date.now() });
+        break;
+
+      case 'response':
+        if (!evt.success && evt.error)
+          msgs.push({ id: nextId(), role: 'system', content: `⚠️ ${evt.error}`, timestamp: Date.now() });
+        break;
+    }
+  }
+
+  return msgs;
 }
 
-export function JobView({ jobId }: { jobId: string }) {
-  const navigate = useNavigate();
+// ── Component ─────────────────────────────────────────────────────────────────
+
+export function JobView({ jobId, onBack }: { jobId: string; onBack: () => void }) {
   const [job, setJob] = useState<Job | null>(null);
-  const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [rawEvents, setRawEvents] = useState<RpcEvent[]>([]);
   const [hitlPrompt, setHitlPrompt] = useState<RpcEvent | null>(null);
   const [hitlInput, setHitlInput] = useState('');
   const chatRef = useRef<HTMLDivElement>(null);
-  const currentAssistantMsg = useRef<string>('');
-  const messageIdCounter = useRef(0);
 
-  const nextId = () => `msg-${messageIdCounter.current++}`;
+  // Assemble display messages from raw events (memoized)
+  const messages = useMemo(() => assembleMessages(rawEvents, 0), [rawEvents]);
 
   useEffect(() => {
     fetchJob(jobId).then(setJob);
@@ -37,175 +225,19 @@ export function JobView({ jobId }: { jobId: string }) {
   }, [jobId]);
 
   useEffect(() => {
-    const TERMINAL = ['Completed', 'Failed', 'Cancelled'];
-
-    // Stop SSE if job is already terminal when page loads
-    if (job && TERMINAL.includes(job.status)) {
-      // Still load history once, but don't keep polling
-    }
-
     let cleanup: (() => void) | undefined;
     subscribeToEvents(jobId, (data: unknown) => {
       const evt = data as RpcEvent;
-      switch (evt.type) {
-        case 'message_start':
-          if (evt.message?.role === 'user') {
-            const text = evt.message.content
-              ?.map((c: any) => c.text || '')
-              .join('') || '';
-            if (text) {
-              setMessages(prev => [...prev, {
-                id: nextId(),
-                role: 'user',
-                content: text,
-                timestamp: evt.message.timestamp || Date.now(),
-              }]);
-            }
-          } else if (evt.message?.role === 'assistant') {
-            currentAssistantMsg.current = '';
-          }
-          break;
 
-        case 'message_update': {
-          const ame = evt.assistantMessageEvent;
-          const model = evt.message?.model || ame?.partial?.model || '';
-
-          // Handle all text event types from pi SDK
-          let textChunk = '';
-          if (ame?.type === 'text_delta') {
-            textChunk = ame.delta || '';
-          } else if (ame?.type === 'text_end') {
-            // Non-streaming model returns full text at once
-            textChunk = ame.content || '';
-          } else if (ame?.type === 'text_start') {
-            textChunk = ame.text || '';
-          } else if (evt.delta?.type === 'text_delta') {
-            textChunk = evt.delta.text || '';
-          }
-
-          if (textChunk) {
-            currentAssistantMsg.current += textChunk;
-            setMessages(prev => {
-              const existing = prev.findIndex(m => m.isStreaming && m.role === 'assistant');
-              if (existing >= 0) {
-                const updated = [...prev];
-                updated[existing] = { ...updated[existing], content: currentAssistantMsg.current, model };
-                return updated;
-              }
-              return [...prev, {
-                id: nextId(),
-                role: 'assistant' as const,
-                content: currentAssistantMsg.current,
-                timestamp: Date.now(),
-                model,
-                isStreaming: true,
-              }];
-            });
-          }
-          break;
-        }
-
-        case 'message_end':
-          if (evt.message?.role === 'assistant') {
-            setMessages(prev =>
-              prev.map(m => m.isStreaming ? { ...m, isStreaming: false } : m)
-            );
-            currentAssistantMsg.current = '';
-          }
-          break;
-
-        case 'tool_execution_start':
-          setMessages(prev => [...prev, {
-            id: nextId(),
-            role: 'tool',
-            content: '',
-            toolName: evt.tool?.name || evt.name || 'unknown',
-            toolArgs: evt.tool?.input ? JSON.stringify(evt.tool.input, null, 2).slice(0, 500) : '',
-            timestamp: Date.now(),
-            isStreaming: true,
-          }]);
-          break;
-
-        case 'tool_execution_update':
-          // Update tool output
-          setMessages(prev => {
-            const lastTool = [...prev].reverse().find(m => m.role === 'tool' && m.isStreaming);
-            if (lastTool) {
-              return prev.map(m => m.id === lastTool.id
-                ? { ...m, content: m.content + (evt.output || evt.data || '') }
-                : m
-              );
-            }
-            return prev;
-          });
-          break;
-
-        case 'tool_execution_end':
-          setMessages(prev =>
-            prev.map(m => (m.role === 'tool' && m.isStreaming)
-              ? { ...m, isStreaming: false, content: m.content || evt.output || '(completed)' }
-              : m
-            )
-          );
-          break;
-
-        case 'turn_start':
-          // Visual separator
-          break;
-
-        case 'agent_log':
-          // pi stderr forwarded by the shim — show as collapsible log in the feed
-          setMessages(prev => [...prev, {
-            id: nextId(),
-            role: 'log',
-            content: evt.message || '',
-            timestamp: Date.now(),
-          }]);
-          break;
-
-        case 'stream_end':
-          // Server signaled stream is done — stop will happen via cleanup
-          break;
-
-        case 'agent_end':
-          setMessages(prev => [...prev, {
-            id: nextId(),
-            role: 'system',
-            content: '✅ Agent session completed',
-            timestamp: Date.now(),
-          }]);
-          break;
-
-        case 'shim_event':
-          if (evt.event === 'pi_exit') {
-            setMessages(prev => [...prev, {
-              id: nextId(),
-              role: 'system',
-              content: evt.code === 0
-                ? '✅ Agent process exited normally'
-                : `❌ Agent process exited with code ${evt.code}`,
-              timestamp: Date.now(),
-            }]);
-          }
-          break;
-
-        case 'response':
-          if (!evt.success && evt.error) {
-            setMessages(prev => [...prev, {
-              id: nextId(),
-              role: 'system',
-              content: `⚠️ ${evt.error}`,
-              timestamp: Date.now(),
-            }]);
-          }
-          break;
-
-        case 'extension_ui_request':
-          if (['confirm', 'select', 'input'].includes(evt.request?.type)) {
-            setHitlPrompt(evt);
-          }
-          break;
+      // Handle HITL separately (doesn't go in rawEvents)
+      if (evt.type === 'extension_ui_request' &&
+          ['confirm', 'select', 'input'].includes(evt.request?.type)) {
+        setHitlPrompt(evt);
+        return;
       }
+      if (evt.type === 'stream_end') return;
+
+      setRawEvents(prev => [...prev, evt]);
     }).then(unsub => { cleanup = unsub; });
 
     return () => { cleanup?.(); };
@@ -213,10 +245,8 @@ export function JobView({ jobId }: { jobId: string }) {
 
   // Auto-scroll
   useEffect(() => {
-    if (chatRef.current) {
-      chatRef.current.scrollTop = chatRef.current.scrollHeight;
-    }
-  }, [messages]);
+    if (chatRef.current) chatRef.current.scrollTop = chatRef.current.scrollHeight;
+  }, [messages.length]);
 
   const handleHitlRespond = async (value: any) => {
     await sendHitlResponse(jobId, value);
@@ -226,17 +256,12 @@ export function JobView({ jobId }: { jobId: string }) {
 
   const handleOpenPR = () => {
     if (!job) return;
-    // Build ADO PR URL
-    // Format: https://dev.azure.com/{org}/{project}/_git/{repo}/pullrequestcreate?sourceRef=orchestra/{jobId}
     const repoUrl = job.repoUrl;
+    const branch = `orchestra/${job.id}`;
     if (repoUrl.includes('dev.azure.com') || repoUrl.includes('visualstudio.com')) {
-      // Parse ADO URL and construct PR creation link
-      const prUrl = `${repoUrl.replace('/_git/', '/_git/')}/pullrequestcreate?sourceRef=orchestra/${job.id}&targetRef=${job.branch}`;
-      window.open(prUrl, '_blank');
+      window.open(`${repoUrl}/pullrequestcreate?sourceRef=${branch}&targetRef=${job.branch}`, '_blank');
     } else if (repoUrl.includes('github.com')) {
-      // GitHub PR URL
-      const ghUrl = repoUrl.replace('.git', '') + `/compare/${job.branch}...orchestra/${job.id}`;
-      window.open(ghUrl, '_blank');
+      window.open(`${repoUrl.replace('.git', '')}/compare/${job.branch}...${branch}`, '_blank');
     }
   };
 
@@ -244,19 +269,16 @@ export function JobView({ jobId }: { jobId: string }) {
     <div style={{ display: 'flex', flexDirection: 'column', height: 'calc(100vh - 100px)' }}>
       {/* Header */}
       <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', padding: '0.5rem 0', borderBottom: '1px solid #333' }}>
-        <button onClick={() => navigate({ to: '/jobs' })}>← Back</button>
+        <button onClick={onBack}>← Back</button>
         <h2 style={{ margin: 0, fontSize: '1.1rem' }}>Job {jobId}</h2>
         {job && <StatusBadge status={job.status} />}
         <div style={{ marginLeft: 'auto', display: 'flex', gap: '0.5rem' }}>
           {job?.containerId && (
             <a
               href={`https://sandboxes.azure.com/sandbox-groups/32eb45e9-dda3-45f8-9574-c6f85cafee1a/rg-orchestra-v2/orchestra-sandbox-group/sandboxes/${job.containerId}`}
-              target="_blank"
-              rel="noreferrer"
+              target="_blank" rel="noreferrer"
               style={{ fontSize: '0.85rem', padding: '6px 14px', border: '1px solid #444', borderRadius: '4px', backgroundColor: '#21262d', color: '#c9d1d9', textDecoration: 'none' }}
-            >
-              🖥 Sandbox
-            </a>
+            >🖥 Sandbox</a>
           )}
           {job?.status === 'Completed' && (
             <button onClick={handleOpenPR} style={{ backgroundColor: '#1a7f37', borderColor: '#1a7f37' }}>
@@ -264,14 +286,12 @@ export function JobView({ jobId }: { jobId: string }) {
             </button>
           )}
           {job && ['Running', 'Queued', 'Provisioning'].includes(job.status) && (
-            <button onClick={async () => { await cancelJob(jobId); fetchJob(jobId).then(setJob); }}>
-              Cancel
-            </button>
+            <button onClick={async () => { await cancelJob(jobId); fetchJob(jobId).then(setJob); }}>Cancel</button>
           )}
         </div>
       </div>
 
-      {/* Job Info */}
+      {/* Job meta */}
       {job && (
         <div style={{ padding: '0.5rem 0', fontSize: '0.8rem', color: '#8b949e', display: 'flex', gap: '1rem', flexWrap: 'wrap' }}>
           <span>📦 {job.repoUrl.split('/').slice(-1)[0]}</span>
@@ -284,108 +304,67 @@ export function JobView({ jobId }: { jobId: string }) {
       {/* HITL Dialog */}
       {hitlPrompt && (
         <div style={{ padding: '1rem', backgroundColor: '#3b2a00', border: '1px solid #f59e0b', borderRadius: '6px', margin: '0.5rem 0' }}>
-          <div style={{ marginBottom: '0.5rem', fontWeight: 'bold' }}>🙋 Agent needs your input</div>
-          <div style={{ marginBottom: '0.75rem' }}>{hitlPrompt.request?.message || hitlPrompt.request?.title || 'Please respond'}</div>
-
+          <div style={{ fontWeight: 'bold', marginBottom: '0.5rem' }}>🙋 Agent needs input</div>
+          <div style={{ marginBottom: '0.75rem' }}>{hitlPrompt.request?.message || hitlPrompt.request?.title}</div>
           {hitlPrompt.request?.type === 'confirm' && (
             <div style={{ display: 'flex', gap: '0.5rem' }}>
               <button onClick={() => handleHitlRespond({ type: 'confirm_response', confirmed: true })} style={{ backgroundColor: '#1a7f37' }}>Yes</button>
               <button onClick={() => handleHitlRespond({ type: 'confirm_response', confirmed: false })}>No</button>
             </div>
           )}
-
-          {hitlPrompt.request?.type === 'select' && hitlPrompt.request?.options && (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '0.25rem' }}>
-              {hitlPrompt.request.options.map((opt: any, i: number) => (
-                <button key={i} onClick={() => handleHitlRespond({ type: 'select_response', value: opt.value ?? opt })}>
-                  {opt.label ?? opt}
-                </button>
-              ))}
-            </div>
-          )}
-
           {hitlPrompt.request?.type === 'input' && (
             <div style={{ display: 'flex', gap: '0.5rem' }}>
-              <input
-                value={hitlInput}
-                onChange={(e) => setHitlInput(e.target.value)}
+              <input value={hitlInput} onChange={e => setHitlInput(e.target.value)}
                 style={{ flex: 1, padding: '6px', backgroundColor: '#1a1a1a', color: '#fff', border: '1px solid #444', borderRadius: '4px' }}
-                onKeyDown={(e) => e.key === 'Enter' && handleHitlRespond({ type: 'input_response', value: hitlInput })}
-              />
+                onKeyDown={e => e.key === 'Enter' && handleHitlRespond({ type: 'input_response', value: hitlInput })} />
               <button onClick={() => handleHitlRespond({ type: 'input_response', value: hitlInput })}>Send</button>
             </div>
           )}
         </div>
       )}
 
-      {/* Chat Feed */}
-      <div
-        ref={chatRef}
-        style={{
-          flex: 1,
-          overflow: 'auto',
-          padding: '0.75rem 0',
-          display: 'flex',
-          flexDirection: 'column',
-          gap: '0.5rem',
-        }}
-      >
+      {/* Chat feed */}
+      <div ref={chatRef} style={{ flex: 1, overflow: 'auto', padding: '0.75rem 0', display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
         {messages.length === 0 && (
           <div style={{ color: '#666', textAlign: 'center', padding: '2rem' }}>
             {job?.status === 'Provisioning' ? '⏳ Provisioning worker...'
               : job?.status === 'Running' ? '⏳ Waiting for agent output...'
-              : job?.status === 'Queued' ? '⏳ Job queued...'
-              : 'No messages yet'}
+              : job?.status === 'Queued' ? '⏳ Queued...'
+              : 'No messages'}
           </div>
         )}
 
-        {messages.map((msg) => (
+        {messages.map(msg => (
           <div key={msg.id} style={{ display: 'flex', gap: '0.5rem' }}>
-            {/* Avatar */}
             <div style={{
-              width: '28px', height: '28px', borderRadius: '50%', flexShrink: 0,
-              display: 'flex', alignItems: 'center', justifyContent: 'center',
-              fontSize: '0.85rem',
-              backgroundColor: msg.role === 'user' ? '#1f6feb' : msg.role === 'assistant' ? '#238636' : msg.role === 'tool' ? '#6e40c9' : msg.role === 'log' ? '#444' : '#333',
+              width: 28, height: 28, borderRadius: '50%', flexShrink: 0,
+              display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: '0.85rem',
+              backgroundColor: msg.role === 'user' ? '#1f6feb' : msg.role === 'assistant' ? '#238636'
+                : msg.role === 'tool' ? '#6e40c9' : msg.role === 'log' ? '#444' : '#333',
             }}>
               {msg.role === 'user' ? '👤' : msg.role === 'assistant' ? '🤖' : msg.role === 'tool' ? '⚙️' : 'ℹ️'}
             </div>
-
-            {/* Message */}
             <div style={{ flex: 1, minWidth: 0 }}>
-              {/* Header */}
-              <div style={{ fontSize: '0.75rem', color: '#8b949e', marginBottom: '2px' }}>
+              <div style={{ fontSize: '0.75rem', color: '#8b949e', marginBottom: 2 }}>
                 <span style={{ fontWeight: 600, color: '#c9d1d9' }}>
-                  {msg.role === 'user' ? 'You' : msg.role === 'assistant' ? 'Agent' : msg.role === 'tool' ? msg.toolName : 'System'}
+                  {msg.role === 'user' ? 'You' : msg.role === 'assistant' ? `Agent` : msg.role === 'tool' ? msg.toolName : 'System'}
                 </span>
                 {msg.model && <span> · {msg.model}</span>}
                 {msg.isStreaming && <span style={{ color: '#f59e0b' }}> ●</span>}
               </div>
-
-              {/* Content */}
               {msg.role === 'tool' ? (
-                <div style={{
-                  backgroundColor: '#161b22', border: '1px solid #30363d', borderRadius: '6px',
-                  padding: '0.5rem', fontSize: '0.8rem', fontFamily: 'monospace',
-                }}>
-                  {msg.toolArgs && (
-                    <div style={{ color: '#8b949e', marginBottom: '0.25rem', fontSize: '0.75rem' }}>
-                      {msg.toolArgs.slice(0, 200)}{msg.toolArgs.length > 200 ? '...' : ''}
-                    </div>
-                  )}
-                  <pre style={{ margin: 0, whiteSpace: 'pre-wrap', wordBreak: 'break-word', color: '#c9d1d9', maxHeight: '200px', overflow: 'auto' }}>
-                    {msg.content.slice(0, 2000)}{msg.content.length > 2000 ? '\n...(truncated)' : ''}
+                <div style={{ backgroundColor: '#161b22', border: '1px solid #30363d', borderRadius: 6, padding: '0.5rem', fontSize: '0.8rem', fontFamily: 'monospace' }}>
+                  {msg.toolArgs && <div style={{ color: '#8b949e', marginBottom: 4, fontSize: '0.75rem' }}>{msg.toolArgs.slice(0, 200)}</div>}
+                  <pre style={{ margin: 0, whiteSpace: 'pre-wrap', wordBreak: 'break-word', color: '#c9d1d9', maxHeight: 200, overflow: 'auto' }}>
+                    {msg.content.slice(0, 2000)}{msg.content.length > 2000 ? '\n...' : ''}
                   </pre>
                 </div>
-              ) : msg.role === 'system' ? (
-                <div style={{ color: '#8b949e', fontStyle: 'italic', fontSize: '0.85rem' }}>{msg.content}</div>
+              ) : msg.role === 'system' || msg.role === 'log' ? (
+                <div style={{ color: msg.role === 'log' ? '#666' : '#8b949e', fontStyle: 'italic', fontSize: '0.85rem' }}>{msg.content}</div>
               ) : (
-                <div style={{
-                  whiteSpace: 'pre-wrap', wordBreak: 'break-word',
-                  lineHeight: '1.5', fontSize: '0.9rem',
-                }}>
+                <div style={{ whiteSpace: 'pre-wrap', wordBreak: 'break-word', lineHeight: 1.5, fontSize: '0.9rem' }}>
                   {msg.content}
-                  {msg.isStreaming && <span className="cursor" style={{ display: 'inline-block', width: '2px', height: '1em', backgroundColor: '#58a6ff', animation: 'blink 1s infinite', verticalAlign: 'text-bottom', marginLeft: '1px' }} />}
+                  {msg.isStreaming && <span style={{ display: 'inline-block', width: 2, height: '1em', backgroundColor: '#58a6ff', animation: 'blink 1s infinite', verticalAlign: 'text-bottom', marginLeft: 1 }} />}
                 </div>
               )}
             </div>
@@ -402,7 +381,7 @@ function StatusBadge({ status }: { status: string }) {
     Paused: '#3b82f6', Completed: '#06b6d4', Failed: '#ef4444', Cancelled: '#888',
   };
   return (
-    <span style={{ padding: '2px 8px', borderRadius: '4px', backgroundColor: colors[status] || '#666', color: '#fff', fontSize: '0.8rem' }}>
+    <span style={{ padding: '2px 8px', borderRadius: 4, backgroundColor: colors[status] || '#666', color: '#fff', fontSize: '0.8rem' }}>
       {status}
     </span>
   );

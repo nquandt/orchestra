@@ -146,13 +146,90 @@ try {
   // Log what model was selected
   log(`Pi session created ✓`);
 
+  // Buffer state for coarse-grained events
+  let currentTurnId = 0;
+  let assistantText = '';
+  let assistantModel = '';
+  let currentToolName = '';
+  let currentToolArgs = {};
+  let currentToolOutput = '';
   let eventCount = 0;
+
   session.subscribe(async (event) => {
     eventCount++;
-    if (eventCount <= 5 || eventCount % 10 === 0) {
-      log(`← pi event #${eventCount}: ${event.type}`);
+    // Log all events to stdout for diagnostics, but only emit structured events to SB
+    log(`← pi #${eventCount}: ${event.type}`);
+
+    switch (event.type) {
+
+      case 'turn_start':
+        currentTurnId++;
+        assistantText = '';
+        assistantModel = '';
+        break;
+
+      case 'message_update': {
+        const ame = event.assistantMessageEvent;
+        if (!ame) break;
+        // Accumulate model name
+        const m = ame.partial?.model || event.message?.model;
+        if (m) assistantModel = m;
+        // Accumulate text
+        if (ame.type === 'text_delta')  assistantText += ame.delta  ?? '';
+        if (ame.type === 'text_end')    assistantText += ame.content ?? '';
+        if (ame.type === 'text_start')  assistantText += ame.text    ?? '';
+        break;
+      }
+
+      case 'message_end':
+        // Flush completed assistant message as one event
+        if (event.message?.role === 'assistant') {
+          // Fallback: grab text from content array if buffer empty
+          if (!assistantText) {
+            assistantText = (event.message.content ?? [])
+              .filter(c => c.type === 'text').map(c => c.text || '').join('');
+          }
+          if (assistantText) {
+            await emit('assistant_message', {
+              turnId: currentTurnId,
+              model: assistantModel || event.message.model,
+              content: assistantText,
+              usage: event.message.usage,
+            });
+          }
+          assistantText = '';
+        }
+        break;
+
+      case 'tool_execution_start':
+        currentToolName = event.tool?.name || event.name || 'unknown';
+        currentToolArgs = event.tool?.input || {};
+        currentToolOutput = '';
+        break;
+
+      case 'tool_execution_update':
+        currentToolOutput += event.output || event.data || '';
+        break;
+
+      case 'tool_execution_end':
+        await emit('tool_call', {
+          turnId: currentTurnId,
+          toolName: currentToolName,
+          args: currentToolArgs,
+          output: currentToolOutput || event.output || '',
+          isError: event.isError || false,
+        });
+        currentToolName = '';
+        currentToolOutput = '';
+        break;
+
+      case 'agent_end':
+        await emit('agent_end', {
+          turnCount: currentTurnId,
+          messageCount: event.messages?.length ?? 0,
+        });
+        break;
     }
-    await emit(event.type, event);
   });
 
   log("Running prompt...");

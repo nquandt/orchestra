@@ -168,7 +168,7 @@ public class JobEventProcessor : BackgroundService
         _logger.LogDebug("Event appended successfully");
 
         // Lifecycle handling
-        if (evt.EventType != "agent_end" && evt.EventType != "shim_event" && evt.EventType != "worker_error")
+        if (evt.EventType != "agent_end" && evt.EventType != "shim_event" && evt.EventType != "worker_error" && evt.EventType != "worker.completed")
             return;
 
         _logger.LogInformation("Lifecycle event: {Type} for job {JobId}", evt.EventType, evt.JobId);
@@ -185,7 +185,7 @@ public class JobEventProcessor : BackgroundService
             return;
         }
 
-        if (evt.EventType == "agent_end")
+        if (evt.EventType == "agent_end" || evt.EventType == "worker.completed")
         {
             job.Status = JobStatus.Completed;
             job.CompletedAt = DateTime.UtcNow;
