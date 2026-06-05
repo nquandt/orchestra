@@ -1,5 +1,7 @@
 import { useState, useEffect, useRef, useMemo } from 'react';
-import { fetchJob, cancelJob, subscribeToEvents, sendHitlResponse, fetchEvents, followUpJob, type Job } from '../services/api';
+import { fetchJob, cancelJob, subscribeToEvents, sendHitlResponse, fetchEvents, followUpJob, steerJob, type Job } from '../services/api';
+
+const INPUT_ACCEPTING_STATUSES = new Set(['Running', 'Paused', 'WaitingHuman']);
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
@@ -369,7 +371,9 @@ export function JobView({ jobId, onBack }: { jobId: string; onBack: () => void }
   const [sendingFollowUp, setSendingFollowUp] = useState(false);
   const chatRef = useRef<HTMLDivElement>(null);
 
-  const canSendInput = job?.status === 'Running' || job?.status === 'Paused' || job?.status === 'WaitingHuman';
+  const acceptsInput = !!job && INPUT_ACCEPTING_STATUSES.has(job.status);
+  const showComposer = !job || acceptsInput;
+  const composerEnabled = acceptsInput && !sendingFollowUp;
 
   const messages = useMemo(() => {
     const assembled = assembleMessages(rawEvents, 0);
@@ -484,14 +488,18 @@ export function JobView({ jobId, onBack }: { jobId: string; onBack: () => void }
 
   const handleFollowUp = async () => {
     const text = followUpText.trim();
-    if (!text || sendingFollowUp) return;
+    if (!text || sendingFollowUp || !acceptsInput) return;
     setSendingFollowUp(true);
     addEvent({ type: 'user.message', content: text, timestamp: Date.now() });
     setFollowUpText('');
     try {
-      await followUpJob(jobId, text);
-      if (job?.status === 'Paused' || job?.status === 'WaitingHuman') {
-        setJob(prev => prev ? { ...prev, status: 'Running' } : prev);
+      if (job?.status === 'Running') {
+        await steerJob(jobId, text);
+      } else {
+        await followUpJob(jobId, text);
+        if (job?.status === 'Paused' || job?.status === 'WaitingHuman') {
+          setJob(prev => prev ? { ...prev, status: 'Running' } : prev);
+        }
       }
     } catch (err) {
       console.error(err);
@@ -513,12 +521,24 @@ export function JobView({ jobId, onBack }: { jobId: string; onBack: () => void }
   };
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', height: 'calc(100vh - 100px)' }}>
+    <div style={{
+      display: 'flex',
+      flexDirection: 'column',
+      height: 'calc(100dvh - 5.5rem)',
+      minHeight: 280,
+      overflow: 'hidden',
+    }}>
       {/* Header */}
-      <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', padding: '0.5rem 0', borderBottom: '1px solid #333' }}>
+      <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', padding: '0.5rem 0', borderBottom: '1px solid #333', flexShrink: 0 }}>
         <button onClick={onBack}>← Back</button>
         <h2 style={{ margin: 0, fontSize: '1.1rem' }}>Job {jobId}</h2>
         {job && <StatusBadge status={job.status} />}
+        {job?.status === 'Paused' && (
+          <span style={{ fontSize: '0.8rem', color: '#58a6ff' }}>Send follow-up below ↓</span>
+        )}
+        {job?.status === 'WaitingHuman' && (
+          <span style={{ fontSize: '0.8rem', color: '#f59e0b' }}>Agent needs input ↓</span>
+        )}
         <div style={{ marginLeft: 'auto', display: 'flex', gap: '0.5rem', alignItems: 'center' }}>
           <label style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', fontSize: '0.8rem', color: '#8b949e', cursor: 'pointer', userSelect: 'none' }}>
             <input
@@ -548,7 +568,7 @@ export function JobView({ jobId, onBack }: { jobId: string; onBack: () => void }
 
       {/* Job meta */}
       {job && (
-        <div style={{ padding: '0.5rem 0', fontSize: '0.8rem', color: '#8b949e', display: 'flex', gap: '1rem', flexWrap: 'wrap' }}>
+        <div style={{ padding: '0.5rem 0', fontSize: '0.8rem', color: '#8b949e', display: 'flex', gap: '1rem', flexWrap: 'wrap', flexShrink: 0 }}>
           <span>📦 {job.repoUrl.split('/').slice(-1)[0]}</span>
           <span>🌿 {job.branch}</span>
           <span>🤖 {messages.find(m => m.role === 'assistant')?.model || job.model}</span>
@@ -558,7 +578,7 @@ export function JobView({ jobId, onBack }: { jobId: string; onBack: () => void }
 
       {/* HITL Dialog */}
       {hitlPrompt && (
-        <div style={{ padding: '1rem', backgroundColor: '#3b2a00', border: '1px solid #f59e0b', borderRadius: '6px', margin: '0.5rem 0' }}>
+        <div style={{ padding: '1rem', backgroundColor: '#3b2a00', border: '1px solid #f59e0b', borderRadius: '6px', margin: '0.5rem 0', flexShrink: 0 }}>
           <div style={{ fontWeight: 'bold', marginBottom: '0.5rem' }}>🙋 Agent needs input</div>
           <div style={{ marginBottom: '0.75rem' }}>{hitlPrompt.request?.message || hitlPrompt.request?.title}</div>
           {hitlPrompt.request?.type === 'confirm' && (
@@ -579,7 +599,7 @@ export function JobView({ jobId, onBack }: { jobId: string; onBack: () => void }
       )}
 
       {/* Chat feed */}
-      <div ref={chatRef} style={{ flex: 1, overflow: 'auto', padding: '0.75rem 0', display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
+      <div ref={chatRef} style={{ flex: 1, minHeight: 0, overflow: 'auto', padding: '0.75rem 0', display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
         {visibleMessages.length === 0 && (
           <div style={{ color: '#666', textAlign: 'center', padding: '2rem' }}>
             {job?.status === 'Provisioning' ? '⏳ Provisioning worker...'
@@ -637,39 +657,60 @@ export function JobView({ jobId, onBack }: { jobId: string; onBack: () => void }
         ))}
       </div>
 
-      {/* Follow-up input */}
-      {canSendInput && (
-        <div style={{ borderTop: '1px solid #333', padding: '0.75rem 0', display: 'flex', gap: '0.5rem' }}>
-          <textarea
-            value={followUpText}
-            onChange={e => setFollowUpText(e.target.value)}
-            placeholder={
-              job?.status === 'WaitingHuman'
-                ? 'Agent needs your input — reply to continue...'
-                : job?.status === 'Paused'
-                  ? 'Agent finished this turn — send a follow-up to continue...'
-                  : 'Send a message to the agent...'
-            }
-            rows={2}
-            style={{
-              flex: 1, resize: 'vertical', minHeight: 44, maxHeight: 120,
-              padding: '8px', backgroundColor: '#161b22', color: '#c9d1d9',
-              border: '1px solid #30363d', borderRadius: 6, fontSize: '0.9rem',
-            }}
-            onKeyDown={e => {
-              if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
-                e.preventDefault();
-                handleFollowUp();
+      {/* Follow-up / steer input — pinned to bottom */}
+      {showComposer && (
+        <div style={{
+          flexShrink: 0,
+          borderTop: '1px solid #333',
+          padding: '0.75rem 0',
+          display: 'flex',
+          flexDirection: 'column',
+          gap: '0.35rem',
+          backgroundColor: '#0d1117',
+        }}>
+          <div style={{ fontSize: '0.75rem', color: '#8b949e' }}>
+            {!job
+              ? 'Loading job…'
+              : job.status === 'Running'
+                ? 'Steer the agent while it runs (⌘/Ctrl+Enter to send)'
+                : 'Send follow-up to continue the agent (⌘/Ctrl+Enter to send)'}
+          </div>
+          <div style={{ display: 'flex', gap: '0.5rem' }}>
+            <textarea
+              value={followUpText}
+              onChange={e => setFollowUpText(e.target.value)}
+              disabled={!composerEnabled}
+              placeholder={
+                !job
+                  ? 'Loading…'
+                  : job.status === 'WaitingHuman'
+                    ? 'Agent needs your input — reply to continue...'
+                    : job.status === 'Paused'
+                      ? 'Send a follow-up to continue...'
+                      : 'Send a message to steer the agent...'
               }
-            }}
-          />
-          <button
-            onClick={handleFollowUp}
-            disabled={!followUpText.trim() || sendingFollowUp}
-            style={{ alignSelf: 'flex-end', backgroundColor: '#1f6feb', minWidth: 72 }}
-          >
-            {sendingFollowUp ? '…' : 'Send'}
-          </button>
+              rows={2}
+              style={{
+                flex: 1, resize: 'vertical', minHeight: 44, maxHeight: 120,
+                padding: '8px', backgroundColor: '#161b22', color: '#c9d1d9',
+                border: '1px solid #30363d', borderRadius: 6, fontSize: '0.9rem',
+                opacity: composerEnabled ? 1 : 0.6,
+              }}
+              onKeyDown={e => {
+                if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
+                  e.preventDefault();
+                  handleFollowUp();
+                }
+              }}
+            />
+            <button
+              onClick={handleFollowUp}
+              disabled={!composerEnabled || !followUpText.trim()}
+              style={{ alignSelf: 'flex-end', backgroundColor: '#1f6feb', minWidth: 72 }}
+            >
+              {sendingFollowUp ? '…' : 'Send'}
+            </button>
+          </div>
         </div>
       )}
     </div>

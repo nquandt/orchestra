@@ -27,6 +27,7 @@ set -euo pipefail
 #   ./deploy.sh --infra      # Bicep only
 #   ./deploy.sh --worker     # worker image + sandbox disk
 #   ./deploy.sh --api        # API image (+ entra auth)
+#   ./deploy.sh --web        # alias for --api (SPA is bundled in API image)
 #   ./deploy.sh --processor  # Processor image (aca CLI for sandbox cleanup)
 #   ./deploy.sh --entra      # Entra only (Expose API + app role for API MI)
 #
@@ -62,14 +63,16 @@ for arg in "$@"; do
     --infra)  DO_INFRA=true ;;
     --worker) DO_WORKER=true ;;
     --api)       DO_API=true ;;
+    --web)       DO_API=true ;;
     --processor) DO_PROCESSOR=true ;;
     --entra)     DO_ENTRA=true ;;
     --help|-h)
-      echo "Usage: $0 [--app|--infra|--worker|--api|--processor|--entra]"
+      echo "Usage: $0 [--app|--infra|--worker|--api|--web|--processor|--entra]"
       echo "  --app       azd up (Aspire provision + deploy Processor)"
       echo "  --infra     Bicep (sandbox group, RBAC)"
       echo "  --worker    Worker OCI + sandbox disk image"
       echo "  --api       API OCI (with aca CLI) + update Container App (+ entra)"
+      echo "  --web       Same as --api (React SPA is served from API container)"
       echo "  --processor Processor OCI (with aca CLI) + update Container App"
       echo "  --entra     Authorize API MI on Entra app (Expose API + app role)"
       exit 0 ;;
