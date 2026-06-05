@@ -1,0 +1,115 @@
+using System.Diagnostics;
+using Orchestra.Shared.Models;
+
+namespace Orchestra.Api.Services;
+
+/// <summary>
+/// Local dev sandbox service — runs worker containers via Docker CLI.
+/// In production, this would be replaced with AcaSandboxService.
+/// </summary>
+public class DockerSandboxService : ISandboxService
+{
+    private readonly ILogger<DockerSandboxService> _logger;
+    private readonly IConfiguration _config;
+    private int _nextPort = 18765; // Start port for local workers
+
+    public DockerSandboxService(ILogger<DockerSandboxService> logger, IConfiguration config)
+    {
+        _logger = logger;
+        _config = config;
+    }
+
+    public async Task<SandboxInfo> ProvisionAsync(Job job, CancellationToken ct = default)
+    {
+        var port = Interlocked.Increment(ref _nextPort);
+        var containerName = $"orchestra-worker-{job.Id}";
+        var secret = Guid.NewGuid().ToString("N");
+        var imageName = _config["Worker:Image"] ?? "orchestra-worker";
+
+        var envArgs = new List<string>
+        {
+            "-e", $"SHIM_SECRET={secret}",
+            "-e", $"SHIM_PORT=8765",
+        };
+
+        // Pass Foundry config if available
+        var foundryResource = _config["Foundry:ResourceId"];
+        var foundryProject = _config["Foundry:ProjectId"];
+        var foundryAuthType = _config["Foundry:AuthType"];
+        var foundryApiKey = _config["Foundry:ApiKey"];
+        if (!string.IsNullOrEmpty(foundryResource))
+        {
+            envArgs.AddRange(["-e", $"FOUNDRY_RESOURCE_ID={foundryResource}"]);
+            envArgs.AddRange(["-e", $"FOUNDRY_PROJECT_ID={foundryProject}"]);
+            envArgs.AddRange(["-e", $"FOUNDRY_AUTH_TYPE={foundryAuthType ?? "azure-identity"}"]);
+            if (!string.IsNullOrEmpty(foundryApiKey))
+                envArgs.AddRange(["-e", $"FOUNDRY_API_KEY={foundryApiKey}"]);
+        }
+
+        // Pass repo info
+        if (!string.IsNullOrEmpty(job.RepoUrl))
+        {
+            envArgs.AddRange(["-e", $"REPO_URL={job.RepoUrl}"]);
+            envArgs.AddRange(["-e", $"REPO_BRANCH={job.Branch}"]);
+        }
+
+        // Pass ADO PAT if configured
+        var adoPat = _config["Ado:Pat"];
+        if (!string.IsNullOrEmpty(adoPat))
+        {
+            envArgs.AddRange(["-e", $"ADO_PAT={adoPat}"]);
+        }
+
+        var args = new List<string>
+        {
+            "run", "-d",
+            "--name", containerName,
+            "-p", $"{port}:8765",
+        };
+        args.AddRange(envArgs);
+        args.AddRange([imageName]);
+
+        _logger.LogInformation("Provisioning worker container {Name} on port {Port}", containerName, port);
+
+        var result = await RunDockerAsync(args, ct);
+        if (result.ExitCode != 0)
+        {
+            throw new InvalidOperationException($"Docker run failed: {result.StdErr}");
+        }
+
+        var containerId = result.StdOut.Trim();
+        _logger.LogInformation("Worker container started: {Id}", containerId[..12]);
+
+        return new SandboxInfo(containerId[..12], "localhost", port, secret);
+    }
+
+    public async Task StopAsync(string containerId, CancellationToken ct = default)
+    {
+        _logger.LogInformation("Stopping container {Id}", containerId);
+        await RunDockerAsync(["stop", containerId], ct);
+    }
+
+    public async Task DeleteAsync(string containerId, CancellationToken ct = default)
+    {
+        _logger.LogInformation("Deleting container {Id}", containerId);
+        await RunDockerAsync(["rm", "-f", containerId], ct);
+    }
+
+    private static async Task<(int ExitCode, string StdOut, string StdErr)> RunDockerAsync(
+        IEnumerable<string> args, CancellationToken ct)
+    {
+        var psi = new ProcessStartInfo("docker")
+        {
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+        };
+        foreach (var arg in args) psi.ArgumentList.Add(arg);
+
+        using var proc = Process.Start(psi)!;
+        var stdout = await proc.StandardOutput.ReadToEndAsync(ct);
+        var stderr = await proc.StandardError.ReadToEndAsync(ct);
+        await proc.WaitForExitAsync(ct);
+
+        return (proc.ExitCode, stdout, stderr);
+    }
+}

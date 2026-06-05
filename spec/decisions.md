@@ -1,0 +1,117 @@
+# Decisions & Open Questions
+
+This document tracks architectural decision records (ADRs), open questions that need answers before building, and trade-offs we've consciously accepted.
+
+---
+
+## Open Questions
+
+These must be resolved before or during Phase 1 (MVP build).
+
+### Identity & Auth
+
+| # | Question | Impact | Owner |
+|---|---------|--------|-------|
+| OQ-01 | Does ACA Sandbox system-assigned managed identity successfully resolve via IMDS for `DefaultAzureCredential`? | Blocks pi-azure-foundry in sandbox | Test in spike |
+| OQ-02 | What is the correct ADO RBAC role for the system SP? (`vso.code` read, org-level vs project-level) | Blocks repo clone | Entra team + ADO admin |
+| OQ-03 | Can we use delegated user tokens for ADO browsing (frontend), or must we always use the system SP? | UX: whether users see only repos they have access to | Auth design |
+| OQ-04 | Is Git Credential Manager viable with managed identity for ADO HTTPS clone? | Could eliminate short-lived PAT injection | Spike |
+
+### ACA Sandboxes
+
+| # | Question | Impact | Owner |
+|---|---------|--------|-------|
+| OQ-05 | What is the current availability and quota for ACA Sandboxes in our target region? | Could block entire infrastructure approach | Azure team |
+| OQ-06 | What is the max port exposure latency for `aca sandbox port expose`? | Affects job start time SLA | Spike |
+| OQ-07 | Can a sandbox be resumed after snapshot without re-running the entrypoint? (i.e., does snapshot preserve the pi RPC process?) | Core to pause/resume UX | Test in spike |
+| OQ-08 | What is the sandbox cold-start time from `aca sandbox create` to RPC-ready? | Job start UX | Spike |
+
+### pi / RPC
+
+| # | Question | Impact | Owner |
+|---|---------|--------|-------|
+| OQ-09 | Does the WebSocket shim approach introduce any buffering issues with pi's stdout? (pi writes line-delimited JSON — should be safe) | RPC reliability | Spike |
+| OQ-10 | How does pi-azure-foundry get installed in the worker image? What is the exact npm package name? | Worker Dockerfile | Check repo |
+| OQ-11 | Can pi's session JSONL be safely downloaded mid-session (while pi is still running) for backup? | Pause-without-full-snapshot | Test |
+
+### Frontend
+
+| # | Question | Impact | Owner |
+|---|---------|--------|-------|
+| OQ-12 | ~~Blazor vs Next.js?~~ → **Decided:** React SPA (Vite) + ASP.NET Core API | ✅ Resolved | ADR-01 |
+| OQ-13 | Does Aspire support Vite SPA via `AddNpmApp`? | Local dev experience | Verify in spike |
+
+---
+
+## ADRs (Architectural Decision Records)
+
+### ADR-01: Frontend Technology
+
+**Status:** ✅ Decided
+
+**Decision:** **React SPA (Vite) + ASP.NET Core API.** .NET backend gives first-class Azure SDK support for ACA Sandbox API, ADO REST, Service Bus, and native Aspire integration. React SPA gives rich streaming UX and ecosystem. Frontend added to Aspire via `AddNpmApp`.
+
+---
+
+### ADR-02: RPC Bridge Pattern
+
+**Status:** ✅ Decided — **B. WebSocket shim**
+
+**Decision:** WebSocket shim in worker image. Shared secret handshake for auth.
+
+Options considered:
+- A. `aca sandbox exec` pipe — not persistent
+- B. WebSocket shim — reconnectable, ~30 lines ✅
+- C. Service Bus relay — too heavy for MVP
+
+**Risk:** Exposed port. Mitigate with shared secret injected at sandbox start.
+
+---
+
+### ADR-03: Session Persistence Strategy
+
+**Status:** ✅ Decided — **C. Volume mount**
+
+**Decision:** `AzureBlob` volume mount at `/sessions` in the sandbox group for cloud. JSONL writes go directly to Blob. Local dev uses Docker bind mount. Falls back to per-turn sync if volume mount has issues.
+
+---
+
+### ADR-04: Job Queue / Orchestration
+
+**Status:** ✅ Decided
+
+**Decision:** Direct provisioning for MVP. Add Service Bus queue + background worker in V2.
+
+---
+
+### ADR-05: Aspire Publish Target
+
+**Status:** ✅ Decided
+
+**Decision:** ACA for both Orchestrator and Frontend. Subscription: `32eb45e9-dda3-45f8-9574-c6f85cafee1a`. Sandbox group already exists.
+
+---
+
+## Accepted Trade-offs
+
+| Trade-off | Rationale |
+|-----------|-----------|
+| No multi-tenancy in MVP | Simplifies auth, data model, and sandbox isolation dramatically |
+| Personal PAT for ADO clone in MVP | Defer system identity work; get the flow working first, harden auth later |
+| Synchronous sandbox provisioning | Acceptable latency at single-user scale; queue added in V2 |
+| Worker image is monolithic | Simplifies build; splitting layers (base + pi + extensions) is a V2 optimization |
+| No custom egress per job in MVP | Hardcoded allow-list is safe and sufficient for MVP use cases |
+
+---
+
+## Spike Tasks (Before Build)
+
+These are small, time-boxed experiments to resolve blocking questions.
+
+| Spike | Goal | Blocking question |
+|-------|------|-------------------|
+| S-01: ACA Sandbox + pi | Boot pi in a sandbox, connect via `aca sandbox exec`, verify RPC works | OQ-07, OQ-08 |
+| S-02: pi-azure-foundry + MI | Confirm `DefaultAzureCredential` resolves MI inside a sandbox; pi can call Foundry | OQ-01 |
+| S-03: ADO clone in sandbox | Confirm git clone via personal PAT injected at start | OQ-02, OQ-04 |
+| S-04: WebSocket shim | Implement shim, expose port, connect from outside sandbox, verify RPC round-trip | OQ-06, OQ-09 |
+| S-05: Snapshot + resume | Snapshot running sandbox, resume it, confirm pi RPC process is still alive | OQ-07 |

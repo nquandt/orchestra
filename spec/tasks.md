@@ -1,0 +1,285 @@
+# Task System — Self-Orchestrating Work Queue
+
+## Vision
+
+Orchestra doesn't just run one-shot tasks — it manages a **work graph**. An agent can decompose a task into subtasks and push them back onto the queue. Those subtasks can run in parallel or serially, with dependency constraints, and when a set completes, a follow-up task can analyze the aggregate results.
+
+The system should eventually **build itself.** A developer says "create feature X" and the first agent:
+1. Analyzes the requirement
+2. Decomposes it into N subtasks (with dependency edges)
+3. Pushes each subtask to the task queue
+4. Worker agents pick them up (parallel where possible)
+5. When dependencies are met, downstream tasks auto-trigger
+6. A final "review" task synthesizes results
+
+This is the **dogfooding loop** — Orchestra is the first project managed by Orchestra.
+
+---
+
+## Concepts
+
+### Task
+
+The fundamental unit of work.
+
+```typescript
+interface Task {
+  id: string;
+  projectId: string;                    // which repo / project this belongs to
+  parentId?: string;                     // the task that spawned this one (null = root)
+  title: string;
+  description: string;                   // natural language prompt for the agent
+  status: TaskStatus;
+  priority: number;                      // lower = higher priority
+  
+  // Execution
+  assignedJobId?: string;                // the sandbox job executing this task
+  result?: TaskResult;                   // output when completed
+  
+  // Orchestration
+  mode: "auto-continue" | "wait-for-human";  // per-task override
+  dependencies: string[];                // task IDs that must complete before this starts
+  dependencyRule: "all" | "any";         // all deps done vs any dep done
+  
+  // Lifecycle
+  createdAt: Date;
+  createdBy: string;                     // userId or "agent:<jobId>"
+  startedAt?: Date;
+  completedAt?: Date;
+  
+  // Metadata
+  labels: Record<string, string>;        // arbitrary k/v for filtering
+  estimatedComplexity?: "trivial" | "small" | "medium" | "large";
+}
+
+type TaskStatus = 
+  | "pending"          // waiting for dependencies or queue position
+  | "ready"            // dependencies met, eligible for pickup
+  | "assigned"         // agent is working on it
+  | "waiting-human"    // agent paused, needs human input
+  | "completed"        // done successfully
+  | "failed"           // agent failed or errored
+  | "cancelled";
+
+interface TaskResult {
+  summary: string;                       // agent-written summary of what was done
+  artifacts: string[];                   // file paths, PR URLs, etc.
+  childTaskIds: string[];                // tasks spawned during execution
+  sessionId: string;                     // pi session for full replay
+}
+```
+
+### Project
+
+Groups tasks under a repo + configuration.
+
+```typescript
+interface Project {
+  id: string;
+  name: string;
+  repoUrl: string;                       // ADO repo URL
+  branch: string;
+  defaultMode: "auto-continue" | "wait-for-human";  // project-level default
+  defaultModel: string;                  // Foundry deployment name
+  egressAllowList?: string[];            // additional hosts beyond defaults
+  labels: Record<string, string>;
+}
+```
+
+### Task Graph
+
+Tasks form a **DAG** (directed acyclic graph) via `dependencies`. The scheduler walks the graph:
+
+```
+  ┌──────────────┐
+  │ Analyze Req  │  (root task, submitted by human)
+  └──────┬───────┘
+         │ spawns
+    ┌────┴────┐
+    ▼         ▼
+┌────────┐ ┌────────┐
+│ Build  │ │ Build  │  (parallel, no deps on each other)
+│ API    │ │ UI     │
+└───┬────┘ └───┬────┘
+    │          │
+    └────┬─────┘
+         ▼
+   ┌───────────┐
+   │ Integrate │  (depends on both API + UI)
+   │ + Test    │
+   └─────┬─────┘
+         ▼
+   ┌───────────┐
+   │  Review   │  (depends on Integrate)
+   └───────────┘
+```
+
+---
+
+## Execution Modes
+
+### Per-task: `mode`
+
+| Mode | Behavior |
+|------|----------|
+| `auto-continue` | Agent completes and system immediately schedules dependent tasks. No human gate. |
+| `wait-for-human` | Agent completes and system notifies the human. Human reviews output and explicitly approves before dependents are scheduled. |
+
+### Inheritance
+
+1. Task-level `mode` wins if set
+2. Else project-level `defaultMode` 
+3. Else global setting (configurable in Orchestra settings)
+
+### Mixed mode example
+
+"Build API" and "Build UI" run `auto-continue`. "Review" is `wait-for-human`. The human only needs to check in once — after integration, before final merge.
+
+---
+
+## Agent Task API
+
+Agents need to be able to **create tasks** during execution. This is what makes the system self-orchestrating.
+
+The Orchestrator exposes a task API that the agent can call. In the worker sandbox, this is available as an **MCP tool** or a **pi extension** that the agent can invoke naturally.
+
+### Agent-facing tools
+
+```
+create_task(title, description, dependencies?, mode?, labels?)
+  → creates a child task linked to the current task
+
+list_tasks(projectId, status?, labels?)
+  → query sibling/related tasks for context
+
+update_task(taskId, status?, result?)
+  → mark current task done with a result summary
+
+get_task(taskId)
+  → read a task's details and result
+```
+
+### Implementation options
+
+| Option | Mechanism |
+|--------|-----------|
+| **A. Custom pi extension** | Extension installed in worker image, calls Orchestrator API over HTTP | 
+| **B. MCP server** | Orchestrator runs an MCP endpoint; sandbox pi connects as MCP client |
+| **C. Pi skill + bash** | Skill that uses `curl` to hit the Orchestrator API |
+
+**Recommendation:** Option A — a pi extension is cleanest. The extension is pre-installed in the worker image and configured with the Orchestrator API URL + an auth token (injected at sandbox start).
+
+---
+
+## Scheduler
+
+The scheduler is a background service in the Orchestrator that continuously:
+
+1. Queries for tasks in `ready` status (all dependencies met)
+2. Checks concurrency limits (per-project, global)
+3. Provisions a sandbox and assigns the task
+4. Monitors job completion
+5. On completion: evaluates dependent tasks, transitions them to `ready` if all deps met
+
+### Scheduler pseudocode
+
+```
+loop:
+  ready_tasks = db.query(status=ready, order_by=priority)
+  for task in ready_tasks:
+    if concurrency_limit_reached(task.projectId):
+      continue
+    job = sandbox_service.provision(task)
+    task.status = assigned
+    task.assignedJobId = job.id
+    
+  completed_jobs = poll_for_completions()
+  for job in completed_jobs:
+    task = db.get(job.taskId)
+    task.status = completed / failed
+    task.result = job.result
+    
+    # Check dependents
+    dependents = db.query(dependencies contains task.id)
+    for dep in dependents:
+      if all_deps_met(dep) and dep.mode == "auto-continue":
+        dep.status = ready
+      elif all_deps_met(dep) and dep.mode == "wait-for-human":
+        dep.status = waiting-human
+        notify_human(dep)
+```
+
+---
+
+## Observability & Tracking
+
+### Dashboard views
+
+| View | Shows |
+|------|-------|
+| **Task Board** | Kanban-style: Pending → Ready → Running → Done/Failed. Filter by project, labels. |
+| **Task Graph** | Visual DAG of task dependencies. Color-coded by status. Click to drill into session. |
+| **Timeline** | Gantt-style view of task execution over time. Shows parallelism. |
+| **Activity Feed** | Chronological stream: task created, task assigned, agent output, HITL prompt, task completed. |
+| **Agent Logs** | Deep link from any task to its pi session replay. Full tool call history. |
+
+### Events (all go to Service Bus)
+
+```typescript
+type TaskEvent = 
+  | { type: "task.created"; taskId: string; createdBy: string }
+  | { type: "task.ready"; taskId: string }
+  | { type: "task.assigned"; taskId: string; jobId: string }
+  | { type: "task.progress"; taskId: string; message: string }
+  | { type: "task.waiting-human"; taskId: string; prompt: string }
+  | { type: "task.completed"; taskId: string; result: TaskResult }
+  | { type: "task.failed"; taskId: string; error: string }
+  | { type: "task.cancelled"; taskId: string }
+  | { type: "task.child-created"; parentId: string; childId: string };
+```
+
+### Metrics
+
+- Tasks created / completed / failed per hour
+- Average task duration by complexity
+- Agent utilization (sandbox hours)
+- Dependency chain depth
+- Human wait time (time between `waiting-human` and human response)
+
+---
+
+## Dogfooding: How Orchestra Builds Itself
+
+### Bootstrap scenario
+
+1. Human creates an Orchestra project pointing at the `orchestra` ADO repo
+2. Human submits root task: "Implement the WebSocket shim for pi RPC bridge"
+3. Agent analyzes the codebase, creates child tasks:
+   - "Write shim.js with WebSocket server wrapping pi stdin/stdout"
+   - "Write integration test for shim"
+   - "Update Dockerfile to include shim"
+   - "Update infra.md spec with final shim design"
+4. All 4 run in parallel (no cross-dependencies), `auto-continue`
+5. Agent creates a 5th task: "Review and integrate shim changes" with `dependencies: [task1, task2, task3, task4]`, `mode: wait-for-human`
+6. Human gets notified when 1-4 are done, reviews, approves
+7. Review agent runs, creates a PR
+
+### Self-improvement loop
+
+Orchestra agents can create issues *about Orchestra itself*:
+- "The task graph view doesn't show failed tasks clearly — file a task to add red coloring"
+- "Snapshot resume took 45s — file a task to investigate cold-start optimization"
+
+The task tool (`create_task`) is available in every agent session. With `mode: wait-for-human` as the project default, nothing auto-executes without a human check.
+
+---
+
+## Open Questions
+
+| # | Question |
+|---|---------|
+| TQ-01 | Max task graph depth? Unlimited self-spawning could create runaway cost. Need a configurable depth limit. |
+| TQ-02 | Should the agent tool be an extension, MCP server, or skill? Extension is cleanest but requires publishing a package. |
+| TQ-03 | How does branching work? If "Build API" spawns a subtask that modifies the same files as "Build UI," they'll conflict. Do we need per-task branches + merge? |
+| TQ-04 | Cost controls — max concurrent sandboxes, max task depth, max tokens per task? |
+| TQ-05 | Should completed task results be injected as context into dependent tasks automatically? |

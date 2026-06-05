@@ -1,0 +1,140 @@
+import { useState, useEffect } from 'react';
+import { fetchJobs, createJob, cancelJob, type Job } from '../services/api';
+
+export function Dashboard({ onSelectJob }: { onSelectJob: (id: string) => void }) {
+  const [jobs, setJobs] = useState<Job[]>([]);
+  const [showForm, setShowForm] = useState(false);
+
+  const loadJobs = async () => {
+    setJobs(await fetchJobs());
+  };
+
+  useEffect(() => {
+    loadJobs();
+    const interval = setInterval(loadJobs, 5000);
+    return () => clearInterval(interval);
+  }, []);
+
+  return (
+    <div>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1rem' }}>
+        <h2>Jobs</h2>
+        <button onClick={() => setShowForm(!showForm)}>
+          {showForm ? 'Cancel' : '+ New Job'}
+        </button>
+      </div>
+
+      {showForm && <NewJobForm onCreated={() => { setShowForm(false); loadJobs(); }} />}
+
+      <table style={{ width: '100%', borderCollapse: 'collapse' }}>
+        <thead>
+          <tr>
+            <th style={th}>ID</th>
+            <th style={th}>Prompt</th>
+            <th style={th}>Model</th>
+            <th style={th}>Status</th>
+            <th style={th}>Created</th>
+            <th style={th}>Actions</th>
+          </tr>
+        </thead>
+        <tbody>
+          {jobs.map((job) => (
+            <tr key={job.id} style={{ borderBottom: '1px solid #333' }}>
+              <td style={td}>
+                <button onClick={() => onSelectJob(job.id)} style={linkBtn}>
+                  {job.id}
+                </button>
+              </td>
+              <td style={td}>{job.prompt.slice(0, 60)}{job.prompt.length > 60 ? '...' : ''}</td>
+              <td style={td}>{job.model}</td>
+              <td style={td}><StatusBadge status={job.status} /></td>
+              <td style={td}>{new Date(job.createdAt).toLocaleTimeString()}</td>
+              <td style={td}>
+                {['Queued', 'Provisioning', 'Running'].includes(job.status) && (
+                  <button onClick={async () => { await cancelJob(job.id); loadJobs(); }}>Cancel</button>
+                )}
+              </td>
+            </tr>
+          ))}
+          {jobs.length === 0 && (
+            <tr><td colSpan={6} style={{ ...td, textAlign: 'center', color: '#888' }}>No jobs yet</td></tr>
+          )}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+function StatusBadge({ status }: { status: string }) {
+  const colors: Record<string, string> = {
+    Queued: '#666',
+    Provisioning: '#f59e0b',
+    Running: '#22c55e',
+    Paused: '#3b82f6',
+    Completed: '#06b6d4',
+    Failed: '#ef4444',
+    Cancelled: '#888',
+  };
+  return (
+    <span style={{
+      padding: '2px 8px',
+      borderRadius: '4px',
+      backgroundColor: colors[status] || '#666',
+      color: '#fff',
+      fontSize: '0.8rem',
+    }}>
+      {status}
+    </span>
+  );
+}
+
+function NewJobForm({ onCreated }: { onCreated: () => void }) {
+  const [repoUrl, setRepoUrl] = useState('');
+  const [prompt, setPrompt] = useState('');
+  const [branch, setBranch] = useState('main');
+  const [model, setModel] = useState('gpt-5.4-nano');
+  const [submitting, setSubmitting] = useState(false);
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSubmitting(true);
+    try {
+      await createJob({ repoUrl, prompt, branch, model });
+      onCreated();
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  return (
+    <form onSubmit={handleSubmit} style={{ marginBottom: '1.5rem', padding: '1rem', border: '1px solid #444', borderRadius: '8px' }}>
+      <div style={{ marginBottom: '0.5rem' }}>
+        <label>Repo URL</label>
+        <input value={repoUrl} onChange={(e) => setRepoUrl(e.target.value)} placeholder="https://github.com/..." style={input} required />
+      </div>
+      <div style={{ marginBottom: '0.5rem' }}>
+        <label>Branch</label>
+        <input value={branch} onChange={(e) => setBranch(e.target.value)} style={input} />
+      </div>
+      <div style={{ marginBottom: '0.5rem' }}>
+        <label>Task</label>
+        <textarea value={prompt} onChange={(e) => setPrompt(e.target.value)} placeholder="Describe the task..." style={{ ...input, minHeight: '80px' }} required />
+      </div>
+      <div style={{ marginBottom: '0.5rem' }}>
+        <label>Model</label>
+        <select value={model} onChange={(e) => setModel(e.target.value)} style={input}>
+          <option value="gpt-5.4-nano">GPT 5.4 Nano</option>
+          <option value="Kimi-K2.6">Kimi K2.6</option>
+        </select>
+      </div>
+      <button type="submit" disabled={submitting}>
+        {submitting ? 'Submitting...' : 'Submit Job'}
+      </button>
+    </form>
+  );
+}
+
+const th: React.CSSProperties = { textAlign: 'left', padding: '8px', borderBottom: '2px solid #444' };
+const td: React.CSSProperties = { padding: '8px' };
+const input: React.CSSProperties = { width: '100%', padding: '6px', marginTop: '4px', backgroundColor: '#1a1a1a', color: '#fff', border: '1px solid #444', borderRadius: '4px' };
+const linkBtn: React.CSSProperties = { background: 'none', border: 'none', color: '#60a5fa', cursor: 'pointer', padding: 0, textDecoration: 'underline' };

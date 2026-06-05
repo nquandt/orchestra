@@ -1,0 +1,34 @@
+# Dependencies
+node_modules/
+dist/
+bin/
+obj/
+
+# Environment
+.env
+*.db
+
+# IDE
+.vs/
+.vscode/
+.idea/
+*.user
+*.suo
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Build artifacts
+*.nupkg
+/packages/
+
+# Aspire
+.aspire/logs/
+
+# Docker
+.docker/
+
+# Temp
+/tmp/
+*.log

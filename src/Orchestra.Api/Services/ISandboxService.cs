@@ -1,0 +1,12 @@
+using Orchestra.Shared.Models;
+
+namespace Orchestra.Api.Services;
+
+public interface ISandboxService
+{
+    Task<SandboxInfo> ProvisionAsync(Job job, CancellationToken ct = default);
+    Task StopAsync(string containerId, CancellationToken ct = default);
+    Task DeleteAsync(string containerId, CancellationToken ct = default);
+}
+
+public record SandboxInfo(string ContainerId, string Host, int Port, string? Secret = null);
