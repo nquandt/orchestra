@@ -10,6 +10,7 @@ public class OrchestraDb : DbContext
     public DbSet<Project> Projects => Set<Project>();
     public DbSet<AgentTask> Tasks => Set<AgentTask>();
     public DbSet<Job> Jobs => Set<Job>();
+    public DbSet<JobEvent> JobEvents => Set<JobEvent>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -33,6 +34,12 @@ public class OrchestraDb : DbContext
             e.HasKey(j => j.Id);
             e.HasOne(j => j.Task).WithMany().HasForeignKey(j => j.TaskId);
             e.Property(j => j.Status).HasConversion<string>();
+        });
+
+        modelBuilder.Entity<JobEvent>(e =>
+        {
+            e.HasKey(je => je.Id);
+            e.HasIndex(je => new { je.JobId, je.CreatedAt });
         });
     }
 }

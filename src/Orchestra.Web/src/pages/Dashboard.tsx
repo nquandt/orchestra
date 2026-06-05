@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'react';
-import { fetchJobs, createJob, cancelJob, type Job } from '../services/api';
+import { fetchJobs, createJob, cancelJob, fetchCredentials, type Job, type GitCredentialInfo } from '../services/api';
 
 export function Dashboard({ onSelectJob }: { onSelectJob: (id: string) => void }) {
   const [jobs, setJobs] = useState<Job[]>([]);
@@ -89,17 +89,40 @@ function StatusBadge({ status }: { status: string }) {
 }
 
 function NewJobForm({ onCreated }: { onCreated: () => void }) {
-  const [repoUrl, setRepoUrl] = useState('');
+  const [repoUrl, setRepoUrl] = useState('https://github.com/nquandt/orchestra');
   const [prompt, setPrompt] = useState('');
   const [branch, setBranch] = useState('main');
   const [model, setModel] = useState('gpt-5.4-nano');
+  const [credentialName, setCredentialName] = useState('');
+  const [credentials, setCredentials] = useState<GitCredentialInfo[]>([]);
   const [submitting, setSubmitting] = useState(false);
+
+  useEffect(() => {
+    fetchCredentials().then(setCredentials);
+  }, []);
+
+  // Auto-select credential based on repo URL type
+  useEffect(() => {
+    if (!repoUrl || credentials.length === 0) return;
+    const isGithub = repoUrl.includes('github.com');
+    const isAdo = repoUrl.includes('dev.azure.com') || repoUrl.includes('visualstudio.com');
+    const matchType = isGithub ? 'github' : isAdo ? 'ado' : null;
+    if (matchType) {
+      const match = credentials.find(c => c.type === matchType);
+      if (match && !credentialName) setCredentialName(match.name);
+      // If current selection doesn't match, auto-switch
+      if (match && credentialName) {
+        const current = credentials.find(c => c.name === credentialName);
+        if (current && current.type !== matchType) setCredentialName(match.name);
+      }
+    }
+  }, [repoUrl, credentials]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setSubmitting(true);
     try {
-      await createJob({ repoUrl, prompt, branch, model });
+      await createJob({ repoUrl, prompt, branch, model, credentialName: credentialName || undefined });
       onCreated();
     } finally {
       setSubmitting(false);
@@ -110,11 +133,24 @@ function NewJobForm({ onCreated }: { onCreated: () => void }) {
     <form onSubmit={handleSubmit} style={{ marginBottom: '1.5rem', padding: '1rem', border: '1px solid #444', borderRadius: '8px' }}>
       <div style={{ marginBottom: '0.5rem' }}>
         <label>Repo URL</label>
-        <input value={repoUrl} onChange={(e) => setRepoUrl(e.target.value)} placeholder="https://github.com/..." style={input} required />
+        <input value={repoUrl} onChange={(e) => setRepoUrl(e.target.value)} placeholder="https://dev.azure.com/org/project/_git/repo" style={input} required />
       </div>
-      <div style={{ marginBottom: '0.5rem' }}>
-        <label>Branch</label>
-        <input value={branch} onChange={(e) => setBranch(e.target.value)} style={input} />
+      <div style={{ display: 'flex', gap: '0.5rem', marginBottom: '0.5rem' }}>
+        <div style={{ flex: 1 }}>
+          <label>Branch</label>
+          <input value={branch} onChange={(e) => setBranch(e.target.value)} style={input} />
+        </div>
+        <div style={{ flex: 1 }}>
+          <label>Git Credential</label>
+          <select value={credentialName} onChange={(e) => setCredentialName(e.target.value)} style={input}>
+            <option value="">None (public repo)</option>
+            {credentials.map((c) => (
+              <option key={c.name} value={c.name}>
+                {c.name} ({c.type})
+              </option>
+            ))}
+          </select>
+        </div>
       </div>
       <div style={{ marginBottom: '0.5rem' }}>
         <label>Task</label>

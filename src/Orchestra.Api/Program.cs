@@ -1,4 +1,5 @@
 using System.Text.Json;
+using Azure.Identity;
 using Microsoft.EntityFrameworkCore;
 using Orchestra.Api.Services;
 using Orchestra.Shared.Data;
@@ -6,7 +7,7 @@ using Orchestra.Shared.Models;
 
 var builder = WebApplication.CreateBuilder(args);
 
-// Load .env from solution root
+// Load .env from solution root (local dev only)
 var envFile = Path.GetFullPath(Path.Combine(builder.Environment.ContentRootPath, "..", "..", ".env"));
 if (File.Exists(envFile))
 {
@@ -25,12 +26,19 @@ if (File.Exists(envFile))
                 char.ToUpper(s[0]) + s[1..].ToLower()));
             builder.Configuration[configKey] = val;
         }
-        else if (key == "ADO_PAT")
-            builder.Configuration["Git:Ado:Pat"] = val;
-        else if (key == "GITHUB_PAT")
-            builder.Configuration["Git:GitHub:Pat"] = val;
         Environment.SetEnvironmentVariable(key, val);
     }
+}
+
+// Load Azure Key Vault as a config source (all secrets become config values)
+var kvUri = builder.Configuration.GetConnectionString("keyvault")
+    ?? builder.Configuration["KeyVault:Uri"]
+    ?? Environment.GetEnvironmentVariable("KEYVAULT_URI");
+if (!string.IsNullOrEmpty(kvUri))
+{
+    builder.Configuration.AddAzureKeyVault(
+        new Uri(kvUri),
+        new DefaultAzureCredential());
 }
 
 builder.AddServiceDefaults();
@@ -48,8 +56,18 @@ else
 }
 
 // Services
-builder.Services.AddSingleton<ISandboxService, DockerSandboxService>();
+// Sandbox service: Docker locally, ACA Sandboxes in cloud
+if (builder.Configuration["Sandbox:Provider"] == "aca" ||
+    (!string.IsNullOrEmpty(builder.Configuration["Sandbox:Group"]) && builder.Configuration["Sandbox:Provider"] != "docker"))
+{
+    builder.Services.AddSingleton<ISandboxService, AcaSandboxService>();
+}
+else
+{
+    builder.Services.AddSingleton<ISandboxService, DockerSandboxService>();
+}
 builder.Services.AddSingleton<RpcBridgeService>();
+builder.Services.AddSingleton<CredentialService>();
 
 // CORS for SPA
 builder.Services.AddCors(o => o.AddDefaultPolicy(p =>
@@ -119,6 +137,7 @@ app.MapPost("/api/jobs", async (
         Prompt = req.Prompt,
         Model = req.Model ?? "gpt-5.4-nano",
         ProjectId = req.ProjectId,
+        CredentialName = req.CredentialName,
         Status = JobStatus.Queued
     };
     db.Jobs.Add(job);
@@ -139,7 +158,11 @@ app.MapPost("/api/jobs", async (
             bgJob.Status = JobStatus.Provisioning;
             await bgDb.SaveChangesAsync();
 
-            var info = await sandbox.ProvisionAsync(bgJob);
+            var info = await sandbox.ProvisionAsync(bgJob,
+                bgJob.CredentialName != null
+                    ? await scope.ServiceProvider.GetRequiredService<CredentialService>()
+                        .GetCredentialAsync(bgJob.CredentialName)
+                    : null);
             bgJob.ContainerId = info.ContainerId;
             bgJob.ContainerHost = info.Host;
             bgJob.ContainerPort = info.Port;
@@ -152,49 +175,10 @@ app.MapPost("/api/jobs", async (
             bgJob.StartedAt = DateTime.UtcNow;
             await bgDb.SaveChangesAsync();
 
-            // Send the initial prompt
+            // Send the initial prompt — Processor handles job completion via Service Bus
             await rpc.SendCommandAsync(bgJob.Id, new { type = "prompt", message = bgJob.Prompt });
 
             logger.LogInformation("Job {JobId} is running", bgJob.Id);
-
-            // Monitor for completion
-            await foreach (var evt in rpc.SubscribeAsync(bgJob.Id))
-            {
-                try
-                {
-                    using var doc = System.Text.Json.JsonDocument.Parse(evt);
-                    var eventType = doc.RootElement.GetProperty("type").GetString();
-
-                    if (eventType == "agent_end")
-                    {
-                        bgJob.Status = JobStatus.Completed;
-                        bgJob.CompletedAt = DateTime.UtcNow;
-                        await bgDb.SaveChangesAsync();
-                        logger.LogInformation("Job {JobId} completed", bgJob.Id);
-                        break;
-                    }
-                    else if (eventType == "shim_event")
-                    {
-                        var shimEvt = doc.RootElement.GetProperty("event").GetString();
-                        if (shimEvt == "pi_exit")
-                        {
-                            var code = doc.RootElement.GetProperty("code").GetInt32();
-                            bgJob.Status = code == 0 ? JobStatus.Completed : JobStatus.Failed;
-                            bgJob.ErrorMessage = code != 0 ? $"pi exited with code {code}" : null;
-                            bgJob.CompletedAt = DateTime.UtcNow;
-                            await bgDb.SaveChangesAsync();
-                            break;
-                        }
-                    }
-                }
-                catch { /* skip unparseable events */ }
-            }
-
-            // Cleanup container
-            if (bgJob.ContainerId is not null)
-            {
-                try { await sandbox.DeleteAsync(bgJob.ContainerId); } catch { }
-            }
         }
         catch (Exception ex)
         {
@@ -230,23 +214,50 @@ app.MapDelete("/api/jobs/{id}", async (
     return Results.Ok(job);
 });
 
-// --- SSE Event Stream ---
-app.MapGet("/api/jobs/{id}/events", async (string id, RpcBridgeService rpc, HttpContext ctx) =>
+// --- SSE Event Stream (SQL polling — survives restarts, reconnects, multiple replicas) ---
+app.MapGet("/api/jobs/{id}/events", async (string id, OrchestraDb db, HttpContext ctx) =>
 {
     ctx.Response.ContentType = "text/event-stream";
     ctx.Response.Headers.CacheControl = "no-cache";
+    ctx.Response.Headers.Connection = "keep-alive";
+
+    var ct = ctx.RequestAborted;
+    var lastSeen = DateTime.MinValue;
+    var noNewEventsSince = DateTime.UtcNow;
 
     try
     {
-        await foreach (var evt in rpc.SubscribeAsync(id, ctx.RequestAborted))
+        while (!ct.IsCancellationRequested)
         {
-            await ctx.Response.WriteAsync($"data: {evt}\n\n", ctx.RequestAborted);
-            await ctx.Response.Body.FlushAsync(ctx.RequestAborted);
+            // Fetch new events since lastSeen
+            var events = await db.JobEvents
+                .Where(e => e.JobId == id && e.CreatedAt > lastSeen)
+                .OrderBy(e => e.CreatedAt)
+                .ToListAsync(ct);
+
+            foreach (var evt in events)
+            {
+                await ctx.Response.WriteAsync($"data: {evt.Data}\n\n", ct);
+                await ctx.Response.Body.FlushAsync(ct);
+                lastSeen = evt.CreatedAt;
+                noNewEventsSince = DateTime.UtcNow;
+            }
+
+            // Check if job is in a terminal state
+            var job = await db.Jobs.FindAsync(new object[] { id }, ct);
+            if (job is null)
+            {
+                await ctx.Response.WriteAsync("data: {\"type\":\"error\",\"message\":\"job not found\"}\n\n", ct);
+                await ctx.Response.Body.FlushAsync(ct);
+                break;
+            }
+
+            var isTerminal = job.Status is JobStatus.Completed or JobStatus.Failed or JobStatus.Cancelled;
+            if (isTerminal && (DateTime.UtcNow - noNewEventsSince).TotalSeconds >= 2)
+                break;
+
+            await Task.Delay(500, ct);
         }
-    }
-    catch (InvalidOperationException)
-    {
-        ctx.Response.StatusCode = 404;
     }
     catch (OperationCanceledException) { }
 });
@@ -290,6 +301,17 @@ app.MapGet("/api/models", () => new[]
     new { id = "gpt-5.4-nano", name = "GPT 5.4 Nano", provider = "OpenAI" },
     new { id = "Kimi-K2.6", name = "Kimi K2.6", provider = "MoonshotAI" }
 });
+
+// --- Credentials ---
+app.MapGet("/api/credentials", async (CredentialService creds) =>
+{
+    var all = await creds.ListCredentialsAsync();
+    // Return names and types only — never expose PATs to the frontend
+    return all.Select(c => new { c.Name, c.Type });
+});
+
+app.MapPost("/api/credentials", () =>
+    Results.BadRequest(new { error = "Credentials are managed via Azure Key Vault. Use: az keyvault secret set --vault-name orchestra-kv --name git-cred--<slug> --value '{\"name\":\"...\",\"type\":\"ado|github\",\"pat\":\"...\"}' " }));
 
 // --- Tasks ---
 app.MapPost("/api/tasks", async (CreateTaskRequest req, OrchestraDb db) =>
@@ -453,7 +475,7 @@ app.MapFallbackToFile("index.html");
 app.Run();
 
 // --- Request DTOs ---
-record CreateJobRequest(string RepoUrl, string Prompt, string? Branch, string? Model, string? ProjectId);
+record CreateJobRequest(string RepoUrl, string Prompt, string? Branch, string? Model, string? ProjectId, string? CredentialName);
 record CreateProjectRequest(string Name, string RepoUrl, string? Branch, string? DefaultModel);
 record HitlResponse(JsonElement Payload);
 record CreateTaskRequest(
@@ -475,3 +497,4 @@ record UpdateTaskRequest(
     int? Priority);
 record CompleteTaskRequest(string Summary, string[]? Artifacts);
 record FailTaskRequest(string Reason, string? Severity);
+record CreateCredentialRequest(string Name, string Type, string Pat);

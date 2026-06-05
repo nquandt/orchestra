@@ -9,6 +9,7 @@ export interface Job {
   model: string;
   status: string;
   containerId?: string;
+  credentialName?: string;
   createdAt: string;
   startedAt?: string;
   completedAt?: string;
@@ -36,6 +37,7 @@ export async function createJob(req: {
   prompt: string;
   branch?: string;
   model?: string;
+  credentialName?: string;
 }): Promise<Job> {
   const res = await fetch(`${API_BASE}/api/jobs`, {
     method: 'POST',
@@ -75,6 +77,19 @@ export async function sendHitlResponse(jobId: string, payload: any): Promise<voi
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ payload }),
   });
+}
+
+// --- Credentials ---
+
+export interface GitCredentialInfo {
+  name: string;
+  type: string;
+}
+
+export async function fetchCredentials(): Promise<GitCredentialInfo[]> {
+  const res = await fetch(`${API_BASE}/api/credentials`);
+  if (!res.ok) return [];
+  return res.json();
 }
 
 // --- Tasks ---

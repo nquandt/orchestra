@@ -21,6 +21,8 @@ properties:
       - server: {{ .Env.AZURE_CONTAINER_REGISTRY_ENDPOINT }}
         identity: {{ .Env.AZURE_CONTAINER_REGISTRY_MANAGED_IDENTITY_ID }}
     secrets:
+      - name: connectionstrings--keyvault
+        value: '{{ .Env.KEYVAULT_VAULTURI }}'
       - name: connectionstrings--messaging
         value: '{{ .Env.MESSAGING_SERVICEBUSENDPOINT }}'
       - name: connectionstrings--orchestradb
@@ -36,8 +38,14 @@ properties:
             value: {{ .Env.MANAGED_IDENTITY_CLIENT_ID }}
           - name: ASPNETCORE_FORWARDEDHEADERS_ENABLED
             value: "true"
+          - name: Foundry__ProjectId
+            value: alwaysonproj
+          - name: Foundry__ResourceId
+            value: alwaysonaiiirla6dym62tk
           - name: HTTP_PORTS
             value: '{{ targetPortOrDefault 0 }}'
+          - name: KEYVAULT_URI
+            value: '{{ .Env.KEYVAULT_VAULTURI }}'
           - name: MESSAGING_HOST
             value: '{{ .Env.MESSAGING_SERVICEBUSHOSTNAME }}'
           - name: MESSAGING_URI
@@ -56,6 +64,20 @@ properties:
             value: in_memory
           - name: SESSIONS_URI
             value: '{{ .Env.STORAGE_BLOBENDPOINT }}'
+          - name: Sandbox__Group
+            value: sandbox-group-c240
+          - name: Sandbox__Provider
+            value: aca
+          - name: Sandbox__Region
+            value: centralus
+          - name: Sandbox__ResourceGroup
+            value: rg-c240
+          - name: Sandbox__SubscriptionId
+            value: 32eb45e9-dda3-45f8-9574-c6f85cafee1a
+          - name: Sandbox__WorkerImage
+            value: acrmaylu52wmwjps.azurecr.io/orchestra-worker:latest
+          - name: ConnectionStrings__keyvault
+            secretRef: connectionstrings--keyvault
           - name: ConnectionStrings__messaging
             secretRef: connectionstrings--messaging
           - name: ConnectionStrings__orchestradb

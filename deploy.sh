@@ -4,213 +4,257 @@ set -euo pipefail
 #
 # Orchestra — Deploy to Azure
 #
-# This script deploys the full Orchestra stack:
-#   1. Custom infra via Bicep (Sandbox Group, Foundry, ACR, RBAC)
-#   2. Aspire-managed resources via azd (Container Apps, SQL, Service Bus, Storage)
-#   3. Worker Docker image pushed to ACR
+# Current infrastructure:
+#   - Aspire RG:      rg-orchestra-v2
+#   - azd env:        orchestra-v2
+#   - ACR:            acrmaylu52wmwjps.azurecr.io  (managed by azd)
+#   - Sandbox Group:  orchestra-sandbox-group       (managed by Bicep)
+#   - Foundry:        orchestra-project             (created manually, has orchestra-project/project)
+#   - SQL/SB/KV:      Aspire-managed
 #
-# Prerequisites:
-#   - az CLI authenticated (az login)
-#   - azd CLI installed
-#   - Docker running (for building worker image)
-#   - .NET SDK 10+
-#   - Node.js 24+ (for building frontend)
+# Steps:
+#   1. app   — azd up (Aspire: provision SQL/SB/Storage/KV/ACR + deploy Processor)
+#   2. infra — Bicep (sandbox group + RBAC)
+#   3. roles — aca CLI role assignments for API MI
+#   4. worker — build linux/amd64, push to ACR, update sandbox disk image
+#   5. api   — build linux/amd64 with aca CLI, push to ACR, update Container App
 #
 # Usage:
-#   ./deploy.sh                          # deploy everything
-#   ./deploy.sh --infra-only             # only deploy Bicep infra
-#   ./deploy.sh --app-only               # only deploy Aspire app
-#   ./deploy.sh --worker-only            # only build+push worker image
+#   ./deploy.sh              # full deploy
+#   ./deploy.sh --app        # azd only
+#   ./deploy.sh --infra      # Bicep only
+#   ./deploy.sh --worker     # worker image + sandbox disk
+#   ./deploy.sh --api        # API image
 #
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$SCRIPT_DIR"
 
-# --- Configuration ---
+# --- Config ---
 SUBSCRIPTION="32eb45e9-dda3-45f8-9574-c6f85cafee1a"
-RESOURCE_GROUP="${ORCHESTRA_RG:-orchestra-rg}"
-LOCATION="${ORCHESTRA_LOCATION:-eastus2}"
-BASE_NAME="${ORCHESTRA_BASE_NAME:-orchestra}"
-AZD_ENV="${ORCHESTRA_AZD_ENV:-orchestra-prod}"
+RG="rg-orchestra-v2"
+AZD_ENV="orchestra-v2"
+LOCATION="centralus"
+SANDBOX_GROUP="orchestra-sandbox-group"
+FOUNDRY_RESOURCE="orchestra-project"
+FOUNDRY_PROJECT="orchestra-project"
+ACA_SANDBOX_MANAGED_IDENTITY=""  # set after azd discovers the MI
 
-# --- Colors ---
-RED='\033[0;31m'
-GREEN='\033[0;32m'
-YELLOW='\033[1;33m'
-NC='\033[0m'
-
+# --- Helpers ---
+RED='\033[0;31m'; GREEN='\033[0;32m'; YELLOW='\033[1;33m'; NC='\033[0m'
 log()  { echo -e "${GREEN}[orchestra]${NC} $1"; }
 warn() { echo -e "${YELLOW}[orchestra]${NC} $1"; }
-err()  { echo -e "${RED}[orchestra]${NC} $1" >&2; }
+die()  { echo -e "${RED}[orchestra][ERROR]${NC} $1" >&2; exit 1; }
 
 # --- Parse args ---
-INFRA_ONLY=false
-APP_ONLY=false
-WORKER_ONLY=false
-
+DO_APP=false; DO_INFRA=false; DO_WORKER=false; DO_API=false; DO_ALL=false
+if [ $# -eq 0 ]; then DO_ALL=true; fi
 for arg in "$@"; do
   case $arg in
-    --infra-only)  INFRA_ONLY=true ;;
-    --app-only)    APP_ONLY=true ;;
-    --worker-only) WORKER_ONLY=true ;;
+    --app)    DO_APP=true ;;
+    --infra)  DO_INFRA=true ;;
+    --worker) DO_WORKER=true ;;
+    --api)    DO_API=true ;;
     --help|-h)
-      echo "Usage: $0 [--infra-only|--app-only|--worker-only]"
-      exit 0
-      ;;
+      echo "Usage: $0 [--app|--infra|--worker|--api]"
+      echo "  --app     azd up (Aspire provision + deploy Processor)"
+      echo "  --infra   Bicep (sandbox group, RBAC)"
+      echo "  --worker  Worker OCI + sandbox disk image"
+      echo "  --api     API OCI (with aca CLI) + update Container App"
+      exit 0 ;;
   esac
 done
 
-# --- Preflight checks ---
+# --- Preflight ---
 log "Checking prerequisites..."
+command -v az     >/dev/null 2>&1 || die "az CLI not found"
+command -v azd    >/dev/null 2>&1 || die "azd CLI not found. brew install azure-dev"
+command -v docker >/dev/null 2>&1 || die "Docker not found"
+command -v aca    >/dev/null 2>&1 || die "aca CLI not found"
+command -v dotnet >/dev/null 2>&1 || die ".NET SDK not found"
 
-command -v az >/dev/null 2>&1    || { err "az CLI not found. Install: https://aka.ms/installazurecli"; exit 1; }
-command -v azd >/dev/null 2>&1   || { err "azd CLI not found. Install: brew install azure-dev"; exit 1; }
-command -v docker >/dev/null 2>&1 || { err "Docker not found"; exit 1; }
-command -v dotnet >/dev/null 2>&1 || { err ".NET SDK not found"; exit 1; }
-
-# Ensure correct subscription
-CURRENT_SUB=$(az account show --query id -o tsv 2>/dev/null)
-if [ "$CURRENT_SUB" != "$SUBSCRIPTION" ]; then
+[ "$(az account show --query id -o tsv 2>/dev/null)" = "$SUBSCRIPTION" ] || {
   log "Switching to subscription $SUBSCRIPTION..."
   az account set --subscription "$SUBSCRIPTION"
-fi
+}
 log "Subscription: $(az account show --query name -o tsv)"
 
-# --- Step 1: Deploy custom infra (Bicep) ---
-deploy_infra() {
-  log "=== Step 1: Deploying custom infrastructure (Bicep) ==="
-
-  # Create resource group if it doesn't exist
-  if ! az group show -n "$RESOURCE_GROUP" &>/dev/null; then
-    log "Creating resource group: $RESOURCE_GROUP in $LOCATION"
-    az group create -n "$RESOURCE_GROUP" -l "$LOCATION" -o none
-  fi
-
-  log "Deploying Bicep templates..."
-  DEPLOY_OUTPUT=$(az deployment group create \
-    --resource-group "$RESOURCE_GROUP" \
-    --template-file infra/main.bicep \
-    --parameters baseName="$BASE_NAME" location="$LOCATION" \
-    --query properties.outputs \
-    -o json)
-
-  # Extract outputs
-  ACR_LOGIN_SERVER=$(echo "$DEPLOY_OUTPUT" | jq -r '.acrLoginServer.value')
-  ACR_NAME=$(echo "$DEPLOY_OUTPUT" | jq -r '.acrName.value')
-  SANDBOX_GROUP=$(echo "$DEPLOY_OUTPUT" | jq -r '.sandboxGroupName.value')
-  SANDBOX_MI=$(echo "$DEPLOY_OUTPUT" | jq -r '.sandboxGroupPrincipalId.value')
-  FOUNDRY_ENDPOINT=$(echo "$DEPLOY_OUTPUT" | jq -r '.foundryEndpoint.value')
-  FOUNDRY_NAME=$(echo "$DEPLOY_OUTPUT" | jq -r '.foundryName.value')
-
-  log "Infrastructure deployed:"
-  log "  ACR:           $ACR_LOGIN_SERVER"
-  log "  Sandbox Group: $SANDBOX_GROUP"
-  log "  Sandbox MI:    $SANDBOX_MI"
-  log "  Foundry:       $FOUNDRY_ENDPOINT"
-
-  # Save outputs for other steps
-  cat > .deploy-outputs.json <<EOF
-{
-  "acrLoginServer": "$ACR_LOGIN_SERVER",
-  "acrName": "$ACR_NAME",
-  "sandboxGroup": "$SANDBOX_GROUP",
-  "sandboxMI": "$SANDBOX_MI",
-  "foundryEndpoint": "$FOUNDRY_ENDPOINT",
-  "foundryName": "$FOUNDRY_NAME",
-  "resourceGroup": "$RESOURCE_GROUP",
-  "subscription": "$SUBSCRIPTION",
-  "location": "$LOCATION"
-}
-EOF
-  log "Outputs saved to .deploy-outputs.json"
+# Discover ACR from RG
+discover_acr() {
+  ACR_NAME=$(az acr list -g "$RG" --query '[0].name' -o tsv 2>/dev/null) \
+    || die "No ACR in $RG — run --app first"
+  ACR_SERVER="$ACR_NAME.azurecr.io"
+  log "ACR: $ACR_SERVER"
 }
 
-# --- Step 2: Build and push worker image ---
-deploy_worker() {
-  log "=== Step 2: Building and pushing worker image ==="
+# Discover API MI
+discover_mi() {
+  local MI_CLIENT_ID MI_PRINCIPAL_ID
+  MI_CLIENT_ID=$(az containerapp show -n api -g "$RG" \
+    --query 'properties.template.containers[0].env[?name==`AZURE_CLIENT_ID`].value' \
+    -o tsv 2>/dev/null) || die "API container app not found in $RG — run --app first"
+  MI_PRINCIPAL_ID=$(az identity list -g "$RG" \
+    --query "[?clientId=='$MI_CLIENT_ID'].principalId" -o tsv 2>/dev/null | head -1)
+  ACA_SANDBOX_MANAGED_IDENTITY="$MI_CLIENT_ID"
+  API_MI_PRINCIPAL="$MI_PRINCIPAL_ID"
+  log "API MI client=$MI_CLIENT_ID principal=$MI_PRINCIPAL_ID"
+}
 
-  # Load outputs if they exist
-  if [ -f .deploy-outputs.json ]; then
-    ACR_LOGIN_SERVER=$(jq -r '.acrLoginServer' .deploy-outputs.json)
-    ACR_NAME=$(jq -r '.acrName' .deploy-outputs.json)
-  else
-    err "No .deploy-outputs.json found. Run with --infra-only first or deploy everything."
-    exit 1
+# --- Step 1: Aspire app ---
+step_app() {
+  log "=== Step 1: Aspire app (azd up) ==="
+  azd env select "$AZD_ENV" --no-prompt 2>/dev/null || true
+  azd up --no-prompt
+  log "Aspire deployed"
+}
+
+# --- Step 2: Bicep infra ---
+step_infra() {
+  log "=== Step 2: Bicep infra (sandbox group, RBAC) ==="
+  discover_mi
+
+  az deployment group create \
+    --resource-group "$RG" \
+    --template-file infra/custom.bicep \
+    --parameters apiManagedIdentityPrincipalId="$API_MI_PRINCIPAL" \
+    -o none
+
+  SANDBOX_MI=$(az resource show \
+    --ids "/subscriptions/$SUBSCRIPTION/resourceGroups/$RG/providers/Microsoft.App/sandboxGroups/$SANDBOX_GROUP" \
+    --api-version 2026-02-01-preview \
+    --query identity.principalId -o tsv 2>/dev/null || echo "")
+
+  if [ -n "$SANDBOX_MI" ]; then
+    log "Sandbox MI: $SANDBOX_MI"
+    # Grant sandbox MI → Foundry
+    az role assignment create \
+      --role "Cognitive Services OpenAI User" \
+      --assignee "$SANDBOX_MI" \
+      --scope "/subscriptions/$SUBSCRIPTION/resourceGroups/$RG/providers/Microsoft.CognitiveServices/accounts/$FOUNDRY_RESOURCE" \
+      -o none 2>&1 || warn "Foundry role may already exist"
+    log "Sandbox MI granted Foundry access"
   fi
 
-  # Login to ACR
-  log "Logging into ACR: $ACR_LOGIN_SERVER"
+  log "Bicep infra deployed"
+}
+
+# --- Step 3: Sandbox group roles for API MI ---
+step_roles() {
+  log "=== Step 3: Sandbox group roles ==="
+  discover_mi
+
+  aca config set -s "$SUBSCRIPTION" 2>/dev/null || true
+  aca config set -g "$RG" 2>/dev/null || true
+  aca config sandbox set --group "$SANDBOX_GROUP" --region "$LOCATION" 2>/dev/null || true
+
+  aca sandboxgroup role create \
+    --role "Container Apps SandboxGroup Data Owner" \
+    --principal-id "$API_MI_PRINCIPAL" \
+    --group "$SANDBOX_GROUP" 2>&1 || warn "Role may already exist"
+
+  log "Sandbox roles assigned"
+}
+
+# --- Step 4: Worker image ---
+step_worker() {
+  log "=== Step 4: Worker image ==="
+  discover_acr
+  az acr login --name "$ACR_NAME"
+  az acr update -n "$ACR_NAME" --admin-enabled true -o none 2>/dev/null || true
+
+  local SHA; SHA=$(git rev-parse --short HEAD 2>/dev/null || echo 'dev')
+  local IMG="$ACR_SERVER/orchestra-worker"
+
+  log "Building worker (linux/amd64)..."
+  docker build --platform linux/amd64 \
+    -t "$IMG:latest" -t "$IMG:$SHA" \
+    -f src/Orchestra.Worker/Dockerfile src/
+
+  docker push "$IMG:latest"
+  docker push "$IMG:$SHA"
+  log "Worker image pushed: $IMG:$SHA"
+
+  # Delete old disk image, create new
+  log "Updating sandbox disk image..."
+  local ACR_PASS; ACR_PASS=$(az acr credential show -n "$ACR_NAME" --query 'passwords[0].value' -o tsv)
+
+  local OLD_ID
+  OLD_ID=$(aca sandboxgroup disk list -o json 2>/dev/null \
+    | python3 -c "
+import sys,json
+try:
+  for d in json.load(sys.stdin):
+    if d.get('labels',{}).get('name')=='orchestra-worker':
+      print(d['id']); break
+except: pass
+" 2>/dev/null || true)
+
+  [ -n "$OLD_ID" ] && {
+    log "Deleting old disk: $OLD_ID"
+    aca sandboxgroup disk delete --id "$OLD_ID" --yes 2>&1 || true
+  }
+
+  local DISK_ID
+  DISK_ID=$(aca sandboxgroup disk create \
+    --image "$IMG:latest" \
+    --name orchestra-worker \
+    --username "$ACR_NAME" \
+    --token "$ACR_PASS" \
+    -o json | python3 -c "import sys,json; d=json.load(sys.stdin); print(d['id'])")
+
+  log "Sandbox disk ready: $DISK_ID"
+}
+
+# --- Step 5: API image ---
+step_api() {
+  log "=== Step 5: API image (with aca CLI) ==="
+  discover_acr
+  discover_mi
   az acr login --name "$ACR_NAME"
 
-  # Build and push
-  WORKER_IMAGE="$ACR_LOGIN_SERVER/orchestra-worker:latest"
-  WORKER_IMAGE_SHA="$ACR_LOGIN_SERVER/orchestra-worker:$(git rev-parse --short HEAD 2>/dev/null || echo 'dev')"
+  local SHA; SHA=$(git rev-parse --short HEAD 2>/dev/null || echo 'dev')
+  local IMG="$ACR_SERVER/orchestra-api"
 
-  log "Building worker image..."
-  docker build -t "$WORKER_IMAGE" -t "$WORKER_IMAGE_SHA" src/Orchestra.Worker/
+  log "Building API image (linux/amd64)..."
+  docker build --platform linux/amd64 \
+    -t "$IMG:latest" -t "$IMG:$SHA" \
+    -f src/Orchestra.Api/Dockerfile src/
 
-  log "Pushing worker image..."
-  docker push "$WORKER_IMAGE"
-  docker push "$WORKER_IMAGE_SHA"
+  docker push "$IMG:latest"
+  docker push "$IMG:$SHA"
+  log "API image pushed: $IMG:$SHA"
 
-  log "Worker image pushed: $WORKER_IMAGE"
-}
+  log "Updating Container App..."
+  az containerapp update -n api -g "$RG" \
+    --image "$IMG:$SHA" \
+    --set-env-vars \
+      "ACA_SUBSCRIPTION=$SUBSCRIPTION" \
+      "ACA_RESOURCE_GROUP=$RG" \
+      "ACA_SANDBOX_GROUP=$SANDBOX_GROUP" \
+      "ACA_REGION=$LOCATION" \
+      "ACA_SANDBOX_MANAGED_IDENTITY=$ACA_SANDBOX_MANAGED_IDENTITY" \
+      "Foundry__ResourceId=$FOUNDRY_RESOURCE" \
+      "Foundry__ProjectId=$FOUNDRY_PROJECT" \
+    -o none
 
-# --- Step 3: Build frontend ---
-build_frontend() {
-  log "=== Building frontend ==="
-  cd src/Orchestra.Web
-  npm ci --silent 2>/dev/null || npm install --silent
-  npm run build
-  cd "$SCRIPT_DIR"
-  log "Frontend built: src/Orchestra.Web/dist/"
-}
-
-# --- Step 4: Deploy Aspire app via azd ---
-deploy_app() {
-  log "=== Step 3: Deploying Aspire application (azd) ==="
-
-  # Build frontend first
-  build_frontend
-
-  # Initialize azd if not already done
-  if [ ! -f azure.yaml ]; then
-    log "Initializing azd..."
-    azd init --from-code --environment "$AZD_ENV" --no-prompt
-  fi
-
-  # Set azd environment values
-  azd env set AZURE_SUBSCRIPTION_ID "$SUBSCRIPTION" --no-prompt 2>/dev/null || true
-  azd env set AZURE_LOCATION "$LOCATION" --no-prompt 2>/dev/null || true
-
-  # Deploy
-  log "Running azd up (provision + deploy)..."
-  azd up --no-prompt
-
-  log "Aspire app deployed!"
-  log "Run 'azd show' to see endpoints."
+  log "API deployed: $IMG:$SHA"
 }
 
 # --- Execute ---
-if $INFRA_ONLY; then
-  deploy_infra
-elif $APP_ONLY; then
-  build_frontend
-  deploy_app
-elif $WORKER_ONLY; then
-  deploy_worker
-else
-  deploy_infra
-  deploy_worker
-  deploy_app
-
+if $DO_ALL; then
+  step_app
+  step_infra
+  step_roles
+  step_worker
+  step_api
   log ""
-  log "=============================="
+  log "================================"
   log "  Orchestra deployed! 🎵"
-  log "=============================="
-  log ""
-  log "Next steps:"
-  log "  1. Run 'azd show' to see your app URL"
-  log "  2. Configure the API with sandbox group and Foundry details from .deploy-outputs.json"
-  log "  3. Submit a job and watch it run in ACA Sandboxes!"
+  log "================================"
+else
+  $DO_APP    && step_app
+  $DO_INFRA  && step_infra
+  $DO_INFRA  && step_roles
+  $DO_WORKER && step_worker
+  $DO_API    && step_api
 fi
