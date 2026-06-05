@@ -100,17 +100,22 @@ export async function cancelJob(id: string): Promise<void> {
 export async function subscribeToEvents(
   jobId: string,
   onEvent: (data: unknown) => void,
+  sinceParam?: string,
 ): Promise<() => void> {
   let url = `${API_BASE}/api/jobs/${jobId}/events`;
+  // sinceParam is "?since=<id>" — append before the access_token
+  if (sinceParam) url += sinceParam;
   try {
     const token = await getAccessToken();
-    url += `?access_token=${encodeURIComponent(token)}`;
-  } catch { /* proceed without token — API will reject with 401 */ }
+    url += (url.includes('?') ? '&' : '?') + `access_token=${encodeURIComponent(token)}`;
+  } catch { /* proceed without token */ }
 
   const es = new EventSource(url);
   es.onmessage = (e) => {
     try {
-      onEvent(JSON.parse(e.data));
+      const parsed = JSON.parse(e.data);
+      if (e.lastEventId) parsed._sseId = e.lastEventId;
+      onEvent(parsed);
     } catch {
       onEvent({ raw: e.data });
     }

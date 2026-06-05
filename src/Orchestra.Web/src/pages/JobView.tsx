@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef, useMemo } from 'react';
-import { fetchJob, cancelJob, subscribeToEvents, sendHitlResponse, type Job } from '../services/api';
+import { fetchJob, cancelJob, subscribeToEvents, sendHitlResponse, fetchEvents, type Job } from '../services/api';
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
@@ -217,8 +217,20 @@ export function JobView({ jobId, onBack }: { jobId: string; onBack: () => void }
   const [hitlInput, setHitlInput] = useState('');
   const chatRef = useRef<HTMLDivElement>(null);
 
-  // Assemble display messages from raw events (memoized)
-  const messages = useMemo(() => assembleMessages(rawEvents, 0), [rawEvents]);
+  // Assemble display messages, prepend user prompt from job if not in events
+  const messages = useMemo(() => {
+    const assembled = assembleMessages(rawEvents, 0);
+    // If no user message from events and job has a prompt, prepend it
+    if (job?.prompt && !assembled.find(m => m.role === 'user')) {
+      assembled.unshift({
+        id: 'job-prompt',
+        role: 'user',
+        content: job.prompt,
+        timestamp: new Date(job.createdAt).getTime(),
+      });
+    }
+    return assembled;
+  }, [rawEvents, job?.prompt, job?.createdAt]);
 
   useEffect(() => {
     fetchJob(jobId).then(setJob);
@@ -226,26 +238,53 @@ export function JobView({ jobId, onBack }: { jobId: string; onBack: () => void }
     return () => clearInterval(interval);
   }, [jobId]);
 
+  const seenEventIds = useRef(new Set<string>());
+  const rawEventsRef = useRef<RpcEvent[]>([]);
+
+  function addEvent(evt: RpcEvent, sseId?: string) {
+    // Deduplicate
+    if (sseId) {
+      if (seenEventIds.current.has(sseId)) return;
+      seenEventIds.current.add(sseId);
+    }
+    // Skip infrastructure
+    if (!evt.type) return;
+    if (['job.created','job.running','sandbox.created','worker.started','worker.completed','stream_end'].includes(evt.type)) return;
+    // HITL
+    if (evt.type === 'extension_ui_request' && ['confirm','select','input'].includes(evt.request?.type)) {
+      setHitlPrompt(evt); return;
+    }
+    rawEventsRef.current = [...rawEventsRef.current, evt];
+    setRawEvents([...rawEventsRef.current]);
+  }
+
   useEffect(() => {
-    let cleanup: (() => void) | undefined;
-    subscribeToEvents(jobId, (data: unknown) => {
-      const evt = data as RpcEvent;
+    rawEventsRef.current = [];
+    seenEventIds.current.clear();
+    setRawEvents([]);
 
-      // Skip synthetic/infrastructure events (no type field or known non-display types)
-      if (!evt.type || evt.type === 'stream_end') return;
-      if (['job.created','job.running','sandbox.created','worker.started','worker.completed'].includes(evt.type)) return;
+    // Step 1: fetch all historical events from DB
+    fetchEvents({ jobId }).then(historyItems => {
+      historyItems.reverse().forEach(item => {
+        try {
+          const evt = JSON.parse(item.data);
+          if (!evt.type) evt.type = item.eventType;
+          addEvent(evt, item.id);
+        } catch {}
+      });
 
-      // Handle HITL separately
-      if (evt.type === 'extension_ui_request' &&
-          ['confirm', 'select', 'input'].includes(evt.request?.type)) {
-        setHitlPrompt(evt);
-        return;
-      }
-
-      setRawEvents(prev => [...prev, evt]);
-    }).then(unsub => { cleanup = unsub; });
-
-    return () => { cleanup?.(); };
+      // Step 2: subscribe to SSE for NEW events only (from last known ID)
+      const lastId = historyItems[0]?.id; // historyItems are newest-first
+      subscribeToEvents(
+        jobId,
+        (data: unknown) => {
+          const evt = data as RpcEvent;
+          const sseId = (evt as any)._sseId;
+          addEvent(evt, sseId);
+        },
+        lastId ? `?since=${lastId}` : undefined
+      );
+    });
   }, [jobId]);
 
   // Auto-scroll
@@ -301,7 +340,7 @@ export function JobView({ jobId, onBack }: { jobId: string; onBack: () => void }
         <div style={{ padding: '0.5rem 0', fontSize: '0.8rem', color: '#8b949e', display: 'flex', gap: '1rem', flexWrap: 'wrap' }}>
           <span>📦 {job.repoUrl.split('/').slice(-1)[0]}</span>
           <span>🌿 {job.branch}</span>
-          <span>🤖 {job.model}</span>
+          <span>🤖 {messages.find(m => m.role === 'assistant')?.model || job.model}</span>
           {job.errorMessage && <span style={{ color: '#ef4444' }}>❌ {job.errorMessage}</span>}
         </div>
       )}

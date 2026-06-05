@@ -295,8 +295,16 @@ app.MapGet("/api/jobs/{id}/events", async (
     ctx.Response.Headers.Connection = "keep-alive";
 
     var ct = ctx.RequestAborted;
-    // Track by last seen ID to avoid timestamp tie issues
-    string? lastId = since; // ?since= now carries the last event ID
+    // SSE only delivers NEW events. Client must call GET /api/events first for history.
+    // ?since=<lastEventId> lets client resume from a specific point.
+    // With no since param: start from the most recent event ID (new events only)
+    string? lastId = since;
+    if (lastId == null)
+    {
+        // Start from latest event so we only push new ones
+        var latest = await events.GetByJobIdAsync(id, null);
+        lastId = latest.LastOrDefault()?.Id;
+    }
     var noNewEventsSince = DateTime.UtcNow;
 
     try
