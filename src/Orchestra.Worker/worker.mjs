@@ -267,7 +267,21 @@ async function flushAllStreams() {
 const workBranch = process.env.ORCHESTRA_BRANCH || `orchestra/${jobId}`;
 
 function git(args) {
-  return execFileSync("git", args, { cwd: "/workspace", encoding: "utf8" }).trim();
+  try {
+    return execFileSync("git", args, { cwd: "/workspace", encoding: "utf8" }).trim();
+  } catch (err) {
+    const stderr = err.stderr?.toString?.() ?? "";
+    const msg = redactSecrets([err.message, stderr].filter(Boolean).join("\n"));
+    throw new Error(msg);
+  }
+}
+
+function gitTry(args) {
+  try {
+    return git(args);
+  } catch {
+    return null;
+  }
 }
 
 function ensureCleanGitRemote() {
@@ -278,9 +292,24 @@ function ensureCleanGitRemote() {
   git(["remote", "set-url", "origin", base]);
 }
 
-async function pushBranchIfChanged() {
+function localAheadOfRemote(branch) {
+  const localHead = git(["rev-parse", "HEAD"]);
+  const remoteRef = gitTry(["rev-parse", "--verify", `origin/${branch}`]);
+  if (!remoteRef) return true;
+  return localHead !== remoteRef;
+}
+
+async function pushBranchIfChanged(reason = "session end") {
   if (!existsSync("/workspace/.git")) {
-    log("No git repo — skipping push");
+    const error = "No git repository in /workspace — push skipped";
+    log(error);
+    await emit("git.push-failed", {
+      type: "git.push-failed",
+      jobId,
+      branch: workBranch,
+      error,
+      reason,
+    });
     return;
   }
 
@@ -289,16 +318,29 @@ async function pushBranchIfChanged() {
 
   try {
     const status = git(["status", "--porcelain"]);
-    if (!status) {
-      log("No changes to push");
+    let committed = false;
+
+    if (status) {
+      const summary = prompt.split("\n").find(l => l.trim())?.trim().slice(0, 120) || "Agent session completed";
+      const message = `[orchestra:${jobId}] ${summary}`;
+      log(`Committing ${status.split("\n").length} changed file(s) before push (${reason})`);
+      git(["add", "-A"]);
+      git(["commit", "-m", message]);
+      committed = true;
+    }
+
+    if (!committed && !localAheadOfRemote(workBranch)) {
+      log(`No changes to push (${reason})`);
+      await emit("git.no-changes", {
+        type: "git.no-changes",
+        jobId,
+        branch: workBranch,
+        reason,
+      });
       return;
     }
 
-    const summary = prompt.split("\n").find(l => l.trim())?.trim().slice(0, 120) || "Agent session completed";
-    const message = `[orchestra:${jobId}] ${summary}`;
-
-    git(["add", "-A"]);
-    git(["commit", "-m", message]);
+    log(`Pushing branch ${workBranch} (${reason})...`);
     git(["push", "-u", "origin", `HEAD:${workBranch}`]);
 
     const commitSha = git(["rev-parse", "HEAD"]);
@@ -308,18 +350,20 @@ async function pushBranchIfChanged() {
       jobId,
       branch: workBranch,
       commitSha,
+      reason,
     });
   } catch (err) {
     const msg = redactSecrets(err?.message ?? String(err));
-    const hint = msg.includes("403") || msg.includes("Write access")
+    const hint = msg.includes("403") || msg.includes("Write access") || msg.includes("Authentication failed")
       ? " — verify PAT has repo write access (GitHub: contents:write or classic repo scope; ADO: Code Read & Write)"
       : "";
-    logError("Git push failed (non-fatal)", { message: msg });
+    logError(`Git push failed (${reason})`, { message: msg });
     await emit("git.push-failed", {
       type: "git.push-failed",
       jobId,
       branch: workBranch,
       error: msg + hint,
+      reason,
     });
   }
 }
@@ -471,6 +515,7 @@ try {
           turnCount: currentTurnId,
           messageCount: event.messages?.length ?? 0,
         });
+        await pushBranchIfChanged("agent_end");
         break;
     }
   });
@@ -503,15 +548,16 @@ try {
     );
     await Promise.race([followUpPromise, followUpTimeout]);
     log("Follow-up completed ✓");
+    await pushBranchIfChanged("follow_up");
   }
 
-  await pushBranchIfChanged();
+  await pushBranchIfChanged("worker exit");
   await emit("worker.completed", { type: "worker.completed", jobId });
   await cleanup(0);
 
 } catch (err) {
   logError("Worker failed", err);
-  await pushBranchIfChanged();
+  await pushBranchIfChanged("worker error");
   await emit("worker.error", { type: "worker.error", jobId, error: redactSecrets(err?.message ?? String(err)) });
   await emit("shim_event", { event: "pi_exit", code: 1, jobId });
   await cleanup(1);

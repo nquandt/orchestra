@@ -27,6 +27,11 @@ if [ -n "$GITHUB_PAT" ]; then
     echo "https://x-access-token:${GITHUB_PAT}@github.com" >> ~/.git-credentials
     log "GitHub credentials configured"
 fi
+chmod 600 ~/.git-credentials 2>/dev/null || true
+
+strip_repo_credentials() {
+    echo "$1" | sed -E 's|https://[^@/]+@|https://|'
+}
 
 # --- Prepare Repo ---
 prepare_repo() {
@@ -35,26 +40,33 @@ prepare_repo() {
     fi
 
     local TRUNK="${REPO_BRANCH:-main}"
+    local CLEAN
+    CLEAN="$(strip_repo_credentials "$REPO_URL")"
     export ORCHESTRA_BRANCH="orchestra/${JOB_ID}"
 
+    fetch_trunk() {
+        git fetch origin "$TRUNK" --depth=1 --prune 2>&1
+    }
+
     if [ -d /workspace/.git ]; then
-        log "Refreshing existing workspace from $REPO_URL ($TRUNK)"
+        log "Refreshing existing workspace from $CLEAN ($TRUNK)"
         cd /workspace
-        rm -f .git/shallow.lock .git/index.lock .git/HEAD.lock 2>/dev/null || true
-        git remote set-url origin "$REPO_URL" 2>/dev/null || git remote add origin "$REPO_URL"
-        # Strip any embedded credentials from a previous sandbox session
-        CLEAN=$(echo "$REPO_URL" | sed -E 's|https://[^@/]+@|https://|')
-        git remote set-url origin "$CLEAN" 2>/dev/null || true
-        git fetch origin "$TRUNK" --depth=1 2>&1 || {
-            log "WARNING: git fetch failed"
-        }
+        rm -f .git/shallow.lock .git/index.lock .git/HEAD.lock .git/FETCH_HEAD.lock 2>/dev/null || true
+        git remote set-url origin "$CLEAN" 2>/dev/null || git remote add origin "$CLEAN"
+        if ! fetch_trunk; then
+            log "WARNING: git fetch failed (attempt 1), retrying after clearing locks..."
+            rm -f .git/shallow.lock .git/index.lock .git/HEAD.lock .git/FETCH_HEAD.lock 2>/dev/null || true
+            if ! fetch_trunk; then
+                log "WARNING: git fetch failed after retry — workspace may be stale; push may fail or miss latest trunk"
+            fi
+        fi
         git checkout -B "$TRUNK" "origin/$TRUNK" 2>&1 || git checkout -B "$TRUNK" 2>&1 || true
         git reset --hard "origin/$TRUNK" 2>/dev/null || true
         git clean -fd 2>&1 || true
     else
-        log "Cloning $REPO_URL (branch: $TRUNK)"
+        log "Cloning $CLEAN (branch: $TRUNK)"
         rm -rf /workspace/*
-        git clone --branch "$TRUNK" --single-branch --depth=1 "$REPO_URL" /workspace 2>&1 || {
+        git clone --branch "$TRUNK" --single-branch --depth=1 "$CLEAN" /workspace 2>&1 || {
             log "WARNING: git clone failed, continuing with empty workspace"
             return 1
         }

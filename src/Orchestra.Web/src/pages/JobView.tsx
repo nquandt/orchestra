@@ -305,6 +305,15 @@ function assembleMessages(events: RpcEvent[], idBase: number): ChatMessage[] {
         break;
       }
 
+      case 'git.no-changes':
+        msgs.push({
+          id: nextId(),
+          role: 'system',
+          content: `ℹ️ No git changes to push (${evt.reason || 'unchanged'})`,
+          timestamp: Date.now(),
+        });
+        break;
+
       case 'git.branch-pushed':
         msgs.push({
           id: nextId(),
