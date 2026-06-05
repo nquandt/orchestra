@@ -92,13 +92,24 @@ public class AcaSandboxService : ISandboxService
         AddEnv("SHIM_PORT", "8765");
         AddEnv("JOB_ID", job.Id);
 
-        // Foundry (managed identity in cloud)
+        // Foundry — use api-key from Key Vault since sandbox IMDS returns 500 (preview limitation)
+        // Key is stored in Key Vault as 'foundry-api-key' and loaded into IConfiguration at startup
         var foundryResource = _config["Foundry:ResourceId"];
         if (!string.IsNullOrEmpty(foundryResource))
         {
             AddEnv("FOUNDRY_RESOURCE_ID", foundryResource);
             AddEnv("FOUNDRY_PROJECT_ID", _config["Foundry:ProjectId"] ?? "");
-            AddEnv("FOUNDRY_AUTH_TYPE", "azure-identity");
+            // Try Key Vault key first, fall back to azure-identity
+            var foundryApiKey = _config["foundry-api-key"];
+            if (!string.IsNullOrEmpty(foundryApiKey))
+            {
+                AddEnv("FOUNDRY_AUTH_TYPE", "api-key");
+                AddEnv("FOUNDRY_API_KEY", foundryApiKey);
+            }
+            else
+            {
+                AddEnv("FOUNDRY_AUTH_TYPE", "azure-identity");
+            }
         }
 
         // Repo
