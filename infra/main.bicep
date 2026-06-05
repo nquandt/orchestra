@@ -32,6 +32,23 @@ module resources 'resources.bicep' = {
   }
 }
 
+module keyvault 'keyvault/keyvault.module.bicep' = {
+  name: 'keyvault'
+  scope: rg
+  params: {
+    location: location
+  }
+}
+module keyvault_roles 'keyvault-roles/keyvault-roles.module.bicep' = {
+  name: 'keyvault-roles'
+  scope: rg
+  params: {
+    keyvault_outputs_name: keyvault.outputs.name
+    location: location
+    principalId: resources.outputs.MANAGED_IDENTITY_PRINCIPAL_ID
+    principalType: 'ServicePrincipal'
+  }
+}
 module messaging 'messaging/messaging.module.bicep' = {
   name: 'messaging'
   scope: rg
@@ -95,6 +112,7 @@ output AZURE_CONTAINER_REGISTRY_NAME string = resources.outputs.AZURE_CONTAINER_
 output AZURE_CONTAINER_APPS_ENVIRONMENT_NAME string = resources.outputs.AZURE_CONTAINER_APPS_ENVIRONMENT_NAME
 output AZURE_CONTAINER_APPS_ENVIRONMENT_ID string = resources.outputs.AZURE_CONTAINER_APPS_ENVIRONMENT_ID
 output AZURE_CONTAINER_APPS_ENVIRONMENT_DEFAULT_DOMAIN string = resources.outputs.AZURE_CONTAINER_APPS_ENVIRONMENT_DEFAULT_DOMAIN
+output KEYVAULT_VAULTURI string = keyvault.outputs.vaultUri
 output MESSAGING_SERVICEBUSENDPOINT string = messaging.outputs.serviceBusEndpoint
 output MESSAGING_SERVICEBUSHOSTNAME string = messaging.outputs.serviceBusHostName
 output SQL_SQLSERVERFQDN string = sql.outputs.sqlServerFqdn

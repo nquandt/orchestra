@@ -19,7 +19,7 @@ public class DockerSandboxService : ISandboxService
         _config = config;
     }
 
-    public async Task<SandboxInfo> ProvisionAsync(Job job, CancellationToken ct = default)
+    public async Task<SandboxInfo> ProvisionAsync(Job job, GitCredential? credential = null, CancellationToken ct = default)
     {
         var port = Interlocked.Increment(ref _nextPort);
         var containerName = $"orchestra-worker-{job.Id}";
@@ -54,14 +54,24 @@ public class DockerSandboxService : ISandboxService
             envArgs.AddRange(["-e", $"REPO_BRANCH={job.Branch}"]);
         }
 
-        // Pass git credentials
-        var adoPat = _config["Git:Ado:Pat"] ?? _config["Ado:Pat"];
-        if (!string.IsNullOrEmpty(adoPat))
-            envArgs.AddRange(["-e", $"ADO_PAT={adoPat}"]);
+        // Pass git credentials (explicit credential or fallback to config)
+        if (credential != null)
+        {
+            if (credential.Type == "ado")
+                envArgs.AddRange(["-e", $"ADO_PAT={credential.Pat}"]);
+            else if (credential.Type == "github")
+                envArgs.AddRange(["-e", $"GITHUB_PAT={credential.Pat}"]);
+        }
+        else
+        {
+            var adoPat = _config["Git:Ado:Pat"] ?? _config["Ado:Pat"];
+            if (!string.IsNullOrEmpty(adoPat))
+                envArgs.AddRange(["-e", $"ADO_PAT={adoPat}"]);
 
-        var githubPat = _config["Git:GitHub:Pat"];
-        if (!string.IsNullOrEmpty(githubPat))
-            envArgs.AddRange(["-e", $"GITHUB_PAT={githubPat}"]);
+            var githubPat = _config["Git:GitHub:Pat"];
+            if (!string.IsNullOrEmpty(githubPat))
+                envArgs.AddRange(["-e", $"GITHUB_PAT={githubPat}"]);
+        }
 
         var args = new List<string>
         {

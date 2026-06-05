@@ -31,6 +31,7 @@ public class Job
 
     // Lifecycle
     public string? CreatedBy { get; set; }
+    public string? CredentialName { get; set; } // git credential to use
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
     public DateTime? StartedAt { get; set; }
     public DateTime? CompletedAt { get; set; }

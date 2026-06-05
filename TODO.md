@@ -83,7 +83,13 @@
 - [ ] "Open Pull Request" button on job view (ADO API)
 - [ ] Auto-create branch per job: `orchestra/<jobId>/<slug>`
 
-## Phase 8.6: Live Chat Feed 🟡
+## Phase 8.7: EDA Event Streaming ✅
+- [x] JobEvent entity + SQL table
+- [x] RpcBridgeService: persist events to SQL + publish to Service Bus (drop in-memory channels)
+- [x] SSE endpoint: SQL polling — replays history, no 404 on reconnect, survives restarts
+- [x] Processor: subscribe to Service Bus, handle agent_end/pi_exit (job lifecycle)
+- [x] Background task: removed inline monitoring loop
+- [x] Wire Service Bus in Processor via AddAzureServiceBusClient
 - [ ] Fix RPC event parsing in frontend (assistantMessageEvent structure)
 - [ ] Chat-style message feed (user prompt → agent response → tool calls)
 - [ ] Tool call display (name, args, output)

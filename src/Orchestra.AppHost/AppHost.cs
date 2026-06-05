@@ -18,13 +18,32 @@ var storage = builder.AddAzureStorage("storage")
     .RunAsEmulator()
     .AddBlobs("sessions");
 
+// Key Vault: for git credentials
+var keyVault = builder.AddAzureKeyVault("keyvault");
+
 // --- Services ---
 
+// API: custom Dockerfile with aca CLI
 var api = builder.AddProject<Projects.Orchestra_Api>("api")
     .WithReference(sql)
     .WithReference(messaging)
     .WithReference(storage)
+    .WithReference(keyVault)
     .WaitFor(sql)
+    .WithEnvironment("Sandbox__Provider", "aca")
+    .WithEnvironment("Sandbox__Group", "orchestra-sandbox-group")
+    .WithEnvironment("Sandbox__ResourceGroup", "rg-orchestra-v2")
+    .WithEnvironment("Sandbox__SubscriptionId", "32eb45e9-dda3-45f8-9574-c6f85cafee1a")
+    .WithEnvironment("Sandbox__Region", "centralus")
+    // ACA CLI env vars — picked up automatically by every aca command
+    .WithEnvironment("ACA_SUBSCRIPTION", "32eb45e9-dda3-45f8-9574-c6f85cafee1a")
+    .WithEnvironment("ACA_RESOURCE_GROUP", "rg-orchestra-v2")
+    .WithEnvironment("ACA_SANDBOX_GROUP", "orchestra-sandbox-group")
+    .WithEnvironment("ACA_REGION", "centralus")
+    // ACA_SANDBOX_MANAGED_IDENTITY set to AZURE_CLIENT_ID at runtime via entrypoint.sh
+    // WorkerDiskId is auto-discovered from sandbox group disk images (label: name=orchestra-worker)
+    .WithEnvironment("Foundry__ResourceId", "orchestra-project")
+    .WithEnvironment("Foundry__ProjectId", "orchestra-project")
     .WithExternalHttpEndpoints();
 
 var processor = builder.AddProject<Projects.Orchestra_Processor>("processor")
