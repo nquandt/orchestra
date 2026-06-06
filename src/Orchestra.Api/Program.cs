@@ -131,8 +131,7 @@ app.MapDefaultEndpoints();
 app.UseCors();
 // Static files must be served BEFORE auth middleware
 app.UseDefaultFiles();
-if (Directory.Exists(Path.Combine(builder.Environment.ContentRootPath, "wwwroot")))
-    app.UseStaticFiles();
+app.UseStaticFiles();
 
 app.UseAuthentication();
 app.UseAuthorization();
@@ -571,9 +570,7 @@ app.MapGet("/api/events/stream", async (JobEventRepository events, HttpContext c
     catch (OperationCanceledException) { }
 });
 
-// --- Projects ---
-app.MapFallbackToFile("index.html").AllowAnonymous();
-
+// --- SPA fallback (single registration — duplicate causes AmbiguousMatchException → 500) ---
 app.MapFallbackToFile("index.html").AllowAnonymous();
 
 app.Run();
