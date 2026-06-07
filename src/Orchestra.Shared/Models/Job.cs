@@ -32,4 +32,9 @@ public class Job
     public DateTime? CompletedAt { get; set; }
     public string? ResultSummary { get; set; }
     public string? ErrorMessage { get; set; }
+    public string? WorkBranch { get; set; }
+    public string? GitCommitSha { get; set; }
+    public string? PrUrl { get; set; }
+    public string? PrDescription { get; set; }
+    public bool IsArchived { get; set; }
 }

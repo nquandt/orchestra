@@ -1,11 +1,17 @@
 # Limits, Concurrency & Human Steering
 
-> **Status: draft outline + architectural direction.**  
-> Policy details (exact limits, scheduler pseudocode) are still to be filled in by agent dogfood.
+> **Status: spec draft (policy + working pattern).**  
+> This doc defines the operational model for bulk autonomous runs: how many jobs/tasks may run, how agents can fan out work, and where humans must gate (especially for **features**).
+
+---
 
 ## Why this doc exists
 
 Orchestra needs explicit policy so humans steer at the right gates while agents work continuously — without unbounded sandboxes, runaway task spawn, or agents starting work humans never approved.
+
+A few thousand agents are easy to kick off via `orca` CLI and the jobs/tasks API. Without limits, that becomes a few thousand sandboxes. This is an **operational spec**: it intentionally biases toward safety and human control under high concurrency.
+
+**Design principle:** Humans steer the ship. Agents work, work, work. Role choreography (PO → Architect → Engineer → Reviewer) is automated from patterns — not ad-hoc chat.
 
 ---
 
@@ -31,7 +37,8 @@ Three signals set **`JobStatus.WaitingHuman`** (implemented):
 | Situation | Job status | Human action | Sandbox |
 |-----------|------------|--------------|---------|
 | Agent blocked (HITL or token) | `WaitingHuman` | Reply in job UI or respond to HITL dialog | Stays alive (24h idle default) |
-| Turn done, no block | `Paused` | Optional follow-up | Stays alive (5m idle default) |
+| Turn done, no block (interactive) | `Paused` | Optional follow-up | Stays alive (5m idle default) |
+| Turn done, no block (autonomous) | `Paused` → `Completed` | Review branch / open PR | 5s grace, then worker exits |
 | Worker exits | `Completed` | Review branch / open PR | Torn down |
 
 ### Interactive vs task continuation
@@ -54,25 +61,7 @@ Human approves/edits the task description → task becomes `Ready` → scheduler
 
 ---
 
-## Seeds inspiration ([jayminwest/seeds](https://github.com/jayminwest/seeds))
-
-[Seeds](https://github.com/jayminwest/seeds) is a git-native issue tracker for agent workflows (JSONL in `.seeds/`, Bun CLI). Useful patterns for Orchestra:
-
-| Seeds concept | Orchestra mapping |
-|---------------|-------------------|
-| **Issue / seed** | `AgentTask` (executable unit) |
-| **`sd ready`** — open, unblocked | Task scheduler picks `Ready` tasks with satisfied deps |
-| **`sd dep add` / `blockedBy`** | `DependencyIds` + `DependencyRule` on tasks |
-| **`sd plan submit`** — decompose into child seeds with step deps | **Feature** (human-started) → child tasks with graph |
-| **`sd plan outcome`** | Task `complete` / `fail` + result summary |
-| **`sd prime`** — agent context | Sandbox env: `ORCA_TASK_ID`, task description in prompt |
-| **Git-native storage** | Orchestra uses SQL + git branches per job (`orchestra/{jobId}`) |
-
-Seeds keeps planning and execution in-repo; Orchestra centralizes orchestration (scheduler, sandboxes, UI) but should adopt the same **ready queue + dependency graph + human-gated plans** mental model.
-
----
-
-## Work hierarchy (target)
+## Work hierarchy — Features, Tasks, Subtasks
 
 ```
 Feature          ← human starts (never agents)
@@ -88,25 +77,230 @@ A **feature** is a human-scoped unit of intent: “Add limits spec”, “Implem
 |----------|-------|
 | `taskType` | `feature` |
 | Who starts | **Human only** |
+| Who creates | Human or agent (agent proposals land in `proposed` status) |
 | Default child mode | `auto-continue` under active feature |
+| On human kick-off | All ready child tasks may run immediately (subject to concurrency caps) |
 
-### Task / Subtask
+**Agents may never start a feature.** They may:
 
-Executable agent work. Subtasks = any task with `parentId`. Agents may create subtasks subject to spawn limits (TBD).
+- Propose a feature (`taskType: feature`, `status: proposed`)
+- Add tasks/subtasks under an existing or proposed feature
+- Decompose work, set dependencies, assign roles
+
+They may **not** transition a feature from `proposed` → `active` or enqueue sandbox jobs for a feature root.
+
+### Task
+
+Executable agent work at the feature level. Created by humans (at kick-off) or by agents (PO/Architect decomposition).
+
+| Property | Value |
+|----------|-------|
+| `taskType` | `task` |
+| `parentId` | feature id (or null for orphan tasks — discouraged) |
+| Default mode under active feature | `auto-continue` |
+| Role | PO, Architect, Engineer, Reviewer, Integrator (see [roles.md](roles.md)) |
+
+### Subtask
+
+Same as task with `parentId` set. Created by agents during execution (e.g. Engineer splits “Build API” into endpoint subtasks).
 
 ---
 
-## Outline (policy still to be written)
+## Task modes
 
-1. **Who may start what** — Humans activate features; agents propose features and create tasks but never start features
-2. **Auto-run vs wait-for-human** — Defaults by task type/role; what runs when a human kicks off a feature
-3. **Follow-up tasks** — Minor (auto within budget) vs major (pending-review) vs feature-level (propose only)
-4. **Concurrency caps** — Global, per-project, per-feature; scheduler behavior when limits hit
-5. **Spawn limits** — Max subtasks per job, per feature per hour, max graph depth
-6. **Scheduler gating** — Preconditions before provisioning a sandbox
-7. **API / CLI surface** — Fields, commands, enforcement
-8. **Events & observability** — `task.blocked`, `feature.started`, pending-review queue
-9. **Implementation phases** — Scheduler, feature entity, limits enforcement
+| Mode | Behavior | Who sets it |
+|------|----------|-------------|
+| `auto-continue` | Scheduler runs when deps met; no human gate before start | Default for tasks under active features |
+| `wait-for-human` | Task completes → human must approve before dependents become `ready` | Human, or agent for explicit blocks |
+| `propose` | Created but **not** scheduled until human approves | Agent-created features, major follow-ups |
+
+Inheritance: task `mode` → project `defaultMode` → global default (`auto-continue` for tasks, `propose` for features).
+
+### Auto-run vs wait-for-human — defaults
+
+| Work unit | On human kick-off | Agent may start? |
+|-----------|-------------------|------------------|
+| **Feature** | Human activates → children become eligible | **Never** |
+| **Task** (under active feature) | Auto-runs when `ready` + under caps | No (scheduler starts) |
+| **Subtask** (agent-spawned) | Auto-runs if minor + within spawn budget | Agent creates; scheduler starts |
+| **Major follow-up** | `propose` → evaluation queue | Agent creates only |
+| **Feature proposal** | `propose` → human triage | Agent creates only |
+
+When a human **kicks off a feature**, all non-blocked child tasks with `auto-continue` should run without per-task approval. Humans steer at feature boundaries and explicit `wait-for-human` gates — not every subtask.
+
+---
+
+## Follow-up tasks & mid-flight changes
+
+Agents often need adjustments mid-implementation. Two tiers:
+
+### Minor follow-up (auto within budget)
+
+Scope: bugfix in same file, test fix, small refactor clearly implied by parent task.
+
+| Rule | Value |
+|------|-------|
+| `changeClass` | `minor` |
+| Mode | `auto-continue` |
+| Requires | Parent feature `active`; within per-job spawn budget |
+| Scheduler | Picks up immediately if under caps |
+
+### Major follow-up (evaluation queue)
+
+Scope: new API surface, dependency change, architecture pivot, scope expansion.
+
+| Rule | Value |
+|------|-------|
+| `changeClass` | `major` |
+| Mode | `propose` |
+| Requires | Human approval on Task Board before `ready` |
+| UX | “Pending review” queue per project/feature |
+
+### Anti-loop follow-up budget
+
+Prevent agents from spawning endless subtasks or re-planning loops.
+
+| Limit | Default | Scope |
+|-------|---------|-------|
+| `maxSubtasksPerJob` | 8 | Subtasks created by one job/session |
+| `maxFollowUpDepth` | 3 | Subtask → subtask → … chain depth |
+| `maxMajorFollowUpsPerFeature` | 5 | Major proposals per feature before hard block |
+| `followUpCooldownMinutes` | 15 | Min gap between major proposals from same parent |
+
+When budget exceeded:
+
+1. Agent must `complete` or `fail` current task with summary
+2. Emit `task.spawn-limit-reached`
+3. Optional: auto-create one `wait-for-human` task: “Review spawn limit — approve more work?”
+
+---
+
+## Concurrency caps
+
+Caps apply at provision time (before sandbox create). Scheduler **must not** provision when a cap is hit — tasks stay `ready` and are ordered by priority + FIFO within tier.
+
+| Cap | Default | Notes |
+|-----|---------|-------|
+| `globalMaxConcurrentJobs` | 20 | Hard ceiling across all projects |
+| `projectMaxConcurrentJobs` | 5 | Per repo/project |
+| `featureMaxConcurrentJobs` | 3 | Parallel sandboxes per active feature |
+| `userMaxConcurrentJobs` | 2 | Per human who kicked off work (abuse guard) |
+
+### Scheduler behavior when limits hit
+
+```
+ready_tasks = query(status=ready, order_by=priority, created_at)
+for task in ready_tasks:
+  if at_cap(global): break
+  if at_cap(project): continue
+  if at_cap(feature): continue
+  if at_cap(user): continue
+  if task.mode == propose: continue  # never auto-provision
+  if task.taskType == feature: continue  # humans start features
+  if !deps_satisfied(task): continue
+  provision_sandbox(task)
+```
+
+Queued tasks emit `task.queued` with reason (`global-cap`, `feature-cap`, etc.) for observability.
+
+### CLI / API abuse guard
+
+| Limit | Default |
+|-------|---------|
+| `maxJobsPerUserPerHour` | 50 |
+| `maxTasksCreatedPerJob` | 20 |
+| `maxPendingProposalsPerProject` | 100 |
+
+Returns `429` with `Retry-After` when exceeded.
+
+---
+
+## Spawn & fan-out limits
+
+| Limit | Default | Enforcement |
+|-------|---------|-------------|
+| `maxGraphDepth` | 6 | Reject `create_task` if depth > limit |
+| `maxSubtasksPerFeaturePerHour` | 30 | Rate limit per feature |
+| `maxParallelReadyPerFeature` | 10 | Ready queue depth before PO must consolidate |
+
+Agent `create_task` API returns `403` with clear message when a limit blocks creation.
+
+---
+
+## Scheduler gating — preconditions before sandbox
+
+All must pass before `AcaSandboxService.ProvisionAsync`:
+
+1. Task status is `ready` (not `propose`, not `pending`)
+2. `taskType` is `task` or `subtask` — **not** `feature`
+3. All dependencies satisfied per `dependencyRule`
+4. Concurrency caps not exceeded
+5. Spawn budgets not exceeded for parent chain
+6. Project has valid repo credentials
+7. No duplicate `assignedJobId` for same task
+
+---
+
+## Git workflow (jobs)
+
+Agents **must not** run `git commit` or `git push`. The worker auto-commits uncommitted changes and pushes `orchestra/<jobId>` on `agent_end` and worker exit.
+
+Sandbox layout: repo at `/sandbox/repo`, platform scratch at `/sandbox/.orchestra` (see [events-and-git.md](events-and-git.md)).
+
+| Step | Owner |
+|------|-------|
+| Clone + branch `orchestra/<jobId>` | `entrypoint.sh` → `/sandbox/repo` |
+| Edit files | Agent (pi tools, cwd = repo) |
+| Optional PR draft | Agent → `.orchestra/pr.md` (not committed) |
+| Commit + push | `worker.mjs` (`pushBranchIfChanged`) |
+| Handoff → DB | `job.handoff` / `worker.completed` → Processor |
+| Create PR | Human clicks UI → `POST /api/jobs/{id}/pr` (GitHub/ADO API) |
+
+---
+
+## API / CLI surface
+
+### Task fields (additions)
+
+```typescript
+interface AgentTask {
+  taskType: "feature" | "task" | "subtask";
+  changeClass?: "minor" | "major";       // follow-up tier
+  status: /* existing */ | "proposed";   // proposed = awaiting human
+  featureId?: string;                    // denormalized for cap queries
+}
+```
+
+### Commands
+
+```bash
+# Human-only: activate a feature (starts eligible children)
+orca feature start <feature-id>
+
+# Agent: propose feature (cannot start)
+orca task create --type feature --mode propose --title "..."
+
+# Agent: add work under active feature
+orca task create --parent <feature-id> --mode auto-continue --title "..."
+
+# Agent: major course correction
+orca task create --parent <task-id> --change-class major --mode propose --title "..."
+
+# Triage queue
+orca task list --status proposed --project <id>
+orca task approve <task-id>    # proposed → pending/ready
+orca task reject <task-id> --reason "..."
+```
+
+### Events
+
+| Event | When |
+|-------|------|
+| `feature.proposed` | Agent creates feature proposal |
+| `feature.started` | Human activates feature |
+| `task.queued` | Ready but blocked by cap |
+| `task.spawn-limit-reached` | Follow-up budget exhausted |
+| `task.pending-review` | Major follow-up awaiting human |
 
 ---
 
@@ -130,15 +324,46 @@ Env vars:
 
 ---
 
+## Seeds inspiration ([jayminwest/seeds](https://github.com/jayminwest/seeds))
+
+[Seeds](https://github.com/jayminwest/seeds) is a git-native issue tracker for agent workflows (JSONL in `.seeds/`, Bun CLI). Useful patterns for Orchestra:
+
+| Seeds concept | Orchestra mapping |
+|---------------|-------------------|
+| **Issue / seed** | `AgentTask` (executable unit) |
+| **`sd ready`** — open, unblocked | Task scheduler picks `Ready` tasks with satisfied deps |
+| **`sd dep add` / `blockedBy`** | `DependencyIds` + `DependencyRule` on tasks |
+| **`sd plan submit`** — decompose into child seeds with step deps | **Feature** (human-started) → child tasks with graph |
+| **`sd plan outcome`** | Task `complete` / `fail` + result summary |
+| **`sd prime`** — agent context | Sandbox env: `ORCA_TASK_ID`, task description in prompt |
+| **Git-native storage** | Orchestra uses SQL + git branches per job (`orchestra/{jobId}`) |
+
+Seeds keeps planning and execution in-repo; Orchestra centralizes orchestration (scheduler, sandboxes, UI) but adopts the same **ready queue + dependency graph + human-gated plans** mental model.
+
+---
+
+## Implementation phases
+
+| Phase | Scope |
+|-------|-------|
+| **P0** (now) | Job auto-push; autonomous directive; docs |
+| **P1** | `taskType`, `propose` status, `orca feature start` |
+| **P2** | Scheduler with global + project caps |
+| **P3** | Feature-level caps, spawn budgets, pending-review UI |
+| **P4** | Per-user rate limits, analytics on `task.queued` |
+
+---
+
 ## Related docs
 
 - [tasks.md](tasks.md) — task graph and scheduler
 - [roles.md](roles.md) — role defaults
 - [cli.md](cli.md) — `orca` commands
 - [worker-sdk.md](worker-sdk.md) — HITL + follow-up flow
+- [events-and-git.md](events-and-git.md) — branch naming, PR flow
 
 ## Open questions
 
-- Exact default limits (global / project / feature concurrency)
-- Auto-create continuation task when `NEEDS_HUMAN` token detected (vs human-only)
-- Evaluation queue UX for major follow-ups on Task Board
+- Should `NEEDS_HUMAN` on a job auto-create a `wait-for-human` task? (Leaning: yes for task-linked jobs, no for ad-hoc jobs.)
+- Default cap values after dogfood — tune from metrics.
+- Evaluation queue UX: separate board column vs filter on Task Board.

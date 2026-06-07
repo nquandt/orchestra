@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef, useMemo } from 'react';
-import { fetchJob, cancelJob, subscribeToEvents, sendHitlResponse, fetchEvents, followUpJob, steerJob, type Job } from '../services/api';
+import { fetchJob, cancelJob, archiveJob, subscribeToEvents, sendHitlResponse, fetchEvents, followUpJob, steerJob, createJobPr, type Job } from '../services/api';
 
 const INPUT_ACCEPTING_STATUSES = new Set(['Running', 'Paused', 'WaitingHuman']);
 
@@ -32,6 +32,28 @@ const NEEDS_HUMAN_RE = /\[\[\[ORCHESTRA:NEEDS_HUMAN(?::[^\]]*)?\]\]\]/g;
 
 function stripNeedsHumanToken(text: string): string {
   return text.replace(NEEDS_HUMAN_RE, '').trim();
+}
+
+/** Stable key for deduping replayed SB / SSE events that share content but have different DB ids. */
+function eventFingerprint(evt: RpcEvent): string | null {
+  switch (evt.type) {
+    case 'git.branch-pushed':
+      return `git.branch-pushed:${evt.branch}:${evt.commitSha}`;
+    case 'git.no-changes':
+      return `git.no-changes:${evt.branch}:${evt.reason}`;
+    case 'message_end': {
+      if (evt.message?.role !== 'assistant') return null;
+      const text = (evt.message.content ?? [])
+        .filter((c: { type?: string }) => c.type === 'text')
+        .map((c: { text?: string }) => c.text || '')
+        .join('');
+      return `message_end:assistant:${text}`;
+    }
+    case 'assistant_message':
+      return `assistant_message:${evt.content}`;
+    default:
+      return null;
+  }
 }
 
 // ── Event → Turn assembler ────────────────────────────────────────────────────
@@ -246,7 +268,8 @@ function assembleMessages(events: RpcEvent[], idBase: number): ChatMessage[] {
         const id = evt.toolCallId ? toolsByCallId.get(evt.toolCallId) : undefined;
         const tool = id ? msgs.find(m => m.id === id) : null;
         if (tool) {
-          const chunk = evt.partialResult ?? evt.output ?? evt.data ?? '';
+          const raw = evt.partialResult ?? evt.output ?? evt.data ?? '';
+          const chunk = typeof raw === 'string' ? raw : JSON.stringify(raw);
           if (chunk) tool.content += chunk;
           tool.isStreaming = true;
         }
@@ -369,6 +392,7 @@ export function JobView({ jobId, onBack }: { jobId: string; onBack: () => void }
   );
   const [followUpText, setFollowUpText] = useState('');
   const [sendingFollowUp, setSendingFollowUp] = useState(false);
+  const [creatingPr, setCreatingPr] = useState(false);
   const chatRef = useRef<HTMLDivElement>(null);
 
   const acceptsInput = !!job && INPUT_ACCEPTING_STATUSES.has(job.status);
@@ -405,13 +429,19 @@ export function JobView({ jobId, onBack }: { jobId: string; onBack: () => void }
   }, [jobId]);
 
   const seenEventIds = useRef(new Set<string>());
+  const seenEventFingerprints = useRef(new Set<string>());
   const rawEventsRef = useRef<RpcEvent[]>([]);
 
   function addEvent(evt: RpcEvent, sseId?: string) {
-    // Deduplicate
+    // Deduplicate by DB / SSE id
     if (sseId) {
       if (seenEventIds.current.has(sseId)) return;
       seenEventIds.current.add(sseId);
+    }
+    const fp = eventFingerprint(evt);
+    if (fp) {
+      if (seenEventFingerprints.current.has(fp)) return;
+      seenEventFingerprints.current.add(fp);
     }
     // Skip infra-only events (still stored in DB / events feed)
     if (!evt.type) return;
@@ -434,12 +464,16 @@ export function JobView({ jobId, onBack }: { jobId: string; onBack: () => void }
   }
 
   useEffect(() => {
+    let cancelled = false;
+    let closeSse: (() => void) | undefined;
     rawEventsRef.current = [];
     seenEventIds.current.clear();
+    seenEventFingerprints.current.clear();
     setRawEvents([]);
 
     // Step 1: fetch all historical events from DB
-    fetchEvents({ jobId }).then(historyItems => {
+    fetchEvents({ jobId, limit: 500 }).then(historyItems => {
+      if (cancelled) return;
       historyItems.reverse().forEach(item => {
         try {
           const evt = JSON.parse(item.data);
@@ -453,13 +487,22 @@ export function JobView({ jobId, onBack }: { jobId: string; onBack: () => void }
       subscribeToEvents(
         jobId,
         (data: unknown) => {
+          if (cancelled) return;
           const evt = data as RpcEvent;
           const sseId = (evt as any)._sseId;
           addEvent(evt, sseId);
         },
         lastId ? `?since=${lastId}` : undefined
-      );
+      ).then(unsub => {
+        if (cancelled) unsub();
+        else closeSse = unsub;
+      });
     });
+
+    return () => {
+      cancelled = true;
+      closeSse?.();
+    };
   }, [jobId]);
 
   // Auto-scroll on new content (including streaming deltas)
@@ -509,14 +552,22 @@ export function JobView({ jobId, onBack }: { jobId: string; onBack: () => void }
     }
   };
 
-  const handleOpenPR = () => {
+  const handleCreatePr = async () => {
     if (!job) return;
-    const repoUrl = job.repoUrl;
-    const branch = `orchestra/${job.id}`;
-    if (repoUrl.includes('dev.azure.com') || repoUrl.includes('visualstudio.com')) {
-      window.open(`${repoUrl}/pullrequestcreate?sourceRef=${branch}&targetRef=${job.branch}`, '_blank');
-    } else if (repoUrl.includes('github.com')) {
-      window.open(`${repoUrl.replace('.git', '')}/compare/${job.branch}...${branch}`, '_blank');
+    if (job.prUrl) {
+      window.open(job.prUrl, '_blank');
+      return;
+    }
+    setCreatingPr(true);
+    try {
+      const result = await createJobPr(job.id);
+      setJob(prev => prev ? { ...prev, prUrl: result.url } : prev);
+      window.open(result.url, '_blank');
+    } catch (err) {
+      console.error(err);
+      alert(err instanceof Error ? err.message : 'Failed to create pull request');
+    } finally {
+      setCreatingPr(false);
     }
   };
 
@@ -534,7 +585,7 @@ export function JobView({ jobId, onBack }: { jobId: string; onBack: () => void }
         <h2 style={{ margin: 0, fontSize: '1.1rem' }}>Job {jobId}</h2>
         {job && <StatusBadge status={job.status} />}
         {job?.status === 'Paused' && (
-          <span style={{ fontSize: '0.8rem', color: '#58a6ff' }}>Send follow-up below ↓</span>
+          <span style={{ fontSize: '0.8rem', color: '#58a6ff' }}>Turn complete — finishing up or send follow-up ↓</span>
         )}
         {job?.status === 'WaitingHuman' && (
           <span style={{ fontSize: '0.8rem', color: '#f59e0b' }}>Agent needs input ↓</span>
@@ -555,13 +606,21 @@ export function JobView({ jobId, onBack }: { jobId: string; onBack: () => void }
               style={{ fontSize: '0.85rem', padding: '6px 14px', border: '1px solid #444', borderRadius: '4px', backgroundColor: '#21262d', color: '#c9d1d9', textDecoration: 'none' }}
             >🖥 Sandbox</a>
           )}
-          {job?.status === 'Completed' && (
-            <button onClick={handleOpenPR} style={{ backgroundColor: '#1a7f37', borderColor: '#1a7f37' }}>
-              🔀 Open Pull Request
+          {(job?.prUrl || job?.gitCommitSha || job?.status === 'Completed') && (
+            <button
+              onClick={handleCreatePr}
+              disabled={creatingPr || (!job.prUrl && !job.gitCommitSha && job.status !== 'Completed')}
+              title={!job.gitCommitSha && !job.prUrl ? 'Waiting for git push' : undefined}
+              style={{ backgroundColor: '#1a7f37', borderColor: '#1a7f37' }}
+            >
+              {creatingPr ? 'Creating PR…' : job.prUrl ? '🔀 View Pull Request' : '🔀 Create Pull Request'}
             </button>
           )}
           {job && ['Running', 'Queued', 'Provisioning', 'WaitingHuman', 'Paused'].includes(job.status) && (
             <button onClick={async () => { await cancelJob(jobId); fetchJob(jobId).then(setJob); }}>Cancel</button>
+          )}
+          {job && ['Completed', 'Failed', 'Cancelled'].includes(job.status) && !job.isArchived && (
+            <button onClick={async () => { await archiveJob(jobId); fetchJob(jobId).then(setJob); }}>Archive</button>
           )}
         </div>
       </div>
@@ -570,7 +629,8 @@ export function JobView({ jobId, onBack }: { jobId: string; onBack: () => void }
       {job && (
         <div style={{ padding: '0.5rem 0', fontSize: '0.8rem', color: '#8b949e', display: 'flex', gap: '1rem', flexWrap: 'wrap', flexShrink: 0 }}>
           <span>📦 {job.repoUrl.split('/').slice(-1)[0]}</span>
-          <span>🌿 {job.branch}</span>
+          <span>🌿 {job.workBranch ?? job.branch}</span>
+          {job.gitCommitSha && <span title="Pushed commit">📌 {job.gitCommitSha.slice(0, 7)}</span>}
           <span>🤖 {messages.find(m => m.role === 'assistant')?.model || job.model}</span>
           {job.errorMessage && <span style={{ color: '#ef4444' }}>❌ {job.errorMessage}</span>}
         </div>
@@ -605,7 +665,7 @@ export function JobView({ jobId, onBack }: { jobId: string; onBack: () => void }
             {job?.status === 'Provisioning' ? '⏳ Provisioning worker...'
               : job?.status === 'Running' ? '⏳ Waiting for agent output...'
               : job?.status === 'WaitingHuman' ? '🙋 Agent is waiting for your input — reply below'
-              : job?.status === 'Paused' ? 'Agent turn finished — send a follow-up to continue'
+              : job?.status === 'Paused' ? 'Turn complete — auto-closing soon, or send a follow-up to continue'
               : job?.status === 'Queued' ? '⏳ Queued...'
               : 'No messages'}
           </div>
@@ -724,7 +784,7 @@ function StatusBadge({ status }: { status: string }) {
     WaitingHuman: '#f59e0b',
     Completed: '#06b6d4', Failed: '#ef4444', Cancelled: '#888',
   };
-  const label = status === 'WaitingHuman' ? 'Needs input' : status;
+  const label = status === 'WaitingHuman' ? 'Needs input' : status === 'Paused' ? 'Turn complete' : status;
   return (
     <span style={{ padding: '2px 8px', borderRadius: 4, backgroundColor: colors[status] || '#666', color: '#fff', fontSize: '0.8rem' }}>
       {label}

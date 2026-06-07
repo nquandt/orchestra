@@ -74,6 +74,8 @@ public class AcaSandboxService : ISandboxService
         await EnsureConfiguredAsync(ct);
         var diskId = await GetWorkerDiskIdAsync(ct);
 
+        // Do not pass --entrypoint on create — ACA ignores it (sandbox boots with sleep infinity).
+        // Start the worker via sandbox exec below. Worker Dockerfile also has no ENTRYPOINT.
         var args = new List<string>
         {
             "sandbox", "create",
@@ -149,6 +151,7 @@ public class AcaSandboxService : ISandboxService
 
         AddEnv("ORCHESTRA_AUTONOMOUS", "true");
         AddEnv("JOB_IDLE_TIMEOUT_MS", _config["Orchestra:JobIdleTimeoutMs"] ?? "300000");
+        AddEnv("JOB_AUTONOMOUS_IDLE_MS", _config["Orchestra:JobAutonomousIdleMs"] ?? "5000");
         AddEnv("JOB_WAITING_HUMAN_TIMEOUT_MS", _config["Orchestra:JobWaitingHumanTimeoutMs"] ?? "86400000");
 
         _logger.LogInformation("Creating ACA sandbox for job {JobId} (disk={DiskId})", job.Id, diskId);
@@ -173,6 +176,7 @@ public class AcaSandboxService : ISandboxService
 
         _logger.LogInformation("Sandbox created: {SandboxId}", sandboxId);
 
+        // ACA disks boot with sleep infinity — worker must be started explicitly (no Dockerfile ENTRYPOINT).
         var execResult = await RunAcaAsync([
             "sandbox", "exec",
             "--id", sandboxId,

@@ -119,4 +119,4 @@ Frontend (React SPA + MSAL)
 4. **ACA sandbox IMDS returns 500** — sandbox MI can't get tokens via IMDS (preview limitation). Using Foundry API key from Key Vault instead. See ADR-07 in `spec/decisions.md`.
 5. **pi SDK model selection** — must call `session.setModel()` after `createAgentSession()` to pick `azure-foundry/gpt-4o`. Without it, pi auto-selects github-copilot models if available locally.
 6. **azd deploy wipes custom env vars** — env vars set via `az containerapp update` get wiped. Always use `AppHost.cs .WithEnvironment()` so azd manages them.
-7. **Sandbox entrypoint** — `aca sandbox create --entrypoint` is silently ignored. Must use `aca sandbox exec --id <id> -c "nohup ..."` after create.
+7. **Sandbox worker startup (ADR-08)** — `aca sandbox create --entrypoint` is ignored; worker Dockerfile has no `ENTRYPOINT`. Start worker only via `aca sandbox exec … entrypoint.sh` (cloud) or `docker run … entrypoint.sh` (local). See `spec/decisions.md` ADR-08.

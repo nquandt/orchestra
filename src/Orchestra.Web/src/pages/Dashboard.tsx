@@ -1,21 +1,24 @@
 import { useState, useEffect } from 'react';
 import { useNavigate } from '@tanstack/react-router';
-import { fetchJobs, createJob, cancelJob, fetchCredentials, fetchModels, type Job, type GitCredentialInfo, type Model } from '../services/api';
+import { fetchJobs, createJob, cancelJob, archiveJob, fetchCredentials, fetchModels, type Job, type GitCredentialInfo, type Model } from '../services/api';
+
+const TERMINAL_STATUSES = new Set(['Completed', 'Failed', 'Cancelled']);
 
 export function Dashboard() {
   const navigate = useNavigate();
   const [jobs, setJobs] = useState<Job[]>([]);
   const [showForm, setShowForm] = useState(false);
+  const [showArchived, setShowArchived] = useState(false);
 
   const loadJobs = async () => {
-    setJobs(await fetchJobs());
+    setJobs(await fetchJobs({ includeArchived: showArchived }));
   };
 
   useEffect(() => {
     loadJobs();
     const interval = setInterval(loadJobs, 5000);
     return () => clearInterval(interval);
-  }, []);
+  }, [showArchived]);
 
   const handleSelectJob = (id: string) => {
     navigate({ to: '/jobs/$jobId', params: { jobId: id } });
@@ -25,9 +28,19 @@ export function Dashboard() {
     <div>
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1rem' }}>
         <h2>Jobs</h2>
-        <button onClick={() => setShowForm(!showForm)}>
-          {showForm ? 'Cancel' : '+ New Job'}
-        </button>
+        <div style={{ display: 'flex', gap: '1rem', alignItems: 'center' }}>
+          <label style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', fontSize: '0.85rem', color: '#8b949e', cursor: 'pointer', userSelect: 'none' }}>
+            <input
+              type="checkbox"
+              checked={showArchived}
+              onChange={(e) => setShowArchived(e.target.checked)}
+            />
+            Show archived
+          </label>
+          <button onClick={() => setShowForm(!showForm)}>
+            {showForm ? 'Cancel' : '+ New Job'}
+          </button>
+        </div>
       </div>
 
       {showForm && <NewJobForm onCreated={() => { setShowForm(false); loadJobs(); }} />}
@@ -53,17 +66,22 @@ export function Dashboard() {
               </td>
               <td style={td}>{job.prompt.slice(0, 60)}{job.prompt.length > 60 ? '...' : ''}</td>
               <td style={td}>{job.model}</td>
-              <td style={td}><StatusBadge status={job.status} /></td>
+              <td style={td}><StatusBadge status={job.status} archived={job.isArchived} /></td>
               <td style={td}>{new Date(job.createdAt).toLocaleTimeString()}</td>
               <td style={td}>
                 {['Queued', 'Provisioning', 'Running'].includes(job.status) && (
                   <button onClick={async () => { await cancelJob(job.id); loadJobs(); }}>Cancel</button>
                 )}
+                {TERMINAL_STATUSES.has(job.status) && !job.isArchived && (
+                  <button onClick={async () => { await archiveJob(job.id); loadJobs(); }}>Archive</button>
+                )}
               </td>
             </tr>
           ))}
           {jobs.length === 0 && (
-            <tr><td colSpan={6} style={{ ...td, textAlign: 'center', color: '#888' }}>No jobs yet</td></tr>
+            <tr><td colSpan={6} style={{ ...td, textAlign: 'center', color: '#888' }}>
+              {showArchived ? 'No archived jobs' : 'No jobs yet'}
+            </td></tr>
           )}
         </tbody>
       </table>
@@ -71,7 +89,7 @@ export function Dashboard() {
   );
 }
 
-function StatusBadge({ status }: { status: string }) {
+function StatusBadge({ status, archived }: { status: string; archived?: boolean }) {
   const colors: Record<string, string> = {
     Queued: '#666',
     Provisioning: '#f59e0b',
@@ -83,14 +101,27 @@ function StatusBadge({ status }: { status: string }) {
     Cancelled: '#888',
   };
   return (
-    <span style={{
-      padding: '2px 8px',
-      borderRadius: '4px',
-      backgroundColor: colors[status] || '#666',
-      color: '#fff',
-      fontSize: '0.8rem',
-    }}>
-      {status === 'WaitingHuman' ? 'Needs input' : status}
+    <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.35rem' }}>
+      <span style={{
+        padding: '2px 8px',
+        borderRadius: '4px',
+        backgroundColor: colors[status] || '#666',
+        color: '#fff',
+        fontSize: '0.8rem',
+      }}>
+        {status === 'WaitingHuman' ? 'Needs input' : status}
+      </span>
+      {archived && (
+        <span style={{
+          padding: '2px 6px',
+          borderRadius: '4px',
+          backgroundColor: '#333',
+          color: '#8b949e',
+          fontSize: '0.75rem',
+        }}>
+          Archived
+        </span>
+      )}
     </span>
   );
 }

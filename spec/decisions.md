@@ -146,3 +146,38 @@ These are small, time-boxed experiments to resolve blocking questions.
 **Why not managed identity:** ACA Sandboxes expose `IDENTITY_ENDPOINT` + `IDENTITY_HEADER` env vars (not the standard IMDS `169.254.169.254`). `DefaultAzureCredential` in Node.js doesn't handle this format — the token endpoint returns HTTP 500. Azure's docs claim sandbox groups support system-assigned MI for this use case.
 
 **Future spike (S-06):** Investigate if the 500 is a role assignment propagation issue, a sandbox group config issue, or a genuine preview limitation. If fixed, switch `FOUNDRY_AUTH_TYPE` back to `azure-identity` and remove the key injection in `AcaSandboxService`. The RBAC grant is already in place (`orchestra-sandbox-group` MI → `Cognitive Services OpenAI User` on `orchestra-project`).
+
+---
+
+### ADR-08: Sandbox Worker Startup (Explicit Exec, No Baked Entrypoint)
+
+**Status:** ✅ Decided
+
+**Context:** Each job gets a dedicated ACA sandbox VM. The worker must clone git, configure pi, and run `worker.mjs`. There are three places startup *could* be defined: the worker **Dockerfile `ENTRYPOINT`**, **`aca sandbox create --entrypoint`**, and **`aca sandbox exec`** after create.
+
+**Findings (spike + production dogfood):**
+
+| Mechanism | Behavior |
+|-----------|----------|
+| `aca sandbox create --entrypoint …` | **Ignored.** Sandbox PID 1 is `tini -- sleep infinity`. Flag exists in CLI help but does not run the script. Removed from `AcaSandboxService` in commit `a7d21da`. |
+| Dockerfile `ENTRYPOINT` | **Not run at ACA boot** (same `sleep infinity` init). When combined with `sandbox exec`, risks **double entrypoint** → concurrent `git clone` → `shallow.lock` failures. |
+| `aca sandbox exec … entrypoint.sh` | **Reliable.** Only mechanism that actually starts the worker in cloud. |
+| `docker run … orchestra-worker /opt/orchestra/entrypoint.sh` | **Local dev equivalent** in `DockerSandboxService`. |
+
+**Decision:**
+
+1. **Worker Dockerfile** — no `ENTRYPOINT`. Default `CMD ["sleep", "infinity"]` to match ACA idle boot. Scripts live at `/opt/orchestra/entrypoint.sh`.
+2. **Cloud** — `AcaSandboxService` calls `aca sandbox create` (env vars only), then `aca sandbox exec -c "nohup /opt/orchestra/entrypoint.sh …"`.
+3. **Local** — `DockerSandboxService` passes `/opt/orchestra/entrypoint.sh` as the container command on `docker run`.
+4. **Do not re-add** `--entrypoint` on `aca sandbox create` unless a future spike proves ACA honors it.
+5. **`entrypoint.sh` guards** — single-instance lock (`mkdir` lock dir) + clone-to-staging-then-`mv` to avoid git races if exec is ever duplicated.
+6. **Startup failures** — `emit-failure.mjs` publishes `worker.error` to Service Bus before bash exits so Processor marks job Failed and deletes the sandbox (clone failures are no longer silent).
+
+**Options considered:**
+
+- A. Dockerfile `ENTRYPOINT` only — fails on ACA (never auto-runs).
+- B. `--entrypoint` on create — ignored by ACA.
+- C. Create + exec only ✅ — one explicit start path per environment.
+- D. `sandbox.yaml` manifest with process command — possible V2 simplification; not evaluated yet.
+
+**Implementation:** `src/Orchestra.Worker/Dockerfile`, `entrypoint.sh`, `emit-failure.mjs`, `AcaSandboxService.cs`, `DockerSandboxService.cs`. See also [worker-sdk.md](worker-sdk.md) and [infra.md](infra.md).

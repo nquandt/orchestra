@@ -26,10 +26,12 @@ set -euo pipefail
 #   ./deploy.sh --app        # azd only
 #   ./deploy.sh --infra      # Bicep only
 #   ./deploy.sh --worker     # worker image + sandbox disk
-#   ./deploy.sh --api        # API image (+ entra auth)
-#   ./deploy.sh --web        # alias for --api (SPA is bundled in API image)
+#   ./deploy.sh --api        # API image (+ entra auth); SPA rebuild uses --no-cache by default
+#   ./deploy.sh --web        # alias for --api (React SPA is bundled in API image)
 #   ./deploy.sh --processor  # Processor image (aca CLI for sandbox cleanup)
 #   ./deploy.sh --entra      # Entra only (Expose API + app role for API MI)
+#   ./deploy.sh --api --no-cache   # force fresh docker layers (all selected image builds)
+#   ./deploy.sh --api --cache      # allow docker layer cache for API (faster; SPA may be stale)
 #
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -56,6 +58,9 @@ die()  { echo -e "${RED}[orchestra][ERROR]${NC} $1" >&2; exit 1; }
 
 # --- Parse args ---
 DO_APP=false; DO_INFRA=false; DO_WORKER=false; DO_API=false; DO_PROCESSOR=false; DO_ENTRA=false; DO_ALL=false
+# Docker: worker always rebuilds fresh (npm). API defaults to --no-cache (bundled SPA went stale once).
+DOCKER_FORCE_NO_CACHE=false
+DOCKER_ALLOW_API_CACHE=false
 if [ $# -eq 0 ]; then DO_ALL=true; fi
 for arg in "$@"; do
   case $arg in
@@ -66,15 +71,19 @@ for arg in "$@"; do
     --web)       DO_API=true ;;
     --processor) DO_PROCESSOR=true ;;
     --entra)     DO_ENTRA=true ;;
+    --no-cache)  DOCKER_FORCE_NO_CACHE=true ;;
+    --cache)     DOCKER_ALLOW_API_CACHE=true ;;
     --help|-h)
-      echo "Usage: $0 [--app|--infra|--worker|--api|--web|--processor|--entra]"
+      echo "Usage: $0 [--app|--infra|--worker|--api|--web|--processor|--entra] [--no-cache|--cache]"
       echo "  --app       azd up (Aspire provision + deploy Processor)"
       echo "  --infra     Bicep (sandbox group, RBAC)"
-      echo "  --worker    Worker OCI + sandbox disk image"
+      echo "  --worker    Worker OCI + sandbox disk image (always --no-cache)"
       echo "  --api       API OCI (with aca CLI) + update Container App (+ entra)"
       echo "  --web       Same as --api (React SPA is served from API container)"
       echo "  --processor Processor OCI (with aca CLI) + update Container App"
       echo "  --entra     Authorize API MI on Entra app (Expose API + app role)"
+      echo "  --no-cache  Force fresh docker build for selected images (default for --api/--web)"
+      echo "  --cache     Allow docker layer cache for API (faster; risk stale SPA bundle)"
       exit 0 ;;
   esac
 done
@@ -92,6 +101,36 @@ command -v dotnet >/dev/null 2>&1 || die ".NET SDK not found"
   az account set --subscription "$SUBSCRIPTION"
 }
 log "Subscription: $(az account show --query name -o tsv)"
+
+# Git SHA tags every image; BUILD_DATE busts SPA layer when layer cache mis-detects changes.
+git_sha() {
+  git rev-parse --short HEAD 2>/dev/null || echo 'dev'
+}
+
+# Shared docker build: linux/amd64, GIT_SHA build-arg, optional --no-cache.
+# Usage: docker_build_image <dockerfile> <context> <acr-image-base> <always_no_cache:true|false>
+docker_build_image() {
+  local dockerfile=$1 context=$2 img_base=$3 always_no_cache=${4:-false}
+  local sha build_date cache_args=()
+  sha=$(git_sha)
+  build_date=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+
+  if $always_no_cache || $DOCKER_FORCE_NO_CACHE; then
+    cache_args=(--no-cache)
+    log "Docker build: --no-cache (fresh layers)"
+  elif [[ "$img_base" == *orchestra-api* ]] && ! $DOCKER_ALLOW_API_CACHE; then
+    cache_args=(--no-cache)
+    log "Docker build: --no-cache (API bundles SPA — use --cache to skip)"
+  fi
+
+  docker build --platform linux/amd64 "${cache_args[@]}" \
+    --build-arg "GIT_SHA=$sha" \
+    --build-arg "BUILD_DATE=$build_date" \
+    -t "$img_base:latest" -t "$img_base:$sha" \
+    -f "$dockerfile" "$context"
+
+  echo "$sha"
+}
 
 # Discover ACR from RG
 discover_acr() {
@@ -211,13 +250,11 @@ step_worker() {
   az acr login --name "$ACR_NAME"
   az acr update -n "$ACR_NAME" --admin-enabled true -o none 2>/dev/null || true
 
-  local SHA; SHA=$(git rev-parse --short HEAD 2>/dev/null || echo 'dev')
-  local IMG="$ACR_SERVER/orchestra-worker"
+  local SHA IMG
+  IMG="$ACR_SERVER/orchestra-worker"
 
-  log "Building worker (linux/amd64, --no-cache to pick up latest npm packages)..."
-  docker build --platform linux/amd64 --no-cache \
-    -t "$IMG:latest" -t "$IMG:$SHA" \
-    -f src/Orchestra.Worker/Dockerfile src/
+  log "Building worker (linux/amd64)..."
+  SHA=$(docker_build_image src/Orchestra.Worker/Dockerfile src "$IMG" true)
 
   docker push "$IMG:latest"
   docker push "$IMG:$SHA"
@@ -261,13 +298,11 @@ step_api() {
   discover_mi
   az acr login --name "$ACR_NAME"
 
-  local SHA; SHA=$(git rev-parse --short HEAD 2>/dev/null || echo 'dev')
-  local IMG="$ACR_SERVER/orchestra-api"
+  local SHA IMG
+  IMG="$ACR_SERVER/orchestra-api"
 
-  log "Building API image (linux/amd64)..."
-  docker build --platform linux/amd64 \
-    -t "$IMG:latest" -t "$IMG:$SHA" \
-    -f src/Orchestra.Api/Dockerfile src/
+  log "Building API image (linux/amd64, SPA + aca CLI)..."
+  SHA=$(docker_build_image src/Orchestra.Api/Dockerfile src "$IMG" false)
 
   docker push "$IMG:latest"
   docker push "$IMG:$SHA"
@@ -289,6 +324,7 @@ step_api() {
       "Foundry__ResourceId=$FOUNDRY_RESOURCE" \
       "Foundry__ProjectId=$FOUNDRY_PROJECT" \
       "Orchestra__ApiUrl=${API_URL:-https://api.whitesand-cfabba7d.centralus.azurecontainerapps.io}" \
+      "Orchestra__PublicUrl=${API_URL:-https://api.whitesand-cfabba7d.centralus.azurecontainerapps.io}" \
     -o none
 
   log "API deployed: $IMG:$SHA"
@@ -302,13 +338,11 @@ step_processor() {
   discover_processor_mi
   az acr login --name "$ACR_NAME"
 
-  local SHA; SHA=$(git rev-parse --short HEAD 2>/dev/null || echo 'dev')
-  local IMG="$ACR_SERVER/orchestra-processor"
+  local SHA IMG
+  IMG="$ACR_SERVER/orchestra-processor"
 
   log "Building Processor image (linux/amd64)..."
-  docker build --platform linux/amd64 \
-    -t "$IMG:latest" -t "$IMG:$SHA" \
-    -f src/Orchestra.Processor/Dockerfile src/
+  SHA=$(docker_build_image src/Orchestra.Processor/Dockerfile src "$IMG" false)
 
   docker push "$IMG:latest"
   docker push "$IMG:$SHA"

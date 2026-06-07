@@ -165,11 +165,52 @@ type ReactionAction =
 
 ## Principle: Trunk-Based Development
 
-Every repo has a trunk (`main` or `master` — detected per repo). All code reaches trunk via pull request. No direct pushes.
+Every repo has a trunk (`main` or `master` — detected per repo). All code reaches trunk via pull request. No direct pushes to trunk.
+
+---
+
+## Sandbox Layout
+
+The git clone and platform scratch space are **separate directories**. Agents work only in the repo; Orchestra metadata never lands in customer commits.
+
+```
+/sandbox/
+  repo/                    ← git clone; pi session cwd
+  .orchestra/              ← platform scratch (never committed)
+    pr.md                  ← optional: agent-written PR draft
+    handoff.json           ← worker-written at job exit
+/tmp/                      ← prompts, logs
+```
+
+| Path | Writer | Committed? |
+|------|--------|------------|
+| `repo/**` | Agent (pi tools) | Yes — via worker auto-commit |
+| `.orchestra/pr.md` | Agent (optional) | No — read by worker, stored in DB |
+| `.orchestra/handoff.json` | Worker | No — emitted as `job.handoff` event |
+
+Env vars injected by `entrypoint.sh`:
+
+| Var | Example |
+|-----|---------|
+| `ORCHESTRA_REPO_DIR` | `/sandbox/repo` |
+| `ORCHESTRA_SCRATCH_DIR` | `/sandbox/.orchestra` |
+| `ORCHESTRA_BRANCH` | `orchestra/<jobId>` |
+
+`/workspace` is a symlink to `repo/` for backward compatibility.
 
 ---
 
 ## Branch Naming
+
+**Jobs (MVP):**
+
+```
+orchestra/<jobId>
+```
+
+Example: `orchestra/eb46d4738ee0`
+
+**Tasks (scheduler, future):**
 
 ```
 orchestra/<taskId>/<slug>
@@ -179,36 +220,92 @@ Examples:
 ```
 orchestra/t-0042/add-settings-api
 orchestra/t-0043/add-settings-ui
-orchestra/t-0044/integrate-settings
 ```
 
 - Prefix `orchestra/` makes agent branches instantly identifiable
-- `<taskId>` links the branch to the task for traceability
-- `<slug>` is a short human-readable label derived from the task title
+- `<jobId>` / `<taskId>` links the branch for traceability
 
 ---
 
-## Branch Lifecycle per Task
+## Worker Git Lifecycle (implemented)
+
+Agents **must not** run `git commit`, `git push`, or `git checkout`. The worker owns git.
+
+```
+entrypoint.sh
+  └─ clone/refresh repo → checkout -B orchestra/<jobId>
+
+pi session (cwd = ORCHESTRA_REPO_DIR)
+  └─ agent edits files only
+
+worker.mjs — on agent_end and worker exit
+  ├─ git add -A (if porcelain dirty)
+  ├─ git commit -m "<built from summary + diff stat>"
+  ├─ git push origin HEAD:orchestra/<jobId>
+  ├─ emit git.branch-pushed { branch, commitSha }
+  └─ emit job.handoff + worker.completed { handoff }
+```
+
+### Commit message (no subagent)
+
+Built deterministically by the worker:
+
+1. Subject: first `# heading` from `.orchestra/pr.md`, else first line of agent summary, else first line of job prompt
+2. Body: agent summary (if different from subject) + `git diff --stat origin/<trunk>..HEAD`
+3. Prefix: `[orchestra:<jobId>]`
+
+### Agent PR draft (optional)
+
+Autonomous directive may ask the agent to write `.orchestra/pr.md` when it made code changes:
+
+```markdown
+# Add limits and concurrency spec
+
+## Summary
+...
+
+## Test plan
+- [ ] ...
+```
+
+The worker reads this at exit. Processor stores `Job.PrDescription` and uses it when the human clicks **Create PR**.
+
+---
+
+## Branch Lifecycle per Job (MVP)
+
+```
+1. Human submits job
+   └─ Sandbox clones repo, creates orchestra/<jobId>
+
+2. Agent works in repo/
+   └─ Worker commits + pushes on each turn end
+
+3. Job completes (worker.completed)
+   └─ Processor persists handoff → Job.ResultSummary, WorkBranch, GitCommitSha
+   └─ Sandbox torn down
+
+4. Human clicks Create PR
+   └─ POST /api/jobs/{id}/pr
+   └─ API calls GitHub/ADO REST (no second agent session)
+   └─ emit pr.created, store Job.PrUrl
+
+5. Review + merge (human or reviewer agent, V2)
+```
+
+---
+
+## Branch Lifecycle per Task (scheduler, future)
 
 ```
 1. Task assigned to Engineer agent
-   └─ Scheduler creates branch: orchestra/<taskId>/<slug> from trunk
+   └─ Scheduler provisions sandbox on orchestra/<taskId>/<slug>
 
-2. Agent works in its sandbox, all commits go to that branch
-   └─ Agent pushes periodically (or on task completion)
+2. Agent works; worker commits + pushes
 
-3. Task completed
-   └─ Agent creates a PR: orchestra/<taskId>/<slug> → trunk
-   └─ Event: pr.created → triggers auto-review (if rule enabled)
+3. Task completed → human or agent triggers PR
 
-4. Review
-   └─ Reviewer agent (or human) reviews the PR
-   └─ Approve → PR is merge-ready
-   └─ Reject → feedback event → task re-runs with feedback context
-
-5. Merge
-   └─ Human approves merge (MVP) or Integrator agent merges (V2)
-   └─ Branch deleted after merge
+4. Review → merge → branch cleanup
 ```
 
 ---
@@ -253,54 +350,101 @@ Stored on the `Project` entity. All PRs target this branch.
 
 ---
 
-## PR Creation
+## PR Creation (API — no agent session)
 
-Agents create PRs via the ADO REST API (called through the task tool extension in the sandbox, or by the Orchestrator on behalf of the agent).
+PRs are created **on human action** via the Orchestra API. The API uses stored credentials (GitHub/ADO PAT) and job handoff metadata. **No second sandbox or LLM call** is required to open a PR.
+
+### Flow
+
+```
+[Create PR] in Job UI
+  → POST /api/jobs/{id}/pr  { title?, description? }
+  → PullRequestService resolves credential + provider
+  → GitHub: POST /repos/{owner}/{repo}/pulls
+     ADO:   POST .../_apis/git/repositories/{repo}/pullrequests
+  → Job.PrUrl updated, JobEvent pr.created appended
+  → Response { url, prId }
+```
+
+`orca git pr` calls the same endpoint from inside a sandbox (future task-linked jobs).
+
+### PR body template
+
+```markdown
+## Summary
+{Job.PrDescription or Job.ResultSummary}
+
+## Job
+{Orchestra:PublicUrl}/jobs/{jobId}
+
+## Branch
+`orchestra/{jobId}` → `{trunk}`
+
+## Commits
+{commitSha}
+
+---
+*Created by Orchestra*
+```
+
+Request body may override `title` and `description` (UI preview/edit, P2).
+
+### Events
+
+| Event | When |
+|-------|------|
+| `git.branch-pushed` | Worker pushed `orchestra/<jobId>` |
+| `job.handoff` | Worker exit — summary, diff stat, PR draft |
+| `pr.created` | API successfully opened PR |
+| `pr.failed` | API could not open PR (branch missing, auth, etc.) |
+
+### What we explicitly do NOT do
+
+- Spawn an agent to re-clone and summarize diff for PR text
+- Commit `.orchestra/` files into the customer repo
+- Auto-open PR without human click (MVP)
+
+---
+
+## Job Handoff Payload
+
+Emitted on `worker.completed` and `job.handoff`:
 
 ```typescript
-// PR created by agent
-{
-  title: "[Orchestra] t-0042: Add settings API",
-  description: `
-    ## Task
-    ${task.title}
-
-    ## Changes
-    ${task.result.summary}
-
-    ## Agent Session
-    [View full session](https://orchestra.example.com/jobs/${task.assignedJobId})
-
-    ---
-    *This PR was created by Orchestra (role: ${task.roleId})*
-  `,
-  sourceRefName: "refs/heads/orchestra/t-0042/add-settings-api",
-  targetRefName: "refs/heads/main",
-  labels: [
-    { name: "orchestra" },
-    { name: `role:${task.roleId}` },
-    { name: `task:${task.id}` }
-  ]
+interface JobHandoff {
+  jobId: string;
+  workBranch: string;           // orchestra/<jobId>
+  commitSha?: string;
+  summary: string;              // last assistant message (stripped)
+  prTitle?: string;             // from pr.md # heading
+  prDescription?: string;       // from pr.md body or summary
+  diffStat?: string;            // git diff --stat
+  commitLog?: string;           // git log --oneline trunk..HEAD
 }
 ```
+
+Processor maps this to `Jobs` columns: `ResultSummary`, `PrDescription`, `WorkBranch`, `GitCommitSha`.
 
 ---
 
 ## Agent Identity in Git
 
-Agents commit as a shared service identity:
+All worker commits use a shared service identity:
 
 ```
-Author: Orchestra Agent <orchestra-agent@yourorg.com>
+Author: Orchestra Agent <orchestra-agent@orchestra.dev>
 ```
 
-The commit message includes the task ID for traceability:
+Example commit message:
 
 ```
-[orchestra:t-0042] Add settings API endpoint
+[orchestra:eb46d4738ee0] spec: add limits and concurrency model
 
-Implements GET/PUT /api/settings for user profile and notification preferences.
-Includes EF Core migration and unit tests.
+Implemented limits spec with feature gating and spawn budgets.
+
+ spec/limits-and-concurrency.md | 139 +++++++++++++++++++++++----------
+ spec/README.md                 |   2 +-
+ 2 files changed, 106 insertions(+), 35 deletions(-)
 ```
 
 ---
@@ -309,8 +453,9 @@ Includes EF Core migration and unit tests.
 
 | # | Question |
 |---|---------|
-| GQ-01 | Should agents push on every commit or batch-push on task completion? (Frequent pushes = better visibility; batch = less noise) |
-| GQ-02 | Who merges? MVP = human only. V2 = Integrator agent can merge if all checks pass and a human has approved. Configurable? |
-| GQ-03 | Should Orchestra create ADO work items alongside tasks for bidirectional visibility? Or is Orchestra the sole source of truth? |
-| GQ-04 | How do we handle repos with branch policies (required reviewers, build validation)? The agent's PR must pass these gates. |
-| GQ-05 | Should reaction rules be hard-coded for MVP or immediately user-configurable? |
+| GQ-01 | ~~Push frequency~~ — **Resolved:** push on every `agent_end` + worker exit |
+| GQ-02 | Who merges? MVP = human only. V2 = Integrator agent with policy checks |
+| GQ-03 | ADO work item sync vs Orchestra as sole source of truth |
+| GQ-04 | Branch policies (required reviewers, build validation) — PR must pass gates |
+| GQ-05 | PR description preview/edit in UI before create (P2) |
+| GQ-06 | Async `pr.create-requested` on Service Bus for retries (only if API timeouts) |

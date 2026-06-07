@@ -8,24 +8,63 @@ log() {
     echo "[orchestra-worker] $*" >> "$LOG_FILE"
 }
 
+log_err() {
+    echo "[orchestra-worker] ERROR: $*" >&2
+    echo "[orchestra-worker] ERROR: $*" >> "$LOG_FILE"
+}
+
+# Notify Processor (worker.error + shim_event pi_exit) so the job fails and sandbox is deleted.
+report_failure() {
+    local msg="$1"
+    if [ -s /tmp/git-clone.err ]; then
+        local detail
+        detail="$(tail -3 /tmp/git-clone.err | tr '\n' ' ')"
+        msg="$msg ($detail)"
+    fi
+    log_err "$msg"
+    if [ -n "$SERVICE_BUS_CONNECTION" ] && [ -n "$JOB_ID" ]; then
+        ORCHESTRA_FAILURE_PHASE=entrypoint node /opt/orchestra/emit-failure.mjs "$msg" \
+            || log_err "failed to report startup failure to Service Bus"
+    else
+        log_err "SERVICE_BUS_CONNECTION or JOB_ID unset — job may stay Running in API"
+    fi
+    exit 1
+}
+
 log "Starting..."
 
-# --- Git Credentials ---
+# Prevent concurrent entrypoint runs (API exec races / duplicate starts → git shallow.lock).
+ENTRYPOINT_LOCK_DIR="/tmp/orchestra-entrypoint.lock.d"
+if ! mkdir "$ENTRYPOINT_LOCK_DIR" 2>/dev/null; then
+    log "Another entrypoint is already running — exiting"
+    exit 0
+fi
+trap 'rmdir "$ENTRYPOINT_LOCK_DIR" 2>/dev/null || true' EXIT
+
+# --- Sandbox layout ---
+export ORCHESTRA_REPO_DIR="${ORCHESTRA_REPO_DIR:-/sandbox/repo}"
+export ORCHESTRA_SCRATCH_DIR="${ORCHESTRA_SCRATCH_DIR:-/sandbox/.orchestra}"
+export ORCHESTRA_REPO_STAGING="${ORCHESTRA_REPO_STAGING:-/tmp/orchestra-repo-staging}"
+mkdir -p "$(dirname "$ORCHESTRA_REPO_DIR")" "$ORCHESTRA_SCRATCH_DIR"
+
+# Drop legacy /workspace dir so the symlink below is unambiguous.
+if [ -d /workspace ] && [ ! -L /workspace ]; then
+    rm -rf /workspace
+fi
+ln -sfn "$ORCHESTRA_REPO_DIR" /workspace
+
+# --- Git Credentials (before any git network calls) ---
 git config --global credential.helper store
 git config --global user.email "orchestra-agent@orchestra.dev"
 git config --global user.name "Orchestra Agent"
+: > ~/.git-credentials
 
-# ADO credentials
 if [ -n "$ADO_PAT" ]; then
     echo "https://pat:${ADO_PAT}@dev.azure.com" >> ~/.git-credentials
     echo "https://pat:${ADO_PAT}@*.visualstudio.com" >> ~/.git-credentials
-    log "ADO credentials configured"
 fi
-
-# GitHub credentials
 if [ -n "$GITHUB_PAT" ]; then
     echo "https://x-access-token:${GITHUB_PAT}@github.com" >> ~/.git-credentials
-    log "GitHub credentials configured"
 fi
 chmod 600 ~/.git-credentials 2>/dev/null || true
 
@@ -44,49 +83,65 @@ prepare_repo() {
     CLEAN="$(strip_repo_credentials "$REPO_URL")"
     export ORCHESTRA_BRANCH="orchestra/${JOB_ID}"
 
-    fetch_trunk() {
-        git fetch origin "$TRUNK" --depth=1 --prune 2>&1
-    }
+    local attempt=1
+    local max_attempts=3
+    local err_file="/tmp/git-clone.err"
 
-    if [ -d /workspace/.git ]; then
-        log "Refreshing existing workspace from $CLEAN ($TRUNK)"
-        cd /workspace
-        rm -f .git/shallow.lock .git/index.lock .git/HEAD.lock .git/FETCH_HEAD.lock 2>/dev/null || true
-        git remote set-url origin "$CLEAN" 2>/dev/null || git remote add origin "$CLEAN"
-        if ! fetch_trunk; then
-            log "WARNING: git fetch failed (attempt 1), retrying after clearing locks..."
-            rm -f .git/shallow.lock .git/index.lock .git/HEAD.lock .git/FETCH_HEAD.lock 2>/dev/null || true
-            if ! fetch_trunk; then
-                log "WARNING: git fetch failed after retry — workspace may be stale; push may fail or miss latest trunk"
-            fi
+    while [ "$attempt" -le "$max_attempts" ]; do
+        cd /
+        rm -rf "$ORCHESTRA_REPO_STAGING" "$ORCHESTRA_REPO_DIR"
+        mkdir -p "$(dirname "$ORCHESTRA_REPO_DIR")"
+        : > "$err_file"
+
+        # Clone to staging, then mv — avoids partial .git in the target path and concurrent clone locks.
+        if git clone --branch "$TRUNK" --single-branch --depth=1 "$CLEAN" "$ORCHESTRA_REPO_STAGING" 2>"$err_file"; then
+            mv "$ORCHESTRA_REPO_STAGING" "$ORCHESTRA_REPO_DIR"
+            cd "$ORCHESTRA_REPO_DIR"
+            break
         fi
-        git checkout -B "$TRUNK" "origin/$TRUNK" 2>&1 || git checkout -B "$TRUNK" 2>&1 || true
-        git reset --hard "origin/$TRUNK" 2>/dev/null || true
-        git clean -fd 2>&1 || true
-    else
-        log "Cloning $CLEAN (branch: $TRUNK)"
-        rm -rf /workspace/*
-        git clone --branch "$TRUNK" --single-branch --depth=1 "$CLEAN" /workspace 2>&1 || {
-            log "WARNING: git clone failed, continuing with empty workspace"
+        rm -rf "$ORCHESTRA_REPO_STAGING"
+
+        if [ "$attempt" -eq "$max_attempts" ]; then
+            log_err "git clone failed for $CLEAN (branch $TRUNK) after $max_attempts attempts"
+            if [ -s "$err_file" ]; then
+                sed 's/^/[orchestra-worker]   /' "$err_file" >> "$LOG_FILE"
+                sed 's/^/[orchestra-worker]   /' "$err_file" >&2
+            fi
             return 1
-        }
-        cd /workspace
+        fi
+
+        sleep "$attempt"
+        attempt=$((attempt + 1))
+    done
+
+    rm -rf "$ORCHESTRA_REPO_DIR/.pi"
+    rm -f "$ORCHESTRA_SCRATCH_DIR/pr.md" "$ORCHESTRA_SCRATCH_DIR/handoff.json" 2>/dev/null || true
+
+    if [ ! -d "$ORCHESTRA_REPO_DIR/.git" ]; then
+        log_err "no git repository at $ORCHESTRA_REPO_DIR after clone"
+        return 1
     fi
 
-    rm -rf /workspace/.pi
-
     if [ -n "$JOB_ID" ]; then
-        git checkout -B "$ORCHESTRA_BRANCH" 2>&1 || {
-            log "WARNING: failed to create branch $ORCHESTRA_BRANCH"
+        cd "$ORCHESTRA_REPO_DIR"
+        if ! git checkout -B "$ORCHESTRA_BRANCH" 2>/dev/null; then
+            log_err "failed to create branch $ORCHESTRA_BRANCH"
             return 1
-        }
-        log "Working on branch: $ORCHESTRA_BRANCH"
+        fi
+        local sha
+        sha="$(git rev-parse --short HEAD)"
+        log "Repo ready on $ORCHESTRA_BRANCH @ $sha"
     fi
 
     cd /
+    return 0
 }
 
-prepare_repo || true
+if [ -n "$REPO_URL" ]; then
+    if ! prepare_repo; then
+        report_failure "repository preparation failed — cannot run agent without git"
+    fi
+fi
 
 # --- Write large prompt to file if needed (avoid env var size limits) ---
 if [ -n "$JOB_PROMPT" ] && [ ${#JOB_PROMPT} -gt 1000 ]; then
@@ -133,6 +188,6 @@ node /opt/orchestra/worker.mjs
 WORKER_EXIT=$?
 set -e
 if [ "$WORKER_EXIT" -ne 0 ]; then
-    echo "[orchestra-worker] ERROR: worker exited with code $WORKER_EXIT" >&2
+    log_err "worker exited with code $WORKER_EXIT"
 fi
 exit "$WORKER_EXIT"

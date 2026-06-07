@@ -6,4 +6,7 @@
     <Project Path="src/Orchestra.ServiceDefaults/Orchestra.ServiceDefaults.csproj" />
     <Project Path="src/Orchestra.Shared/Orchestra.Shared.csproj" />
   </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/Orchestra.Shared.Tests/Orchestra.Shared.Tests.csproj" />
+  </Folder>
 </Solution>

@@ -146,21 +146,64 @@ The pi SDK surfaces extension UI requests as events (`extension_ui_request`). Th
 | `JOB_PROMPT` | The initial prompt to run |
 | `SERVICE_BUS_CONNECTION` | Azure Service Bus connection string |
 | `REPO_URL` | Git repo to clone |
-| `REPO_BRANCH` | Branch to check out |
+| `REPO_BRANCH` | Trunk branch (default `main`) |
+| `ORCHESTRA_REPO_DIR` | Git clone path (default `/sandbox/repo`) |
+| `ORCHESTRA_SCRATCH_DIR` | Platform scratch (default `/sandbox/.orchestra`) |
+| `ORCHESTRA_BRANCH` | Work branch (`orchestra/<jobId>`) |
 | `ADO_PAT` / `GITHUB_PAT` | Git credentials |
 | `FOUNDRY_RESOURCE_ID` | Azure AI Foundry resource |
 | `FOUNDRY_PROJECT_ID` | Foundry project |
 | `FOUNDRY_AUTH_TYPE` | `api-key` or `azure-identity` |
 | `FOUNDRY_API_KEY` | API key (when not using MI) |
 
-## Sandbox Provisioning Changes
+## Git + Handoff (Worker)
 
-`AcaSandboxService.ProvisionAsync` changes:
-- Add `JOB_PROMPT` env var
-- Add `SERVICE_BUS_CONNECTION` env var (from config)
-- Remove `SHIM_SECRET`, `SHIM_PORT`
-- No port exposure needed (no WebSocket server)
-- `entrypoint.sh` runs `bun worker.ts` instead of `node shim.js`
+- Pi `cwd` = `ORCHESTRA_REPO_DIR` — agents edit repo files only
+- Worker auto-commits and pushes on `agent_end` / exit (see [events-and-git.md](events-and-git.md))
+- Optional agent PR draft: `.orchestra/pr.md` (outside repo)
+- Worker emits `job.handoff` + `worker.completed` with summary, diff stat, branch, commit SHA
+
+## Sandbox Worker Startup
+
+> **ADR-08** in [decisions.md](decisions.md) — full rationale.
+
+ACA sandboxes boot idle (`sleep infinity`). The worker **does not** auto-start from the disk image. The orchestrator must invoke `entrypoint.sh` explicitly — exactly once per job.
+
+### Cloud (`AcaSandboxService`)
+
+```
+aca sandbox create --disk-id <workerDiskId> --env …   # no --entrypoint
+aca sandbox exec --id <sandboxId> -c "nohup /opt/orchestra/entrypoint.sh > /tmp/worker.log 2>&1 &"
+```
+
+- `--entrypoint` on `sandbox create` is **ignored** by ACA (do not use).
+- Worker Dockerfile has **no `ENTRYPOINT`** (avoids double-start if ACA ever ran it alongside exec).
+
+### Local (`DockerSandboxService`)
+
+```
+docker run -d … orchestra-worker /opt/orchestra/entrypoint.sh
+```
+
+### `entrypoint.sh` → `worker.mjs`
+
+| Step | What happens |
+|------|----------------|
+| Lock | Second concurrent entrypoint exits 0 immediately |
+| Git | Clone to `/tmp/orchestra-repo-staging`, mv → `/sandbox/repo`, branch `orchestra/<jobId>` |
+| pi config | Foundry settings, `pi-azure-foundry` extension |
+| Run | `node /opt/orchestra/worker.mjs` — pi SDK session, Service Bus publish/subscribe |
+| Failure | `emit-failure.mjs` reports `worker.error` before exit (clone / prep errors) |
+
+### Env vars injected at provision time
+
+`AcaSandboxService` / `DockerSandboxService` set:
+- `JOB_ID`, `JOB_MODEL`, `JOB_PROMPT`, `SERVICE_BUS_CONNECTION`
+- `REPO_URL`, `REPO_BRANCH`, `ADO_PAT` / `GITHUB_PAT`
+- `FOUNDRY_*`, `ORCHESTRA_AUTONOMOUS`, idle timeout vars
+- `ORCA_API_URL`, `ORCA_TOKEN` (when configured)
+
+No `SHIM_SECRET` / `SHIM_PORT` — WebSocket shim removed; worker uses Service Bus only.
 
 ## Open Questions
 

@@ -51,6 +51,12 @@ export interface Job {
   startedAt?: string;
   completedAt?: string;
   errorMessage?: string;
+  resultSummary?: string;
+  workBranch?: string;
+  gitCommitSha?: string;
+  prUrl?: string;
+  prDescription?: string;
+  isArchived?: boolean;
 }
 
 export interface Model {
@@ -63,8 +69,15 @@ export interface Model {
 // Jobs
 // ---------------------------------------------------------------------------
 
-export async function fetchJobs(): Promise<Job[]> {
-  const res = await apiFetch('/api/jobs');
+export async function fetchJobs(opts?: { includeArchived?: boolean }): Promise<Job[]> {
+  const params = new URLSearchParams();
+  if (opts?.includeArchived) params.set('includeArchived', 'true');
+  const qs = params.toString();
+  const res = await apiFetch(`/api/jobs${qs ? `?${qs}` : ''}`);
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.detail || err.error || err.title || `Failed to load jobs (${res.status})`);
+  }
   return res.json();
 }
 
@@ -89,6 +102,15 @@ export async function createJob(req: {
 
 export async function cancelJob(id: string): Promise<void> {
   await apiFetch(`/api/jobs/${id}`, { method: 'DELETE' });
+}
+
+export async function archiveJob(id: string): Promise<Job> {
+  const res = await apiFetch(`/api/jobs/${id}/archive`, { method: 'POST' });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.error || `Archive failed (${res.status})`);
+  }
+  return res.json();
 }
 
 // ---------------------------------------------------------------------------
@@ -306,4 +328,33 @@ export async function followUpJob(jobId: string, text: string): Promise<void> {
     const err = await res.json().catch(() => ({}));
     throw new Error(err.error || `Follow-up failed (${res.status})`);
   }
+}
+
+export interface CreatePrResult {
+  url: string;
+  prId?: number;
+  provider?: string;
+  existing?: boolean;
+}
+
+export async function createJobPr(
+  jobId: string,
+  opts?: { title?: string; description?: string },
+): Promise<CreatePrResult> {
+  const res = await apiFetch(`/api/jobs/${jobId}/pr`, {
+    method: 'POST',
+    body: JSON.stringify(opts ?? {}),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    const detail = err.detail || err.error || err.title;
+    if (res.status === 404) {
+      throw new Error('PR API not found — deploy the API with POST /api/jobs/{id}/pr (./deploy.sh --api)');
+    }
+    if (res.status === 400 && detail) {
+      throw new Error(detail);
+    }
+    throw new Error(detail || `PR creation failed (HTTP ${res.status})`);
+  }
+  return res.json();
 }

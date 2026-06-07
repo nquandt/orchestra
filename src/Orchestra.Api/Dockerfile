@@ -1,5 +1,9 @@
 FROM mcr.microsoft.com/dotnet/sdk:10.0 AS build
 
+# Cache-bust + traceability (passed by deploy.sh: --build-arg GIT_SHA / BUILD_DATE)
+ARG GIT_SHA=unknown
+ARG BUILD_DATE=unknown
+
 # Install Node.js for SPA build
 RUN curl -fsSL https://deb.nodesource.com/setup_24.x | bash - \
     && apt-get install -y nodejs
@@ -18,7 +22,11 @@ COPY Orchestra.Shared/ Orchestra.Shared/
 COPY Orchestra.Api/ Orchestra.Api/
 COPY Orchestra.Web/ Orchestra.Web/
 
-RUN cd Orchestra.Web && npm ci --legacy-peer-deps --silent && npm run build
+# SPA built here; Orchestra.Api.csproj skips duplicate npm build when DOTNET_RUNNING_IN_CONTAINER=true
+RUN echo "SPA build GIT_SHA=${GIT_SHA} BUILD_DATE=${BUILD_DATE}" \
+    && cd Orchestra.Web && npm ci --legacy-peer-deps --silent && npm run build
+
+ENV DOTNET_RUNNING_IN_CONTAINER=true
 RUN dotnet publish Orchestra.Api/Orchestra.Api.csproj -c Release -o /app/publish
 
 # Runtime image with aca CLI

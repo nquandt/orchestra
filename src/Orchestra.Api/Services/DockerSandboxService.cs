@@ -103,6 +103,7 @@ public class DockerSandboxService : ISandboxService
 
         envArgs.AddRange(["-e", "ORCHESTRA_AUTONOMOUS=true"]);
         envArgs.AddRange(["-e", $"JOB_IDLE_TIMEOUT_MS={_config["Orchestra:JobIdleTimeoutMs"] ?? "300000"}"]);
+        envArgs.AddRange(["-e", $"JOB_AUTONOMOUS_IDLE_MS={_config["Orchestra:JobAutonomousIdleMs"] ?? "5000"}"]);
         envArgs.AddRange(["-e", $"JOB_WAITING_HUMAN_TIMEOUT_MS={_config["Orchestra:JobWaitingHumanTimeoutMs"] ?? "86400000"}"]);
 
         var args = new List<string>
@@ -112,7 +113,7 @@ public class DockerSandboxService : ISandboxService
             "-p", $"{port}:8765",
         };
         args.AddRange(envArgs);
-        args.AddRange([imageName]);
+        args.AddRange([imageName, "/opt/orchestra/entrypoint.sh"]);
 
         _logger.LogInformation("Provisioning worker container {Name} on port {Port}", containerName, port);
 

@@ -154,48 +154,48 @@ docker run --rm -it \
 
 ## Worker Image ✅ (Built & Tested)
 
-### Dockerfile
+See **ADR-08** in [decisions.md](decisions.md) for why the worker has no Dockerfile `ENTRYPOINT` and how sandboxes are started.
+
+### Sandbox boot vs worker start
+
+| Phase | ACA cloud | Local Docker |
+|-------|-----------|--------------|
+| VM / container boots | PID 1 = `tini -- sleep infinity` | `CMD sleep infinity` (or explicit command overrides) |
+| Orchestrator starts worker | `aca sandbox exec … nohup entrypoint.sh` | `docker run … orchestra-worker /opt/orchestra/entrypoint.sh` |
+| **Do not use** | `aca sandbox create --entrypoint` (ignored) | Dockerfile `ENTRYPOINT` (redundant; risks double-start with exec) |
+
+Disk image is built via `deploy.sh --worker` → `aca sandboxgroup disk create --image <acr>/orchestra-worker:latest`.
+
+### Dockerfile (current)
 
 ```dockerfile
 FROM node:24-bookworm-slim
+# … apt: bash git ripgrep curl jq …
+# … npm global: pi-coding-agent, pi-azure-foundry …
+# … /opt/orchestra: package.json, worker.mjs, emit-failure.mjs, entrypoint.sh, orca CLI …
 
-RUN apt-get update && apt-get install -y --no-install-recommends \
-    bash ca-certificates git ripgrep curl jq \
-    && rm -rf /var/lib/apt/lists/*
+WORKDIR /sandbox
 
-RUN npm install -g --ignore-scripts @earendil-works/pi-coding-agent @nquandt/pi-azure-foundry
-
-COPY package.json /opt/orchestra/package.json
-RUN cd /opt/orchestra && npm install --production
-ENV NODE_PATH=/opt/orchestra/node_modules
-
-COPY shim.js /opt/orchestra/shim.js
-COPY entrypoint.sh /opt/orchestra/entrypoint.sh
-RUN chmod +x /opt/orchestra/entrypoint.sh
-
-WORKDIR /workspace
-EXPOSE 8765
-ENTRYPOINT ["/opt/orchestra/entrypoint.sh"]
+# No ENTRYPOINT — orchestrator starts entrypoint.sh explicitly (ADR-08)
+CMD ["sleep", "infinity"]
 ```
 
-### entrypoint.sh (sketch)
+### entrypoint.sh (responsibilities)
 
-```bash
-#!/bin/bash
-set -e
+1. **Single-instance lock** — exit if another entrypoint is already running (prevents concurrent git clone).
+2. **Layout** — `/sandbox/repo` (git), `/sandbox/.orchestra` (scratch), `/workspace` → symlink to repo.
+3. **Git** — clone trunk to staging dir, `mv` into repo, checkout `orchestra/<jobId>`.
+4. **Foundry / pi** — write `~/.pi` config and agent settings.
+5. **Worker** — `node /opt/orchestra/worker.mjs` (pi SDK + Service Bus).
+6. **On failure** — `emit-failure.mjs` → `worker.error` on Service Bus, then exit 1 (Processor fails job + deletes sandbox).
 
-# 1. Clone the repo (credentials injected via env by Orchestrator)
-git clone "$REPO_URL" /workspace
-cd /workspace
-[ -n "$REPO_BRANCH" ] && git checkout "$REPO_BRANCH"
+### Provisioning flow (cloud)
 
-# 2. Start pi in RPC mode, wrapped with WebSocket shim
-exec pi --mode rpc \
-  --session-dir /sessions \
-  --cwd /workspace
 ```
-
-> The WebSocket shim is a thin Node.js wrapper that bridges pi's stdin/stdout to a WebSocket server on a known port. Orchestrator connects to this port via the ACA sandbox port exposure API.
+API AcaSandboxService.ProvisionAsync
+  → aca sandbox create --disk-id <orchestra-worker> --env JOB_ID=… --env REPO_URL=…
+  → aca sandbox exec --id <id> -c "nohup /opt/orchestra/entrypoint.sh > /tmp/worker.log 2>&1 &"
+```
 
 ### WebSocket Shim (sketch)
 

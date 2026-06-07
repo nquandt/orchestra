@@ -180,15 +180,15 @@ public class JobEventProcessor : BackgroundService
         }
 
         // Lifecycle handling — only terminal events from worker process exit
-        if (evt.EventType != "shim_event" && evt.EventType != "worker_error" && evt.EventType != "worker.completed")
+        if (!IsTerminalLifecycleEvent(evt.EventType))
         {
             if (evt.EventType == "agent_end")
             {
                 var idleJob = await jobs.GetByIdAsync(evt.JobId);
                 if (idleJob is not null && idleJob.Status == JobStatus.Running)
                 {
-                    var needsHuman = ParseAgentEndNeedsHuman(evt.Data);
-                    idleJob.Status = needsHuman ? JobStatus.WaitingHuman : JobStatus.Paused;
+                    var needsHuman = JobLifecycle.ParseAgentEndNeedsHuman(evt.Data);
+                    idleJob.Status = JobLifecycle.StatusAfterAgentEnd(needsHuman);
                     await jobs.UpdateAsync(idleJob);
                     _logger.LogInformation(
                         "Job {JobId} → {Status} (agent turn complete, needsHuman={NeedsHuman})",
@@ -218,6 +218,14 @@ public class JobEventProcessor : BackgroundService
                     _logger.LogInformation("Job {JobId} → Running ({Event})", evt.JobId, evt.EventType);
                 }
             }
+            else if (evt.EventType == "git.branch-pushed")
+            {
+                await TryUpdateJobGitAsync(evt, jobs);
+            }
+            else if (evt.EventType is "job.handoff" or "worker.completed")
+            {
+                await TryApplyJobHandoffAsync(evt, jobs);
+            }
             return;
         }
 
@@ -239,16 +247,17 @@ public class JobEventProcessor : BackgroundService
         {
             job.Status = JobStatus.Completed;
             job.CompletedAt = DateTime.UtcNow;
+            JobLifecycle.ApplyHandoff(job, evt.Data);
             _logger.LogInformation("Job {JobId} → Completed (worker.completed)", evt.JobId);
         }
-        else if (evt.EventType == "worker_error")
+        else if (evt.EventType is "worker_error" or "worker.error")
         {
             using var errDoc = JsonDocument.Parse(evt.Data ?? "{}");
             var errMsg = errDoc.RootElement.TryGetProperty("error", out var e) ? e.GetString() : "Worker error";
             job.Status = JobStatus.Failed;
             job.ErrorMessage = errMsg;
             job.CompletedAt = DateTime.UtcNow;
-            _logger.LogError("Job {JobId} → Failed (worker_error): {Error}", evt.JobId, errMsg);
+            _logger.LogError("Job {JobId} → Failed ({EventType}): {Error}", evt.JobId, evt.EventType, errMsg);
         }
         else // shim_event
         {
@@ -269,19 +278,8 @@ public class JobEventProcessor : BackgroundService
         await TryDeleteSandboxAsync(scope, job, ct);
     }
 
-    private static bool ParseAgentEndNeedsHuman(string? data)
-    {
-        if (string.IsNullOrEmpty(data)) return false;
-        try
-        {
-            using var doc = JsonDocument.Parse(data);
-            return doc.RootElement.TryGetProperty("needsHuman", out var nh) && nh.GetBoolean();
-        }
-        catch
-        {
-            return false;
-        }
-    }
+    private static bool IsTerminalLifecycleEvent(string eventType) =>
+        eventType is "shim_event" or "worker.completed" or "worker_error" or "worker.error";
 
     private static bool IsBlockingExtensionUiRequest(string? data)
     {
@@ -301,6 +299,23 @@ public class JobEventProcessor : BackgroundService
         {
             return false;
         }
+    }
+
+    private static async Task TryUpdateJobGitAsync(JobEventMessage evt, JobRepository jobs)
+    {
+        var job = await jobs.GetByIdAsync(evt.JobId);
+        if (job is null) return;
+
+        JobLifecycle.ApplyGitPush(job, evt.Data);
+        await jobs.UpdateAsync(job);
+    }
+
+    private static async Task TryApplyJobHandoffAsync(JobEventMessage evt, JobRepository jobs)
+    {
+        var job = await jobs.GetByIdAsync(evt.JobId);
+        if (job is null) return;
+        if (JobLifecycle.ApplyHandoff(job, evt.Data))
+            await jobs.UpdateAsync(job);
     }
 
     private static async Task TryUpdateJobModelAsync(JobEventMessage evt, JobRepository jobs)

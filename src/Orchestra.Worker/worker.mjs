@@ -10,7 +10,8 @@
 import { createAgentSession, SessionManager, AuthStorage, ModelRegistry } from "@earendil-works/pi-coding-agent";
 import { ServiceBusClient } from "@azure/service-bus";
 import { execFileSync } from "child_process";
-import { readFileSync, existsSync } from "fs";
+import { readFileSync, writeFileSync, existsSync, mkdirSync } from "fs";
+import { join } from "path";
 
 // ── Logging ───────────────────────────────────────────────────────────────────
 const startTime = Date.now();
@@ -98,10 +99,22 @@ if (!prompt) { logError("JOB_PROMPT or JOB_PROMPT_FILE required"); process.exit(
 const sbConn = process.env.SERVICE_BUS_CONNECTION ?? "";
 const sbEnabled = sbConn.includes("Endpoint=");
 
+const repoDir = process.env.ORCHESTRA_REPO_DIR
+  || (existsSync("/sandbox/repo/.git") ? "/sandbox/repo" : "/workspace");
+const scratchDir = process.env.ORCHESTRA_SCRATCH_DIR || "/sandbox/.orchestra";
+
 const WORKER_TIMEOUT_MS = parseInt(process.env.WORKER_TIMEOUT_MS ?? "600000");
 const PROMPT_TIMEOUT_MS = parseInt(process.env.PROMPT_TIMEOUT_MS ?? "480000");
 const JOB_IDLE_TIMEOUT_MS = parseInt(process.env.JOB_IDLE_TIMEOUT_MS ?? "300000");
+const JOB_AUTONOMOUS_IDLE_MS = parseInt(process.env.JOB_AUTONOMOUS_IDLE_MS ?? "5000");
 const JOB_WAITING_HUMAN_TIMEOUT_MS = parseInt(process.env.JOB_WAITING_HUMAN_TIMEOUT_MS ?? "86400000");
+const autonomousMode = process.env.ORCHESTRA_AUTONOMOUS !== "false";
+
+function resolveIdleTimeoutMs(needsHuman) {
+  if (needsHuman) return JOB_WAITING_HUMAN_TIMEOUT_MS;
+  if (autonomousMode) return JOB_AUTONOMOUS_IDLE_MS;
+  return JOB_IDLE_TIMEOUT_MS;
+}
 
 const NEEDS_HUMAN_RE = /\[\[\[ORCHESTRA:NEEDS_HUMAN(?::([^\]]*))?\]\]\]/g;
 const BLOCKING_UI = new Set(["confirm", "select", "input", "editor"]);
@@ -110,6 +123,8 @@ const AUTONOMOUS_DIRECTIVE = `ORCHESTRA AUTONOMOUS MODE — follow strictly:
 - Do NOT ask the user clarifying questions in prose. Make reasonable decisions and proceed.
 - When choosing file locations or similar ambiguities, pick the best option and implement it.
 - Write files and commit-worthy changes; do not only propose plans unless truly blocked.
+- Do NOT run git commit, git push, or git checkout — Orchestra auto-commits and pushes your file changes when the turn completes.
+- If you made code changes, optionally write a PR description to ../.orchestra/pr.md (first line as # title, body below). Never commit that file.
 - If you are TRULY blocked and cannot proceed without a human decision, end your last message with exactly:
   [[[ORCHESTRA:NEEDS_HUMAN]]]
   Optionally include a short reason on the line above. Do not use this token unless genuinely blocked.`;
@@ -162,6 +177,7 @@ function buildPrompt(userPrompt) {
 
 log(`Job ${jobId} starting`);
 log(`Prompt: ${prompt.length} chars`);
+log(`Repo dir: ${repoDir}`);
 log(`Service Bus: ${sbEnabled ? "enabled" : "DISABLED (stdout only)"}`);
 
 setTimeout(() => { logError("Hard timeout"); process.exit(2); }, WORKER_TIMEOUT_MS).unref();
@@ -395,10 +411,11 @@ async function flushAllStreams() {
 
 // ── Git push ──────────────────────────────────────────────────────────────────
 const workBranch = process.env.ORCHESTRA_BRANCH || `orchestra/${jobId}`;
+let lastPushedCommitSha = null;
 
 function git(args) {
   try {
-    return execFileSync("git", args, { cwd: "/workspace", encoding: "utf8" }).trim();
+    return execFileSync("git", args, { cwd: repoDir, encoding: "utf8" }).trim();
   } catch (err) {
     const stderr = err.stderr?.toString?.() ?? "";
     const msg = redactSecrets([err.message, stderr].filter(Boolean).join("\n"));
@@ -414,24 +431,118 @@ function gitTry(args) {
   }
 }
 
+function readPrDraft() {
+  const prPath = join(scratchDir, "pr.md");
+  if (!existsSync(prPath)) return null;
+  const raw = readFileSync(prPath, "utf8").trim();
+  if (!raw) return null;
+  const lines = raw.split("\n");
+  let title = null;
+  let bodyStart = 0;
+  if (lines[0]?.startsWith("# ")) {
+    title = lines[0].slice(2).trim();
+    bodyStart = 1;
+    while (bodyStart < lines.length && !lines[bodyStart].trim()) bodyStart++;
+  }
+  const body = lines.slice(bodyStart).join("\n").trim();
+  return { title, body: body || raw, raw };
+}
+
+function firstMeaningfulLine(text) {
+  if (!text) return null;
+  return text.split("\n").map(l => l.trim()).find(l => l.length > 0) ?? null;
+}
+
+function buildCommitMessage() {
+  const prDraft = readPrDraft();
+  const summary = stripNeedsHumanToken(lastAssistantText);
+  const subject = prDraft?.title
+    || firstMeaningfulLine(summary)
+    || firstMeaningfulLine(prompt)?.slice(0, 100)
+    || "Agent session completed";
+  const parts = [`[orchestra:${jobId}] ${subject.replace(/\s+/g, " ").slice(0, 120)}`];
+  if (summary && summary !== subject) parts.push("", summary.slice(0, 3000));
+  const trunkRef = gitTry(["rev-parse", "--verify", `origin/${trunkBranch()}`]);
+  if (trunkRef) {
+    const diffStat = gitTry(["diff", "--stat", `${trunkRef}..HEAD`]);
+    if (diffStat) parts.push("", diffStat);
+  }
+  return parts.join("\n");
+}
+
+function buildHandoffObject() {
+  const prDraft = readPrDraft();
+  const summary = stripNeedsHumanToken(lastAssistantText) || "";
+  const trunkRef = gitTry(["rev-parse", "--verify", `origin/${trunkBranch()}`]);
+  const commitSha = gitTry(["rev-parse", "HEAD"]);
+  const diffStat = trunkRef ? gitTry(["diff", "--stat", `${trunkRef}..HEAD`]) : null;
+  const commitLog = trunkRef ? gitTry(["log", "--oneline", `${trunkRef}..HEAD`]) : null;
+  return {
+    jobId,
+    workBranch,
+    commitSha: lastPushedCommitSha || commitSha,
+    summary,
+    prTitle: prDraft?.title ?? null,
+    prDescription: prDraft?.body || summary || null,
+    diffStat,
+    commitLog,
+  };
+}
+
+function writeHandoffFile(handoff) {
+  try {
+    mkdirSync(scratchDir, { recursive: true });
+    writeFileSync(join(scratchDir, "handoff.json"), JSON.stringify(handoff, null, 2));
+  } catch (err) {
+    logError("Failed to write handoff.json", err);
+  }
+}
+
 function ensureCleanGitRemote() {
-  if (!existsSync("/workspace/.git")) return;
+  if (!existsSync(`${repoDir}/.git`)) return;
   const base = process.env.REPO_URL
     ? stripGitCredentials(process.env.REPO_URL)
     : stripGitCredentials(git(["remote", "get-url", "origin"]));
   git(["remote", "set-url", "origin", base]);
 }
 
-function localAheadOfRemote(branch) {
+function trunkBranch() {
+  return process.env.REPO_BRANCH || "main";
+}
+
+function gitDiagnostics() {
+  const currentBranch = gitTry(["branch", "--show-current"]) ?? "(detached)";
+  const head = gitTry(["rev-parse", "--short", "HEAD"]) ?? "unknown";
+  const trunk = trunkBranch();
+  const trunkRef = gitTry(["rev-parse", "--verify", `origin/${trunk}`]);
+  const remoteWorkRef = gitTry(["rev-parse", "--verify", `origin/${workBranch}`]);
+  const aheadOfTrunk = trunkRef
+    ? gitTry(["rev-list", "--count", `${trunkRef}..HEAD`]) ?? "0"
+    : "?";
+  return { currentBranch, head, trunk, aheadOfTrunk, remoteWorkRef: remoteWorkRef?.slice(0, 7) ?? "none" };
+}
+
+function refreshRemoteRefs() {
+  const trunk = trunkBranch();
+  gitTry(["fetch", "origin", trunk, "--depth=1", "--prune"]);
+  gitTry(["fetch", "origin", workBranch, "--depth=20", "--prune"]);
+}
+
+function hasUnpushedCommits() {
   const localHead = git(["rev-parse", "HEAD"]);
-  const remoteRef = gitTry(["rev-parse", "--verify", `origin/${branch}`]);
-  if (!remoteRef) return true;
+  const remoteRef = gitTry(["rev-parse", "--verify", `origin/${workBranch}`]);
+  if (!remoteRef) {
+    const trunkRef = gitTry(["rev-parse", "--verify", `origin/${trunkBranch()}`]);
+    if (!trunkRef) return true;
+    const ahead = gitTry(["rev-list", "--count", `${trunkRef}..HEAD`]);
+    return ahead !== "0";
+  }
   return localHead !== remoteRef;
 }
 
 async function pushBranchIfChanged(reason = "session end") {
-  if (!existsSync("/workspace/.git")) {
-    const error = "No git repository in /workspace — push skipped";
+  if (!existsSync(`${repoDir}/.git`)) {
+    const error = `No git repository in ${repoDir} — push skipped`;
     log(error);
     await emit("git.push-failed", {
       type: "git.push-failed",
@@ -445,27 +556,33 @@ async function pushBranchIfChanged(reason = "session end") {
 
   // Use ~/.git-credentials (configured in entrypoint) — never embed PAT in remote URL
   ensureCleanGitRemote();
+  refreshRemoteRefs();
 
   try {
     const status = git(["status", "--porcelain"]);
-    let committed = false;
 
     if (status) {
-      const summary = prompt.split("\n").find(l => l.trim())?.trim().slice(0, 120) || "Agent session completed";
-      const message = `[orchestra:${jobId}] ${summary}`;
+      const message = buildCommitMessage();
       log(`Committing ${status.split("\n").length} changed file(s) before push (${reason})`);
       git(["add", "-A"]);
       git(["commit", "-m", message]);
-      committed = true;
     }
 
-    if (!committed && !localAheadOfRemote(workBranch)) {
-      log(`No changes to push (${reason})`);
+    const head = git(["rev-parse", "HEAD"]);
+    if (!status && lastPushedCommitSha && head === lastPushedCommitSha) {
+      log(`Already pushed ${head.slice(0, 7)} (${reason}) — skipping`);
+      return;
+    }
+
+    if (!status && !hasUnpushedCommits()) {
+      const diag = gitDiagnostics();
+      log(`No changes to push (${reason}) — branch=${diag.currentBranch} HEAD=${diag.head} aheadOfTrunk=${diag.aheadOfTrunk} origin/${workBranch}=${diag.remoteWorkRef}`);
       await emit("git.no-changes", {
         type: "git.no-changes",
         jobId,
         branch: workBranch,
         reason,
+        ...diag,
       });
       return;
     }
@@ -473,7 +590,8 @@ async function pushBranchIfChanged(reason = "session end") {
     log(`Pushing branch ${workBranch} (${reason})...`);
     git(["push", "-u", "origin", `HEAD:${workBranch}`]);
 
-    const commitSha = git(["rev-parse", "HEAD"]);
+    const commitSha = head;
+    lastPushedCommitSha = commitSha;
     log(`Pushed ${workBranch} (${commitSha})`);
     await emit("git.branch-pushed", {
       type: "git.branch-pushed",
@@ -521,13 +639,20 @@ let agentEnded = false;
 try {
   await connectServiceBus();
 
+  if (process.env.REPO_URL && !existsSync(`${repoDir}/.git`)) {
+    const err = `No git repository at ${repoDir}. Check worker logs for clone/fetch errors.`;
+    logError(err);
+    await emit("worker.error", { type: "worker.error", jobId, error: err, phase: "startup" });
+    await cleanup(1);
+  }
+
   log("Creating pi agent session...");
   const authStorage = AuthStorage.create();
   const modelRegistry = ModelRegistry.create(authStorage);
 
   const result = await createAgentSession({
     sessionManager: SessionManager.inMemory(),
-    cwd: "/workspace",
+    cwd: repoDir,
     authStorage,
     modelRegistry,
   });
@@ -652,11 +777,16 @@ try {
         });
         lastTurnNeedsHuman = outcome.needsHuman;
         if (outcome.needsHuman) logContinuationTaskHint(outcome.reason);
+        const autonomousExit = autonomousMode && !outcome.needsHuman;
+        if (autonomousExit) {
+          log(`Autonomous turn complete — exiting after ${JOB_AUTONOMOUS_IDLE_MS}ms idle grace`);
+        }
         await emit("agent_end", {
           type: "agent_end",
           turnCount: currentTurnId,
           messageCount: event.messages?.length ?? 0,
           needsHuman: outcome.needsHuman,
+          autonomousExit,
           reason: outcome.reason,
           source: outcome.source,
         });
@@ -684,8 +814,8 @@ try {
 
   // Stay alive for follow-up messages until idle timeout or worker timeout
   while (Date.now() - startTime < WORKER_TIMEOUT_MS - 5000) {
-    const idleMs = lastTurnNeedsHuman ? JOB_WAITING_HUMAN_TIMEOUT_MS : JOB_IDLE_TIMEOUT_MS;
-    log(`Idle — waiting for follow-up (${Math.round(idleMs / 1000)}s, needsHuman=${lastTurnNeedsHuman})...`);
+    const idleMs = resolveIdleTimeoutMs(lastTurnNeedsHuman);
+    log(`Idle — waiting for follow-up (${Math.round(idleMs / 1000)}s, needsHuman=${lastTurnNeedsHuman}, autonomous=${autonomousMode})...`);
     const next = await waitForFollowUp(idleMs);
     if (!next) {
       log("Idle timeout — no follow-up received");
@@ -707,7 +837,10 @@ try {
   }
 
   await pushBranchIfChanged("worker exit");
-  await emit("worker.completed", { type: "worker.completed", jobId });
+  const handoff = buildHandoffObject();
+  writeHandoffFile(handoff);
+  await emit("job.handoff", { type: "job.handoff", ...handoff });
+  await emit("worker.completed", { type: "worker.completed", jobId, handoff });
   await cleanup(0);
 
 } catch (err) {

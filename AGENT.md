@@ -1,5 +1,7 @@
 # Agent Context — Orchestra
 
+> **See [AGENTS.md](AGENTS.md)** for the canonical agent guide (including deployment). This file is kept for backward compatibility.
+
 ## What is this project?
 
 Orchestra is a cloud-native agent orchestration platform. It wraps [pi](https://pi.dev) (a coding agent harness) in Docker containers/Azure Container Apps Sandboxes, uses Azure AI Foundry for model access, and exposes a web UI for launching, observing, and collaborating with coding agents.
@@ -55,6 +57,8 @@ spikes/                      → Completed spike experiments
 
 ## Development commands
 
+See **[AGENTS.md — Deployments](AGENTS.md#deployments)** for cloud deploy (`./deploy.sh` flags). Quick reference:
+
 ```bash
 # Start everything locally (API + Processor via Aspire)
 dotnet run --project src/Orchestra.AppHost
@@ -62,24 +66,14 @@ dotnet run --project src/Orchestra.AppHost
 # Rebuild React frontend after changes
 cd src/Orchestra.Web && npm run build
 
-# Rebuild worker Docker image after changes
-cd src/Orchestra.Worker && docker build -t orchestra-worker .
-
-# Public tunnel (optional)
-cloudflared tunnel --no-autoupdate --url http://127.0.0.1:5013
-
-# Deploy to Azure (everything)
-./deploy.sh
-
-# Deploy only infra (Bicep: sandbox group, Foundry, ACR, RBAC)
-./deploy.sh --infra-only
-
-# Deploy only worker image to ACR
-./deploy.sh --worker-only
-
-# Deploy only Aspire app (API + Processor to ACA)
-./deploy.sh --app-only
+# Cloud deploy (always use deploy.sh — never ad-hoc docker + az containerapp update)
+./deploy.sh --api        # API + SPA
+./deploy.sh --processor  # event processor
+./deploy.sh --worker     # sandbox worker disk image
+./deploy.sh --api --processor   # common backend deploy
 ```
+
+Legacy flags (`--infra-only`, `--worker-only`, `--app-only`) do not exist — use `--infra`, `--worker`, `--app`.
 
 ## Azure configuration
 

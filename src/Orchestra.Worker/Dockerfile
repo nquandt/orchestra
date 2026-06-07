@@ -21,9 +21,13 @@ RUN cd /opt/orchestra/cli && npm install --production \
 
 # Copy worker files
 COPY Orchestra.Worker/worker.mjs /opt/orchestra/worker.mjs
+COPY Orchestra.Worker/emit-failure.mjs /opt/orchestra/emit-failure.mjs
 COPY Orchestra.Worker/entrypoint.sh /opt/orchestra/entrypoint.sh
 RUN chmod +x /opt/orchestra/entrypoint.sh
 
-WORKDIR /workspace
+WORKDIR /sandbox
 
-ENTRYPOINT ["/opt/orchestra/entrypoint.sh"]
+# Do not set ENTRYPOINT. ACA sandboxes boot with `tini -- sleep infinity`; the orchestrator
+# starts the worker explicitly (ACA: sandbox exec; local: docker run … entrypoint.sh).
+# A baked-in ENTRYPOINT risks double-start races when combined with sandbox exec.
+CMD ["sleep", "infinity"]

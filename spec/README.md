@@ -14,9 +14,9 @@
 | [security.md](security.md) | Identity, managed identity, egress, secrets |
 | [infra.md](infra.md) | Aspire AppHost, Azure resources, local vs cloud |
 | [tasks.md](tasks.md) | Self-orchestrating work queue, task graph, scheduler |
-| [limits-and-concurrency.md](limits-and-concurrency.md) | Jobs vs tasks, human-input detection, Seeds-inspired graph, limits outline |
+| [limits-and-concurrency.md](limits-and-concurrency.md) | Human-steered concurrency: features, caps, spawn limits, auto-run vs propose |
 | [roles.md](roles.md) | Agent roles (PO, Architect, Engineer, Reviewer), team model, feedback loops |
-| [events-and-git.md](events-and-git.md) | Event-driven architecture, Service Bus topics, ADO webhooks, git branching, PR flow |
+| [events-and-git.md](events-and-git.md) | EDA, sandbox layout, worker git/handoff, API-driven PR creation (GitHub/ADO) |
 | [worker-sdk.md](worker-sdk.md) | TypeScript SDK worker architecture (replaces shim) — bidirectional messaging |
 | [events-feed-ui.md](events-feed-ui.md) | Global events activity feed UI spec |
 | [ui-navigation.md](ui-navigation.md) | Web UI routing architecture, version display, navigation patterns |

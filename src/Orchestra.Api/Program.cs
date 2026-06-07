@@ -118,6 +118,8 @@ builder.Services.AddSingleton(sp =>
 });
 
 builder.Services.AddSingleton<CredentialService>();
+builder.Services.AddHttpClient();
+builder.Services.AddSingleton<PullRequestService>();
 
 builder.Services.AddCors(o => o.AddDefaultPolicy(p =>
     p.AllowAnyOrigin().AllowAnyMethod().AllowAnyHeader()));
@@ -160,11 +162,21 @@ app.MapGet("/api/auth/config", (IConfiguration cfg) => new
 app.MapGet("/api/health", () => new { service = "Orchestra.Api", status = "running" }).AllowAnonymous();
 
 // --- Jobs ---
-app.MapGet("/api/jobs", async (JobRepository jobs) =>
-    await jobs.ListOrderedAsync());
+app.MapGet("/api/jobs", async (JobRepository jobs, bool includeArchived = false) =>
+    await jobs.ListOrderedAsync(includeArchived: includeArchived));
 
-app.MapGet("/api/jobs/{id}", async (string id, JobRepository jobs) =>
-    await jobs.GetByIdAsync(id) is { } job ? Results.Ok(job) : Results.NotFound());
+app.MapGet("/api/jobs/{id}", async (string id, JobRepository jobs, JobEventRepository jobEvents) =>
+{
+    var job = await jobs.GetByIdAsync(id);
+    if (job is null) return Results.NotFound();
+    if (string.IsNullOrEmpty(job.GitCommitSha))
+    {
+        var events = await jobEvents.GetByJobIdAsync(id);
+        if (JobLifecycle.HydrateGitFromEvents(job, events))
+            await jobs.UpdateAsync(job);
+    }
+    return Results.Ok(job);
+});
 
 app.MapPost("/api/jobs", async (
     CreateJobRequest req,
@@ -283,6 +295,23 @@ app.MapDelete("/api/jobs/{id}", async (
     return Results.Ok(job);
 });
 
+app.MapPost("/api/jobs/{id}/archive", async (string id, JobRepository jobs) =>
+{
+    var job = await jobs.GetByIdAsync(id);
+    if (job is null) return Results.NotFound();
+
+    if (job.Status is not (JobStatus.Completed or JobStatus.Failed or JobStatus.Cancelled))
+        return Results.BadRequest(new { error = "Only completed, failed, or cancelled jobs can be archived." });
+
+    if (!job.IsArchived)
+    {
+        job.IsArchived = true;
+        await jobs.SetArchivedAsync(id, true);
+    }
+
+    return Results.Ok(job);
+});
+
 // --- SSE Event Stream (SQL polling) ---
 app.MapGet("/api/jobs/{id}/events", async (
     string id,
@@ -375,6 +404,81 @@ app.MapPost("/api/jobs/{id}/follow-up", async (
     ServiceBusClient? sbClient,
     JobRepository jobs) =>
     await SendJobCommandAsync(id, new { type = "follow_up", text = req.Text }, sbClient, jobs, "follow_up"));
+
+app.MapPost("/api/jobs/{id}/pr", async (
+    string id,
+    CreatePrRequest? req,
+    JobRepository jobs,
+    JobEventRepository jobEvents,
+    CredentialService creds,
+    PullRequestService prService,
+    ILogger<Program> logger) =>
+{
+    var job = await jobs.GetByIdAsync(id);
+    if (job is null) return Results.NotFound();
+
+    if (!string.IsNullOrEmpty(job.PrUrl))
+        return Results.Ok(new { url = job.PrUrl, existing = true });
+
+    if (job.Status is JobStatus.Queued or JobStatus.Provisioning or JobStatus.Running)
+        return Results.BadRequest(new { error = $"Job is still running (status={job.Status})" });
+
+    if (string.IsNullOrEmpty(job.GitCommitSha))
+    {
+        var events = await jobEvents.GetByJobIdAsync(id);
+        if (JobLifecycle.HydrateGitFromEvents(job, events))
+            await jobs.UpdateAsync(job);
+    }
+
+    job.WorkBranch ??= $"orchestra/{job.Id}";
+    if (string.IsNullOrEmpty(job.GitCommitSha))
+        return Results.BadRequest(new { error = "No commits were pushed for this job — nothing to open a PR from. Check worker git push logs." });
+
+    var credential = await creds.ResolveCredentialAsync(job.CredentialName, job.RepoUrl);
+    if (credential is null)
+        return Results.Problem("No git credential configured for this repository");
+
+    try
+    {
+        var result = await prService.CreatePullRequestAsync(job, credential, req?.Title, req?.Description);
+        job.PrUrl = result.Url;
+        job.WorkBranch ??= $"orchestra/{job.Id}";
+        await jobs.UpdateAsync(job);
+
+        await jobEvents.AppendAsync(new JobEvent
+        {
+            Id = Guid.NewGuid().ToString("N")[..12],
+            JobId = job.Id,
+            EventType = "pr.created",
+            Data = JsonSerializer.Serialize(new
+            {
+                type = "pr.created",
+                jobId = job.Id,
+                url = result.Url,
+                prId = result.PrId,
+                provider = result.Provider,
+                sourceBranch = job.WorkBranch,
+                targetBranch = job.Branch,
+            }),
+            CreatedAt = DateTime.UtcNow
+        });
+
+        return Results.Ok(new { url = result.Url, prId = result.PrId, provider = result.Provider });
+    }
+    catch (Exception ex)
+    {
+        logger.LogError(ex, "Failed to create PR for job {JobId}", id);
+        await jobEvents.AppendAsync(new JobEvent
+        {
+            Id = Guid.NewGuid().ToString("N")[..12],
+            JobId = job.Id,
+            EventType = "pr.failed",
+            Data = JsonSerializer.Serialize(new { type = "pr.failed", jobId = job.Id, error = ex.Message }),
+            CreatedAt = DateTime.UtcNow
+        });
+        return Results.Problem(detail: ex.Message, title: "Pull request creation failed");
+    }
+});
 
 // --- Steer running job (publishes to job-commands Service Bus queue) ---
 app.MapPost("/api/jobs/{id}/steer", async (
@@ -621,3 +725,4 @@ record CompleteTaskRequest(string Summary, string[]? Artifacts);
 record FailTaskRequest(string Reason, string? Severity);
 record CreateCredentialRequest(string Name, string Type, string Pat);
 record SteerRequest(string Text);
+record CreatePrRequest(string? Title, string? Description);

@@ -1,0 +1,123 @@
+# Agent Context — Orchestra
+
+> Canonical agent instructions. See also `HANDOFF.md` for current state and `spec/` for architecture.
+
+## What is this project?
+
+Orchestra is a cloud-hosted agent orchestration platform. It wraps [pi](https://pi.dev) in Azure Container Apps Sandboxes, uses Azure AI Foundry for models, and exposes a React SPA (served from the API) for launching and observing coding agents.
+
+**Live dashboard:** https://api.whitesand-cfabba7d.centralus.azurecontainerapps.io
+
+## Project structure
+
+```
+src/Orchestra.AppHost/       → Aspire entry point (local dev)
+src/Orchestra.Api/           → REST API + SPA host + PullRequestService
+src/Orchestra.Processor/     → Service Bus consumer (events, job lifecycle, sandbox cleanup)
+src/Orchestra.Shared/        → Models, Dapper repos, migrations, JobLifecycle
+src/Orchestra.Web/           → React frontend (bundled into API container)
+src/Orchestra.Worker/        → Sandbox worker image (pi + worker.mjs)
+deploy.sh                    → **Primary cloud deploy script — use this, not ad-hoc docker/az commands**
+spec/                        → Architecture specs
+```
+
+---
+
+## Deployments
+
+**Always use `./deploy.sh` with flags.** Do not run one-off `docker build && az containerapp update` unless debugging deploy.sh itself.
+
+### Prerequisites
+
+```bash
+az account set --subscription 32eb45e9-dda3-45f8-9574-c6f85cafee1a
+# Requires: az, azd, docker, aca CLI, dotnet
+```
+
+### Common commands
+
+| Command | What it deploys |
+|---------|-----------------|
+| `./deploy.sh --api` | API container (includes React SPA + aca CLI). Also runs Entra auth step. |
+| `./deploy.sh --web` | Alias for `--api` |
+| `./deploy.sh --processor` | Processor container (event persistence, git metadata, sandbox cleanup) |
+| `./deploy.sh --worker` | Worker image → ACR → ACA sandbox disk image |
+| `./deploy.sh --infra` | Bicep (sandbox group, RBAC) + sandbox roles |
+| `./deploy.sh --entra` | Entra app role for API MI (ORCA_TOKEN) |
+| `./deploy.sh --app` | `azd up` (Aspire provision: SQL, SB, KV, ACR, baseline ACA apps) |
+| `./deploy.sh` | Full deploy (all steps) |
+
+### Docker build flags
+
+`deploy.sh` uses a shared `docker_build_image` helper:
+
+- **`linux/amd64`** — required for ACA
+- **`--build-arg GIT_SHA`** / **`BUILD_DATE`** — traceability + SPA cache bust
+- **Worker** — always `--no-cache` (npm layers go stale)
+- **API** — `--no-cache` by default (bundled SPA once served stale UI from cache)
+- **Processor** — layer cache allowed unless `--no-cache` is passed
+
+```bash
+./deploy.sh --api              # recommended after API/Web changes
+./deploy.sh --api --cache      # faster API build if frontend unchanged (risk stale SPA)
+./deploy.sh --api --no-cache   # explicit fresh build (also affects processor if combined)
+./deploy.sh --processor        # after Processor / JobLifecycle changes
+./deploy.sh --worker           # after worker.mjs, entrypoint.sh, or npm deps change
+./deploy.sh --api --processor  # typical backend-only deploy
+```
+
+### What lives where
+
+| Component | Image | Updated by | Serves |
+|-----------|-------|------------|--------|
+| API + Web | `orchestra-api` | `--api` / `--web` | REST, SPA, PR creation, sandbox provisioning |
+| Processor | `orchestra-processor` | `--processor` | SB → SQL, job status, git metadata on Jobs row |
+| Worker | `orchestra-worker` disk | `--worker` | pi sessions inside sandboxes |
+
+The React SPA is **not** deployed separately — it is built inside `src/Orchestra.Api/Dockerfile` (`npm run build` then `dotnet publish` with `DOTNET_RUNNING_IN_CONTAINER=true`).
+
+### Environment variables (API)
+
+Set by `deploy.sh --api` on the `api` container app:
+
+- `Orchestra__ApiUrl` — public API/dashboard base URL
+- `Orchestra__PublicUrl` — same; used in PR descriptions to link back to `/jobs/{id}`
+
+Aspire local/cloud defaults live in `src/Orchestra.AppHost/AppHost.cs` (`.WithEnvironment(...)`). **Do not rely on manual `az containerapp update --set-env-vars`** — `azd deploy` can wipe them; keep env vars in AppHost or deploy.sh.
+
+### When to deploy what
+
+| You changed… | Deploy |
+|--------------|--------|
+| `Orchestra.Web/**` | `./deploy.sh --api` |
+| `Orchestra.Api/**` (endpoints, PullRequestService, sandbox) | `./deploy.sh --api` |
+| `Orchestra.Processor/**`, `JobLifecycle.cs` | `./deploy.sh --processor` |
+| `Orchestra.Worker/**` | `./deploy.sh --worker` |
+| `Orchestra.Shared/Migrations/**` | `./deploy.sh --api` (migrations run on API startup) |
+| `infra/custom.bicep` | `./deploy.sh --infra` |
+
+---
+
+## Local development
+
+```bash
+dotnet run --project src/Orchestra.AppHost   # API + Processor + emulators
+cd src/Orchestra.Web && npm run build        # rebuild SPA for local API
+```
+
+---
+
+## Key conventions
+
+- API routes under `/api/`; SPA routes like `/jobs/{jobId}`
+- Job IDs are 12-char hex strings
+- PRs created via `POST /api/jobs/{id}/pr` (GitHub/ADO REST) — not compare URLs
+- Git push metadata: worker emits `git.branch-pushed`; Processor should persist `WorkBranch` / `GitCommitSha` (API backfills from JobEvents if missing)
+- Secrets in Key Vault / `.env` — never commit
+
+## Spec documents
+
+- `spec/README.md` — document map
+- `spec/events-and-git.md` — events, git branches, PR flow
+- `spec/infra.md` — Aspire, Dockerfiles, cloud topology
+- `HANDOFF.md` — current state, live URLs, active issues

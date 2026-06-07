@@ -50,6 +50,7 @@ var api = builder.AddProject<Projects.Orchestra_Api>("api")
     .WithEnvironment("Foundry__ResourceId", "orchestra-project")
     .WithEnvironment("Foundry__ProjectId", "orchestra-project")
     .WithEnvironment("Orchestra__ApiUrl", "https://api.whitesand-cfabba7d.centralus.azurecontainerapps.io")
+    .WithEnvironment("Orchestra__PublicUrl", "https://api.whitesand-cfabba7d.centralus.azurecontainerapps.io")
     .WithExternalHttpEndpoints();
 
 var processor = builder.AddProject<Projects.Orchestra_Processor>("processor")
