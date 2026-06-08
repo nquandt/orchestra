@@ -377,6 +377,12 @@ function assembleMessages(events: RpcEvent[], idBase: number): ChatMessage[] {
     }
   }
 
+  // If we ended up with a single streaming assistant message but no non-streaming flush
+  // (can happen when the worker replays only partial events), mark it as complete.
+  for (const m of msgs) {
+    if (m.role === 'assistant' && m.isStreaming) m.isStreaming = false;
+  }
+
   return msgs;
 }
 

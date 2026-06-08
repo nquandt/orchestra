@@ -343,7 +343,11 @@ export async function createJobPr(
 ): Promise<CreatePrResult> {
   const res = await apiFetch(`/api/jobs/${jobId}/pr`, {
     method: 'POST',
-    body: JSON.stringify(opts ?? {}),
+    body: JSON.stringify({
+      // API expects CreatePrRequest? { title, description }
+      title: opts?.title,
+      description: opts?.description,
+    }),
   });
   if (!res.ok) {
     const err = await res.json().catch(() => ({}));
