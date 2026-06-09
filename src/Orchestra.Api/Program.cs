@@ -677,6 +677,15 @@ app.MapGet("/api/events/stream", async (JobEventRepository events, HttpContext c
 // --- SPA fallback (single registration — duplicate causes AmbiguousMatchException → 500) ---
 app.MapFallbackToFile("index.html").AllowAnonymous();
 
+// Explicit dashboard route aliases (prevents SPA 500s on direct deep-links)
+app.MapFallback("/jobs/{*rest}", async (HttpContext ctx) =>
+{
+    ctx.Response.StatusCode = StatusCodes.Status200OK;
+    ctx.Request.Path = "/index.html";
+    await ctx.Response.SendFileAsync(Path.Combine(builder.Environment.ContentRootPath, "wwwroot", "index.html"));
+}).AllowAnonymous();
+
+
 app.Run();
 
 static async Task<IResult> SendJobCommandAsync(
