@@ -149,11 +149,21 @@ public class AcaSandboxService : ISandboxService
 
         await TryAddOrcaEnvAsync(AddEnv, job, ct);
 
+        // Enable explicit sandbox stop on inactivity and ensure autoprogress semantics.
         AddEnv("ORCHESTRA_AUTONOMOUS", "true");
+        // pi-automation expects these to be present so it can decide when to pause/complete.
         AddEnv("JOB_IDLE_TIMEOUT_MS", _config["Orchestra:JobIdleTimeoutMs"] ?? "300000");
         AddEnv("JOB_AUTONOMOUS_IDLE_MS", _config["Orchestra:JobAutonomousIdleMs"] ?? "5000");
         AddEnv("JOB_WAITING_HUMAN_TIMEOUT_MS", _config["Orchestra:JobWaitingHumanTimeoutMs"] ?? "86400000");
 
+        // Persist job identity for the worker entrypoint.
+        AddEnv("ORCHESTRA_JOB_ID", job.Id);
+
+        // Used by worker code / entrypoint to terminate deterministically if requested.
+        AddEnv("ORCHESTRA_SANDBOX_ID", job.ContainerId ?? "");
+
+        // START lifecycle timers.
+        // (timers already set above)
         _logger.LogInformation("Creating ACA sandbox for job {JobId} (disk={DiskId})", job.Id, diskId);
 
         var createResult = await RunAcaAsync(args, ct);
