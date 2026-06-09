@@ -106,7 +106,8 @@ function assembleMessages(events: RpcEvent[], idBase: number): ChatMessage[] {
   };
 
   for (const evt of events) {
-    switch (evt.type) {
+    const t = evt.type ?? evt.eventType;
+    switch (t) {
 
       case 'turn_start':
         flushAssistant(false);
@@ -451,11 +452,12 @@ export function JobView({ jobId, onBack }: { jobId: string; onBack: () => void }
       if (seenEventFingerprints.current.has(fp)) return;
       seenEventFingerprints.current.add(fp);
     }
+    const t = evt.type ?? evt.eventType;
     // Skip infra-only events (still stored in DB / events feed)
-    if (!evt.type) return;
-    if (['job.created', 'job.running', 'sandbox.created', 'stream_end'].includes(evt.type)) return;
+    if (!t) return;
+    if (['job.created', 'job.running', 'sandbox.created', 'stream_end'].includes(t)) return;
     // HITL
-    if (evt.type === 'extension_ui_request') {
+    if (t === 'extension_ui_request') {
       const method = evt.method || evt.request?.type;
       if (['confirm', 'select', 'input', 'editor'].includes(method)) {
         setHitlPrompt(evt);
@@ -463,9 +465,10 @@ export function JobView({ jobId, onBack }: { jobId: string; onBack: () => void }
       }
     }
     // Dedupe echoed user.message (optimistic UI + worker replay)
-    if (evt.type === 'user.message') {
+    if (t === 'user.message') {
       const last = rawEventsRef.current[rawEventsRef.current.length - 1];
-      if (last?.type === 'user.message' && last.content === evt.content) return;
+      const lastT = last?.type ?? (last as any)?.eventType;
+      if (lastT === 'user.message' && last?.content === evt.content) return;
     }
     rawEventsRef.current = [...rawEventsRef.current, evt];
     setRawEvents([...rawEventsRef.current]);
@@ -485,7 +488,13 @@ export function JobView({ jobId, onBack }: { jobId: string; onBack: () => void }
       historyItems.reverse().forEach(item => {
         try {
           const evt = JSON.parse(item.data);
-          if (!evt.type) evt.type = item.eventType;
+          // Normalize for UI: JobView can switch on either evt.type or evt.eventType
+          if (!evt.type) {
+            evt.type = item.eventType;
+          }
+          if (!evt.eventType) {
+            evt.eventType = item.eventType;
+          }
           addEvent(evt, item.id);
         } catch {}
       });
