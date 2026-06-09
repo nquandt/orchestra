@@ -1,5 +1,7 @@
 import { getAccessToken } from '../auth/msalConfig';
 
+// Vite injects base URL at build time for SPA assets.
+// Our API routes are served by the same origin, so keep it empty.
 const API_BASE = '';
 
 // ---------------------------------------------------------------------------
@@ -52,10 +54,15 @@ export interface Job {
   completedAt?: string;
   errorMessage?: string;
   resultSummary?: string;
+
+  // Git metadata
   workBranch?: string;
   gitCommitSha?: string;
+
+  // PR metadata
   prUrl?: string;
   prDescription?: string;
+
   isArchived?: boolean;
 }
 
@@ -290,6 +297,9 @@ export interface JobEventDto {
   eventType: string;
   data: string;  // raw JSON string
   createdAt: string;
+
+  // In some backends, the server may return a different shape (e.g. eventType vs type).
+  // Keep this interface minimal and tolerant; callers should defensively parse evt.data.
 }
 
 export async function fetchEvents(params?: {

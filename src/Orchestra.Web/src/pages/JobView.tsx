@@ -36,7 +36,9 @@ function stripNeedsHumanToken(text: string): string {
 
 /** Stable key for deduping replayed SB / SSE events that share content but have different DB ids. */
 function eventFingerprint(evt: RpcEvent): string | null {
-  switch (evt.type) {
+  // Some backends may return eventType instead of type
+  const t = evt.type ?? evt.eventType;
+  switch (t) {
     case 'git.branch-pushed':
       return `git.branch-pushed:${evt.branch}:${evt.commitSha}`;
     case 'git.no-changes':
