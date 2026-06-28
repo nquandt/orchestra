@@ -28,6 +28,15 @@ CREATE TABLE Jobs (
     CompletedAt DATETIME2 NULL,
     ResultSummary NVARCHAR(MAX) NULL,
     ErrorMessage NVARCHAR(MAX) NULL,
+    WorkBranch NVARCHAR(255) NULL,
+    GitCommitSha NVARCHAR(64) NULL,
+    PrUrl NVARCHAR(2048) NULL,
+    PrDescription NVARCHAR(MAX) NULL,
+    IsArchived BIT NOT NULL CONSTRAINT DF_Jobs_IsArchived DEFAULT 0,
+    PrId INT NULL,
+    PrProvider NVARCHAR(32) NULL,
+    PrStatus NVARCHAR(32) NULL,
+    PrStatusCheckedAt DATETIME2 NULL,
     CONSTRAINT PK_Jobs PRIMARY KEY (Id)
 );
 
@@ -52,7 +61,8 @@ CREATE TABLE Tasks (
     CreatedAt DATETIME2 NOT NULL CONSTRAINT DF_Tasks_CreatedAt DEFAULT GETUTCDATE(),
     StartedAt DATETIME2 NULL,
     CompletedAt DATETIME2 NULL,
-    CONSTRAINT PK_Tasks PRIMARY KEY (Id)
+    CONSTRAINT PK_Tasks PRIMARY KEY (Id),
+    CONSTRAINT FK_Tasks_Projects_ProjectId FOREIGN KEY (ProjectId) REFERENCES Projects(Id)
 );
 
 CREATE TABLE JobEvents (
@@ -60,6 +70,7 @@ CREATE TABLE JobEvents (
     JobId NVARCHAR(12) NOT NULL,
     EventType NVARCHAR(255) NOT NULL,
     Data NVARCHAR(MAX) NOT NULL,
+    ServiceBusMessageId NVARCHAR(128) NULL,
     CreatedAt DATETIME2 NOT NULL CONSTRAINT DF_JobEvents_CreatedAt DEFAULT GETUTCDATE(),
     CONSTRAINT PK_JobEvents PRIMARY KEY (Id)
 );
@@ -68,7 +79,9 @@ CREATE INDEX IX_Jobs_Status ON Jobs (Status);
 CREATE INDEX IX_Jobs_CreatedAt ON Jobs (CreatedAt DESC);
 CREATE INDEX IX_JobEvents_JobId_CreatedAt ON JobEvents (JobId, CreatedAt);
 CREATE INDEX IX_Tasks_ProjectId ON Tasks (ProjectId);
+CREATE INDEX IX_Tasks_Status ON Tasks (Status);
+CREATE UNIQUE INDEX UX_JobEvents_ServiceBusMessageId ON JobEvents (ServiceBusMessageId)
+    WHERE ServiceBusMessageId IS NOT NULL;
 
 INSERT INTO Projects (Id, Name, RepoUrl, Branch, DefaultModel, DefaultMode, CreatedAt)
 VALUES ('000000000000', N'Unscoped', N'', N'main', N'gpt-5.4-nano', N'wait-for-human', GETUTCDATE());
-CREATE INDEX IX_Tasks_Status ON Tasks (Status);

@@ -1,2 +1,0 @@
--- Already handled in 006_job_pr_status.sql
--- This migration is kept for compatibility with DbUp journal

@@ -26,7 +26,16 @@ CREATE TABLE IF NOT EXISTS Jobs (
     StartedAt TEXT NULL,
     CompletedAt TEXT NULL,
     ResultSummary TEXT NULL,
-    ErrorMessage TEXT NULL
+    ErrorMessage TEXT NULL,
+    WorkBranch TEXT NULL,
+    GitCommitSha TEXT NULL,
+    PrUrl TEXT NULL,
+    PrDescription TEXT NULL,
+    IsArchived INTEGER NOT NULL DEFAULT 0,
+    PrId INTEGER NULL,
+    PrProvider TEXT NULL,
+    PrStatus TEXT NULL,
+    PrStatusCheckedAt TEXT NULL
 );
 
 CREATE TABLE IF NOT EXISTS Tasks (
@@ -57,8 +66,8 @@ CREATE TABLE IF NOT EXISTS JobEvents (
     JobId TEXT NOT NULL,
     EventType TEXT NOT NULL,
     Data TEXT NOT NULL,
-    CreatedAt TEXT NOT NULL DEFAULT (datetime('now')),
-    ServiceBusMessageId TEXT NULL
+    ServiceBusMessageId TEXT NULL,
+    CreatedAt TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
 CREATE INDEX IF NOT EXISTS IX_Jobs_Status ON Jobs (Status);
@@ -66,7 +75,7 @@ CREATE INDEX IF NOT EXISTS IX_Jobs_CreatedAt ON Jobs (CreatedAt DESC);
 CREATE INDEX IF NOT EXISTS IX_JobEvents_JobId_CreatedAt ON JobEvents (JobId, CreatedAt);
 CREATE INDEX IF NOT EXISTS IX_Tasks_ProjectId ON Tasks (ProjectId);
 CREATE INDEX IF NOT EXISTS IX_Tasks_Status ON Tasks (Status);
-CREATE UNIQUE INDEX IF NOT EXISTS UX_JobEvents_ServiceBusMessageId ON JobEvents (ServiceBusMessageId) WHERE ServiceBusMessageId IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS UX_JobEvents_ServiceBusMessageId ON JobEvents (ServiceBusMessageId);
 
 INSERT OR IGNORE INTO Projects (Id, Name, RepoUrl, Branch, DefaultModel, DefaultMode, CreatedAt)
 VALUES ('000000000000', 'Unscoped', '', 'main', 'gpt-5.4-nano', 'wait-for-human', datetime('now'));
