@@ -2,6 +2,3 @@ ALTER TABLE Jobs ADD COLUMN PrId INTEGER NULL;
 ALTER TABLE Jobs ADD COLUMN PrProvider TEXT NULL;
 ALTER TABLE Jobs ADD COLUMN PrStatus TEXT NULL;
 ALTER TABLE Jobs ADD COLUMN PrStatusCheckedAt TEXT NULL;
-
--- ServiceBusMessageId for JobEvents idempotency
-ALTER TABLE JobEvents ADD COLUMN ServiceBusMessageId TEXT NULL;
