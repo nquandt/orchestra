@@ -1,4 +1,2 @@
-ALTER TABLE JobEvents ADD COLUMN ServiceBusMessageId TEXT NULL;
-
-CREATE UNIQUE INDEX IF NOT EXISTS UX_JobEvents_ServiceBusMessageId ON JobEvents (ServiceBusMessageId)
-    WHERE ServiceBusMessageId IS NOT NULL;
+-- Already handled in 005_job_pr_status.sql
+-- This migration is kept for compatibility with DbUp journal
