@@ -57,7 +57,8 @@ CREATE TABLE IF NOT EXISTS JobEvents (
     JobId TEXT NOT NULL,
     EventType TEXT NOT NULL,
     Data TEXT NOT NULL,
-    CreatedAt TEXT NOT NULL DEFAULT (datetime('now'))
+    CreatedAt TEXT NOT NULL DEFAULT (datetime('now')),
+    ServiceBusMessageId TEXT NULL
 );
 
 CREATE INDEX IF NOT EXISTS IX_Jobs_Status ON Jobs (Status);
@@ -65,6 +66,7 @@ CREATE INDEX IF NOT EXISTS IX_Jobs_CreatedAt ON Jobs (CreatedAt DESC);
 CREATE INDEX IF NOT EXISTS IX_JobEvents_JobId_CreatedAt ON JobEvents (JobId, CreatedAt);
 CREATE INDEX IF NOT EXISTS IX_Tasks_ProjectId ON Tasks (ProjectId);
 CREATE INDEX IF NOT EXISTS IX_Tasks_Status ON Tasks (Status);
+CREATE UNIQUE INDEX IF NOT EXISTS UX_JobEvents_ServiceBusMessageId ON JobEvents (ServiceBusMessageId) WHERE ServiceBusMessageId IS NOT NULL;
 
 INSERT OR IGNORE INTO Projects (Id, Name, RepoUrl, Branch, DefaultModel, DefaultMode, CreatedAt)
 VALUES ('000000000000', 'Unscoped', '', 'main', 'gpt-5.4-nano', 'wait-for-human', datetime('now'));
