@@ -142,6 +142,61 @@ az containerapp logs show -n api -g rg-orchestra-v2 --tail 100
 - Git push metadata: worker emits `git.branch-pushed`; Processor should persist `WorkBranch` / `GitCommitSha` (API backfills from JobEvents if missing)
 - Secrets in Key Vault / `.env` — never commit
 
+---
+
+## ⚠️ Database Migrations: Data Preservation Policy
+
+**CRITICAL:** Migrations live in `src/Orchestra.Shared/Migrations/{SqlServer,Sqlite}/` and run **automatically on API startup**. Never perform destructive operations that lose job details, issue history, or audit data.
+
+### ✅ Safe patterns
+- **Add columns** — always nullable or with DEFAULT values
+- **Add tables** — for new entities; backfill if needed
+- **Add indexes** — improves perf, reversible
+- **Rename columns** — via ADD new + backfill + migrate app code + drop old (across releases)
+- **Conditional checks** — wrap all operations in `IF NOT EXISTS` / `IF EXISTS` so migrations are idempotent
+- **Breaking schema changes** — create v2 tables, write migration script to transfer data, update app models/repos to use v2, then optionally drop v1 in a *separate future release*
+
+### ❌ Forbidden
+- `DROP COLUMN` — loses historical data forever
+- `DROP TABLE` — loses all records (use archival table + soft-delete instead)
+- `ALTER TABLE ALTER COLUMN` without dropping dependent constraints first
+- `TRUNCATE` — unconditionally clears records
+- Migrations that fail on any database state — always use `BEGIN TRY / END CATCH` or defensive `IF EXISTS` checks
+
+### Migration best practices
+1. **Idempotent** — safe to run multiple times (e.g., `IF NOT EXISTS (SELECT 1 FROM sys.columns WHERE...)` before `ALTER`)
+2. **Progressive** — incremental schema evolution, never destructive
+3. **Testable locally** — run against SQLite first, then verify SQL Server syntax
+4. **Defensive** — wrap constraint operations in try/catch; use INFORMATION_SCHEMA for reliable checks
+5. **Documented** — include comments explaining why (e.g., "/* Populate root project for unscoped tasks */")
+
+### Example: Making a nullable column NOT NULL
+
+```sql
+-- ✅ Safe: backfill, drop constraints, alter, recreate
+DECLARE @Default NVARCHAR(12) = '000000000000';
+
+-- Backfill any nulls with a sensible default
+UPDATE MyTable SET MyColumn = @Default WHERE MyColumn IS NULL;
+
+-- Drop dependent constraints
+IF EXISTS (SELECT 1 FROM sys.foreign_keys WHERE name = 'FK_MyTable_Ref')
+    ALTER TABLE MyTable DROP CONSTRAINT FK_MyTable_Ref;
+IF EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'IX_MyTable_MyColumn')
+    DROP INDEX IX_MyTable_MyColumn ON MyTable;
+
+-- Make NOT NULL
+IF EXISTS (SELECT 1 FROM INFORMATION_SCHEMA.COLUMNS 
+           WHERE TABLE_NAME = 'MyTable' AND COLUMN_NAME = 'MyColumn' AND IS_NULLABLE = 'YES')
+    ALTER TABLE MyTable ALTER COLUMN MyColumn NVARCHAR(12) NOT NULL;
+
+-- Recreate constraints
+IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'IX_MyTable_MyColumn')
+    CREATE INDEX IX_MyTable_MyColumn ON MyTable (MyColumn);
+IF NOT EXISTS (SELECT 1 FROM sys.foreign_keys WHERE name = 'FK_MyTable_Ref')
+    ALTER TABLE MyTable ADD CONSTRAINT FK_MyTable_Ref FOREIGN KEY (MyColumn) REFERENCES RefTable(Id);
+```
+
 ## Spec documents
 
 - `spec/README.md` — document map
