@@ -1,0 +1,153 @@
+using Orchestra.Shared.Models;
+using Orchestra.Shared.Services;
+using Xunit;
+using TaskStatus = Orchestra.Shared.Models.TaskStatus;
+
+namespace Orchestra.Shared.Tests;
+
+public class TaskLifecycleTests
+{
+    [Theory]
+    [InlineData("auto-continue", JobStatus.Completed, TaskStatus.Completed)]
+    [InlineData("wait-for-human", JobStatus.Completed, TaskStatus.WaitingHuman)]
+    [InlineData("auto-continue", JobStatus.Failed, TaskStatus.Failed)]
+    [InlineData("wait-for-human", JobStatus.Failed, TaskStatus.Failed)]
+    [InlineData("auto-continue", JobStatus.Cancelled, TaskStatus.Ready)]
+    public void StatusAfterJobTerminal_maps_by_mode(string mode, JobStatus jobStatus, TaskStatus expected)
+    {
+        var job = new Job { Id = "j1", TaskId = null, GitCommitSha = null };
+        Assert.Equal(expected, TaskLifecycle.StatusAfterJobTerminal(jobStatus, mode, job));
+    }
+
+    [Fact]
+    public void StatusAfterJobTerminal_with_commits_and_task_link_goes_in_review()
+    {
+        var job = new Job { Id = "j1", TaskId = "t1", GitCommitSha = "abc123" };
+        Assert.Equal(
+            TaskStatus.InReview,
+            TaskLifecycle.StatusAfterJobTerminal(JobStatus.Completed, "auto-continue", job));
+    }
+
+    [Fact]
+    public void UsesPrMergedGate_requires_task_link_and_commit()
+    {
+        Assert.False(TaskLifecycle.UsesPrMergedGate(new Job { TaskId = "t1" }));
+        Assert.False(TaskLifecycle.UsesPrMergedGate(new Job { GitCommitSha = "abc" }));
+        Assert.True(TaskLifecycle.UsesPrMergedGate(new Job { TaskId = "t1", GitCommitSha = "abc" }));
+    }
+
+    [Theory]
+    [InlineData(JobStatus.Running, true)]
+    [InlineData(JobStatus.Queued, true)]
+    [InlineData(JobStatus.Completed, false)]
+    [InlineData(JobStatus.Failed, false)]
+    public void IsActiveJob(JobStatus status, bool expected) =>
+        Assert.Equal(expected, TaskLifecycle.IsActiveJob(status));
+
+    [Fact]
+    public void ApplyJobResultToTask_copies_summary_and_branch()
+    {
+        var task = new AgentTask { Id = "t1", Mode = "auto-continue" };
+        var job = new Job
+        {
+            Id = "j1",
+            Status = JobStatus.Completed,
+            ResultSummary = "Built the API",
+            WorkBranch = "orchestra/j1",
+            CompletedAt = DateTime.UtcNow,
+        };
+
+        TaskLifecycle.ApplyJobResultToTask(task, job);
+
+        Assert.Equal("Built the API", task.ResultSummary);
+        Assert.Equal("orchestra/j1", task.GitBranch);
+        Assert.NotNull(task.CompletedAt);
+    }
+
+    [Fact]
+    public void ApplyJobResultToTask_does_not_set_completed_at_for_in_review()
+    {
+        var task = new AgentTask { Id = "t1", Status = TaskStatus.InReview };
+        var job = new Job
+        {
+            Id = "j1",
+            Status = JobStatus.Completed,
+            TaskId = "t1",
+            GitCommitSha = "abc",
+            CompletedAt = DateTime.UtcNow,
+        };
+
+        TaskLifecycle.ApplyJobResultToTask(task, job);
+
+        Assert.Null(task.CompletedAt);
+    }
+}
+
+public class TaskJobServiceTests
+{
+    [Fact]
+    public void ValidateCanRun_blocks_active_job()
+    {
+        var task = new AgentTask { Id = "t1", Status = TaskStatus.Ready };
+        var active = new Job { Id = "j1", Status = JobStatus.Running };
+
+        var (ok, error) = TaskJobService.ValidateCanRun(task, active);
+
+        Assert.False(ok);
+        Assert.Contains("active job", error, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void ValidateCanRun_blocks_in_review()
+    {
+        var task = new AgentTask { Id = "t1", Status = TaskStatus.InReview };
+        var (ok, error) = TaskJobService.ValidateCanRun(task, null);
+        Assert.False(ok);
+        Assert.Contains("PR merge", error, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void ValidateCanRun_allows_ready_task()
+    {
+        var task = new AgentTask { Id = "t1", Status = TaskStatus.Ready };
+        var (ok, _) = TaskJobService.ValidateCanRun(task, null);
+        Assert.True(ok);
+    }
+
+    [Fact]
+    public void ValidateCanRun_allows_failed_retry()
+    {
+        var task = new AgentTask { Id = "t1", Status = TaskStatus.Failed };
+        var (ok, _) = TaskJobService.ValidateCanRun(task, null);
+        Assert.True(ok);
+    }
+
+    [Fact]
+    public void CreateJobFromTask_sets_task_link_and_prompt()
+    {
+        var task = new AgentTask
+        {
+            Id = "abc123",
+            Title = "Build API",
+            Description = "Implement endpoints",
+            RoleId = "engineer",
+            ProjectId = "p1",
+        };
+        var project = new Project
+        {
+            Id = "p1",
+            RepoUrl = "https://github.com/org/repo",
+            Branch = "main",
+            DefaultModel = "gpt-4.1",
+        };
+
+        var job = TaskJobService.CreateJobFromTask(task, project);
+
+        Assert.Equal("abc123", job.TaskId);
+        Assert.Equal("p1", job.ProjectId);
+        Assert.Equal("https://github.com/org/repo", job.RepoUrl);
+        Assert.Equal("gpt-4.1", job.Model);
+        Assert.Contains("engineer", job.Prompt);
+        Assert.Contains("Build API", job.Prompt);
+    }
+}

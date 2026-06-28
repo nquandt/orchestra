@@ -25,7 +25,7 @@ Short, memorable, fits the "orchestra" theme.
 3. **Exit codes matter** — 0 = success, 1 = error, 2 = validation error
 4. **Idempotent where possible** — re-running a command shouldn't break things
 5. **No interactive prompts** — agents can't answer prompts; use flags
-6. **Auth via environment** — `ORCA_API_URL` and `ORCA_TOKEN` (injected at sandbox start)
+6. **Auth** — sandboxes: `ORCA_API_URL` + `ORCA_TOKEN` (injected). Local dev: `orca login`, or `az login` via `DefaultAzureCredential` (skipped when `ORCA_JOB_ID` is set)
 7. **Offline-safe help** — `--help` works without network/auth
 
 ---
@@ -37,7 +37,7 @@ orca — Orchestra CLI for agent workloads
 
 COMMANDS:
   task          Manage tasks (create, list, update, complete, fail)
-  job           Manage jobs (list, status, logs)
+  job           Manage jobs (list, status, events, inspect, cancel)
   project       Manage projects
   git           Git helpers (branch, push, pr)
   whoami        Show current agent identity and context
@@ -58,6 +58,7 @@ FLAGS:
 orca task create          Create a new task (child of current task)
 orca task list            List tasks for the current project
 orca task get <id>        Get task details
+orca task note            Leave agent notes without completing the task
 orca task update <id>     Update task status/result
 orca task complete        Mark the current task as completed
 orca task fail            Mark the current task as failed
@@ -89,6 +90,21 @@ orca task create \
   "dependencies": ["t-0042", "t-0043"]
 }
 ```
+
+#### `orca task note`
+
+Leave findings on a task **without** changing status. Use for validation, audit, and `wait-for-human` work. See [task-notes.md](task-notes.md).
+
+```
+orca task note \
+  --summary "Validated JobView SSE: message_update OK, tool_execution_* OK, HITL dialog renders"
+
+orca task note \
+  --summary "Gap: PR button disabled when prUrl set" \
+  --artifact src/Orchestra.Web/pages/JobView.tsx
+```
+
+Does **not** complete the task. Job exit + Processor moves the task to `WaitingHuman` (or `InReview` when commits were pushed).
 
 #### `orca task complete`
 
@@ -129,11 +145,16 @@ orca task list --tree                   # Show dependency tree
 ### `orca job` — Job Management
 
 ```
-orca job list             List jobs
-orca job status <id>      Get job status
-orca job logs <id>        Stream job logs (SSE events)
+orca job list             List jobs (includes commit + PR URL columns)
+orca job status <id>      Get full job record
+orca job events <id>      Persisted event log (git, handoff, pr.*, lifecycle)
+orca job inspect <id>     Git/PR diagnostics — why auto-PR did or did not run
+orca job wait <id>        Poll until terminal status
 orca job cancel <id>      Cancel a running job
 ```
+
+`orca job inspect` calls `GET /api/jobs/{id}/diagnostics` and reports blockers such as
+`handoff_has_mergeable_changes_false`, `no_git_commit_sha`, or `pr_create_failed`.
 
 ---
 
@@ -196,8 +217,9 @@ orca whoami
 | Variable | Description |
 |----------|-------------|
 | `ORCA_API_URL` | Orchestra API base URL |
-| `ORCA_TOKEN` | Auth token for API calls |
-| `ORCA_JOB_ID` | Current job ID |
+| `ORCA_TOKEN` | Auth token for API calls (worker sandboxes; highest priority) |
+| `ORCA_JOB_ID` | Current job ID (disables Azure credential fallback when set) |
+| `ORCA_DISABLE_AZURE_AUTH` | Set to `1` to skip `DefaultAzureCredential` locally |
 | `ORCA_TASK_ID` | Current task ID (if task-driven) |
 | `ORCA_PROJECT_ID` | Current project ID |
 | `ORCA_ROLE` | Agent's role (engineer, architect, etc.) |
@@ -256,7 +278,11 @@ orca task create --title "Fix the login bug" --role engineer --mode auto-continu
 
 ### Mark current task done
 \`\`\`bash
+orca task note --summary "Validated SSE rendering — all event types OK"
+# wait-for-human: note only; human approves on task board
+
 orca task complete --summary "Fixed the login bug by updating the auth middleware"
+# auto-continue: closes task and unlocks dependents
 \`\`\`
 
 ### Push changes and create PR
@@ -282,6 +308,7 @@ POST   /api/tasks                    → create task
 GET    /api/tasks                    → list tasks (with filters)
 GET    /api/tasks/{id}               → get task
 PATCH  /api/tasks/{id}               → update task
+POST   /api/tasks/{id}/note             → leave agent notes (no status change)
 POST   /api/tasks/{id}/complete      → mark completed with result
 POST   /api/tasks/{id}/fail          → mark failed with reason
 

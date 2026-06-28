@@ -1,11 +1,20 @@
 using System.Text.Json;
+using Azure.Identity;
 using Azure.Messaging.ServiceBus;
+using Azure.Extensions.AspNetCore.Configuration.Secrets;
 using Orchestra.Shared.Data;
 using Orchestra.Shared.Messaging;
 using Orchestra.Shared.Models;
 using Orchestra.Shared.Services;
 
 var builder = Host.CreateApplicationBuilder(args);
+
+// Azure Key Vault (git credentials for auto PR creation)
+var kvUri = builder.Configuration.GetConnectionString("keyvault")
+    ?? builder.Configuration["KeyVault:Uri"]
+    ?? Environment.GetEnvironmentVariable("KEYVAULT_URI");
+if (!string.IsNullOrEmpty(kvUri))
+    builder.Configuration.AddAzureKeyVault(new Uri(kvUri), new DefaultAzureCredential());
 
 builder.AddServiceDefaults();
 
@@ -22,6 +31,13 @@ DataServiceExtensions.RegisterDapperTypeHandlers();
 builder.Services.AddSingleton<IDbConnectionFactory>(new DbConnectionFactory(connStr));
 builder.Services.AddScoped<JobRepository>();
 builder.Services.AddScoped<JobEventRepository>();
+builder.Services.AddScoped<TaskRepository>();
+builder.Services.AddSingleton<CredentialService>();
+builder.Services.AddHttpClient();
+builder.Services.AddSingleton<PullRequestService>();
+builder.Services.AddSingleton(sp => new JobEventPublisher(sp.GetRequiredService<ServiceBusClient>()));
+builder.Services.AddSingleton<PrEventHandler>();
+builder.Services.AddSingleton<JobPullRequestService>();
 
 // Service Bus
 var sbConn = builder.Configuration.GetConnectionString("messaging");
@@ -54,15 +70,21 @@ public class JobEventProcessor : BackgroundService
     private readonly ILogger<JobEventProcessor> _logger;
     private readonly ServiceBusClient _sbClient;
     private readonly IServiceScopeFactory _scopeFactory;
+    private readonly JobPullRequestService _prService;
     private long _received = 0;
     private long _completed = 0;
     private long _failed = 0;
 
-    public JobEventProcessor(ILogger<JobEventProcessor> logger, ServiceBusClient sbClient, IServiceScopeFactory scopeFactory)
+    public JobEventProcessor(
+        ILogger<JobEventProcessor> logger,
+        ServiceBusClient sbClient,
+        IServiceScopeFactory scopeFactory,
+        JobPullRequestService prService)
     {
         _logger = logger;
         _sbClient = sbClient;
         _scopeFactory = scopeFactory;
+        _prService = prService;
     }
 
     protected override async Task ExecuteAsync(CancellationToken ct)
@@ -162,16 +184,26 @@ public class JobEventProcessor : BackgroundService
         var jobs = scope.ServiceProvider.GetRequiredService<JobRepository>();
         var events = scope.ServiceProvider.GetRequiredService<JobEventRepository>();
 
-        // Persist to DB
-        _logger.LogDebug("Appending event {Type} for job {JobId}", evt.EventType, evt.JobId);
-        await events.AppendAsync(new JobEvent
+        var appended = await events.TryAppendAsync(new JobEvent
         {
             JobId = evt.JobId,
             EventType = evt.EventType,
             Data = evt.Data ?? "{}",
             CreatedAt = DateTime.UtcNow
-        });
-        _logger.LogDebug("Event appended successfully");
+        }, msg.MessageId);
+
+        if (!appended)
+        {
+            _logger.LogDebug(
+                "Duplicate Service Bus message {MessageId} for job {JobId} event {Type} — skipping append",
+                msg.MessageId, evt.JobId, evt.EventType);
+        }
+
+        if (IsPrPipelineEvent(evt.EventType))
+        {
+            await HandlePrPipelineEventAsync(scope, evt, ct);
+            return;
+        }
 
         if (evt.EventType == "worker.started" || evt.EventType == "assistant_message")
         {
@@ -222,7 +254,7 @@ public class JobEventProcessor : BackgroundService
             {
                 await TryUpdateJobGitAsync(evt, jobs);
             }
-            else if (evt.EventType is "job.handoff" or "worker.completed")
+            else if (evt.EventType == "job.handoff")
             {
                 await TryApplyJobHandoffAsync(evt, jobs);
             }
@@ -239,7 +271,19 @@ public class JobEventProcessor : BackgroundService
         }
         if (job.Status is JobStatus.Completed or JobStatus.Failed or JobStatus.Cancelled)
         {
-            _logger.LogDebug("Job {JobId} already in terminal state {Status}, skipping", evt.JobId, job.Status);
+            if (!appended)
+            {
+                _logger.LogInformation(
+                    "Redelivered {EventType} for job {JobId} (already {Status}) — running idempotent follow-ups",
+                    evt.EventType, evt.JobId, job.Status);
+                await RunTerminalFollowUpsAsync(scope, job, evt, ct);
+            }
+            else
+            {
+                _logger.LogDebug(
+                    "Job {JobId} already in terminal state {Status}, skipping lifecycle",
+                    evt.JobId, job.Status);
+            }
             return;
         }
 
@@ -271,12 +315,86 @@ public class JobEventProcessor : BackgroundService
             _logger.LogInformation("Job {JobId} → {Status} (pi_exit code={Code})", evt.JobId, job.Status, code);
         }
 
-        _logger.LogInformation("Updating job {JobId} status to {Status}", evt.JobId, job.Status);
-        await jobs.UpdateAsync(job);
-        _logger.LogInformation("Job {JobId} update complete", evt.JobId);
+        if (evt.EventType == "worker.completed")
+        {
+            await jobs.CompleteWithHandoffAsync(job);
+            _logger.LogInformation("Job {JobId} update complete (completed + handoff)", evt.JobId);
+        }
+        else
+        {
+            _logger.LogInformation("Updating job {JobId} status to {Status}", evt.JobId, job.Status);
+            await jobs.UpdateAsync(job);
+            _logger.LogInformation("Job {JobId} update complete", evt.JobId);
+        }
 
-        await TryDeleteSandboxAsync(scope, job, ct);
+        if (evt.EventType == "worker.completed" && job.Status == JobStatus.Completed)
+            await TryAutoCreatePullRequestAsync(scope, job, evt.Data, ct);
+
+        await RunTerminalFollowUpsAsync(scope, job, evt, ct);
     }
+
+    private async Task RunTerminalFollowUpsAsync(
+        IServiceScope scope, Job job, JobEventMessage evt, CancellationToken ct)
+    {
+        if (!string.IsNullOrEmpty(job.TaskId))
+        {
+            await TaskLifecycle.SyncFromJobAsync(
+                scope.ServiceProvider.GetRequiredService<TaskRepository>(), job);
+        }
+
+        if (job.Status is JobStatus.Completed or JobStatus.Failed or JobStatus.Cancelled)
+            await TryDeleteSandboxAsync(scope, job, ct);
+    }
+
+    private async Task HandlePrPipelineEventAsync(IServiceScope scope, JobEventMessage evt, CancellationToken ct)
+    {
+        var prHandler = scope.ServiceProvider.GetRequiredService<PrEventHandler>();
+        var jobs = scope.ServiceProvider.GetRequiredService<JobRepository>();
+        var tasks = scope.ServiceProvider.GetRequiredService<TaskRepository>();
+        var events = scope.ServiceProvider.GetRequiredService<JobEventRepository>();
+
+        if (evt.EventType == "pr.status-check")
+        {
+            await prHandler.HandleStatusCheckAsync(evt.JobId, evt.Data, jobs, tasks, events, ct);
+            return;
+        }
+
+        var job = await jobs.GetByIdAsync(evt.JobId);
+        if (job is null) return;
+
+        if (evt.EventType == "pr.merged")
+            await prHandler.OnPrMergedAsync(job, jobs, tasks, events, ct);
+        else if (evt.EventType == "pr.closed")
+            await prHandler.OnPrClosedAsync(job, jobs, tasks, events, ct);
+    }
+
+    private async Task TryAutoCreatePullRequestAsync(
+        IServiceScope scope, Job job, string? handoffData, CancellationToken ct)
+    {
+        if (!_prService.ShouldAutoCreate(job, handoffData))
+        {
+            _logger.LogDebug(
+                "Auto PR skipped for job {JobId}: sha={Sha} prUrl={PrUrl} handoffLen={Len}",
+                job.Id, job.GitCommitSha ?? "(none)", job.PrUrl ?? "(none)", handoffData?.Length ?? 0);
+            return;
+        }
+
+        var jobs = scope.ServiceProvider.GetRequiredService<JobRepository>();
+        var events = scope.ServiceProvider.GetRequiredService<JobEventRepository>();
+        var tasks = scope.ServiceProvider.GetRequiredService<TaskRepository>();
+
+        try
+        {
+            await _prService.TryAutoCreateAsync(job, jobs, events, tasks, handoffData, ct);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Auto PR creation failed for job {JobId}", job.Id);
+        }
+    }
+
+    private static bool IsPrPipelineEvent(string eventType) =>
+        eventType is "pr.status-check" or "pr.merged" or "pr.closed";
 
     private static bool IsTerminalLifecycleEvent(string eventType) =>
         eventType is "shim_event" or "worker.completed" or "worker_error" or "worker.error";
@@ -307,15 +425,17 @@ public class JobEventProcessor : BackgroundService
         if (job is null) return;
 
         JobLifecycle.ApplyGitPush(job, evt.Data);
-        await jobs.UpdateAsync(job);
+        await jobs.UpdateGitFieldsAsync(job);
     }
 
     private static async Task TryApplyJobHandoffAsync(JobEventMessage evt, JobRepository jobs)
     {
         var job = await jobs.GetByIdAsync(evt.JobId);
         if (job is null) return;
+        if (job.Status is JobStatus.Completed or JobStatus.Failed or JobStatus.Cancelled)
+            return;
         if (JobLifecycle.ApplyHandoff(job, evt.Data))
-            await jobs.UpdateAsync(job);
+            await jobs.UpdateHandoffFieldsAsync(job);
     }
 
     private static async Task TryUpdateJobModelAsync(JobEventMessage evt, JobRepository jobs)

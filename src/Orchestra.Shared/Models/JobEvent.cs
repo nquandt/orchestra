@@ -7,4 +7,6 @@ public class JobEvent
     public string EventType { get; set; } = string.Empty;
     public string Data { get; set; } = string.Empty; // raw JSON from pi RPC
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
+    /// <summary>Azure Service Bus MessageId — dedupes redelivered worker events.</summary>
+    public string? ServiceBusMessageId { get; set; }
 }

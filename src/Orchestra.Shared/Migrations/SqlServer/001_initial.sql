@@ -33,7 +33,7 @@ CREATE TABLE Jobs (
 
 CREATE TABLE Tasks (
     Id NVARCHAR(12) NOT NULL,
-    ProjectId NVARCHAR(12) NULL,
+    ProjectId NVARCHAR(12) NOT NULL,
     ParentId NVARCHAR(12) NULL,
     AssignedJobId NVARCHAR(12) NULL,
     Title NVARCHAR(500) NOT NULL,
@@ -68,4 +68,7 @@ CREATE INDEX IX_Jobs_Status ON Jobs (Status);
 CREATE INDEX IX_Jobs_CreatedAt ON Jobs (CreatedAt DESC);
 CREATE INDEX IX_JobEvents_JobId_CreatedAt ON JobEvents (JobId, CreatedAt);
 CREATE INDEX IX_Tasks_ProjectId ON Tasks (ProjectId);
+
+INSERT INTO Projects (Id, Name, RepoUrl, Branch, DefaultModel, DefaultMode, CreatedAt)
+VALUES ('000000000000', N'Unscoped', N'', N'main', N'gpt-5.4-nano', N'wait-for-human', GETUTCDATE());
 CREATE INDEX IX_Tasks_Status ON Tasks (Status);

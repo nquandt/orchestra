@@ -16,6 +16,7 @@ function registerTaskCommands(program) {
     .description("Create a new task (child of current task if ORCA_TASK_ID is set)")
     .requiredOption("--title <title>", "Task title")
     .option("--description <desc>", "Task description (prompt for the agent)", "")
+    .option("--project-id <id>", "Project ID (default: $ORCA_PROJECT_ID)")
     .option("--role <role>", "Role to execute this task (engineer, architect, reviewer, etc.)")
     .option("--mode <mode>", "Execution mode: auto-continue or wait-for-human", "wait-for-human")
     .option("--depends-on <ids>", "Comma-separated task IDs this depends on")
@@ -47,7 +48,7 @@ Examples:
         title: opts.title,
         description: opts.description,
         parentId: cfg.taskId || null,
-        projectId: cfg.projectId || null,
+        projectId: opts.projectId || cfg.projectId || null,
         roleId: opts.role || null,
         mode: opts.mode,
         dependencyIds: opts.dependsOn || null,
@@ -124,6 +125,106 @@ Examples:
         token: cfg.token,
       });
       print(result, { format: program.opts().format });
+    });
+
+  // ── task run ──────────────────────────────────────────────────────────────
+  task
+    .command("run <id>")
+    .description("Start a sandbox job for a ready or failed task")
+    .addHelpText("after", "\nExamples:\n  orca task run abc123")
+    .action(async (id) => {
+      const cfg = getConfig(program.opts());
+      const err = validateConfig(cfg);
+      if (err) error(err, 2);
+
+      const result = await request(cfg.apiUrl, `/api/tasks/${id}/run`, {
+        method: "POST",
+        token: cfg.token,
+      });
+      print(result, { format: program.opts().format });
+      success(`Job started for task ${id}: ${result.job?.id ?? "unknown"}`);
+    });
+
+  // ── task approve ──────────────────────────────────────────────────────────
+  task
+    .command("approve <id>")
+    .description("Approve a wait-for-human task and return it to Ready")
+    .addHelpText("after", "\nExamples:\n  orca task approve abc123")
+    .action(async (id) => {
+      const cfg = getConfig(program.opts());
+      const err = validateConfig(cfg);
+      if (err) error(err, 2);
+
+      const result = await request(cfg.apiUrl, `/api/tasks/${id}/approve`, {
+        method: "POST",
+        token: cfg.token,
+      });
+      print(result, { format: program.opts().format });
+      success(`Task ${id} approved → Ready`);
+    });
+
+  // ── task jobs ─────────────────────────────────────────────────────────────
+  task
+    .command("jobs <id>")
+    .description("List jobs that ran for a task")
+    .addHelpText("after", "\nExamples:\n  orca task jobs abc123")
+    .action(async (id) => {
+      const cfg = getConfig(program.opts());
+      const err = validateConfig(cfg);
+      if (err) error(err, 2);
+
+      const result = await request(cfg.apiUrl, `/api/tasks/${id}/jobs`, {
+        token: cfg.token,
+      });
+      print(result, {
+        format: program.opts().format,
+        columns: ["id", "status", "model", "createdAt"],
+        headers: { id: "JOB", createdAt: "CREATED" },
+      });
+    });
+
+  // ── task note ─────────────────────────────────────────────────────────────
+  task
+    .command("note")
+    .description("Leave agent notes on a task without changing its status")
+    .option("--task-id <id>", "Task ID (default: $ORCA_TASK_ID)")
+    .option("--summary <text>", "Notes: findings, pass/fail, file paths")
+    .option("--artifact <path...>", "Artifact paths or URLs (repeatable)")
+    .option("--append", "Append to existing notes instead of replacing")
+    .addHelpText(
+      "after",
+      `
+Examples:
+  orca task note --summary "Validated JobView SSE handling — all event types render correctly"
+  orca task note --summary "Gap found in PR button logic" --artifact src/Orchestra.Web/JobView.tsx
+  orca task note --append --summary "Follow-up: also checked TaskBoard column mapping"`
+    )
+    .action(async (opts) => {
+      const cfg = getConfig(program.opts());
+      const err = validateConfig(cfg);
+      if (err) error(err, 2);
+
+      const taskId = opts.taskId || cfg.taskId;
+      if (!taskId) error("No task ID. Set ORCA_TASK_ID or pass --task-id.", 2);
+
+      const summary = opts.summary?.trim() ?? "";
+      const artifacts = opts.artifact || [];
+      if (!summary && artifacts.length === 0)
+        error("Provide --summary and/or --artifact.", 2);
+
+      const body = {
+        summary: summary || null,
+        artifacts: artifacts.length > 0 ? artifacts : null,
+        append: !!opts.append,
+      };
+
+      const result = await request(cfg.apiUrl, `/api/tasks/${taskId}/note`, {
+        method: "POST",
+        body,
+        token: cfg.token,
+      });
+      print(result, { format: program.opts().format });
+      success(`Notes saved on task ${taskId}`);
     });
 
   // ── task complete ─────────────────────────────────────────────────────────

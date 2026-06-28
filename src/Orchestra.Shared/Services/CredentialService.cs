@@ -1,15 +1,17 @@
 using System.Text.Json;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.Logging;
 using Orchestra.Shared.Models;
 
-namespace Orchestra.Api.Services;
+namespace Orchestra.Shared.Services;
 
 /// <summary>
 /// Manages git credentials.
-/// 
+///
 /// In cloud: credentials are stored in Azure Key Vault as secrets named "git-cred--{slug}"
 /// with JSON values: { "name": "My ADO", "type": "ado", "pat": "..." }
 /// Key Vault is loaded into IConfiguration at startup, so all secrets are available as config keys.
-/// 
+///
 /// Locally: credentials come from .env (ADO_PAT/GITHUB_PAT) or appsettings GitCredentials section.
 /// </summary>
 public class CredentialService
@@ -27,9 +29,6 @@ public class CredentialService
     {
         var creds = new List<GitCredential>();
 
-        // Key Vault secrets loaded into IConfiguration:
-        // Secret "git-cred--milwaukee-ado" becomes config key "git-cred:milwaukee-ado"
-        // (Azure Key Vault config provider replaces -- with :)
         foreach (var kvp in _config.GetSection("git-cred").GetChildren())
         {
             if (!string.IsNullOrEmpty(kvp.Value))
@@ -39,7 +38,6 @@ public class CredentialService
             }
         }
 
-        // Also check structured config section: GitCredentials:[{name, type, pat}]
         var section = _config.GetSection("GitCredentials");
         if (section.Exists())
         {
@@ -53,7 +51,6 @@ public class CredentialService
             }
         }
 
-        // Backward compat: flat env vars
         var adoPat = _config["Git:Ado:Pat"];
         if (!string.IsNullOrEmpty(adoPat) && !creds.Any(c => c.Type == "ado"))
             creds.Add(new GitCredential("Azure DevOps (default)", "ado", adoPat));

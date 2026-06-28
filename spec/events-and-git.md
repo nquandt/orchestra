@@ -366,7 +366,7 @@ PRs are created **on human action** via the Orchestra API. The API uses stored c
   → Response { url, prId }
 ```
 
-`orca git pr` calls the same endpoint from inside a sandbox (future task-linked jobs).
+`orca git pr` calls the same endpoint from inside a sandbox (future task-linked jobs). When `Job.TaskId` is set, `pr.created` copies `Job.PrUrl` to the linked task's artifacts — task status unchanged by default ([task-job-lifecycle.md](task-job-lifecycle.md)).
 
 ### PR body template
 
@@ -395,8 +395,59 @@ Request body may override `title` and `description` (UI preview/edit, P2).
 |-------|------|
 | `git.branch-pushed` | Worker pushed `orchestra/<jobId>` |
 | `job.handoff` | Worker exit — summary, diff stat, PR draft |
-| `pr.created` | API successfully opened PR |
+| `pr.created` | API / Processor auto-PR successfully opened PR |
 | `pr.failed` | API could not open PR (branch missing, auth, etc.) |
+| `pr.status-check` | Lazy refresh, post-`pr.created`, or future scheduler — asks Processor to poll provider |
+| `pr.merged` | Status-check or webhook — PR merged into target branch |
+| `pr.closed` | Status-check or webhook — PR closed/abandoned without merge |
+| `pr.status-checked` | Status-check found PR still open (audit only) |
+
+### Event deduplication (Processor)
+
+Worker events arrive on **`job-events`** via Azure Service Bus (at-least-once delivery). If the Processor persists an event then throws before completing the message, Service Bus redelivers — previously causing duplicate rows (e.g. many `worker.completed` for one exit).
+
+**Fix:**
+
+1. Store Service Bus `MessageId` on `JobEvents.ServiceBusMessageId` (unique when set).
+2. `TryAppendAsync` skips insert when `MessageId` already exists.
+3. On redelivery of a terminal event for an already-terminal job, run **idempotent follow-ups** (auto-PR, task sync, sandbox delete) without re-appending.
+
+Migration: `007_jobevents_message_id.sql` (SQL Server) / `006_jobevents_message_id.sql` (SQLite). Deploy via `./deploy.sh --api`; processor picks up code via `./deploy.sh --processor`.
+
+### PR status pipeline (implemented)
+
+All PR state transitions flow through **`job-events`** → Processor. Triggers are interchangeable; webhooks are optional acceleration.
+
+```
+Trigger (any)                    Processor handler
+─────────────────────────────────────────────────────────
+GET /api/tasks*  ──► pr.status-check ──► PullRequestService.GetStatus
+pr.created       ──► pr.status-check       ├─ merged  → pr.merged → task Completed
+(future) webhook ──► pr.merged / pr.closed ├─ closed  → pr.closed → task Failed
+(future) scheduler ──► pr.status-check     └─ open    → pr.status-checked (no-op)
+```
+
+**Lazy refresh (v1):** `GET /api/tasks` and `GET /api/tasks/{id}` publish `pr.status-check` for each `InReview` task whose job has `PrId` and `PrStatusCheckedAt` older than TTL (default 5 min). API returns current DB state; Task Board polls every ~5s.
+
+**Throttle:** Processor skips provider API call if checked recently unless event data has `force: true`.
+
+**Job columns:** `PrId`, `PrProvider`, `PrStatus` (`open` | `merged` | `closed`), `PrStatusCheckedAt`.
+
+### Provider status mapping
+
+| Provider | Merged | Closed (not merged) | Open |
+|----------|--------|---------------------|------|
+| GitHub | `state=closed` + `merged=true` | `state=closed` + `merged=false` | `state=open` |
+| ADO | `status=completed` | `status=abandoned` | `status=active` |
+
+### Future webhooks (P4)
+
+```
+POST /webhooks/github  → validate signature → resolve job by PrId + repo → publish pr.merged / pr.closed
+POST /webhooks/ado     → same pattern
+```
+
+Processor handles webhook events identically to status-check outcomes (no second code path). Poll loop remains fallback when webhooks are not configured.
 
 ### What we explicitly do NOT do
 

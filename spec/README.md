@@ -14,6 +14,8 @@
 | [security.md](security.md) | Identity, managed identity, egress, secrets |
 | [infra.md](infra.md) | Aspire AppHost, Azure resources, local vs cloud |
 | [tasks.md](tasks.md) | Self-orchestrating work queue, task graph, scheduler |
+| [task-job-lifecycle.md](task-job-lifecycle.md) | Tasks triggering jobs, retries, PR merge gate (`InReview` → events pipeline) |
+| [task-notes.md](task-notes.md) | Agent notes on tasks (`orca task note`, `ResultSummary`, validation workflows) |
 | [limits-and-concurrency.md](limits-and-concurrency.md) | Human-steered concurrency: features, caps, spawn limits, auto-run vs propose |
 | [roles.md](roles.md) | Agent roles (PO, Architect, Engineer, Reviewer), team model, feedback loops |
 | [events-and-git.md](events-and-git.md) | EDA, sandbox layout, worker git/handoff, API-driven PR creation (GitHub/ADO) |

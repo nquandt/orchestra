@@ -57,12 +57,13 @@ type TaskStatus =
   | "ready"            // dependencies met, eligible for pickup
   | "assigned"         // agent is working on it
   | "waiting-human"    // agent paused, needs human input
+  | "in-review"        // agent done, PR open — waiting for merge in provider
   | "completed"        // done successfully
   | "failed"           // agent failed or errored
   | "cancelled";
 
 interface TaskResult {
-  summary: string;                       // agent-written summary of what was done
+  summary: string;                       // agent-written summary of what was done (see task-notes.md)
   artifacts: string[];                   // file paths, PR URLs, etc.
   childTaskIds: string[];                // tasks spawned during execution
   sessionId: string;                     // pi session for full replay
@@ -72,6 +73,8 @@ interface TaskResult {
 ### Project
 
 Groups tasks under a repo + configuration.
+
+Every task has a `projectId`. Tasks created without an explicit project are assigned the **root project** (`000000000000`, name `"Unscoped"`). The root project has no repo — assign a real project (or run from a job with `ORCA_PROJECT_ID`) before `orca task run`.
 
 ```typescript
 interface Project {
@@ -177,9 +180,11 @@ The scheduler is a background service in the Orchestrator that continuously:
 
 1. Queries for tasks in `ready` status (all dependencies met)
 2. Checks concurrency limits (per-project, global)
-3. Provisions a sandbox and assigns the task
+3. Provisions a sandbox and assigns the task (`POST /api/tasks/{id}/run` — see [task-job-lifecycle.md](task-job-lifecycle.md))
 4. Monitors job completion
 5. On completion: evaluates dependent tasks, transitions them to `ready` if all deps met
+
+**Lifecycle rules** (one active job per task, PR does not auto-close, job terminal → task status): [task-job-lifecycle.md](task-job-lifecycle.md).
 
 ### Scheduler pseudocode
 
@@ -280,6 +285,7 @@ The task tool (`create_task`) is available in every agent session. With `mode: w
 |---|---------|--------|
 | TQ-01 | Max task graph depth? | → See [limits-and-concurrency.md](limits-and-concurrency.md) (`MaxTaskDepth`, spawn limits) |
 | TQ-02 | Should the agent tool be an extension, MCP server, or skill? Extension is cleanest but requires publishing a package. | Open |
-| TQ-03 | How does branching work? If "Build API" spawns a subtask that modifies the same files as "Build UI," they'll conflict. Do we need per-task branches + merge? | Open |
+| TQ-03 | How does branching work? If "Build API" spawns a subtask that modifies the same files as "Build UI," they'll conflict. Do we need per-task branches + merge? | → Partial: [events-and-git.md](events-and-git.md) integrator flow; task-scoped branches in [task-job-lifecycle.md](task-job-lifecycle.md) P3 |
 | TQ-04 | Cost controls — max concurrent sandboxes, max task depth, max tokens per task? | → See [limits-and-concurrency.md](limits-and-concurrency.md) |
 | TQ-05 | Should completed task results be injected as context into dependent tasks automatically? | Open |
+| TQ-06 | Tasks triggering jobs — multiple runs, PR vs complete? | → **Decided (spec):** [task-job-lifecycle.md](task-job-lifecycle.md) |

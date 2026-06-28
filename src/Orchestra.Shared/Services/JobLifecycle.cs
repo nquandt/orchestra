@@ -84,6 +84,35 @@ public static class JobLifecycle
     /// Backfill WorkBranch / GitCommitSha from persisted job events when the processor
     /// did not update the Jobs row (e.g. older processor builds).
     /// </summary>
+    private static readonly JobStatus[] ActiveJobStatuses =
+    [
+        JobStatus.Queued,
+        JobStatus.Provisioning,
+        JobStatus.Running,
+        JobStatus.Paused,
+        JobStatus.WaitingHuman,
+    ];
+
+    /// <summary>
+    /// Heal jobs stuck active after <c>worker.completed</c> was persisted (e.g. handoff race).
+    /// </summary>
+    public static bool ReconcileTerminalFromEvents(Job job, IEnumerable<JobEvent> events)
+    {
+        if (!ActiveJobStatuses.Contains(job.Status))
+            return false;
+
+        var list = events as IList<JobEvent> ?? events.ToList();
+        var completedEvt = list.LastOrDefault(e => e.EventType == "worker.completed");
+        if (completedEvt is null)
+            return false;
+
+        job.Status = JobStatus.Completed;
+        job.CompletedAt = completedEvt.CreatedAt;
+        job.ErrorMessage = null;
+        ApplyHandoff(job, completedEvt.Data);
+        return true;
+    }
+
     public static bool HydrateGitFromEvents(Job job, IEnumerable<JobEvent> events)
     {
         if (!string.IsNullOrEmpty(job.GitCommitSha) && !string.IsNullOrEmpty(job.WorkBranch))
@@ -111,6 +140,81 @@ public static class JobLifecycle
     }
 
     /// <summary>
+    /// Whether a completed job with pushed commits should automatically open a PR.
+    /// GitCommitSha is set only after a successful push (git.branch-pushed or handoff commitSha).
+    /// </summary>
+    public static bool ShouldAutoCreatePullRequest(Job job, bool autoCreateEnabled = true) =>
+        autoCreateEnabled
+        && job.Status == JobStatus.Completed
+        && string.IsNullOrEmpty(job.PrUrl)
+        && !string.IsNullOrEmpty(job.GitCommitSha)
+        && !string.IsNullOrEmpty(job.RepoUrl);
+
+    /// <summary>
+    /// Whether to attempt auto-PR on job completion. When <see cref="Job.GitCommitSha"/> is
+    /// already set (from <c>git.branch-pushed</c>), a successful push is sufficient — do not
+    /// let a pessimistic handoff <c>hasMergeableChanges: false</c> block PR creation.
+    /// </summary>
+    public static bool ShouldAttemptAutoPullRequest(Job job, string? handoffData, bool autoCreateEnabled = true)
+    {
+        if (!ShouldAutoCreatePullRequest(job, autoCreateEnabled))
+            return false;
+        if (!string.IsNullOrEmpty(job.GitCommitSha))
+            return true;
+        if (string.IsNullOrEmpty(handoffData))
+            return false;
+        return HandoffHasMergeableChanges(handoffData);
+    }
+
+    /// <summary>
+    /// Worker handoff includes this when commits were pushed and are ahead of trunk.
+    /// </summary>
+    public static bool HandoffHasMergeableChanges(string? data)
+    {
+        if (string.IsNullOrEmpty(data)) return false;
+        try
+        {
+            using var doc = JsonDocument.Parse(data);
+            var handoff = GetHandoffElement(doc.RootElement);
+            if (handoff.TryGetProperty("hasMergeableChanges", out var flag) && flag.ValueKind == JsonValueKind.True)
+                return true;
+            if (handoff.TryGetProperty("hasMergeableChanges", out flag) && flag.ValueKind == JsonValueKind.False)
+                return false;
+            if (handoff.TryGetProperty("commitsAheadOfTrunk", out var ahead)
+                && ahead.TryGetInt32(out var count))
+                return count > 0;
+            if (handoff.TryGetProperty("diffStat", out var diff))
+            {
+                var text = diff.GetString()?.Trim();
+                if (!string.IsNullOrEmpty(text)) return true;
+            }
+            return handoff.TryGetProperty("commitSha", out var sha)
+                && !string.IsNullOrWhiteSpace(sha.GetString());
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    public static string? ParseHandoffPrTitle(string? data)
+    {
+        if (string.IsNullOrEmpty(data)) return null;
+        try
+        {
+            using var doc = JsonDocument.Parse(data);
+            var handoff = GetHandoffElement(doc.RootElement);
+            if (!handoff.TryGetProperty("prTitle", out var prop)) return null;
+            var title = prop.GetString()?.Trim();
+            return string.IsNullOrEmpty(title) ? null : title;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
     /// Worker idle timeout after a turn (mirrors worker.mjs).
     /// </summary>
     public static int ResolveIdleTimeoutMs(
@@ -133,4 +237,7 @@ public static class JobLifecycle
         setter(text);
         return true;
     }
+
+    private static JsonElement GetHandoffElement(JsonElement root) =>
+        root.TryGetProperty("handoff", out var nested) ? nested : root;
 }

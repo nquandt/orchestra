@@ -1,48 +1,61 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useCallback } from 'react';
+import { Link } from '@tanstack/react-router';
 import {
   fetchTasks,
+  fetchTask,
   createTask,
+  updateTask,
+  completeTask,
+  failTask,
+  runTask,
+  approveTask,
+  fetchTaskJobs,
+  fetchProjects,
   type AgentTask,
+  type Job,
   type TaskStatus,
   type CreateTaskRequest,
+  type UpdateTaskRequest,
+  type Project,
 } from '../services/api';
 
 const COLUMNS: { key: TaskStatus | 'active'; label: string; statuses: TaskStatus[] }[] = [
   { key: 'Pending', label: 'Pending', statuses: ['Pending'] },
   { key: 'Ready', label: 'Ready', statuses: ['Ready'] },
   { key: 'active', label: 'Running', statuses: ['Assigned', 'WaitingHuman'] },
+  { key: 'InReview', label: 'In Review', statuses: ['InReview'] },
   { key: 'Completed', label: 'Completed', statuses: ['Completed'] },
   { key: 'Failed', label: 'Failed', statuses: ['Failed', 'Cancelled'] },
 ];
 
 const ROLES = ['product-owner', 'architect', 'engineer', 'reviewer', 'integrator'];
+const STATUSES: TaskStatus[] = ['Pending', 'Ready', 'Assigned', 'WaitingHuman', 'InReview', 'Completed', 'Failed', 'Cancelled'];
 
 export function TaskBoard() {
   const [tasks, setTasks] = useState<AgentTask[]>([]);
   const [showForm, setShowForm] = useState(false);
-  const [expandedId, setExpandedId] = useState<string | null>(null);
+  const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
   const [filterRole, setFilterRole] = useState('');
   const [filterStatus, setFilterStatus] = useState('');
 
-  const loadTasks = async () => {
+  const loadTasks = useCallback(async () => {
     const filters: Record<string, string> = {};
     if (filterRole) filters.roleId = filterRole;
     if (filterStatus) filters.status = filterStatus;
     setTasks(await fetchTasks(Object.keys(filters).length ? filters : undefined));
-  };
+  }, [filterRole, filterStatus]);
 
   useEffect(() => {
     loadTasks();
     const interval = setInterval(loadTasks, 5000);
     return () => clearInterval(interval);
-  }, [filterRole, filterStatus]);
+  }, [loadTasks]);
 
   const tasksByColumn = (statuses: TaskStatus[]) =>
     tasks.filter((t) => statuses.includes(t.status as TaskStatus));
 
   return (
     <div>
-      {/* Header */}
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1rem' }}>
         <h2 style={{ margin: 0 }}>Task Board</h2>
         <button onClick={() => setShowForm(!showForm)}>
@@ -50,7 +63,6 @@ export function TaskBoard() {
         </button>
       </div>
 
-      {/* Filters */}
       <div style={{ display: 'flex', gap: '0.75rem', marginBottom: '1rem', flexWrap: 'wrap' }}>
         <select value={filterRole} onChange={(e) => setFilterRole(e.target.value)} style={selectStyle}>
           <option value="">All Roles</option>
@@ -60,32 +72,29 @@ export function TaskBoard() {
         </select>
         <select value={filterStatus} onChange={(e) => setFilterStatus(e.target.value)} style={selectStyle}>
           <option value="">All Statuses</option>
-          <option value="Pending">Pending</option>
-          <option value="Ready">Ready</option>
-          <option value="Assigned">Assigned</option>
-          <option value="WaitingHuman">Waiting Human</option>
-          <option value="Completed">Completed</option>
-          <option value="Failed">Failed</option>
-          <option value="Cancelled">Cancelled</option>
+          {STATUSES.map((s) => (
+            <option key={s} value={s}>
+              {s === 'WaitingHuman' ? 'Waiting Human' : s === 'InReview' ? 'In Review' : s}
+            </option>
+          ))}
         </select>
         <span style={{ color: '#8b949e', fontSize: '0.85rem', alignSelf: 'center' }}>
           {tasks.length} task{tasks.length !== 1 ? 's' : ''}
         </span>
       </div>
 
-      {/* Create Task Form */}
       {showForm && (
         <CreateTaskForm
           onCreated={() => { setShowForm(false); loadTasks(); }}
         />
       )}
 
-      {/* Kanban Board */}
       <div style={{
         display: 'grid',
-        gridTemplateColumns: `repeat(${COLUMNS.length}, 1fr)`,
+        gridTemplateColumns: `repeat(${COLUMNS.length}, minmax(220px, 1fr))`,
         gap: '0.75rem',
         minHeight: '400px',
+        overflowX: 'auto',
       }}>
         {COLUMNS.map((col) => {
           const colTasks = tasksByColumn(col.statuses);
@@ -102,8 +111,7 @@ export function TaskBoard() {
                   <TaskCard
                     key={task.id}
                     task={task}
-                    isExpanded={expandedId === task.id}
-                    onToggle={() => setExpandedId(expandedId === task.id ? null : task.id)}
+                    onOpen={() => setSelectedTaskId(task.id)}
                     allTasks={tasks}
                   />
                 ))}
@@ -117,48 +125,47 @@ export function TaskBoard() {
           );
         })}
       </div>
+
+      {selectedTaskId && (
+        <TaskDetailModal
+          taskId={selectedTaskId}
+          allTasks={tasks}
+          onClose={() => setSelectedTaskId(null)}
+          onUpdated={() => { loadTasks(); }}
+        />
+      )}
     </div>
   );
 }
 
-// --- Task Card ---
-
 function TaskCard({
   task,
-  isExpanded,
-  onToggle,
+  onOpen,
   allTasks,
 }: {
   task: AgentTask;
-  isExpanded: boolean;
-  onToggle: () => void;
+  onOpen: () => void;
   allTasks: AgentTask[];
 }) {
   const children = allTasks.filter((t) => t.parentId === task.id);
-  const parent = task.parentId ? allTasks.find((t) => t.id === task.parentId) : null;
 
   return (
     <div
       style={{
         backgroundColor: '#161b22',
-        border: `1px solid ${isExpanded ? '#58a6ff' : '#30363d'}`,
+        border: '1px solid #30363d',
         borderRadius: '6px',
         padding: '0.6rem',
         cursor: 'pointer',
         transition: 'border-color 0.15s',
       }}
-      onClick={onToggle}
+      onClick={onOpen}
+      onMouseEnter={(e) => { e.currentTarget.style.borderColor = '#58a6ff'; }}
+      onMouseLeave={(e) => { e.currentTarget.style.borderColor = '#30363d'; }}
     >
-      {/* Card Header */}
-      <div style={{ display: 'flex', alignItems: 'flex-start', gap: '0.4rem', marginBottom: '0.3rem' }}>
-        <div style={{ flex: 1, minWidth: 0 }}>
-          <div style={{ fontSize: '0.85rem', fontWeight: 500, color: '#c9d1d9', lineHeight: 1.3 }}>
-            {task.title}
-          </div>
-        </div>
+      <div style={{ fontSize: '0.85rem', fontWeight: 500, color: '#c9d1d9', lineHeight: 1.3, marginBottom: '0.3rem' }}>
+        {task.title}
       </div>
-
-      {/* Badges Row */}
       <div style={{ display: 'flex', gap: '0.3rem', flexWrap: 'wrap', marginBottom: '0.25rem' }}>
         {task.roleId && <RoleBadge role={task.roleId} />}
         <StatusBadge status={task.status} />
@@ -166,77 +173,447 @@ function TaskCard({
           <span style={{ ...badgeBase, backgroundColor: '#1f3d2a', color: '#3fb950' }}>auto</span>
         )}
       </div>
-
-      {/* Meta */}
       <div style={{ fontSize: '0.7rem', color: '#484f58' }}>
         {task.id} · {new Date(task.createdAt).toLocaleString()}
-        {parent && <span> · parent: {parent.title.slice(0, 20)}</span>}
+        {children.length > 0 && <span> · {children.length} child{children.length !== 1 ? 'ren' : ''}</span>}
       </div>
-
-      {/* Expanded Details */}
-      {isExpanded && (
-        <div style={{ marginTop: '0.5rem', borderTop: '1px solid #21262d', paddingTop: '0.5rem' }} onClick={(e) => e.stopPropagation()}>
-          {task.description && (
-            <div style={{ fontSize: '0.8rem', color: '#8b949e', marginBottom: '0.4rem', whiteSpace: 'pre-wrap' }}>
-              {task.description}
-            </div>
-          )}
-
-          {task.resultSummary && (
-            <div style={{ fontSize: '0.8rem', marginBottom: '0.4rem' }}>
-              <span style={{ color: '#8b949e' }}>Result: </span>
-              <span style={{ color: '#c9d1d9' }}>{task.resultSummary}</span>
-            </div>
-          )}
-
-          {task.dependencyIds && (
-            <div style={{ fontSize: '0.75rem', color: '#8b949e', marginBottom: '0.25rem' }}>
-              Depends on: {task.dependencyIds}
-            </div>
-          )}
-
-          {task.gitBranch && (
-            <div style={{ fontSize: '0.75rem', color: '#8b949e', marginBottom: '0.25rem' }}>
-              🌿 {task.gitBranch}
-            </div>
-          )}
-
-          {children.length > 0 && (
-            <div style={{ marginTop: '0.3rem' }}>
-              <div style={{ fontSize: '0.75rem', color: '#8b949e', marginBottom: '0.2rem' }}>
-                Children ({children.length}):
-              </div>
-              {children.map((c) => (
-                <div key={c.id} style={{ fontSize: '0.75rem', color: '#58a6ff', paddingLeft: '0.5rem' }}>
-                  ↳ {c.title} <StatusBadge status={c.status} />
-                </div>
-              ))}
-            </div>
-          )}
+      {task.sourceJob && (
+        <div style={{ fontSize: '0.7rem', marginTop: '0.25rem' }}>
+          <TaskCreatedBy task={task} compact />
         </div>
       )}
     </div>
   );
 }
 
-// --- Create Task Form ---
+function TaskDetailModal({
+  taskId,
+  allTasks,
+  onClose,
+  onUpdated,
+}: {
+  taskId: string;
+  allTasks: AgentTask[];
+  onClose: () => void;
+  onUpdated: () => void;
+}) {
+  const [task, setTask] = useState<AgentTask | null>(null);
+  const [title, setTitle] = useState('');
+  const [description, setDescription] = useState('');
+  const [status, setStatus] = useState<TaskStatus>('Ready');
+  const [roleId, setRoleId] = useState('');
+  const [mode, setMode] = useState('wait-for-human');
+  const [priority, setPriority] = useState(100);
+  const [resultSummary, setResultSummary] = useState('');
+  const [completeSummary, setCompleteSummary] = useState('');
+  const [failReason, setFailReason] = useState('');
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [showComplete, setShowComplete] = useState(false);
+  const [showFail, setShowFail] = useState(false);
+  const [jobHistory, setJobHistory] = useState<Job[]>([]);
+
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      setLoading(true);
+      setError(null);
+      try {
+        const t = await fetchTask(taskId);
+        if (cancelled) return;
+        setTask(t);
+        setTitle(t.title);
+        setDescription(t.description ?? '');
+        setStatus(t.status);
+        setRoleId(t.roleId ?? '');
+        setMode(t.mode ?? 'wait-for-human');
+        setPriority(t.priority ?? 100);
+        setResultSummary(t.resultSummary ?? '');
+        setJobHistory(await fetchTaskJobs(taskId));
+      } catch (err) {
+        if (!cancelled) setError(err instanceof Error ? err.message : 'Failed to load task');
+      } finally {
+        if (!cancelled) setLoading(false);
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [taskId]);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [onClose]);
+
+  const children = allTasks.filter((t) => t.parentId === taskId);
+  const parent = task?.parentId ? allTasks.find((t) => t.id === task.parentId) : null;
+
+  const handleSave = async () => {
+    setSaving(true);
+    setError(null);
+    try {
+      const patch: UpdateTaskRequest = {
+        title,
+        description,
+        status,
+        mode,
+        priority,
+        roleId: roleId || undefined,
+      };
+      const updated = await updateTask(taskId, patch);
+      setTask(updated);
+      onUpdated();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Save failed');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleComplete = async () => {
+    setSaving(true);
+    setError(null);
+    try {
+      await completeTask(taskId, completeSummary || 'Completed from task board');
+      onUpdated();
+      onClose();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Complete failed');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleFail = async () => {
+    if (!failReason.trim()) {
+      setError('Failure reason is required');
+      return;
+    }
+    setSaving(true);
+    setError(null);
+    try {
+      await failTask(taskId, failReason, 'rework');
+      onUpdated();
+      onClose();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Fail action failed');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleRun = async () => {
+    setSaving(true);
+    setError(null);
+    try {
+      const { job, task: updated } = await runTask(taskId);
+      setTask(updated);
+      setStatus(updated.status);
+      setJobHistory(await fetchTaskJobs(taskId));
+      onUpdated();
+      window.open(`/jobs/${job.id}`, '_blank');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Run failed');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleApprove = async () => {
+    setSaving(true);
+    setError(null);
+    try {
+      const updated = await approveTask(taskId);
+      setTask(updated);
+      setStatus(updated.status);
+      onUpdated();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Approve failed');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const showRun = status === 'Ready' || status === 'Failed';
+  const showApprove = status === 'WaitingHuman';
+
+  return (
+    <div style={modalOverlayStyle} onClick={onClose}>
+      <div style={modalPanelStyle} onClick={(e) => e.stopPropagation()}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: '1rem' }}>
+          <div>
+            <h3 style={{ margin: 0, color: '#c9d1d9' }}>Task Details</h3>
+            {task && (
+              <div style={{ fontSize: '0.8rem', color: '#8b949e', marginTop: '0.25rem' }}>
+                {task.id}
+                {task.projectId && <span> · project {task.projectId}</span>}
+                {typeof task.childrenCount === 'number' && <span> · {task.childrenCount} direct children</span>}
+              </div>
+            )}
+          </div>
+          <button type="button" onClick={onClose} style={ghostButtonStyle}>✕</button>
+        </div>
+
+        {loading && <div style={{ color: '#8b949e' }}>Loading…</div>}
+        {error && <div style={{ color: '#f85149', marginBottom: '0.75rem', fontSize: '0.85rem' }}>{error}</div>}
+
+        {!loading && task && (
+          <>
+            <div style={{ display: 'grid', gap: '0.75rem', marginBottom: '1rem' }}>
+              <Field label="Title">
+                <input value={title} onChange={(e) => setTitle(e.target.value)} style={inputStyle} />
+              </Field>
+              <Field label="Description">
+                <textarea
+                  value={description}
+                  onChange={(e) => setDescription(e.target.value)}
+                  style={{ ...inputStyle, minHeight: '100px', resize: 'vertical' }}
+                />
+              </Field>
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.75rem' }}>
+                <Field label="Status">
+                  <select value={status} onChange={(e) => setStatus(e.target.value as TaskStatus)} style={inputStyle}>
+                    {STATUSES.map((s) => (
+                      <option key={s} value={s}>
+                        {s === 'WaitingHuman' ? 'Waiting Human' : s === 'InReview' ? 'In Review' : s}
+                      </option>
+                    ))}
+                  </select>
+                </Field>
+                <Field label="Priority">
+                  <input
+                    type="number"
+                    value={priority}
+                    onChange={(e) => setPriority(parseInt(e.target.value, 10) || 100)}
+                    style={inputStyle}
+                  />
+                </Field>
+                <Field label="Role">
+                  <select value={roleId} onChange={(e) => setRoleId(e.target.value)} style={inputStyle}>
+                    <option value="">None</option>
+                    {ROLES.map((r) => (
+                      <option key={r} value={r}>{r}</option>
+                    ))}
+                  </select>
+                </Field>
+                <Field label="Mode">
+                  <select value={mode} onChange={(e) => setMode(e.target.value)} style={inputStyle}>
+                    <option value="wait-for-human">Wait for Human</option>
+                    <option value="auto-continue">Auto Continue</option>
+                  </select>
+                </Field>
+              </div>
+
+              <div style={{ fontSize: '0.8rem', color: '#8b949e', display: 'grid', gap: '0.25rem' }}>
+                <div>
+                  <TaskCreatedBy task={task} /> · {new Date(task.createdAt).toLocaleString()}
+                </div>
+                {task.startedAt && <div>Started {new Date(task.startedAt).toLocaleString()}</div>}
+                {task.completedAt && <div>Completed {new Date(task.completedAt).toLocaleString()}</div>}
+                {parent && <div>Parent: {parent.title} ({parent.id})</div>}
+                {task.dependencyIds && <div>Depends on: {task.dependencyIds}</div>}
+                {task.gitBranch && <div>Branch: {task.gitBranch}</div>}
+                {task.assignedJobId && (
+                  <div>
+                    Assigned job:{' '}
+                    <Link to="/jobs/$jobId" params={{ jobId: task.assignedJobId }} style={{ color: '#58a6ff' }}>
+                      {task.assignedJobId}
+                    </Link>
+                  </div>
+                )}
+                {task.assignedJob?.prUrl && (
+                  <div>
+                    PR ({task.assignedJob.prStatus ?? 'open'}):{' '}
+                    <a href={task.assignedJob.prUrl} target="_blank" rel="noreferrer" style={{ color: '#58a6ff' }}>
+                      {task.assignedJob.prUrl}
+                    </a>
+                  </div>
+                )}
+              </div>
+
+              <Field label="Agent notes">
+                {resultSummary ? (
+                  <div style={{ ...inputStyle, backgroundColor: '#0d1117', minHeight: 'auto', whiteSpace: 'pre-wrap' }}>
+                    {resultSummary}
+                  </div>
+                ) : (
+                  <div style={{ ...inputStyle, backgroundColor: '#0d1117', minHeight: 'auto', color: '#6e7681', fontStyle: 'italic' }}>
+                    No agent notes yet — agents should run <code style={{ color: '#8b949e' }}>orca task note --summary &quot;...&quot;</code> before exiting.
+                  </div>
+                )}
+              </Field>
+
+              {children.length > 0 && (
+                <Field label={`Child tasks (${children.length})`}>
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '0.35rem' }}>
+                    {children.map((c) => (
+                      <div key={c.id} style={{ fontSize: '0.8rem', color: '#c9d1d9' }}>
+                        ↳ {c.title} <StatusBadge status={c.status} />
+                      </div>
+                    ))}
+                  </div>
+                </Field>
+              )}
+
+              {jobHistory.length > 0 && (
+                <Field label={`Job runs (${jobHistory.length})`}>
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '0.35rem' }}>
+                    {jobHistory.map((j) => (
+                      <div key={j.id} style={{ fontSize: '0.8rem' }}>
+                        <Link to="/jobs/$jobId" params={{ jobId: j.id }} style={{ color: '#58a6ff' }}>
+                          {j.id}
+                        </Link>
+                        <span style={{ color: '#8b949e' }}> · {j.status} · {j.model}</span>
+                      </div>
+                    ))}
+                  </div>
+                </Field>
+              )}
+            </div>
+
+            {showComplete && (
+              <div style={actionPanelStyle}>
+                <Field label="Completion notes">
+                  <textarea
+                    value={completeSummary}
+                    onChange={(e) => setCompleteSummary(e.target.value)}
+                    placeholder="What was accomplished?"
+                    style={{ ...inputStyle, minHeight: '70px' }}
+                  />
+                </Field>
+                <div style={{ display: 'flex', gap: '0.5rem' }}>
+                  <button type="button" onClick={handleComplete} disabled={saving}>Confirm complete</button>
+                  <button type="button" onClick={() => setShowComplete(false)} style={ghostButtonStyle}>Cancel</button>
+                </div>
+              </div>
+            )}
+
+            {showFail && (
+              <div style={actionPanelStyle}>
+                <Field label="Failure reason">
+                  <textarea
+                    value={failReason}
+                    onChange={(e) => setFailReason(e.target.value)}
+                    placeholder="Why did this task fail?"
+                    style={{ ...inputStyle, minHeight: '70px' }}
+                    required
+                  />
+                </Field>
+                <div style={{ display: 'flex', gap: '0.5rem' }}>
+                  <button type="button" onClick={handleFail} disabled={saving}>Confirm fail</button>
+                  <button type="button" onClick={() => setShowFail(false)} style={ghostButtonStyle}>Cancel</button>
+                </div>
+              </div>
+            )}
+
+            <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap', marginTop: '0.5rem' }}>
+              {showRun && (
+                <button type="button" onClick={handleRun} disabled={saving}>
+                  {saving ? 'Starting…' : status === 'Failed' ? 'Retry' : 'Run agent'}
+                </button>
+              )}
+              {showApprove && (
+                <button type="button" onClick={handleApprove} disabled={saving} style={ghostButtonStyle}>
+                  Approve &amp; re-queue
+                </button>
+              )}
+              <button type="button" onClick={handleSave} disabled={saving}>
+                {saving ? 'Saving…' : 'Save changes'}
+              </button>
+              {!showComplete && !showFail && status !== 'Completed' && status !== 'Failed' && status !== 'Cancelled' && (
+                <>
+                  <button type="button" onClick={() => { setShowComplete(true); setShowFail(false); }} style={ghostButtonStyle}>
+                    Mark completed
+                  </button>
+                  <button type="button" onClick={() => { setShowFail(true); setShowComplete(false); }} style={ghostButtonStyle}>
+                    Mark failed
+                  </button>
+                </>
+              )}
+              <button type="button" onClick={onClose} style={ghostButtonStyle}>Close</button>
+            </div>
+          </>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function Field({ label, children }: { label: string; children: React.ReactNode }) {
+  return (
+    <label style={{ display: 'block' }}>
+      <span style={{ display: 'block', fontSize: '0.75rem', color: '#8b949e', marginBottom: '0.25rem' }}>{label}</span>
+      {children}
+    </label>
+  );
+}
+
+function TaskCreatedBy({ task, compact = false }: { task: AgentTask; compact?: boolean }) {
+  const agentJobId =
+    task.sourceJob?.id ??
+    (task.createdBy?.toLowerCase().startsWith('agent:') ? task.createdBy.slice(6) : null);
+
+  if (agentJobId) {
+    const label = task.sourceJob?.model || agentJobId;
+    return (
+      <span>
+        {!compact && 'Created by '}
+        {compact && 'via '}
+        <Link
+          to="/jobs/$jobId"
+          params={{ jobId: agentJobId }}
+          style={{ color: '#58a6ff' }}
+          title={task.sourceJob?.promptPreview || undefined}
+          onClick={(e) => e.stopPropagation()}
+        >
+          {label}
+        </Link>
+        {task.sourceJob && !compact && (
+          <span style={{ color: '#6e7681' }}> ({agentJobId})</span>
+        )}
+      </span>
+    );
+  }
+
+  const createdByLabel =
+    task.createdBy === 'cli' ? 'CLI' :
+    task.createdBy === 'dashboard' ? 'dashboard' :
+    task.createdBy || 'unknown';
+
+  return <span>{compact ? `by ${createdByLabel}` : `Created by ${createdByLabel}`}</span>;
+}
 
 function CreateTaskForm({ onCreated }: { onCreated: () => void }) {
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState('');
   const [roleId, setRoleId] = useState('');
   const [mode, setMode] = useState('wait-for-human');
+  const [projectId, setProjectId] = useState('');
+  const [projects, setProjects] = useState<Project[]>([]);
   const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    fetchProjects().then((list) => {
+      setProjects(list);
+      if (list.length === 1) setProjectId(list[0].id);
+    });
+  }, []);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setSubmitting(true);
+    setError(null);
     try {
       const req: CreateTaskRequest = { title, description };
       if (roleId) req.roleId = roleId;
       if (mode) req.mode = mode;
+      if (projectId) req.projectId = projectId;
       await createTask(req);
       onCreated();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Create failed');
     } finally {
       setSubmitting(false);
     }
@@ -244,6 +621,7 @@ function CreateTaskForm({ onCreated }: { onCreated: () => void }) {
 
   return (
     <form onSubmit={handleSubmit} style={{ marginBottom: '1rem', padding: '1rem', border: '1px solid #444', borderRadius: '8px' }}>
+      {error && <div style={{ color: '#f85149', marginBottom: '0.5rem', fontSize: '0.85rem' }}>{error}</div>}
       <div style={{ marginBottom: '0.5rem' }}>
         <label>Title</label>
         <input value={title} onChange={(e) => setTitle(e.target.value)} placeholder="Task title..." style={inputStyle} required />
@@ -252,6 +630,17 @@ function CreateTaskForm({ onCreated }: { onCreated: () => void }) {
         <label>Description</label>
         <textarea value={description} onChange={(e) => setDescription(e.target.value)} placeholder="What should the agent do?" style={{ ...inputStyle, minHeight: '80px' }} required />
       </div>
+      {projects.length > 0 && (
+        <div style={{ marginBottom: '0.5rem' }}>
+          <label>Project</label>
+          <select value={projectId} onChange={(e) => setProjectId(e.target.value)} style={inputStyle}>
+            <option value="">None</option>
+            {projects.map((p) => (
+              <option key={p.id} value={p.id}>{p.name} ({p.id})</option>
+            ))}
+          </select>
+        </div>
+      )}
       <div style={{ display: 'flex', gap: '0.75rem', marginBottom: '0.5rem' }}>
         <div style={{ flex: 1 }}>
           <label>Role</label>
@@ -277,21 +666,20 @@ function CreateTaskForm({ onCreated }: { onCreated: () => void }) {
   );
 }
 
-// --- Shared Components ---
-
 function StatusBadge({ status }: { status: string }) {
   const colors: Record<string, string> = {
     Pending: '#666',
     Ready: '#f59e0b',
     Assigned: '#22c55e',
     WaitingHuman: '#3b82f6',
+    InReview: '#a855f7',
     Completed: '#06b6d4',
     Failed: '#ef4444',
     Cancelled: '#888',
   };
   return (
     <span style={{ ...badgeBase, backgroundColor: colors[status] || '#666' }}>
-      {status === 'WaitingHuman' ? 'Waiting' : status}
+      {status === 'WaitingHuman' ? 'Waiting' : status === 'InReview' ? 'In Review' : status}
     </span>
   );
 }
@@ -310,8 +698,6 @@ function RoleBadge({ role }: { role: string }) {
     </span>
   );
 }
-
-// --- Styles ---
 
 const badgeBase: React.CSSProperties = {
   padding: '1px 6px',
@@ -359,5 +745,41 @@ const inputStyle: React.CSSProperties = {
   color: '#fff',
   border: '1px solid #444',
   borderRadius: '4px',
+  boxSizing: 'border-box',
 };
 
+const modalOverlayStyle: React.CSSProperties = {
+  position: 'fixed',
+  inset: 0,
+  backgroundColor: 'rgba(1, 4, 9, 0.75)',
+  display: 'flex',
+  alignItems: 'center',
+  justifyContent: 'center',
+  padding: '1rem',
+  zIndex: 1000,
+};
+
+const modalPanelStyle: React.CSSProperties = {
+  width: 'min(720px, 100%)',
+  maxHeight: '90vh',
+  overflowY: 'auto',
+  backgroundColor: '#161b22',
+  border: '1px solid #30363d',
+  borderRadius: '12px',
+  padding: '1.25rem',
+  boxShadow: '0 16px 48px rgba(0,0,0,0.45)',
+};
+
+const actionPanelStyle: React.CSSProperties = {
+  marginBottom: '0.75rem',
+  padding: '0.75rem',
+  border: '1px solid #30363d',
+  borderRadius: '8px',
+  backgroundColor: '#0d1117',
+};
+
+const ghostButtonStyle: React.CSSProperties = {
+  backgroundColor: 'transparent',
+  border: '1px solid #30363d',
+  color: '#c9d1d9',
+};

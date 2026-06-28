@@ -56,6 +56,7 @@ var api = builder.AddProject<Projects.Orchestra_Api>("api")
 var processor = builder.AddProject<Projects.Orchestra_Processor>("processor")
     .WithReference(sql)
     .WithReference(messaging)
+    .WithReference(keyVault)
     .WaitFor(sql)
     .WithEnvironment("Sandbox__Provider", "aca")
     .WithEnvironment("Sandbox__Group", "orchestra-sandbox-group")
@@ -65,6 +66,8 @@ var processor = builder.AddProject<Projects.Orchestra_Processor>("processor")
     .WithEnvironment("ACA_SUBSCRIPTION", "32eb45e9-dda3-45f8-9574-c6f85cafee1a")
     .WithEnvironment("ACA_RESOURCE_GROUP", "rg-orchestra-v2")
     .WithEnvironment("ACA_SANDBOX_GROUP", "orchestra-sandbox-group")
-    .WithEnvironment("ACA_REGION", "centralus");
+    .WithEnvironment("ACA_REGION", "centralus")
+    .WithEnvironment("Orchestra__ApiUrl", "https://api.whitesand-cfabba7d.centralus.azurecontainerapps.io")
+    .WithEnvironment("Orchestra__PublicUrl", "https://api.whitesand-cfabba7d.centralus.azurecontainerapps.io");
 
 builder.Build().Run();

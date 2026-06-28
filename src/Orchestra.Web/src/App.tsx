@@ -25,7 +25,7 @@ function App() {
 
   return (
     <AuthGuard>
-    <div style={{ maxWidth: '1100px', margin: '0 auto', padding: '1rem' }}>
+    <div style={{ maxWidth: '1800px', margin: '0 auto', padding: '1rem' }}>
       <header style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', marginBottom: '0', borderBottom: '1px solid #333', paddingBottom: '0.75rem', justifyContent: 'space-between' }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
           <span style={{ fontSize: '1.5rem' }}>🎵</span>

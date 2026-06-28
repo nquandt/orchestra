@@ -77,27 +77,35 @@ public static class DatabaseMigrator
             var jobsExist = (int)checkJobs.ExecuteScalar()! > 0;
 
             if (jobsExist)
-            {
-                var scriptName = $"{scriptFilter}001_initial.sql";
-                using var checkSeeded = conn.CreateCommand();
-                checkSeeded.CommandText = "SELECT COUNT(*) FROM SchemaVersions WHERE ScriptName = @name";
-                checkSeeded.Parameters.Add(new SqlParameter("@name", scriptName));
-                var alreadySeeded = (int)checkSeeded.ExecuteScalar()! > 0;
+                SeedScriptIfMissing(conn, scriptFilter, "001_initial.sql", logger);
 
-                if (!alreadySeeded)
-                {
-                    using var seed = conn.CreateCommand();
-                    seed.CommandText = "INSERT INTO SchemaVersions (ScriptName) VALUES (@name)";
-                    seed.Parameters.Add(new SqlParameter("@name", scriptName));
-                    seed.ExecuteNonQuery();
-                    logger?.LogInformation("Pre-seeded DbUp journal for existing DB: {Script}", scriptName);
-                }
-            }
+            using var checkJobEvents = conn.CreateCommand();
+            checkJobEvents.CommandText = "SELECT COUNT(*) FROM sys.tables WHERE name = 'JobEvents'";
+            var jobEventsExist = (int)checkJobEvents.ExecuteScalar()! > 0;
+
+            if (jobEventsExist)
+                SeedScriptIfMissing(conn, scriptFilter, "002_add_jobevents.sql", logger);
         }
         catch (Exception ex)
         {
             logger?.LogWarning(ex, "Could not pre-seed DbUp journal — migration will proceed normally");
         }
+    }
+
+    private static void SeedScriptIfMissing(SqlConnection conn, string scriptFilter, string scriptFile, ILogger? logger)
+    {
+        var scriptName = $"{scriptFilter}{scriptFile}";
+        using var checkSeeded = conn.CreateCommand();
+        checkSeeded.CommandText = "SELECT COUNT(*) FROM SchemaVersions WHERE ScriptName = @name";
+        checkSeeded.Parameters.Add(new SqlParameter("@name", scriptName));
+        if ((int)checkSeeded.ExecuteScalar()! > 0)
+            return;
+
+        using var seed = conn.CreateCommand();
+        seed.CommandText = "INSERT INTO SchemaVersions (ScriptName) VALUES (@name)";
+        seed.Parameters.Add(new SqlParameter("@name", scriptName));
+        seed.ExecuteNonQuery();
+        logger?.LogInformation("Pre-seeded DbUp journal for existing DB: {Script}", scriptName);
     }
 
     private static bool IsConnectionStringSqlite(string connectionString) =>

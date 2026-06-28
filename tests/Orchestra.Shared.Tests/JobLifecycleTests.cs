@@ -118,4 +118,84 @@ public class JobLifecycleTests
             interactiveIdleMs: 300_000, autonomousIdleMs: 5_000, waitingHumanMs: 86_400_000);
         Assert.True(idleMs < 60_000, "Autonomous jobs should not sit Paused for minutes");
     }
+
+    [Fact]
+    public void ShouldAutoCreatePullRequest_requires_completed_job_with_pushed_commit()
+    {
+        var eligible = new Job
+        {
+            Id = "j1",
+            Status = JobStatus.Completed,
+            RepoUrl = "https://github.com/org/repo",
+            GitCommitSha = "abc123",
+        };
+        Assert.True(JobLifecycle.ShouldAutoCreatePullRequest(eligible));
+
+        var withPr = new Job { Id = "j1", Status = JobStatus.Completed, RepoUrl = eligible.RepoUrl, GitCommitSha = "abc123", PrUrl = "https://github.com/pr/1" };
+        Assert.False(JobLifecycle.ShouldAutoCreatePullRequest(withPr));
+
+        var noSha = new Job { Id = "j1", Status = JobStatus.Completed, RepoUrl = eligible.RepoUrl };
+        Assert.False(JobLifecycle.ShouldAutoCreatePullRequest(noSha));
+
+        var running = new Job { Id = "j1", Status = JobStatus.Running, RepoUrl = eligible.RepoUrl, GitCommitSha = "abc123" };
+        Assert.False(JobLifecycle.ShouldAutoCreatePullRequest(running));
+
+        Assert.False(JobLifecycle.ShouldAutoCreatePullRequest(eligible, autoCreateEnabled: false));
+    }
+
+    [Fact]
+    public void ParseHandoffPrTitle_reads_nested_handoff()
+    {
+        Assert.Equal("Fix login", JobLifecycle.ParseHandoffPrTitle("""
+            {"handoff":{"prTitle":"Fix login","summary":"done"}}
+            """));
+        Assert.Null(JobLifecycle.ParseHandoffPrTitle("""{"handoff":{"summary":"done"}}"""));
+    }
+
+    [Fact]
+    public void HandoffHasMergeableChanges_requires_pushed_commits_ahead_of_trunk()
+    {
+        Assert.True(JobLifecycle.HandoffHasMergeableChanges("""
+            {"handoff":{"commitSha":"abc","commitsAheadOfTrunk":2,"hasMergeableChanges":true}}
+            """));
+        Assert.False(JobLifecycle.HandoffHasMergeableChanges("""
+            {"handoff":{"commitSha":null,"commitsAheadOfTrunk":0,"hasMergeableChanges":false}}
+            """));
+        Assert.False(JobLifecycle.HandoffHasMergeableChanges("""
+            {"handoff":{"summary":"no code changes"}}
+            """));
+    }
+
+    [Fact]
+    public void ShouldAttemptAutoPullRequest_trusts_git_commit_sha_over_pessimistic_handoff()
+    {
+        var job = new Job
+        {
+            Id = "j1",
+            Status = JobStatus.Completed,
+            RepoUrl = "https://github.com/org/repo",
+            GitCommitSha = "abc123def",
+        };
+        var handoff = """
+            {"handoff":{"commitSha":"abc123def","hasMergeableChanges":false,"commitsAheadOfTrunk":0}}
+            """;
+
+        Assert.True(JobLifecycle.ShouldAttemptAutoPullRequest(job, handoff));
+    }
+
+    [Fact]
+    public void ShouldAttemptAutoPullRequest_requires_commit_sha_on_job_row()
+    {
+        var job = new Job
+        {
+            Id = "j1",
+            Status = JobStatus.Completed,
+            RepoUrl = "https://github.com/org/repo",
+        };
+        Assert.False(JobLifecycle.ShouldAttemptAutoPullRequest(job, """{"handoff":{"hasMergeableChanges":true}}"""));
+
+        job.GitCommitSha = "abc";
+        Assert.True(JobLifecycle.ShouldAttemptAutoPullRequest(
+            job, """{"handoff":{"commitSha":"abc","hasMergeableChanges":false}}"""));
+    }
 }

@@ -55,6 +55,7 @@ public class TaskRepository
 
     public async Task CreateAsync(AgentTask task)
     {
+        task.ProjectId = RootProject.Resolve(task.ProjectId);
         using var conn = _factory.CreateConnection();
         await conn.ExecuteAsync("""
             INSERT INTO Tasks (Id, ProjectId, ParentId, AssignedJobId, Title, Description,
@@ -73,10 +74,12 @@ public class TaskRepository
         using var conn = _factory.CreateConnection();
         await conn.ExecuteAsync("""
             UPDATE Tasks SET
+                Title = @Title,
                 Status = @Status,
                 AssignedJobId = @AssignedJobId,
                 RoleId = @RoleId,
                 Priority = @Priority,
+                Mode = @Mode,
                 Description = @Description,
                 ResultSummary = @ResultSummary,
                 ResultArtifacts = @ResultArtifacts,

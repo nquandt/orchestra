@@ -107,6 +107,33 @@ cd src/Orchestra.Web && npm run build        # rebuild SPA for local API
 
 ---
 
+## Debugging & operations
+
+**Use the `orca` CLI first** when inspecting Orchestra state — jobs, tasks, events, git/PR diagnostics. Do not reach for raw `curl`, Python one-liners, or `az` queries against the API unless the CLI cannot answer the question.
+
+```bash
+# From repo root (see src/Orchestra.Cli)
+export ORCA_API_URL=https://api.whitesand-cfabba7d.centralus.azurecontainerapps.io
+# Auth (local): az login works automatically after ./deploy.sh --entra; or run orca login once
+# Auth (sandboxes): ORCA_TOKEN is injected — never overridden by az login
+orca job list
+orca job status <id>
+orca job events <id>
+orca job inspect <id>    # why auto-PR did or did not run
+orca task list
+```
+
+**After the CLI**, check service logs if behavior still does not match persisted state (e.g. processor did not transition a job, auto-PR skipped):
+
+```bash
+az containerapp logs show -n processor -g rg-orchestra-v2 --tail 100
+az containerapp logs show -n api -g rg-orchestra-v2 --tail 100
+```
+
+**If you need data the CLI cannot surface**, add an API endpoint and an `orca` subcommand (keep them in sync). Prefer extending `orca job` / `orca task` over ad-hoc scripts — see `spec/cli.md`.
+
+---
+
 ## Key conventions
 
 - API routes under `/api/`; SPA routes like `/jobs/{jobId}`

@@ -1,7 +1,7 @@
 "use strict";
 
 const { getConfig } = require("../lib/config");
-const { getCachedAccount } = require("../lib/auth");
+const { getCachedAccount, resolveToken } = require("../lib/auth");
 const { print } = require("../lib/output");
 
 function registerWhoamiCommand(program) {
@@ -28,18 +28,23 @@ Examples:
         apiUrl: cfg.apiUrl || "(not set)",
       };
 
-      // Show auth identity: ORCA_TOKEN takes priority (worker sandbox case),
-      // otherwise show the cached account from orca login.
       if (cfg.token) {
         identity.auth = "(token from ORCA_TOKEN — worker context)";
       } else if (cfg.apiUrl) {
         try {
-          const account = await getCachedAccount(cfg.apiUrl);
-          identity.auth = account
-            ? `${account.name || ""} <${account.username}>`.trim()
-            : "(not logged in — run 'orca login')";
+          const { token, source } = await resolveToken(cfg.apiUrl);
+          if (source === "orca-login") {
+            const account = await getCachedAccount(cfg.apiUrl);
+            identity.auth = account
+              ? `${account.name || ""} <${account.username}>`.trim()
+              : "(orca login cache)";
+          } else if (source === "azure-credential" && token) {
+            identity.auth = "(Azure credential — az login / DefaultAzureCredential)";
+          } else {
+            identity.auth = "(not logged in — run 'orca login' or 'az login')";
+          }
         } catch {
-          identity.auth = "(unable to read cached credentials)";
+          identity.auth = "(unable to resolve credentials)";
         }
       } else {
         identity.auth = "(no API URL configured)";

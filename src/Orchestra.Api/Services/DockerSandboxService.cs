@@ -35,27 +35,9 @@ public class DockerSandboxService : ISandboxService
             "-e", $"SHIM_PORT=8765",
             "-e", $"JOB_ID={job.Id}",
             "-e", $"JOB_MODEL={job.Model}",
-            "-e", $"ORCA_JOB_ID={job.Id}",
         };
 
-        var apiUrl = _config["Orchestra:ApiUrl"] ?? "http://host.docker.internal:5000";
-        envArgs.AddRange(["-e", $"ORCA_API_URL={apiUrl}"]);
-
-        var clientId = _config["AzureAd:ClientId"];
-        if (!string.IsNullOrEmpty(clientId))
-        {
-            try
-            {
-                var azureCredential = new DefaultAzureCredential();
-                var token = await azureCredential.GetTokenAsync(
-                    new TokenRequestContext(new[] { $"api://{clientId}/.default" }), ct);
-                envArgs.AddRange(["-e", $"ORCA_TOKEN={token.Token}"]);
-            }
-            catch (Exception ex)
-            {
-                _logger.LogWarning(ex, "Failed to acquire ORCA_TOKEN for local sandbox job {JobId}", job.Id);
-            }
-        }
+        await OrcaSandboxEnv.InjectAsync(_config, job, (k, v) => envArgs.AddRange(["-e", $"{k}={v}"]), _logger, ct);
 
         // Pass Foundry config if available
         var foundryResource = _config["Foundry:ResourceId"];

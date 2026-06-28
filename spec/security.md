@@ -75,7 +75,13 @@ and enter the code XXXXXXXXX to authenticate.
 ✓ Logged in as Jane Smith <jane@yourcompany.com>
 ```
 
-The token cache is stored at `~/.orca/token-cache.json` (MSAL serialized format). On subsequent commands, `getStoredToken()` in `src/lib/auth.js` silently refreshes the access token using the stored refresh token. The token is attached to every API request automatically — no need to set `ORCA_TOKEN` manually.
+The token cache is stored at `~/.orca/token-cache.json` (MSAL serialized format). On subsequent commands, `resolveToken()` in `src/lib/auth.js` tries sources in order:
+
+1. `ORCA_TOKEN` / `--token` (worker sandboxes — always wins)
+2. MSAL cache from `orca login` (silent refresh)
+3. `DefaultAzureCredential` (local dev only — uses `az login` after `./deploy.sh --entra`; **skipped** when `ORCA_JOB_ID` is set)
+
+No need to export `ORCA_TOKEN` manually for local debugging if you have run `orca login` or `az login`.
 
 ```bash
 orca logout   # removes ~/.orca/token-cache.json
@@ -91,11 +97,120 @@ Worker sandboxes run `orca` as part of the agent workflow. They do **not** use `
 ORCA_TOKEN=<access_token>
 ```
 
-`ORCA_TOKEN` takes priority over any cached token in `api.js`. The token is never written to disk inside the sandbox.
+`ORCA_TOKEN` takes priority over any cached token or Azure credential chain in `api.js`. Azure credential fallback is disabled when `ORCA_JOB_ID` is set. The token is never written to disk inside the sandbox.
 
 > **Orchestrator (implemented):** Before provisioning each sandbox, `AcaSandboxService` acquires an access token for the API using the API container app's managed identity (`DefaultAzureCredential` with scope `api://<clientId>/.default`) and injects it as `ORCA_TOKEN`. Run `./deploy.sh --entra` to configure Entra: creates `Orchestra.Worker` app role on the Orchestra app registration and assigns it to the API MI. Managed identities cannot be added to Expose API → Authorized client applications (that list only accepts other app registrations).
+>
+> **Developer az CLI (implemented):** `./deploy.sh --entra` also pre-authorizes **Microsoft Azure CLI** (``) for the `user_impersonation` scope, so `az account get-access-token --resource api://<clientId>` works after `az login` without a separate consent prompt.
 
-### API Authorization
+### Azure CLI pre-authorization (developer access)
+
+Orchestra has **two separate Entra mechanisms** for calling the API. They solve different problems:
+
+| Mechanism | Who | How tokens are acquired | Configured by |
+|-----------|-----|-------------------------|---------------|
+| **App role** `Orchestra.Worker` | API managed identity → worker sandboxes | Client credentials: `api://<clientId>/.default` → injected as `ORCA_TOKEN` | `./deploy.sh --entra` (step 1) |
+| **Pre-authorized client** | Developers with `az login` | Delegated: `az account get-access-token --resource api://<clientId>` | `./deploy.sh --entra` (step 2) |
+
+Managed identities **cannot** be added to **Expose an API → Authorized client applications** — that list only accepts other app registrations (including Microsoft first-party apps). Workers therefore use the app role path, not pre-auth.
+
+#### Why pre-auth Azure CLI?
+
+Without pre-authorization, `az account get-access-token --resource api://<clientId>` fails with `AADSTS65001` (user/admin has not consented). Pre-authorizing Azure CLI on the Orchestra app registration is the portal equivalent of **Expose an API → Add a client application → Microsoft Azure CLI → select `user_impersonation`**. After that, any user who has run `az login` can mint Orchestra API tokens from scripts without a one-time consent dialog.
+
+#### Correct Azure CLI app ID (important)
+
+Microsoft publishes several similar-looking IDs. **Use the one that exists as a service principal in your tenant**, not whatever blog post you read first.
+
+```bash
+# Find the SP in *your* tenant (after az login has been used at least once)
+az ad sp list \
+  --filter "displayName eq 'Microsoft Azure CLI'" \
+  --query "[].{appId:appId, displayName:displayName}" -o table
+```
+
+In our tenant the correct value is:
+
+| App | Client ID |
+|-----|-----------|
+| **Microsoft Azure CLI** (use this) | `04b07795-8ddb-461a-bbee-02f9e1bf7b46` |
+| Wrong ID often cited online | `04b07795-8ddb-461a-bbee-02f9e1bbf23b` |
+
+Using the wrong ID yields Graph error `InvalidAppId: Property PreAuthorizedApplication references applications … that cannot be found`.
+
+#### Automated setup (`deploy.sh --entra`)
+
+Step 7 in `deploy.sh` (`step_entra_auth`) is idempotent and does two things:
+
+1. **Worker path (unchanged):** Ensures app role `Orchestra.Worker` exists and assigns it to the API container app's managed identity.
+2. **Developer path (new):** Adds Azure CLI to `api.preAuthorizedApplications` for the `user_impersonation` scope.
+
+Constants at the top of `deploy.sh`:
+
+```bash
+ENTRA_APP_CLIENT_ID="74c31f09-333d-408c-b53e-fc0cb2f4efca"
+ENTRA_AZCLI_CLIENT_ID="04b07795-8ddb-461a-bbee-02f9e1bf7b46"
+```
+
+Apply:
+
+```bash
+az account set --subscription 32eb45e9-dda3-45f8-9574-c6f85cafee1a
+./deploy.sh --entra
+```
+
+Implementation notes (why not plain `az ad app update --set`):
+
+- `az ad app update --set api.preAuthorizedApplications=…` fails on nested JSON properties (known MS Graph migration limitation).
+- The script reads the existing `api` object, merges `preAuthorizedApplications` in Python (preserving other entries and scopes), then PATCHes via `az rest`:
+
+```bash
+az rest --method PATCH \
+  --uri "https://graph.microsoft.com/v1.0/applications/$APP_OBJECT_ID" \
+  --headers "Content-Type=application/json" \
+  --body '{"api": { ...existing api fields..., "preAuthorizedApplications": [
+    {"appId":"04b07795-8ddb-461a-bbee-02f9e1bf7b46",
+     "delegatedPermissionIds":["<user_impersonation-scope-id>"]}
+  ]}}'
+```
+
+The scope ID is read dynamically from the app registration (`api.oauth2PermissionScopes[?value=='user_impersonation'].id`).
+
+#### Manual setup (Azure Portal)
+
+If you prefer the portal:
+
+1. **Entra ID → App registrations → Orchestra**
+2. **Expose an API → Authorized client applications → Add a client application**
+3. Client ID: `04b07795-8ddb-461a-bbee-02f9e1bf7b46` (Microsoft Azure CLI)
+4. Authorized scopes: **`user_impersonation`**
+5. Save
+
+#### Verify
+
+```bash
+# 1. Confirm pre-auth is on the app registration
+az ad app show --id 74c31f09-333d-408c-b53e-fc0cb2f4efca \
+  --query api.preAuthorizedApplications -o json
+
+# 2. Mint a token (requires az login first)
+TOKEN=$(az account get-access-token \
+  --resource api://74c31f09-333d-408c-b53e-fc0cb2f4efca \
+  --query accessToken -o tsv)
+
+# 3. Call the API
+curl -s -H "Authorization: Bearer $TOKEN" \
+  https://api.whitesand-cfabba7d.centralus.azurecontainerapps.io/api/jobs | head
+```
+
+Expected: pre-auth JSON lists Azure CLI + scope ID; token acquisition succeeds; `/api/jobs` returns HTTP 200.
+
+#### What this does *not* cover
+
+- **`orca login`** still uses the Orchestra app registration itself as the public client (device code flow). Pre-auth for Azure CLI does not replace `orca login`; it only enables `az account get-access-token`.
+- **CI/service principals** need their own app registration pre-authorized (or admin consent), not Azure CLI.
+- **Worker sandboxes** continue to use `ORCA_TOKEN` from the API MI app role — unrelated to Azure CLI pre-auth.
+
 
 All `/api/*` routes require authentication via a **fallback authorization policy** (`RequireAuthenticatedUser`). Two endpoints are explicitly exempted with `.AllowAnonymous()`:
 

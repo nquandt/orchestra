@@ -31,7 +31,7 @@ CREATE TABLE IF NOT EXISTS Jobs (
 
 CREATE TABLE IF NOT EXISTS Tasks (
     Id TEXT NOT NULL PRIMARY KEY,
-    ProjectId TEXT NULL,
+    ProjectId TEXT NOT NULL,
     ParentId TEXT NULL,
     AssignedJobId TEXT NULL,
     Title TEXT NOT NULL,
@@ -65,3 +65,6 @@ CREATE INDEX IF NOT EXISTS IX_Jobs_CreatedAt ON Jobs (CreatedAt DESC);
 CREATE INDEX IF NOT EXISTS IX_JobEvents_JobId_CreatedAt ON JobEvents (JobId, CreatedAt);
 CREATE INDEX IF NOT EXISTS IX_Tasks_ProjectId ON Tasks (ProjectId);
 CREATE INDEX IF NOT EXISTS IX_Tasks_Status ON Tasks (Status);
+
+INSERT OR IGNORE INTO Projects (Id, Name, RepoUrl, Branch, DefaultModel, DefaultMode, CreatedAt)
+VALUES ('000000000000', 'Unscoped', '', 'main', 'gpt-5.4-nano', 'wait-for-human', datetime('now'));

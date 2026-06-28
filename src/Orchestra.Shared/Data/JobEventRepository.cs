@@ -9,13 +9,35 @@ public class JobEventRepository
 
     public JobEventRepository(IDbConnectionFactory factory) => _factory = factory;
 
+    /// <summary>
+    /// Inserts the event. Returns false when <paramref name="serviceBusMessageId"/> was already stored (SB redelivery).
+    /// </summary>
+    public async Task<bool> TryAppendAsync(JobEvent evt, string? serviceBusMessageId = null)
+    {
+        evt.ServiceBusMessageId = serviceBusMessageId;
+
+        using var conn = _factory.CreateConnection();
+
+        if (!string.IsNullOrEmpty(serviceBusMessageId))
+        {
+            var exists = await conn.ExecuteScalarAsync<int>(
+                "SELECT COUNT(1) FROM JobEvents WHERE ServiceBusMessageId = @ServiceBusMessageId",
+                new { ServiceBusMessageId = serviceBusMessageId });
+            if (exists > 0)
+                return false;
+        }
+
+        var rows = await conn.ExecuteAsync("""
+            INSERT INTO JobEvents (Id, JobId, EventType, Data, CreatedAt, ServiceBusMessageId)
+            VALUES (@Id, @JobId, @EventType, @Data, @CreatedAt, @ServiceBusMessageId)
+            """, evt);
+
+        return rows > 0;
+    }
+
     public async Task AppendAsync(JobEvent evt)
     {
-        using var conn = _factory.CreateConnection();
-        await conn.ExecuteAsync("""
-            INSERT INTO JobEvents (Id, JobId, EventType, Data, CreatedAt)
-            VALUES (@Id, @JobId, @EventType, @Data, @CreatedAt)
-            """, evt);
+        await TryAppendAsync(evt);
     }
 
     public async Task<IEnumerable<JobEvent>> GetByJobIdAsync(string jobId, string? afterId = null)

@@ -42,6 +42,7 @@ async function apiFetch(path: string, init?: RequestInit): Promise<Response> {
 export interface Job {
   id: string;
   projectId: string;
+  taskId?: string | null;
   repoUrl: string;
   branch: string;
   prompt: string;
@@ -209,29 +210,48 @@ export async function fetchCredentials(): Promise<GitCredentialInfo[]> {
 // Tasks
 // ---------------------------------------------------------------------------
 
-export type TaskStatus = 'Pending' | 'Ready' | 'Assigned' | 'WaitingHuman' | 'Completed' | 'Failed' | 'Cancelled';
+export type TaskStatus = 'Pending' | 'Ready' | 'Assigned' | 'WaitingHuman' | 'InReview' | 'Completed' | 'Failed' | 'Cancelled';
 
 export interface AgentTask {
   id: string;
-  projectId: string;
-  parentId?: string;
+  projectId?: string | null;
+  parentId?: string | null;
   title: string;
   description: string;
   status: TaskStatus;
   priority: number;
-  assignedJobId?: string;
-  roleId?: string;
+  assignedJobId?: string | null;
+  roleId?: string | null;
   mode: string;
-  dependencyIds?: string;
+  dependencyIds?: string | null;
   dependencyRule: string;
-  resultSummary?: string;
-  resultArtifacts?: string;
-  sessionId?: string;
-  gitBranch?: string;
+  resultSummary?: string | null;
+  resultArtifacts?: string | null;
+  sessionId?: string | null;
+  gitBranch?: string | null;
   createdBy: string;
   createdAt: string;
-  startedAt?: string;
-  completedAt?: string;
+  startedAt?: string | null;
+  completedAt?: string | null;
+  childrenCount?: number;
+  sourceJob?: TaskSourceJob | null;
+  assignedJob?: TaskAssignedJob | null;
+}
+
+export interface TaskAssignedJob {
+  id: string;
+  status: string;
+  prUrl?: string | null;
+  prId?: number | null;
+  prStatus?: string | null;
+  prProvider?: string | null;
+}
+
+export interface TaskSourceJob {
+  id: string;
+  model: string;
+  status: string;
+  promptPreview: string;
 }
 
 export interface CreateTaskRequest {
@@ -243,6 +263,32 @@ export interface CreateTaskRequest {
   mode?: string;
   priority?: number;
   dependencyIds?: string;
+}
+
+export interface UpdateTaskRequest {
+  title?: string;
+  status?: TaskStatus;
+  description?: string;
+  roleId?: string;
+  mode?: string;
+  priority?: number;
+  assignedJobId?: string;
+}
+
+export interface Project {
+  id: string;
+  name: string;
+  repoUrl: string;
+  branch: string;
+  defaultModel: string;
+  defaultMode: string;
+  createdAt: string;
+}
+
+export async function fetchProjects(): Promise<Project[]> {
+  const res = await apiFetch('/api/projects');
+  if (!res.ok) return [];
+  return res.json();
 }
 
 export async function fetchTasks(filters?: {
@@ -270,6 +316,22 @@ export async function createTask(req: CreateTaskRequest): Promise<AgentTask> {
     method: 'POST',
     body: JSON.stringify(req),
   });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.detail || err.error || err.title || `Failed to create task (${res.status})`);
+  }
+  return res.json();
+}
+
+export async function updateTask(id: string, req: UpdateTaskRequest): Promise<AgentTask> {
+  const res = await apiFetch(`/api/tasks/${id}`, {
+    method: 'PATCH',
+    body: JSON.stringify(req),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.detail || err.error || err.title || `Failed to update task (${res.status})`);
+  }
   return res.json();
 }
 
@@ -285,6 +347,30 @@ export async function failTask(id: string, reason: string, severity: string): Pr
     method: 'POST',
     body: JSON.stringify({ reason, severity }),
   });
+}
+
+export async function runTask(id: string): Promise<{ job: Job; task: AgentTask }> {
+  const res = await apiFetch(`/api/tasks/${id}/run`, { method: 'POST' });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.error || err.detail || `Failed to run task (${res.status})`);
+  }
+  return res.json();
+}
+
+export async function approveTask(id: string): Promise<AgentTask> {
+  const res = await apiFetch(`/api/tasks/${id}/approve`, { method: 'POST' });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.error || err.detail || `Failed to approve task (${res.status})`);
+  }
+  return res.json();
+}
+
+export async function fetchTaskJobs(taskId: string): Promise<Job[]> {
+  const res = await apiFetch(`/api/tasks/${taskId}/jobs`);
+  if (!res.ok) return [];
+  return res.json();
 }
 
 // ---------------------------------------------------------------------------

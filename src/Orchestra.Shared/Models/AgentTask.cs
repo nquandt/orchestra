@@ -6,6 +6,7 @@ public enum TaskStatus
     Ready,
     Assigned,
     WaitingHuman,
+    InReview,
     Completed,
     Failed,
     Cancelled
@@ -14,7 +15,7 @@ public enum TaskStatus
 public class AgentTask
 {
     public string Id { get; set; } = Guid.NewGuid().ToString("N")[..12];
-    public string? ProjectId { get; set; }
+    public string ProjectId { get; set; } = RootProject.Id;
     public string? ParentId { get; set; }
     public string? AssignedJobId { get; set; }
     public string Title { get; set; } = string.Empty;

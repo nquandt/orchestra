@@ -36,5 +36,9 @@ public class Job
     public string? GitCommitSha { get; set; }
     public string? PrUrl { get; set; }
     public string? PrDescription { get; set; }
+    public int? PrId { get; set; }
+    public string? PrProvider { get; set; }
+    public string? PrStatus { get; set; }
+    public DateTime? PrStatusCheckedAt { get; set; }
     public bool IsArchived { get; set; }
 }

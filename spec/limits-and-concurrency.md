@@ -237,7 +237,7 @@ All must pass before `AcaSandboxService.ProvisionAsync`:
 4. Concurrency caps not exceeded
 5. Spawn budgets not exceeded for parent chain
 6. Project has valid repo credentials
-7. No duplicate `assignedJobId` for same task
+7. No duplicate active job for same task (see [task-job-lifecycle.md](task-job-lifecycle.md))
 
 ---
 
@@ -364,6 +364,6 @@ Seeds keeps planning and execution in-repo; Orchestra centralizes orchestration 
 
 ## Open questions
 
-- Should `NEEDS_HUMAN` on a job auto-create a `wait-for-human` task? (Leaning: yes for task-linked jobs, no for ad-hoc jobs.)
+- Should `NEEDS_HUMAN` on a job auto-create a `wait-for-human` task? (Leaning: yes for task-linked jobs, no for ad-hoc jobs.) → [task-job-lifecycle.md](task-job-lifecycle.md) TJQ-01
 - Default cap values after dogfood — tune from metrics.
 - Evaluation queue UX: separate board column vs filter on Task Board.

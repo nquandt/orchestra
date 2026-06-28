@@ -23,6 +23,18 @@ public class ProjectRepository
             "SELECT * FROM Projects ORDER BY CreatedAt DESC");
     }
 
+    public async Task<Project?> GetByRepoUrlAsync(string repoUrl)
+    {
+        var normalized = NormalizeRepoUrl(repoUrl);
+        using var conn = _factory.CreateConnection();
+        var matches = await conn.QueryAsync<Project>(
+            "SELECT * FROM Projects ORDER BY CreatedAt DESC");
+        return matches.FirstOrDefault(p => NormalizeRepoUrl(p.RepoUrl) == normalized);
+    }
+
+    private static string NormalizeRepoUrl(string url) =>
+        url.Trim().TrimEnd('/').ToLowerInvariant();
+
     public async Task CreateAsync(Project project)
     {
         using var conn = _factory.CreateConnection();

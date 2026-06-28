@@ -181,3 +181,18 @@ These are small, time-boxed experiments to resolve blocking questions.
 - D. `sandbox.yaml` manifest with process command — possible V2 simplification; not evaluated yet.
 
 **Implementation:** `src/Orchestra.Worker/Dockerfile`, `entrypoint.sh`, `emit-failure.mjs`, `AcaSandboxService.cs`, `DockerSandboxService.cs`. See also [worker-sdk.md](worker-sdk.md) and [infra.md](infra.md).
+
+---
+
+### ADR-09: Task ↔ Job lifecycle (planned)
+
+**Status:** 📋 Spec — see [task-job-lifecycle.md](task-job-lifecycle.md)
+
+**Decisions:**
+
+1. **One active job per task** — retries are sequential; no parallel sandboxes on the same task.
+2. **PR merge completes task-linked work** — `pr.created` → `InReview`; `pr.merged` (events pipeline) → `Completed`. See [task-job-lifecycle.md](task-job-lifecycle.md) ADR-TJ-02.
+3. **Job terminal status drives linked task status** — via Processor when `Job.TaskId` is set (`auto-continue` → task completed; `wait-for-human` → task waiting for approval).
+4. **Agents create tasks, not jobs** — scheduler + human **Run** provision jobs; prevents cap bypass.
+
+**Next implementation step:** P1 — `POST /api/tasks/{id}/run` + Processor `TaskLifecycle.OnJobTerminal`.

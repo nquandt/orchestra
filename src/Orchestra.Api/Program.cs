@@ -6,6 +6,7 @@ using Microsoft.AspNetCore.Authorization;
 using Microsoft.Identity.Web;
 using Orchestra.Api.Services;
 using Orchestra.Shared.Data;
+using Orchestra.Shared.Messaging;
 using Orchestra.Shared.Models;
 using Orchestra.Shared.Services;
 
@@ -99,6 +100,7 @@ builder.Services.AddScoped<JobRepository>();
 builder.Services.AddScoped<JobEventRepository>();
 builder.Services.AddScoped<ProjectRepository>();
 builder.Services.AddScoped<TaskRepository>();
+builder.Services.AddScoped<JobProjectService>();
 
 // Sandbox service
 if (builder.Configuration["Sandbox:Provider"] == "aca" ||
@@ -107,19 +109,34 @@ if (builder.Configuration["Sandbox:Provider"] == "aca" ||
 else
     builder.Services.AddSingleton<ISandboxService, DockerSandboxService>();
 
-// Service Bus client for sending job commands (steer, cancel)
+// Service Bus client for sending job commands (steer, cancel, pr.status-check)
 builder.Services.AddSingleton(sp =>
 {
     var cfg = sp.GetRequiredService<IConfiguration>();
     var conn = cfg.GetConnectionString("messaging") ?? cfg["SERVICE_BUS_CONNECTION"] ?? "";
-    return string.IsNullOrEmpty(conn)
-        ? null!
-        : new ServiceBusClient(conn);
+    if (string.IsNullOrWhiteSpace(conn)
+        || !conn.Contains("Endpoint=", StringComparison.OrdinalIgnoreCase))
+        return null!;
+    try
+    {
+        return new ServiceBusClient(conn);
+    }
+    catch (Exception ex)
+    {
+        sp.GetRequiredService<ILogger<Program>>()
+            .LogWarning(ex, "Invalid Service Bus connection string — SB features disabled");
+        return null!;
+    }
 });
 
 builder.Services.AddSingleton<CredentialService>();
 builder.Services.AddHttpClient();
 builder.Services.AddSingleton<PullRequestService>();
+builder.Services.AddSingleton(sp => new JobEventPublisher(sp.GetService<ServiceBusClient>()));
+builder.Services.AddSingleton<PrEventHandler>();
+builder.Services.AddSingleton<JobPullRequestService>();
+builder.Services.AddSingleton<JobReconcileService>();
+builder.Services.AddSingleton<JobProvisioningService>();
 
 builder.Services.AddCors(o => o.AddDefaultPolicy(p =>
     p.AllowAnyOrigin().AllowAnyMethod().AllowAnyHeader()));
@@ -140,15 +157,8 @@ app.UseAuthorization();
 
 // Run DbUp migrations
 var startupLogger = app.Services.GetRequiredService<ILogger<Program>>();
-try
-{
-    DatabaseMigrator.Migrate(connStr, startupLogger);
-    startupLogger.LogInformation("Database migrations complete");
-}
-catch (Exception ex)
-{
-    startupLogger.LogError(ex, "Database migration failed — app may not function correctly");
-}
+DatabaseMigrator.Migrate(connStr, startupLogger);
+startupLogger.LogInformation("Database migrations complete");
 
 // --- Auth config (anonymous — consumed by the SPA and CLI to initialize MSAL) ---
 app.MapGet("/api/auth/config", (IConfiguration cfg) => new
@@ -165,24 +175,78 @@ app.MapGet("/api/health", () => new { service = "Orchestra.Api", status = "runni
 app.MapGet("/api/jobs", async (JobRepository jobs, bool includeArchived = false) =>
     await jobs.ListOrderedAsync(includeArchived: includeArchived));
 
-app.MapGet("/api/jobs/{id}", async (string id, JobRepository jobs, JobEventRepository jobEvents) =>
+app.MapGet("/api/jobs/{id}", async (
+    string id,
+    JobRepository jobs,
+    JobEventRepository jobEvents,
+    JobReconcileService reconcile) =>
 {
     var job = await jobs.GetByIdAsync(id);
     if (job is null) return Results.NotFound();
-    if (string.IsNullOrEmpty(job.GitCommitSha))
-    {
-        var events = await jobEvents.GetByJobIdAsync(id);
-        if (JobLifecycle.HydrateGitFromEvents(job, events))
-            await jobs.UpdateAsync(job);
-    }
+
+    await reconcile.TryReconcileAsync(job, await jobEvents.GetByJobIdAsync(id), jobs);
     return Results.Ok(job);
+});
+
+app.MapPost("/api/jobs/{id}/reconcile", async (
+    string id,
+    JobRepository jobs,
+    JobEventRepository jobEvents,
+    TaskRepository tasks,
+    JobReconcileService reconcile,
+    JobPullRequestService prService) =>
+{
+    var job = await jobs.GetByIdAsync(id);
+    if (job is null) return Results.NotFound();
+
+    var events = await jobEvents.GetByJobIdAsync(id);
+    var result = await reconcile.TryReconcileWithAutoPrAsync(
+        job, events, jobs, jobEvents, prService, tasks);
+
+    return Results.Ok(new
+    {
+        reconciled = result.Reconciled,
+        job = result.Job,
+        prUrl = result.PullRequest?.Url ?? result.Job.PrUrl,
+    });
+});
+
+app.MapGet("/api/jobs/{id}/event-log", async (string id, JobRepository jobs, JobEventRepository jobEvents) =>
+{
+    if (await jobs.GetByIdAsync(id) is null) return Results.NotFound();
+    var events = await jobEvents.GetByJobIdAsync(id);
+    return Results.Ok(events.Select(e => new
+    {
+        e.Id,
+        e.JobId,
+        e.EventType,
+        e.Data,
+        e.CreatedAt,
+    }));
+});
+
+app.MapGet("/api/jobs/{id}/diagnostics", async (
+    string id,
+    JobRepository jobs,
+    JobEventRepository jobEvents,
+    JobReconcileService reconcile) =>
+{
+    var job = await jobs.GetByIdAsync(id);
+    if (job is null) return Results.NotFound();
+
+    var allEvents = await jobEvents.GetByJobIdAsync(id);
+    await reconcile.TryReconcileAsync(job, allEvents, jobs);
+
+    var events = allEvents;
+    var diag = JobDiagnostics.Analyze(job, events);
+    return Results.Ok(diag);
 });
 
 app.MapPost("/api/jobs", async (
     CreateJobRequest req,
     JobRepository jobs,
-    ISandboxService sandbox,
-    ILogger<Program> logger) =>
+    JobProjectService jobProjects,
+    JobProvisioningService provisioner) =>
 {
     var job = new Job
     {
@@ -195,6 +259,7 @@ app.MapPost("/api/jobs", async (
         Status = JobStatus.Queued,
     };
     await jobs.CreateAsync(job);
+    await jobProjects.EnsureProjectForJobAsync(job);
 
     // Emit synthetic job.created event
     var eventsRepo = app.Services.GetRequiredService<IServiceScopeFactory>();
@@ -211,69 +276,7 @@ app.MapPost("/api/jobs", async (
         });
     });
 
-    var jobId = job.Id;
-    var scopeFactory = app.Services.GetRequiredService<IServiceScopeFactory>();
-    _ = Task.Run(async () =>
-    {
-        using var scope = scopeFactory.CreateScope();
-        var bgJobs = scope.ServiceProvider.GetRequiredService<JobRepository>();
-        var bgJob = await bgJobs.GetByIdAsync(jobId);
-        if (bgJob is null) return;
-
-        try
-        {
-            bgJob.Status = JobStatus.Provisioning;
-            await bgJobs.UpdateAsync(bgJob);
-
-            var creds = scope.ServiceProvider.GetRequiredService<CredentialService>();
-            var gitCredential = await creds.ResolveCredentialAsync(bgJob.CredentialName, bgJob.RepoUrl);
-            if (gitCredential is null)
-                logger.LogWarning("Job {JobId}: no git credential resolved for {Repo}", bgJob.Id, bgJob.RepoUrl);
-
-            var info = await sandbox.ProvisionAsync(bgJob, gitCredential);
-
-            bgJob.ContainerId = info.ContainerId;
-            bgJob.ContainerHost = info.Host;
-            bgJob.ContainerPort = info.Port;
-
-            // Emit sandbox.created event
-            var bgEvents = scope.ServiceProvider.GetRequiredService<JobEventRepository>();
-            await bgEvents.AppendAsync(new Orchestra.Shared.Models.JobEvent
-            {
-                Id = Guid.NewGuid().ToString("N")[..12],
-                JobId = bgJob.Id,
-                EventType = "sandbox.created",
-                Data = System.Text.Json.JsonSerializer.Serialize(new { jobId = bgJob.Id, sandboxId = info.ContainerId }),
-                CreatedAt = DateTime.UtcNow
-            });
-
-            await Task.Delay(5000);
-            // Worker handles its own lifecycle via Service Bus — no RPC connection needed
-
-            bgJob.Status = JobStatus.Running;
-            bgJob.StartedAt = DateTime.UtcNow;
-            await bgJobs.UpdateAsync(bgJob);
-
-            // Emit job.running event
-            await bgEvents.AppendAsync(new Orchestra.Shared.Models.JobEvent
-            {
-                Id = Guid.NewGuid().ToString("N")[..12],
-                JobId = bgJob.Id,
-                EventType = "job.running",
-                Data = System.Text.Json.JsonSerializer.Serialize(new { jobId = bgJob.Id, sandboxId = info.ContainerId }),
-                CreatedAt = DateTime.UtcNow
-            });
-
-            logger.LogInformation("Job {JobId} sandbox provisioned: {SandboxId}", bgJob.Id, info.ContainerId);
-        }
-        catch (Exception ex)
-        {
-            logger.LogError(ex, "Failed to provision job {JobId}", bgJob.Id);
-            bgJob.Status = JobStatus.Failed;
-            bgJob.ErrorMessage = ex.Message;
-            await bgJobs.UpdateAsync(bgJob);
-        }
-    });
+    provisioner.StartProvisioning(job.Id);
 
     return Results.Created($"/api/jobs/{job.Id}", job);
 });
@@ -281,6 +284,7 @@ app.MapPost("/api/jobs", async (
 app.MapDelete("/api/jobs/{id}", async (
     string id,
     JobRepository jobs,
+    TaskRepository tasks,
     ISandboxService sandbox) =>
 {
     var job = await jobs.GetByIdAsync(id);
@@ -292,6 +296,7 @@ app.MapDelete("/api/jobs/{id}", async (
     job.Status = JobStatus.Cancelled;
     job.CompletedAt = DateTime.UtcNow;
     await jobs.UpdateAsync(job);
+    await TaskLifecycle.SyncFromJobAsync(tasks, job);
     return Results.Ok(job);
 });
 
@@ -410,8 +415,9 @@ app.MapPost("/api/jobs/{id}/pr", async (
     CreatePrRequest? req,
     JobRepository jobs,
     JobEventRepository jobEvents,
-    CredentialService creds,
-    PullRequestService prService,
+    TaskRepository tasks,
+    JobPullRequestService prService,
+    JobReconcileService reconcile,
     ILogger<Program> logger) =>
 {
     var job = await jobs.GetByIdAsync(id);
@@ -421,61 +427,25 @@ app.MapPost("/api/jobs/{id}/pr", async (
         return Results.Ok(new { url = job.PrUrl, existing = true });
 
     if (job.Status is JobStatus.Queued or JobStatus.Provisioning or JobStatus.Running)
-        return Results.BadRequest(new { error = $"Job is still running (status={job.Status})" });
-
-    if (string.IsNullOrEmpty(job.GitCommitSha))
     {
         var events = await jobEvents.GetByJobIdAsync(id);
-        if (JobLifecycle.HydrateGitFromEvents(job, events))
-            await jobs.UpdateAsync(job);
+        var healed = await reconcile.TryReconcileAsync(job, events, jobs);
+        if (!healed.Reconciled && job.Status is JobStatus.Queued or JobStatus.Provisioning or JobStatus.Running)
+            return Results.BadRequest(new { error = $"Job is still running (status={job.Status})" });
     }
-
-    job.WorkBranch ??= $"orchestra/{job.Id}";
-    if (string.IsNullOrEmpty(job.GitCommitSha))
-        return Results.BadRequest(new { error = "No commits were pushed for this job — nothing to open a PR from. Check worker git push logs." });
-
-    var credential = await creds.ResolveCredentialAsync(job.CredentialName, job.RepoUrl);
-    if (credential is null)
-        return Results.Problem("No git credential configured for this repository");
 
     try
     {
-        var result = await prService.CreatePullRequestAsync(job, credential, req?.Title, req?.Description);
-        job.PrUrl = result.Url;
-        job.WorkBranch ??= $"orchestra/{job.Id}";
-        await jobs.UpdateAsync(job);
-
-        await jobEvents.AppendAsync(new JobEvent
-        {
-            Id = Guid.NewGuid().ToString("N")[..12],
-            JobId = job.Id,
-            EventType = "pr.created",
-            Data = JsonSerializer.Serialize(new
-            {
-                type = "pr.created",
-                jobId = job.Id,
-                url = result.Url,
-                prId = result.PrId,
-                provider = result.Provider,
-                sourceBranch = job.WorkBranch,
-                targetBranch = job.Branch,
-            }),
-            CreatedAt = DateTime.UtcNow
-        });
+        var result = await prService.TryCreateAsync(
+            job, jobs, jobEvents, tasks, req?.Title, req?.Description);
+        if (result is null)
+            return Results.BadRequest(new { error = "No commits were pushed for this job — nothing to open a PR from. Check worker git push logs." });
 
         return Results.Ok(new { url = result.Url, prId = result.PrId, provider = result.Provider });
     }
     catch (Exception ex)
     {
         logger.LogError(ex, "Failed to create PR for job {JobId}", id);
-        await jobEvents.AppendAsync(new JobEvent
-        {
-            Id = Guid.NewGuid().ToString("N")[..12],
-            JobId = job.Id,
-            EventType = "pr.failed",
-            Data = JsonSerializer.Serialize(new { type = "pr.failed", jobId = job.Id, error = ex.Message }),
-            CreatedAt = DateTime.UtcNow
-        });
         return Results.Problem(detail: ex.Message, title: "Pull request creation failed");
     }
 });
@@ -545,46 +515,114 @@ app.MapPost("/api/credentials", () =>
     Results.BadRequest(new { error = "Credentials are managed via Azure Key Vault. Use: az keyvault secret set" }));
 
 // --- Tasks ---
-app.MapPost("/api/tasks", async (CreateTaskRequest req, TaskRepository tasks) =>
+app.MapPost("/api/tasks", async (CreateTaskRequest req, TaskRepository tasks, ProjectRepository projects, JobRepository jobs) =>
 {
+    var projectId = RootProject.Resolve(req.ProjectId);
+    if (!RootProject.IsRoot(projectId))
+    {
+        var project = await projects.GetByIdAsync(projectId);
+        if (project is null)
+            return Results.BadRequest(new { error = $"Project not found: {projectId}" });
+    }
+
     var task = new AgentTask
     {
         Title = req.Title,
         Description = req.Description ?? string.Empty,
-        ProjectId = req.ProjectId,
+        ProjectId = projectId,
         ParentId = req.ParentId,
         RoleId = req.RoleId,
         Mode = req.Mode ?? "wait-for-human",
         DependencyIds = req.DependencyIds != null ? string.Join(",", req.DependencyIds) : null,
         DependencyRule = req.DependencyRule ?? "all",
         Priority = req.Priority ?? 100,
-        CreatedBy = req.CreatedBy ?? string.Empty,
+        CreatedBy = string.IsNullOrEmpty(req.CreatedBy) ? "dashboard" : req.CreatedBy,
         Status = (req.DependencyIds == null || req.DependencyIds.Length == 0)
             ? Orchestra.Shared.Models.TaskStatus.Ready
             : Orchestra.Shared.Models.TaskStatus.Pending,
     };
     await tasks.CreateAsync(task);
-    return Results.Created($"/api/tasks/{task.Id}", task);
+    Job? sourceJob = null;
+    var createdByJobId = ParseAgentJobId(task.CreatedBy);
+    if (createdByJobId is not null)
+        sourceJob = await jobs.GetByIdAsync(createdByJobId);
+    return Results.Created($"/api/tasks/{task.Id}", ToTaskDto(task, sourceJob));
 });
 
 app.MapGet("/api/tasks", async (
     TaskRepository tasks,
+    JobRepository jobs,
+    JobEventPublisher eventPublisher,
     string? projectId, string? status, string? roleId, string? parentId) =>
-    Results.Ok(await tasks.ListAsync(projectId, status, roleId, parentId)));
+{
+    var list = (await tasks.ListAsync(projectId, status, roleId, parentId)).ToList();
+    await TaskPrRefreshService.EnqueueStatusChecksAsync(list, jobs, eventPublisher);
 
-app.MapGet("/api/tasks/{id}", async (string id, TaskRepository tasks) =>
+    var jobIds = list
+        .SelectMany(t => new[] { ParseAgentJobId(t.CreatedBy), t.AssignedJobId })
+        .Where(id => id is not null)
+        .Cast<string>()
+        .Distinct();
+    var jobMap = await jobs.GetByIdsAsync(jobIds);
+    return Results.Ok(list.Select(t =>
+    {
+        jobMap.TryGetValue(ParseAgentJobId(t.CreatedBy) ?? "", out var sourceJob);
+        jobMap.TryGetValue(t.AssignedJobId ?? "", out var assignedJob);
+        return ToTaskDto(t, sourceJob, assignedJob: assignedJob);
+    }));
+});
+
+app.MapGet("/api/tasks/{id}", async (
+    string id,
+    TaskRepository tasks,
+    JobRepository jobs,
+    JobEventPublisher eventPublisher) =>
 {
     var task = await tasks.GetByIdAsync(id);
     if (task is null) return Results.NotFound();
+    await TaskPrRefreshService.EnqueueStatusChecksAsync([task], jobs, eventPublisher);
+
     var childrenCount = await tasks.CountChildrenAsync(id);
-    return Results.Ok(new
-    {
-        task.Id, task.ProjectId, task.ParentId, task.Title, task.Description,
-        task.Status, task.Priority, task.AssignedJobId, task.RoleId, task.Mode,
-        task.DependencyIds, task.DependencyRule, task.ResultSummary, task.ResultArtifacts,
-        task.SessionId, task.GitBranch, task.CreatedBy, task.CreatedAt,
-        task.StartedAt, task.CompletedAt, ChildrenCount = childrenCount,
-    });
+    Job? sourceJob = null;
+    Job? assignedJob = null;
+    var createdByJobId = ParseAgentJobId(task.CreatedBy);
+    if (createdByJobId is not null)
+        sourceJob = await jobs.GetByIdAsync(createdByJobId);
+    if (!string.IsNullOrEmpty(task.AssignedJobId))
+        assignedJob = await jobs.GetByIdAsync(task.AssignedJobId);
+    return Results.Ok(ToTaskDto(task, sourceJob, childrenCount, assignedJob));
+});
+
+app.MapPost("/api/tasks/{id}/refresh-pr", async (
+    string id,
+    TaskRepository tasks,
+    JobRepository jobs,
+    JobEventPublisher eventPublisher) =>
+{
+    var task = await tasks.GetByIdAsync(id);
+    if (task is null) return Results.NotFound();
+    var job = string.IsNullOrEmpty(task.AssignedJobId)
+        ? null
+        : await jobs.GetByIdAsync(task.AssignedJobId);
+    if (!TaskPrRefreshService.ShouldCheckPrForTask(task, job))
+        return Results.BadRequest(new { error = "Task has no completed job with an open PR to check." });
+
+    await TaskPrRefreshService.EnqueueStatusChecksAsync([task], jobs, eventPublisher);
+    return Results.Accepted();
+});
+
+app.MapPost("/api/jobs/{id}/refresh-pr", async (
+    string id,
+    JobRepository jobs,
+    JobEventPublisher eventPublisher) =>
+{
+    var job = await jobs.GetByIdAsync(id);
+    if (job is null) return Results.NotFound();
+
+    if (!await TaskPrRefreshService.EnqueueStatusCheckForJobAsync(job, jobs, eventPublisher))
+        return Results.BadRequest(new { error = "Job has no open PR to check." });
+
+    return Results.Accepted();
 });
 
 app.MapMethods("/api/tasks/{id}", new[] { "PATCH" }, async (string id, UpdateTaskRequest req, TaskRepository tasks) =>
@@ -597,11 +635,45 @@ app.MapMethods("/api/tasks/{id}", new[] { "PATCH" }, async (string id, UpdateTas
         task.Status = newStatus;
         if (newStatus == Orchestra.Shared.Models.TaskStatus.Assigned && task.StartedAt is null)
             task.StartedAt = DateTime.UtcNow;
+        if (newStatus is Orchestra.Shared.Models.TaskStatus.Completed or Orchestra.Shared.Models.TaskStatus.Failed or Orchestra.Shared.Models.TaskStatus.Cancelled)
+            task.CompletedAt ??= DateTime.UtcNow;
     }
+    if (req.Title != null) task.Title = req.Title;
     if (req.Description != null) task.Description = req.Description;
     if (req.RoleId != null) task.RoleId = req.RoleId;
+    if (req.Mode != null) task.Mode = req.Mode;
     if (req.AssignedJobId != null) task.AssignedJobId = req.AssignedJobId;
     if (req.Priority.HasValue) task.Priority = req.Priority.Value;
+
+    await tasks.UpdateAsync(task);
+    return Results.Ok(task);
+});
+
+app.MapPost("/api/tasks/{id}/note", async (string id, NoteTaskRequest req, TaskRepository tasks) =>
+{
+    var task = await tasks.GetByIdAsync(id);
+    if (task is null) return Results.NotFound();
+
+    var hasSummary = !string.IsNullOrWhiteSpace(req.Summary);
+    var hasArtifacts = req.Artifacts is { Length: > 0 };
+    if (!hasSummary && !hasArtifacts)
+        return Results.BadRequest(new { error = "Provide summary and/or artifacts." });
+
+    if (hasSummary)
+    {
+        var summary = req.Summary!.Trim();
+        if (req.OnlyIfEmpty && !string.IsNullOrEmpty(task.ResultSummary))
+        {
+            // Worker fallback — leave existing agent notes untouched.
+        }
+        else if (req.Append && !string.IsNullOrEmpty(task.ResultSummary))
+            task.ResultSummary = task.ResultSummary + "\n\n" + summary;
+        else
+            task.ResultSummary = summary;
+    }
+
+    if (hasArtifacts)
+        task.ResultArtifacts = MergeTaskArtifacts(task.ResultArtifacts, req.Artifacts!);
 
     await tasks.UpdateAsync(task);
     return Results.Ok(task);
@@ -616,6 +688,7 @@ app.MapPost("/api/tasks/{id}/complete", async (string id, CompleteTaskRequest re
     task.ResultArtifacts = req.Artifacts != null ? JsonSerializer.Serialize(req.Artifacts) : null;
     task.CompletedAt = DateTime.UtcNow;
     await tasks.UpdateAsync(task);
+    await TaskLifecycle.UnlockDependentsAsync(tasks, task.Id);
     return Results.Ok(task);
 });
 
@@ -635,6 +708,80 @@ app.MapGet("/api/tasks/{id}/children", async (string id, TaskRepository tasks) =
     var parent = await tasks.GetByIdAsync(id);
     if (parent is null) return Results.NotFound();
     return Results.Ok(await tasks.GetChildrenAsync(id));
+});
+
+app.MapPost("/api/tasks/{id}/run", async (
+    string id,
+    TaskRepository tasks,
+    ProjectRepository projects,
+    JobRepository jobs,
+    JobProjectService jobProjects,
+    JobProvisioningService provisioner) =>
+{
+    var task = await tasks.GetByIdAsync(id);
+    if (task is null) return Results.NotFound();
+
+    var activeJob = await jobs.GetActiveByTaskIdAsync(id);
+    var (ok, error) = TaskJobService.ValidateCanRun(task, activeJob);
+    if (!ok) return Results.Conflict(new { error });
+
+    if (RootProject.IsRoot(task.ProjectId))
+        return Results.BadRequest(new { error = "Task is unscoped — assign a repo project before running." });
+
+    var project = await projects.GetByIdAsync(task.ProjectId);
+    if (project is null)
+        return Results.BadRequest(new { error = "Project not found." });
+
+    var job = TaskJobService.CreateJobFromTask(task, project);
+    await jobs.CreateAsync(job);
+    await jobProjects.EnsureProjectForJobAsync(job);
+
+    task.Status = Orchestra.Shared.Models.TaskStatus.Assigned;
+    task.AssignedJobId = job.Id;
+    task.StartedAt ??= DateTime.UtcNow;
+    task.CompletedAt = null;
+    await tasks.UpdateAsync(task);
+
+    var eventsRepo = app.Services.GetRequiredService<IServiceScopeFactory>();
+    _ = Task.Run(async () =>
+    {
+        using var s = eventsRepo.CreateScope();
+        await s.ServiceProvider.GetRequiredService<JobEventRepository>().AppendAsync(new JobEvent
+        {
+            Id = Guid.NewGuid().ToString("N")[..12],
+            JobId = job.Id,
+            EventType = "job.created",
+            Data = JsonSerializer.Serialize(new { jobId = job.Id, taskId = task.Id, repoUrl = job.RepoUrl }),
+            CreatedAt = DateTime.UtcNow,
+        });
+    });
+
+    provisioner.StartProvisioning(job.Id);
+
+    Job? sourceJob = null;
+    var createdByJobId = ParseAgentJobId(task.CreatedBy);
+    if (createdByJobId is not null)
+        sourceJob = await jobs.GetByIdAsync(createdByJobId);
+
+    return Results.Created($"/api/jobs/{job.Id}", new { job, task = ToTaskDto(task, sourceJob) });
+});
+
+app.MapPost("/api/tasks/{id}/approve", async (string id, TaskRepository tasks) =>
+{
+    var task = await tasks.GetByIdAsync(id);
+    if (task is null) return Results.NotFound();
+    if (task.Status != Orchestra.Shared.Models.TaskStatus.WaitingHuman)
+        return Results.BadRequest(new { error = "Task is not waiting for human approval." });
+
+    task.Status = Orchestra.Shared.Models.TaskStatus.Ready;
+    await tasks.UpdateAsync(task);
+    return Results.Ok(task);
+});
+
+app.MapGet("/api/tasks/{id}/jobs", async (string id, TaskRepository tasks, JobRepository jobs) =>
+{
+    if (await tasks.GetByIdAsync(id) is null) return Results.NotFound();
+    return Results.Ok(await jobs.ListByTaskIdAsync(id));
 });
 
 // --- Global Events Feed ---
@@ -722,6 +869,83 @@ static async Task<IResult> SendJobCommandAsync(
 }
 
 // --- DTOs ---
+static string? ParseAgentJobId(string? createdBy)
+{
+    if (string.IsNullOrEmpty(createdBy)) return null;
+    if (!createdBy.StartsWith("agent:", StringComparison.OrdinalIgnoreCase)) return null;
+    var id = createdBy["agent:".Length..];
+    return string.IsNullOrEmpty(id) ? null : id;
+}
+
+static object ToTaskDto(
+    AgentTask task,
+    Job? sourceJob = null,
+    int? childrenCount = null,
+    Job? assignedJob = null) => new
+{
+    task.Id,
+    task.ProjectId,
+    task.ParentId,
+    task.Title,
+    task.Description,
+    task.Status,
+    task.Priority,
+    task.AssignedJobId,
+    task.RoleId,
+    task.Mode,
+    task.DependencyIds,
+    task.DependencyRule,
+    task.ResultSummary,
+    task.ResultArtifacts,
+    task.SessionId,
+    task.GitBranch,
+    task.CreatedBy,
+    task.CreatedAt,
+    task.StartedAt,
+    task.CompletedAt,
+    ChildrenCount = childrenCount,
+    SourceJob = sourceJob is null ? null : new
+    {
+        sourceJob.Id,
+        sourceJob.Model,
+        Status = sourceJob.Status.ToString(),
+        PromptPreview = sourceJob.Prompt.Length <= 80 ? sourceJob.Prompt : sourceJob.Prompt[..80] + "…",
+    },
+    AssignedJob = assignedJob is null ? null : new
+    {
+        assignedJob.Id,
+        Status = assignedJob.Status.ToString(),
+        assignedJob.PrUrl,
+        assignedJob.PrId,
+        assignedJob.PrStatus,
+        assignedJob.PrProvider,
+    },
+};
+
+static string MergeTaskArtifacts(string? existing, string[] incoming)
+{
+    var merged = new List<string>();
+    if (!string.IsNullOrEmpty(existing))
+    {
+        try
+        {
+            merged.AddRange(JsonSerializer.Deserialize<string[]>(existing) ?? []);
+        }
+        catch
+        {
+            merged.AddRange(existing.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));
+        }
+    }
+
+    foreach (var item in incoming)
+    {
+        if (!string.IsNullOrWhiteSpace(item) && !merged.Contains(item, StringComparer.Ordinal))
+            merged.Add(item.Trim());
+    }
+
+    return JsonSerializer.Serialize(merged);
+}
+
 record CreateJobRequest(string RepoUrl, string Prompt, string? Branch, string? Model, string? ProjectId, string? CredentialName);
 record CreateProjectRequest(string Name, string RepoUrl, string? Branch, string? DefaultModel);
 record HitlResponse(JsonElement Payload);
@@ -729,7 +953,8 @@ record CreateTaskRequest(
     string Title, string? Description, string? ProjectId, string? ParentId,
     string? RoleId, string? Mode, string[]? DependencyIds, string? DependencyRule,
     int? Priority, string? CreatedBy);
-record UpdateTaskRequest(string? Status, string? Description, string? RoleId, string? AssignedJobId, int? Priority);
+record UpdateTaskRequest(string? Title, string? Status, string? Description, string? RoleId, string? Mode, string? AssignedJobId, int? Priority);
+record NoteTaskRequest(string? Summary, string[]? Artifacts, bool Append = false, bool OnlyIfEmpty = false);
 record CompleteTaskRequest(string Summary, string[]? Artifacts);
 record FailTaskRequest(string Reason, string? Severity);
 record CreateCredentialRequest(string Name, string Type, string Pat);

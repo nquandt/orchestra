@@ -1,0 +1,141 @@
+using System.Text.Json;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.Logging;
+using Orchestra.Shared.Data;
+using Orchestra.Shared.Models;
+
+namespace Orchestra.Shared.Services;
+
+/// <summary>
+/// Creates pull requests for completed jobs with pushed commits.
+/// Used by the API (manual) and Processor (automatic on job completion).
+/// </summary>
+public class JobPullRequestService
+{
+    private readonly PullRequestService _prService;
+    private readonly CredentialService _creds;
+    private readonly PrEventHandler _prEvents;
+    private readonly IConfiguration _config;
+    private readonly ILogger<JobPullRequestService> _logger;
+
+    public JobPullRequestService(
+        PullRequestService prService,
+        CredentialService creds,
+        PrEventHandler prEvents,
+        IConfiguration config,
+        ILogger<JobPullRequestService> logger)
+    {
+        _prService = prService;
+        _creds = creds;
+        _prEvents = prEvents;
+        _config = config;
+        _logger = logger;
+    }
+
+    public bool IsAutoCreateEnabled() =>
+        _config.GetValue("Orchestra:AutoCreatePullRequest", true);
+
+    public bool ShouldAutoCreate(Job job, string? handoffData = null) =>
+        JobLifecycle.ShouldAttemptAutoPullRequest(job, handoffData, IsAutoCreateEnabled());
+
+    public async Task<PullRequestResult?> TryAutoCreateAsync(
+        Job job,
+        JobRepository jobs,
+        JobEventRepository jobEvents,
+        TaskRepository? tasks = null,
+        string? handoffData = null,
+        CancellationToken ct = default)
+    {
+        if (!ShouldAutoCreate(job, handoffData)) return null;
+
+        var prTitle = JobLifecycle.ParseHandoffPrTitle(handoffData);
+        return await TryCreateAsync(job, jobs, jobEvents, tasks, prTitle, descriptionOverride: null, automated: true, ct);
+    }
+
+    public async Task<PullRequestResult?> TryCreateAsync(
+        Job job,
+        JobRepository jobs,
+        JobEventRepository jobEvents,
+        TaskRepository? tasks = null,
+        string? titleOverride = null,
+        string? descriptionOverride = null,
+        bool automated = false,
+        CancellationToken ct = default)
+    {
+        if (!string.IsNullOrEmpty(job.PrUrl))
+            return new PullRequestResult(job.PrUrl, null, "existing");
+
+        if (string.IsNullOrEmpty(job.GitCommitSha))
+        {
+            var events = await jobEvents.GetByJobIdAsync(job.Id);
+            if (JobLifecycle.HydrateGitFromEvents(job, events))
+                await jobs.UpdateAsync(job);
+        }
+
+        job.WorkBranch ??= $"orchestra/{job.Id}";
+        if (string.IsNullOrEmpty(job.GitCommitSha))
+            return null;
+
+        var credential = await _creds.ResolveCredentialAsync(job.CredentialName, job.RepoUrl, ct);
+        if (credential is null)
+        {
+            _logger.LogWarning("No git credential configured for job {JobId} — skipping PR", job.Id);
+            return null;
+        }
+
+        try
+        {
+            var result = await _prService.CreatePullRequestAsync(
+                job, credential, titleOverride, descriptionOverride, ct);
+
+            job.WorkBranch ??= $"orchestra/{job.Id}";
+
+            await jobEvents.AppendAsync(new JobEvent
+            {
+                Id = Guid.NewGuid().ToString("N")[..12],
+                JobId = job.Id,
+                EventType = "pr.created",
+                Data = JsonSerializer.Serialize(new
+                {
+                    type = "pr.created",
+                    jobId = job.Id,
+                    url = result.Url,
+                    prId = result.PrId,
+                    provider = result.Provider,
+                    sourceBranch = job.WorkBranch,
+                    targetBranch = job.Branch,
+                    auto = automated,
+                }),
+                CreatedAt = DateTime.UtcNow
+            });
+
+            if (tasks is not null)
+                await _prEvents.OnPrCreatedAsync(job, result, jobs, tasks, jobEvents, ct);
+            else
+            {
+                job.PrUrl = result.Url;
+                job.PrId = result.PrId;
+                job.PrProvider = result.Provider;
+                job.PrStatus = "open";
+                job.PrStatusCheckedAt = DateTime.UtcNow;
+                await jobs.UpdateAsync(job);
+            }
+
+            _logger.LogInformation("Created PR for job {JobId}: {Url}", job.Id, result.Url);
+            return result;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Failed to create PR for job {JobId}", job.Id);
+            await jobEvents.AppendAsync(new JobEvent
+            {
+                Id = Guid.NewGuid().ToString("N")[..12],
+                JobId = job.Id,
+                EventType = "pr.failed",
+                Data = JsonSerializer.Serialize(new { type = "pr.failed", jobId = job.Id, error = ex.Message }),
+                CreatedAt = DateTime.UtcNow
+            });
+            throw;
+        }
+    }
+}

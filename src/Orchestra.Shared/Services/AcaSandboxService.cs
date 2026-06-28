@@ -203,31 +203,7 @@ public class AcaSandboxService : ISandboxService
 
     private async Task TryAddOrcaEnvAsync(Action<string, string> addEnv, Job job, CancellationToken ct)
     {
-        var clientId = _config["AzureAd:ClientId"];
-        if (string.IsNullOrEmpty(clientId))
-        {
-            _logger.LogWarning("AzureAd:ClientId not configured — skipping ORCA_TOKEN injection");
-            return;
-        }
-
-        try
-        {
-            var credential = new DefaultAzureCredential();
-            var token = await credential.GetTokenAsync(
-                new TokenRequestContext(new[] { $"api://{clientId}/.default" }), ct);
-            addEnv("ORCA_TOKEN", token.Token);
-            _logger.LogInformation("Injected ORCA_TOKEN for job {JobId}", job.Id);
-        }
-        catch (Exception ex)
-        {
-            _logger.LogWarning(ex, "Failed to acquire ORCA_TOKEN for job {JobId}", job.Id);
-        }
-
-        var apiUrl = _config["Orchestra:ApiUrl"]
-            ?? Environment.GetEnvironmentVariable("ORCHESTRA_API_URL")
-            ?? "http://localhost:5000";
-        addEnv("ORCA_API_URL", apiUrl);
-        addEnv("ORCA_JOB_ID", job.Id);
+        await OrcaSandboxEnv.InjectAsync(_config, job, addEnv, _logger, ct);
     }
 
     public async Task StopAsync(string sandboxId, CancellationToken ct = default)

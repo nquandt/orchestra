@@ -19,7 +19,7 @@ set -euo pipefail
 #   4. worker — build linux/amd64, push to ACR, update sandbox disk image
 #   5. api        — build linux/amd64 with aca CLI, push to ACR, update Container App
 #   6. processor  — build linux/amd64 with aca CLI, push to ACR, update Container App
-#   7. entra      — authorize API MI on Orchestra app registration (ORCA_TOKEN)
+#   7. entra      — Entra app registration (ORCA_TOKEN MI role + Azure CLI pre-auth)
 #
 # Usage:
 #   ./deploy.sh              # full deploy
@@ -29,7 +29,7 @@ set -euo pipefail
 #   ./deploy.sh --api        # API image (+ entra auth); SPA rebuild uses --no-cache by default
 #   ./deploy.sh --web        # alias for --api (React SPA is bundled in API image)
 #   ./deploy.sh --processor  # Processor image (aca CLI for sandbox cleanup)
-#   ./deploy.sh --entra      # Entra only (Expose API + app role for API MI)
+#   ./deploy.sh --entra      # Entra only (app role for API MI + Azure CLI pre-auth)
 #   ./deploy.sh --api --no-cache   # force fresh docker layers (all selected image builds)
 #   ./deploy.sh --api --cache      # allow docker layer cache for API (faster; SPA may be stale)
 #
@@ -49,11 +49,14 @@ ACA_SANDBOX_MANAGED_IDENTITY=""  # set after azd discovers the MI
 ENTRA_APP_CLIENT_ID="74c31f09-333d-408c-b53e-fc0cb2f4efca"
 ENTRA_TENANT_ID="324f02a1-b901-46ec-867e-a62e49604dbb"
 ENTRA_APP_ROLE="Orchestra.Worker"
+# Microsoft first-party app — lets `az account get-access-token --resource api://<clientId>` work
+# (Display name: "Microsoft Azure CLI"; NOT 04b07795-8ddb-461a-bbee-02f9e1bbf23b)
+ENTRA_AZCLI_CLIENT_ID="04b07795-8ddb-461a-bbee-02f9e1bf7b46"
 
 # --- Helpers ---
 RED='\033[0;31m'; GREEN='\033[0;32m'; YELLOW='\033[1;33m'; NC='\033[0m'
-log()  { echo -e "${GREEN}[orchestra]${NC} $1"; }
-warn() { echo -e "${YELLOW}[orchestra]${NC} $1"; }
+log()  { echo -e "${GREEN}[orchestra]${NC} $1" >&2; }
+warn() { echo -e "${YELLOW}[orchestra]${NC} $1" >&2; }
 die()  { echo -e "${RED}[orchestra][ERROR]${NC} $1" >&2; exit 1; }
 
 # --- Parse args ---
@@ -81,7 +84,7 @@ for arg in "$@"; do
       echo "  --api       API OCI (with aca CLI) + update Container App (+ entra)"
       echo "  --web       Same as --api (React SPA is served from API container)"
       echo "  --processor Processor OCI (with aca CLI) + update Container App"
-      echo "  --entra     Authorize API MI on Entra app (Expose API + app role)"
+      echo "  --entra     Entra app registration (API MI app role + Azure CLI pre-auth)"
       echo "  --no-cache  Force fresh docker build for selected images (default for --api/--web)"
       echo "  --cache     Allow docker layer cache for API (faster; risk stale SPA bundle)"
       exit 0 ;;
@@ -123,11 +126,17 @@ docker_build_image() {
     log "Docker build: --no-cache (API bundles SPA — use --cache to skip)"
   fi
 
-  docker build --platform linux/amd64 "${cache_args[@]}" \
-    --build-arg "GIT_SHA=$sha" \
-    --build-arg "BUILD_DATE=$build_date" \
-    -t "$img_base:latest" -t "$img_base:$sha" \
+  local -a build_cmd=(docker build --platform linux/amd64)
+  if ((${#cache_args[@]})); then
+    build_cmd+=("${cache_args[@]}")
+  fi
+  build_cmd+=(
+    --build-arg "GIT_SHA=$sha"
+    --build-arg "BUILD_DATE=$build_date"
+    -t "$img_base:latest" -t "$img_base:$sha"
     -f "$dockerfile" "$context"
+  )
+  "${build_cmd[@]}" >&2
 
   echo "$sha"
 }
@@ -313,8 +322,10 @@ step_api() {
   API_URL=$(az containerapp show -n api -g "$RG" --query 'properties.configuration.ingress.fqdn' -o tsv 2>/dev/null || true)
   [ -n "$API_URL" ] && API_URL="https://$API_URL"
 
+  local REV_SUFFIX="r$(date -u +%Y%m%d%H%M%S)"
   az containerapp update -n api -g "$RG" \
     --image "$IMG:$SHA" \
+    --revision-suffix "$REV_SUFFIX" \
     --set-env-vars \
       "ACA_SUBSCRIPTION=$SUBSCRIPTION" \
       "ACA_RESOURCE_GROUP=$RG" \
@@ -349,8 +360,28 @@ step_processor() {
   log "Processor image pushed: $IMG:$SHA"
 
   log "Updating Processor Container App..."
+  discover_processor_mi
+
+  local KV_NAME
+  KV_NAME=$(az keyvault list -g "$RG" --query '[0].name' -o tsv 2>/dev/null || true)
+  if [ -n "$KV_NAME" ] && [ -n "$PROCESSOR_MI_PRINCIPAL" ]; then
+    az role assignment create \
+      --role "Key Vault Secrets User" \
+      --assignee "$PROCESSOR_MI_PRINCIPAL" \
+      --scope "/subscriptions/$SUBSCRIPTION/resourceGroups/$RG/providers/Microsoft.KeyVault/vaults/$KV_NAME" \
+      -o none 2>&1 || warn "Processor MI → KV role may already exist"
+  fi
+
+  local API_URL KV_URI
+  API_URL=$(az containerapp show -n api -g "$RG" --query 'properties.configuration.ingress.fqdn' -o tsv 2>/dev/null || true)
+  [ -n "$API_URL" ] && API_URL="https://$API_URL"
+  API_URL="${API_URL:-https://api.whitesand-cfabba7d.centralus.azurecontainerapps.io}"
+  KV_URI=$(az keyvault list -g "$RG" --query '[0].properties.vaultUri' -o tsv 2>/dev/null || true)
+
+  local REV_SUFFIX="r$(date -u +%Y%m%d%H%M%S)"
   az containerapp update -n processor -g "$RG" \
     --image "$IMG:$SHA" \
+    --revision-suffix "$REV_SUFFIX" \
     --set-env-vars \
       "ACA_SUBSCRIPTION=$SUBSCRIPTION" \
       "ACA_RESOURCE_GROUP=$RG" \
@@ -362,6 +393,9 @@ step_processor() {
       "Sandbox__ResourceGroup=$RG" \
       "Sandbox__SubscriptionId=$SUBSCRIPTION" \
       "Sandbox__Region=$LOCATION" \
+      "Orchestra__ApiUrl=$API_URL" \
+      "Orchestra__PublicUrl=$API_URL" \
+      ${KV_URI:+KEYVAULT_URI=$KV_URI} \
     -o none
 
   log "Processor deployed: $IMG:$SHA"
@@ -440,11 +474,60 @@ PY
     log "App role already assigned to API MI"
   fi
 
-  # Note: "Expose API → Authorized client applications" (preAuthorizedApplications) only
-  # accepts other app registrations, not managed identity client IDs. For ORCA_TOKEN the
-  # app role assignment above is the correct mechanism (api://<clientId>/.default).
+  # --- 2. Pre-authorize Azure CLI for delegated user_impersonation ---
+  # Lets developers run: az account get-access-token --resource api://$ENTRA_APP_CLIENT_ID
+  # Managed identities cannot be listed here — ORCA_TOKEN uses the app role above instead.
+  local USER_SCOPE_ID
+  USER_SCOPE_ID=$(az ad app show --id "$ENTRA_APP_CLIENT_ID" \
+    --query "api.oauth2PermissionScopes[?value=='user_impersonation'].id | [0]" -o tsv)
+  if [ -z "$USER_SCOPE_ID" ] || [ "$USER_SCOPE_ID" = "None" ]; then
+    die "user_impersonation scope not found on Orchestra app registration"
+  fi
 
-  log "Entra auth configured for ORCA_TOKEN (app role $ENTRA_APP_ROLE → API MI)"
+  local PREAUTH_JSON
+  PREAUTH_JSON=$(az ad app show --id "$ENTRA_APP_CLIENT_ID" --query api.preAuthorizedApplications -o json)
+  local PREAUTH_UPDATED
+  PREAUTH_UPDATED=$(python3 - "$ENTRA_AZCLI_CLIENT_ID" "$USER_SCOPE_ID" "$PREAUTH_JSON" <<'PY'
+import json, sys
+azcli_id, scope_id, existing_json = sys.argv[1:4]
+existing = json.loads(existing_json) if existing_json and existing_json != "null" else []
+for entry in existing:
+    if entry.get("appId") == azcli_id:
+        perms = set(entry.get("delegatedPermissionIds") or [])
+        if scope_id in perms:
+            print("unchanged")
+            sys.exit(0)
+        perms.add(scope_id)
+        entry["delegatedPermissionIds"] = sorted(perms)
+        print(json.dumps(existing))
+        sys.exit(0)
+existing.append({"appId": azcli_id, "delegatedPermissionIds": [scope_id]})
+print(json.dumps(existing))
+PY
+)
+  if [ "$PREAUTH_UPDATED" = "unchanged" ]; then
+    log "Azure CLI already pre-authorized for user_impersonation"
+  else
+    local API_JSON
+    API_JSON=$(az ad app show --id "$ENTRA_APP_CLIENT_ID" --query api -o json)
+    local PATCH_BODY
+    PATCH_BODY=$(python3 - "$PREAUTH_UPDATED" "$API_JSON" <<'PY'
+import json, sys
+preauth_json, api_json = sys.argv[1:3]
+api = json.loads(api_json) if api_json and api_json != "null" else {}
+api["preAuthorizedApplications"] = json.loads(preauth_json)
+print(json.dumps({"api": api}))
+PY
+)
+    az rest --method PATCH \
+      --uri "https://graph.microsoft.com/v1.0/applications/$APP_OBJECT_ID" \
+      --headers "Content-Type=application/json" \
+      --body "$PATCH_BODY" \
+      -o none
+    log "Pre-authorized Azure CLI ($ENTRA_AZCLI_CLIENT_ID) for user_impersonation"
+  fi
+
+  log "Entra auth configured (app role $ENTRA_APP_ROLE → API MI; Azure CLI pre-auth for az get-access-token)"
 }
 
 # --- Execute ---

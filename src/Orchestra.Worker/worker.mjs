@@ -129,6 +129,23 @@ const AUTONOMOUS_DIRECTIVE = `ORCHESTRA AUTONOMOUS MODE — follow strictly:
   [[[ORCHESTRA:NEEDS_HUMAN]]]
   Optionally include a short reason on the line above. Do not use this token unless genuinely blocked.`;
 
+const ORCA_CLI_DIRECTIVE = `ORCHESTRA CLI (orca):
+- The \`orca\` command is pre-installed at /usr/local/bin/orca with ORCA_TOKEN, ORCA_API_URL, ORCA_JOB_ID, ORCA_PROJECT_ID, and ORCA_TASK_ID injected when task-linked.
+- Use \`orca\` for task management and platform dogfooding — do NOT npm install or run src/Orchestra.Cli from the cloned repo.
+- Examples: \`orca whoami\`, \`orca task create --title "..." --description "..."\`, \`orca task list\`, \`orca task note --summary "..."\`, \`orca task complete --summary "..."\`.
+- Run \`orca --help\` or \`orca task --help\` for full usage.`;
+
+function buildTaskNotesDirective() {
+  const taskId = process.env.ORCA_TASK_ID;
+  if (!taskId) return "";
+  return `TASK NOTES (required before your final turn ends — task ${taskId}):
+- Leave concrete findings: what you checked, pass/fail, file paths, gaps, whether a PR is needed.
+- wait-for-human (default): \`orca task note --summary "findings..."\` — does NOT complete the task; a human reviews on the task board.
+- auto-continue only: \`orca task complete --summary "what you did"\` — closes the task and unlocks dependents.
+- Validation/audit work with NO code changes MUST still call \`orca task note\`.
+- Optional: \`--artifact path-or-url\` for relevant files or links. Run \`orca task get ${taskId}\` to confirm mode.`;
+}
+
 function stripNeedsHumanToken(text) {
   if (!text) return text;
   return String(text).replace(NEEDS_HUMAN_RE, "").trim();
@@ -172,12 +189,20 @@ function classifyTurnOutcome({ lastAssistantText, pendingHitlCount, agentEndMess
 
 function buildPrompt(userPrompt) {
   if (process.env.ORCHESTRA_AUTONOMOUS === "false") return userPrompt;
-  return `${AUTONOMOUS_DIRECTIVE}\n\n---\n\n${userPrompt}`;
+  const parts = [AUTONOMOUS_DIRECTIVE];
+  const taskNotes = buildTaskNotesDirective();
+  if (taskNotes) parts.push(taskNotes);
+  if (process.env.ORCA_API_URL && process.env.ORCA_TOKEN) parts.push(ORCA_CLI_DIRECTIVE);
+  parts.push(userPrompt);
+  return parts.join("\n\n---\n\n");
 }
 
 log(`Job ${jobId} starting`);
 log(`Prompt: ${prompt.length} chars`);
 log(`Repo dir: ${repoDir}`);
+if (process.env.ORCA_API_URL && process.env.ORCA_TOKEN) {
+  log(`Orca CLI: /usr/local/bin/orca (project=${process.env.ORCA_PROJECT_ID || "none"})`);
+}
 log(`Service Bus: ${sbEnabled ? "enabled" : "DISABLED (stdout only)"}`);
 
 setTimeout(() => { logError("Hard timeout"); process.exit(2); }, WORKER_TIMEOUT_MS).unref();
@@ -354,7 +379,7 @@ async function handleExtensionUiRequest(event) {
 
 function logContinuationTaskHint(reason) {
   if (!process.env.ORCA_API_URL || !process.env.ORCA_TOKEN) return;
-  log(`Needs human input${reason ? `: ${reason}` : ""}. Continuation option: orca task create --mode wait-for-human --title "Follow-up" --description "..."`);
+  log(`Needs human input${reason ? `: ${reason}` : ""}. Continuation option: orca task create --title "Follow-up" --description "..." --mode wait-for-human`);
 }
 
 // ── Pi session ────────────────────────────────────────────────────────────────
@@ -471,16 +496,24 @@ function buildCommitMessage() {
 }
 
 function buildHandoffObject() {
+  if (existsSync(`${repoDir}/.git`)) refreshRemoteRefs();
   const prDraft = readPrDraft();
   const summary = stripNeedsHumanToken(lastAssistantText) || "";
   const trunkRef = gitTry(["rev-parse", "--verify", `origin/${trunkBranch()}`]);
-  const commitSha = gitTry(["rev-parse", "HEAD"]);
+  const commitsAheadOfTrunk = trunkRef
+    ? parseInt(gitTry(["rev-list", "--count", `${trunkRef}..HEAD`]) ?? "0", 10)
+    : null;
   const diffStat = trunkRef ? gitTry(["diff", "--stat", `${trunkRef}..HEAD`]) : null;
   const commitLog = trunkRef ? gitTry(["log", "--oneline", `${trunkRef}..HEAD`]) : null;
   return {
     jobId,
     workBranch,
-    commitSha: lastPushedCommitSha || commitSha,
+    // Only set when we actually pushed — HEAD alone is trunk tip on no-op runs.
+    commitSha: lastPushedCommitSha,
+    commitsAheadOfTrunk,
+    // Any successful push is PR-eligible; commitsAheadOfTrunk can be 0 when origin/main
+    // ref is missing/stale at handoff even though orchestra/{jobId} was pushed.
+    hasMergeableChanges: lastPushedCommitSha != null,
     summary,
     prTitle: prDraft?.title ?? null,
     prDescription: prDraft?.body || summary || null,
@@ -495,6 +528,33 @@ function writeHandoffFile(handoff) {
     writeFileSync(join(scratchDir, "handoff.json"), JSON.stringify(handoff, null, 2));
   } catch (err) {
     logError("Failed to write handoff.json", err);
+  }
+}
+
+async function postTaskNoteIfNeeded(handoff) {
+  const taskId = process.env.ORCA_TASK_ID;
+  const apiUrl = process.env.ORCA_API_URL;
+  const token = process.env.ORCA_TOKEN;
+  const summary = handoff?.summary?.trim();
+  if (!taskId || !apiUrl || !token || !summary) return;
+
+  try {
+    const res = await fetch(`${apiUrl.replace(/\/$/, "")}/api/tasks/${taskId}/note`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({ summary, onlyIfEmpty: true }),
+    });
+    if (res.ok) {
+      log(`Task notes synced to ${taskId} (handoff fallback)`);
+    } else {
+      const body = await res.text().catch(() => "");
+      logError(`Task note fallback failed (${res.status}): ${body.slice(0, 200)}`);
+    }
+  } catch (err) {
+    logError("Task note fallback request failed", err);
   }
 }
 
@@ -839,6 +899,7 @@ try {
   await pushBranchIfChanged("worker exit");
   const handoff = buildHandoffObject();
   writeHandoffFile(handoff);
+  await postTaskNoteIfNeeded(handoff);
   await emit("job.handoff", { type: "job.handoff", ...handoff });
   await emit("worker.completed", { type: "worker.completed", jobId, handoff });
   await cleanup(0);

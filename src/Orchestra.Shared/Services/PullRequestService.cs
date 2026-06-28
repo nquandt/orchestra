@@ -2,11 +2,16 @@ using System.Net.Http.Headers;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.Logging;
 using Orchestra.Shared.Models;
 
-namespace Orchestra.Api.Services;
+namespace Orchestra.Shared.Services;
 
 public record PullRequestResult(string Url, int? PrId, string Provider);
+
+/// <summary>Normalized PR state: open, merged, or closed (abandoned without merge).</summary>
+public record PullRequestStatus(string State, string? MergeCommitSha = null);
 
 public class PullRequestService
 {
@@ -22,6 +27,23 @@ public class PullRequestService
         _httpClientFactory = httpClientFactory;
         _config = config;
         _logger = logger;
+    }
+
+    public async Task<PullRequestStatus> GetPullRequestStatusAsync(
+        Job job,
+        GitCredential credential,
+        CancellationToken ct = default)
+    {
+        if (job.PrId is null)
+            throw new InvalidOperationException("Job has no PrId — cannot check PR status.");
+
+        var provider = job.PrProvider ?? credential.Type;
+        if (provider.Equals("github", StringComparison.OrdinalIgnoreCase))
+            return await GetGitHubPullRequestStatusAsync(job, credential, ct);
+        if (provider.Equals("ado", StringComparison.OrdinalIgnoreCase))
+            return await GetAdoPullRequestStatusAsync(job, credential, ct);
+
+        throw new InvalidOperationException($"Unsupported PR provider: {provider}");
     }
 
     public async Task<PullRequestResult> CreatePullRequestAsync(
@@ -193,7 +215,6 @@ public class PullRequestService
         var prUrl = doc.RootElement.TryGetProperty("url", out var u) ? u.GetString() : null;
         int? prId = doc.RootElement.TryGetProperty("pullRequestId", out var id) ? id.GetInt32() : null;
 
-        // Prefer web URL from _links if present
         if (doc.RootElement.TryGetProperty("_links", out var links)
             && links.TryGetProperty("web", out var web)
             && web.TryGetProperty("href", out var href))
@@ -317,6 +338,56 @@ public class PullRequestService
         }
         catch { }
         return $"GitHub PR create failed ({(int)status}): {Truncate(body, 500)}";
+    }
+
+    private async Task<PullRequestStatus> GetGitHubPullRequestStatusAsync(
+        Job job, GitCredential credential, CancellationToken ct)
+    {
+        var (owner, repo) = ParseGitHubRepo(job.RepoUrl);
+        var client = CreateGitHubClient(credential.Pat);
+        var response = await client.GetAsync(
+            $"https://api.github.com/repos/{owner}/{repo}/pulls/{job.PrId}",
+            ct);
+        var body = await response.Content.ReadAsStringAsync(ct);
+        if (!response.IsSuccessStatusCode)
+            throw new InvalidOperationException($"GitHub PR status failed ({(int)response.StatusCode}): {Truncate(body, 500)}");
+
+        using var doc = JsonDocument.Parse(body);
+        var state = doc.RootElement.GetProperty("state").GetString() ?? "open";
+        var merged = doc.RootElement.TryGetProperty("merged", out var m) && m.GetBoolean();
+        string? mergeSha = doc.RootElement.TryGetProperty("merge_commit_sha", out var sha)
+            ? sha.GetString()
+            : null;
+
+        if (state == "closed")
+            return new PullRequestStatus(merged ? "merged" : "closed", mergeSha);
+        return new PullRequestStatus("open");
+    }
+
+    private async Task<PullRequestStatus> GetAdoPullRequestStatusAsync(
+        Job job, GitCredential credential, CancellationToken ct)
+    {
+        var (org, project, repo) = ParseAdoRepo(job.RepoUrl);
+        var client = CreateAdoClient(credential.Pat);
+        var apiBase = AdoApiBase(org, project, repo);
+        var response = await client.GetAsync(
+            $"{apiBase}/pullrequests/{job.PrId}?api-version=7.1",
+            ct);
+        var body = await response.Content.ReadAsStringAsync(ct);
+        if (!response.IsSuccessStatusCode)
+            throw new InvalidOperationException($"ADO PR status failed ({(int)response.StatusCode}): {Truncate(body, 500)}");
+
+        using var doc = JsonDocument.Parse(body);
+        var status = doc.RootElement.TryGetProperty("status", out var s)
+            ? s.GetString()?.ToLowerInvariant()
+            : "active";
+
+        return status switch
+        {
+            "completed" => new PullRequestStatus("merged"),
+            "abandoned" => new PullRequestStatus("closed"),
+            _ => new PullRequestStatus("open"),
+        };
     }
 
     private static string Truncate(string value, int max) =>

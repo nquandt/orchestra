@@ -4,10 +4,10 @@
  * HTTP client for the Orchestra API.
  * Uses native fetch (Node 20+).
  *
- * Token resolution order:
- *   1. opts.token (explicit, covers ORCA_TOKEN injected by orchestrator)
- *   2. Stored MSAL token from ~/.orca/token-cache.json (orca login)
- *   3. No token → API returns 401 → helpful error message
+ * Token resolution order (see auth.resolveToken):
+ *   1. opts.token (ORCA_TOKEN / --token — worker sandboxes)
+ *   2. ~/.orca/token-cache.json (orca login)
+ *   3. DefaultAzureCredential (local dev only; skipped when ORCA_JOB_ID is set)
  */
 
 const { error } = require("./output");
@@ -30,13 +30,11 @@ async function request(apiUrl, path, opts = {}) {
     Accept: "application/json",
   };
 
-  // Prefer explicit token (ORCA_TOKEN / --token flag), then fall back to
-  // the token cached by `orca login`.
   let token = opts.token;
   if (!token) {
     try {
-      const { getStoredToken } = require("./auth");
-      token = await getStoredToken(apiUrl);
+      const { resolveToken } = require("./auth");
+      ({ token } = await resolveToken(apiUrl));
     } catch { /* auth module unavailable */ }
   }
 
@@ -69,7 +67,7 @@ async function request(apiUrl, path, opts = {}) {
 
   if (res.status === 401) {
     error(
-      'Unauthorized. Run "orca login" to authenticate (or set ORCA_TOKEN).',
+      'Unauthorized. Run "orca login", sign in with "az login" (after ./deploy.sh --entra), or set ORCA_TOKEN.',
       1
     );
   }
