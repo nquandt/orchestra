@@ -1,60 +1,162 @@
 # HANDOFF.md — Orchestra Database & Deployment Status
 
 **Last Updated:** 2026-06-29  
-**Commit:** 7b378ef (UI: show job summaries, task links in job list and job view)
+**Commit:** 73f9711 (AI narrative summaries + task links in job list/view)
 
 ---
 
 ## 🎯 What We Just Did
 
-### 1. **UI: Job Summaries Visible** ✅
+### 1. **AI-Generated Narrative Summaries** ✨ NEW
 
-**Where summaries show up:**
-- **JobView** (detail page): Summary displayed in a box right after job metadata
-  - Label: "📝 Summary"
-  - Shows structured text (turns, files, tasks, commits)
-  - Example: `✓ Ch 18 Observability: 4 turns`
-- **Dashboard** (job list): Summary not shown in list (too much data per row)
+**What it does:**
+- When job completes, Processor calls Foundry (Claude 3.5 Sonnet or gpt-4o-mini) to generate 1-2 sentence narrative
+- Combines structured stats (turns, files, tasks) with human-readable summary
+- Format: `✓ [Task Title]: [stats] | [AI narrative]`
 
-**How they get there:**
-- Processor generates automatically when job completes
-- Pulls task title from database (not text parsing)
-- Counts structured events (turns, files, tasks, commits)
-- Persists to `Job.ResultSummary` 
-
-### 2. **Task Linking** ✅
-
-**Dashboard Job List:**
-- New "Task" column added between Prompt and Model
-- Shows clickable task ID (first 8 chars) if job.taskId exists
-- Dash (—) if no task (manually created job)
-- Link navigates to `/tasks?task={taskId}`
-
-**JobView Detail:**
-- Task link in top metadata bar (right-aligned)
-- Format: `[📝 View Task]`
-- Only shows if job.taskId is set
-- Navigates to `/tasks?task={taskId}`
-
-### 3. **Backfill API** ✅
-
-**New endpoint:** `POST /api/jobs/{id}/regenerate-summary`
-- For jobs that completed before summaries existed
-- Analyzes all events, generates summary, persists it
-- Returns: `{ resultSummary: "✓ ..." }`
-
-**To backfill old jobs:**
-```bash
-# One job:
-curl -X POST https://api.whitesand-cfabba7d.centralus.azurecontainerapps.io/api/jobs/{job-id}/regenerate-summary
-
-# Bulk (via orca job list + loop):
-orca job list | jq -r '.[] | select(.status=="Completed" and .resultSummary==null) | .id' | while read id; do
-  curl -X POST https://api.whitesand-cfabba7d.centralus.azurecontainerapps.io/api/jobs/$id/regenerate-summary
-done
+**Example:**
+```
+✓ Ch 18 Observability: 4 turns, 2 files written | Agent reviewed chapter structure, 
+fixed 2 typos in examples, confirmed 5.2k word target. Code samples verified.
 ```
 
-**Deployed:** API `7b378ef`
+**How it works (processor-side):**
+1. Job completes → TryGenerateJobSummaryAsync() fires
+2. Analyzes events (turns, tool calls, commits)
+3. Extracts task title from database (structured, not parsed)
+4. Gets last agent message for context
+5. Calls Foundry with prompt: "Summarize this job in 1-2 sentences. What did agent do? Findings? Blockers?"
+6. Combines: `[structured stats] | [AI narrative]`
+7. Saves to `Job.ResultSummary` (persists in DB)
+
+**Non-blocking & Resilient:**
+- Failures don't crash processor
+- If Foundry fails/times out, keeps structured summary only
+- Job status unaffected by summary generation
+
+**Enabling Configuration:**
+- Requires Foundry credentials (FOUNDRY_RESOURCE_ID, FOUNDRY_PROJECT_ID)
+- Uses API key or Azure Managed Identity for auth
+- Config: `IConfiguration["Foundry:ResourceId"]`, etc.
+
+### 2. **Task Links Everywhere**
+
+**Dashboard (Job List):**
+- New "Task" column between Prompt and Model
+- Shows first 8 chars of task ID as clickable link
+- Links to `/tasks?task={taskId}`
+- Shows dash (—) for manually created jobs
+
+**JobView (Detail Page):**
+- "[📝 View Task]" link in metadata bar (right-aligned)
+- Only shows if job.taskId exists
+- Same link format: `/tasks?task={taskId}`
+
+### 3. **Code Changes**
+
+**New Service:** `AiSummaryGenerator.cs`
+- `GenerateNarrativeAsync(job, taskTitle, events)` → calls Foundry
+- Returns null on any error (non-blocking)
+- Extracts last assistant message for context
+- Counts events for summary context
+
+**Updated:** `JobSummarizer.cs`
+- Now injects `AiSummaryGenerator`
+- Calls it after structured summary generation
+- Combines both: `GenerateStructuredSummary() + narrative`
+
+**DI Registration:**
+- API: `builder.Services.AddScoped<AiSummaryGenerator>();`
+- Processor: Same registration
+
+**TypeScript Fix:**
+- Added `search: {}` to navigate() calls in App.tsx
+- Satisfies TanStack Router v2 type requirements
+
+### 4. **Deployed**
+
+- **API `73f9711`** — Task links, AiSummaryGenerator service
+- **Processor `73f9711`** — Generates AI narratives on job completion
+- **Worker `bf3d21e`** — (unchanged from previous)
+
+## 🧪 Testing AI Narratives
+
+### Prerequisites
+- Dashboard: https://api.whitesand-cfabba7d.centralus.azurecontainerapps.io
+- Processor must have Foundry credentials configured
+- Wait 30-60 seconds after job completes for summary generation
+
+### Test Steps
+
+**1. Create & observe a job:**
+```bash
+# Trigger new job (via UI or API)
+curl -X POST https://api.../api/jobs \
+  -H "Content-Type: application/json" \
+  -d '{ "prompt": "Test prompt", "taskId": "optional-task-id" }'
+```
+
+**2. Wait for completion**
+- Watch job status → `Completed` or `Failed`
+- Processor runs async summary generation
+- Check logs: `az containerapp logs show -n processor -g rg-orchestra-v2 --tail 20`
+
+**3. Verify summary in UI:**
+- Open dashboard: `/jobs`
+- Click job ID to go to detail page
+- Scroll down → find `📝 Summary` box
+- Should show: `✓ [Task]: N turns... | [AI narrative]`
+
+**4. Verify narrative quality:**
+- Read the 1-2 sentence summary
+- Should describe what agent accomplished
+- Example:
+  ```
+  ✓ Fix Typos in Ch 07: 3 turns, 2 files written | Agent found and 
+  corrected 5 typos in examples and narrative, verified all code samples compile.
+  ```
+
+**5. Task links:**
+- In dashboard list, find "Task" column
+- Click task ID if present
+- Should navigate to `/tasks?task={taskId}`
+- In job detail page, find metadata bar
+- If job has taskId, see `[📝 View Task]` link
+
+### Troubleshooting
+
+**Summary is empty (null):**
+- Check if job events exist: `orca job events {job-id}`
+- Processor may not have Foundry config
+- Check logs: `az containerapp logs show -n processor...`
+
+**Narrative fails (keeps structured only):**
+- Non-blocking by design; job still completes
+- Foundry may be rate-limited or offline
+- Structured summary still shows (fallback)
+- Check processor logs for warning
+
+**Navigate to task fails:**
+- Job might not have taskId set
+- Task UI page might need implementation
+- Check browser console for errors
+
+### Backfill Old Jobs
+
+**Regenerate summaries for jobs completed before this deploy:**
+```bash
+# One job:
+curl -X POST https://api.../api/jobs/{job-id}/regenerate-summary
+
+# Bulk all completed jobs without summaries:
+orca job list | jq -r '.[] | select(.status=="Completed" and .resultSummary==null) | .id' | {
+  while IFS= read -r id; do
+    echo "Summarizing $id..."
+    curl -X POST https://api.../api/jobs/$id/regenerate-summary
+    sleep 1
+  done
+}
+```
 
 ---
 
@@ -64,8 +166,8 @@ done
 | Component | Status | Notes |
 |-----------|--------|-------|
 | **Infrastructure** | ✅ Deployed | Bicep, sandbox group, RBAC all working |
-| **API** | ✅ Deployed | Branch discovery + ListOrderedAsync fix (bf3d21e) |
-| **Processor** | ✅ Deployed | JobSummarizer service (uses Task DB title + event analysis, no text parsing) (ab72ab5) |
+| **API** | ✅ Deployed | Task links, AiSummaryGenerator (73f9711) |
+| **Processor** | ✅ Deployed | AI narrative + structured summaries (73f9711) |
 | **Worker** | ✅ Deployed | Structured agent summaries in buildHandoffObject() (bf3d21e) |
 
 ### Database
