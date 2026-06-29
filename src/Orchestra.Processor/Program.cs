@@ -18,6 +18,19 @@ if (!string.IsNullOrEmpty(kvUri))
 
 builder.AddServiceDefaults();
 
+// Map FOUNDRY_* environment variables to config (FOUNDRY_RESOURCE_ID → Foundry:ResourceId, etc.)
+foreach (var kvp in Environment.GetEnvironmentVariables().Cast<System.Collections.DictionaryEntry>())
+{
+    var key = kvp.Key as string;
+    var val = kvp.Value as string;
+    if (!string.IsNullOrEmpty(key) && !string.IsNullOrEmpty(val) && key.StartsWith("FOUNDRY_"))
+    {
+        var configKey = "Foundry:" + string.Join("", key[8..].Split('_').Select(s =>
+            char.ToUpper(s[0]) + s[1..].ToLower()));
+        builder.Configuration[configKey] = val;
+    }
+}
+
 // Increase log verbosity for diagnostics
 builder.Logging.SetMinimumLevel(LogLevel.Debug);
 
