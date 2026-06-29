@@ -1,39 +1,60 @@
 # HANDOFF.md — Orchestra Database & Deployment Status
 
 **Last Updated:** 2026-06-29  
-**Commit:** 40fd80b (Refactor: use structured DB data for summaries, not text parsing)
+**Commit:** 7b378ef (UI: show job summaries, task links in job list and job view)
 
 ---
 
 ## 🎯 What We Just Did
 
-### Rich Job Summaries — Now Using Structured Data ✅
+### 1. **UI: Job Summaries Visible** ✅
 
-**Initial Approach:** Text parsing on prompts (fragile, error-prone)
+**Where summaries show up:**
+- **JobView** (detail page): Summary displayed in a box right after job metadata
+  - Label: "📝 Summary"
+  - Shows structured text (turns, files, tasks, commits)
+  - Example: `✓ Ch 18 Observability: 4 turns`
+- **Dashboard** (job list): Summary not shown in list (too much data per row)
 
-**Improved Approach:** Leverage structured database records
-- **Task Title:** From `Task.Title` in database (clean, curated)
-- **Metrics:** From structured `JobEvent` records (turn_end, tool_execution_end, orca_task_create, git.branch-pushed)
-- **No text parsing** — all aggregation from database
+**How they get there:**
+- Processor generates automatically when job completes
+- Pulls task title from database (not text parsing)
+- Counts structured events (turns, files, tasks, commits)
+- Persists to `Job.ResultSummary` 
 
-**Example Output:**
+### 2. **Task Linking** ✅
+
+**Dashboard Job List:**
+- New "Task" column added between Prompt and Model
+- Shows clickable task ID (first 8 chars) if job.taskId exists
+- Dash (—) if no task (manually created job)
+- Link navigates to `/tasks?task={taskId}`
+
+**JobView Detail:**
+- Task link in top metadata bar (right-aligned)
+- Format: `[📝 View Task]`
+- Only shows if job.taskId is set
+- Navigates to `/tasks?task={taskId}`
+
+### 3. **Backfill API** ✅
+
+**New endpoint:** `POST /api/jobs/{id}/regenerate-summary`
+- For jobs that completed before summaries existed
+- Analyzes all events, generates summary, persists it
+- Returns: `{ resultSummary: "✓ ..." }`
+
+**To backfill old jobs:**
+```bash
+# One job:
+curl -X POST https://api.whitesand-cfabba7d.centralus.azurecontainerapps.io/api/jobs/{job-id}/regenerate-summary
+
+# Bulk (via orca job list + loop):
+orca job list | jq -r '.[] | select(.status=="Completed" and .resultSummary==null) | .id' | while read id; do
+  curl -X POST https://api.whitesand-cfabba7d.centralus.azurecontainerapps.io/api/jobs/$id/regenerate-summary
+done
 ```
-✓ [Part 5] Ch 18 Observability Opentelemetry: 4 turns
-```
 
-**Code Changes:**
-- Removed `ExtractTaskTitle()` text parsing
-- Added `TaskRepository` injection to `JobSummarizer`
-- Query `Task.Title` directly instead of parsing `Job.Prompt`
-- Count event types in structured SQL data
-
-**Deployed:** Processor `ab72ab5`
-
-### Why This Matters
-- **Accuracy:** Task titles are curated by users, not extracted from arbitrary text
-- **Resilience:** Summary generation doesn't break if prompt format changes
-- **Scalability:** Can extend to include other structured fields (task priority, assignee, etc.) without parsing
-- **Auditable:** All summary components come from tracked database records
+**Deployed:** API `7b378ef`
 
 ---
 
