@@ -1,56 +1,39 @@
 # HANDOFF.md — Orchestra Database & Deployment Status
 
 **Last Updated:** 2026-06-29  
-**Commit:** 7f14583 (Add processor-side AI job summaries)
+**Commit:** 40fd80b (Refactor: use structured DB data for summaries, not text parsing)
 
 ---
 
 ## 🎯 What We Just Did
 
-### 1. **Rich Job Summaries** — Option 2: Processor-Side AI Enhancement
+### Rich Job Summaries — Now Using Structured Data ✅
 
-**Problem:** Agent jobs completed with only structured stats (commits, files, tasks). No qualitative summary of what the agent found or accomplished.
+**Initial Approach:** Text parsing on prompts (fragile, error-prone)
 
-**Solution Implemented:**
+**Improved Approach:** Leverage structured database records
+- **Task Title:** From `Task.Title` in database (clean, curated)
+- **Metrics:** From structured `JobEvent` records (turn_end, tool_execution_end, orca_task_create, git.branch-pushed)
+- **No text parsing** — all aggregation from database
 
-**Phase 1: Worker → Structured Stats** ✅
-- Worker emits `handoff.summary` with: `"3 commits; 2 files; 1 task"`
-- Processor captures and persists to `Job.ResultSummary`
-
-**Phase 2: Processor → Rich Narrative** ✅ (Just Deployed)
-- Created `JobSummarizer` service (Shared)
-- On job completion, Processor calls `SummarizeJobAsync(job)`
-- Analyzes **all job events** to extract:
-  - Task context from prompt ("Ch 07 review", etc.)
-  - Turn count (how many agent iterations)
-  - Files written via tool execution events
-  - Tasks created (orca_task_create events)
-  - Git commits (git.branch-pushed events)
-  - PR status (if PR created)
-  - Error messages (if job failed)
-
-**Output Format:**
+**Example Output:**
 ```
-✓ Ch 07 review: 5 turns, 3 files written, 1 task created, 1 commit pushed, PR #42
+✓ [Part 5] Ch 18 Observability Opentelemetry: 4 turns
 ```
 
-**Code:** `src/Orchestra.Shared/Services/JobSummarizer.cs`
-**Integration:** Processor calls `TryGenerateJobSummaryAsync()` after `CompleteWithHandoffAsync()`
-**Deployed:** Processor image `7f14583`
+**Code Changes:**
+- Removed `ExtractTaskTitle()` text parsing
+- Added `TaskRepository` injection to `JobSummarizer`
+- Query `Task.Title` directly instead of parsing `Job.Prompt`
+- Count event types in structured SQL data
 
-**Future Extensibility:**
-- Skeleton in place to call Foundry/Claude for narrative summary
-- Can add line like: `"+ issue flagged for deeper review"` via AI analysis
-- Non-blocking (failures don't crash processor)
+**Deployed:** Processor `ab72ab5`
 
-### 2. **Worker Summary Feature** (Deployed Earlier)
-- Worker already emits structured stats in handoff
-- Merged with Processor's rich summary
-- No duplicate work
-
-### 3. **Branch Discovery** (Still Running)
-- Ch 7-11 review jobs using auto-detected `master` branch
-- Should see rich summaries when they complete in ~15-30min
+### Why This Matters
+- **Accuracy:** Task titles are curated by users, not extracted from arbitrary text
+- **Resilience:** Summary generation doesn't break if prompt format changes
+- **Scalability:** Can extend to include other structured fields (task priority, assignee, etc.) without parsing
+- **Auditable:** All summary components come from tracked database records
 
 ---
 
@@ -61,7 +44,7 @@
 |-----------|--------|-------|
 | **Infrastructure** | ✅ Deployed | Bicep, sandbox group, RBAC all working |
 | **API** | ✅ Deployed | Branch discovery + ListOrderedAsync fix (bf3d21e) |
-| **Processor** | ✅ Deployed | JobSummarizer service (event analysis), persists rich summaries (7f14583) |
+| **Processor** | ✅ Deployed | JobSummarizer service (uses Task DB title + event analysis, no text parsing) (ab72ab5) |
 | **Worker** | ✅ Deployed | Structured agent summaries in buildHandoffObject() (bf3d21e) |
 
 ### Database
