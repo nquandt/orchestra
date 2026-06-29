@@ -1,83 +1,45 @@
 # HANDOFF.md — Orchestra Database & Deployment Status
 
 **Last Updated:** 2026-06-29  
-**Commit:** 73f9711 (AI narrative summaries + task links in job list/view)
+**Commit:** d2b6942 (Processor Foundry config + AI narrative via managed identity)
 
 ---
 
 ## 🎯 What We Just Did
 
-### 1. **AI-Generated Narrative Summaries** ✨ NEW
+### AI Narrative Summaries Now Live ✨
 
-**What it does:**
-- When job completes, Processor calls Foundry (Claude 3.5 Sonnet or gpt-4o-mini) to generate 1-2 sentence narrative
-- Combines structured stats (turns, files, tasks) with human-readable summary
-- Format: `✓ [Task Title]: [stats] | [AI narrative]`
+**Status:** ✅ Working (verified in Processor logs)
 
-**Example:**
+**Example Output:**
 ```
-✓ Ch 18 Observability: 4 turns, 2 files written | Agent reviewed chapter structure, 
-fixed 2 typos in examples, confirmed 5.2k word target. Code samples verified.
+✓ 3 turns | The agent successfully completed the task in 3 turns. No specific findings, blockers, or recommendations were provided in the summary.
 ```
 
-**How it works (processor-side):**
-1. Job completes → TryGenerateJobSummaryAsync() fires
-2. Analyzes events (turns, tool calls, commits)
-3. Extracts task title from database (structured, not parsed)
-4. Gets last agent message for context
-5. Calls Foundry with prompt: "Summarize this job in 1-2 sentences. What did agent do? Findings? Blockers?"
-6. Combines: `[structured stats] | [AI narrative]`
-7. Saves to `Job.ResultSummary` (persists in DB)
+**How it works:**
+1. Job completes → Processor receives `worker.completed` event
+2. `TryGenerateJobSummaryAsync()` fires
+3. Calls `AiSummaryGenerator.GenerateNarrativeAsync()`
+4. Uses managed identity to get Azure access token
+5. Calls Foundry (gpt-4o deployment) via OpenAI API
+6. Combines structured stats + AI narrative
+7. Saves to `Job.ResultSummary`, logs: `"Job {id} summary generated: {summary}"`
 
-**Non-blocking & Resilient:**
-- Failures don't crash processor
-- If Foundry fails/times out, keeps structured summary only
-- Job status unaffected by summary generation
+**Configuration:**
+- API: Has Foundry env vars and DI registration
+- Processor: Now has FOUNDRY_ env var mapping (fixed this sprint) + DI registration
+- Both use managed identity (`DefaultAzureCredential`) for auth
+- RBAC: Both have `Cognitive Services User` + `Cognitive Services OpenAI User` roles
 
-**Enabling Configuration:**
-- Requires Foundry credentials (FOUNDRY_RESOURCE_ID, FOUNDRY_PROJECT_ID)
-- Uses API key or Azure Managed Identity for auth
-- Config: `IConfiguration["Foundry:ResourceId"]`, etc.
+**Recent Fixes:**
+- ✅ Added FOUNDRY_ env var parsing to Processor (was missing)
+- ✅ Changed model from `gpt-4o-mini` (doesn't exist in Foundry) to `gpt-4o`
+- ✅ Updated to use access tokens instead of API key
+- ✅ Added both RBAC roles for redundancy
 
-### 2. **Task Links Everywhere**
+**Next:** Need to verify UI properly displays the `resultSummary` field (may be a query/caching issue)
 
-**Dashboard (Job List):**
-- New "Task" column between Prompt and Model
-- Shows first 8 chars of task ID as clickable link
-- Links to `/tasks?task={taskId}`
-- Shows dash (—) for manually created jobs
-
-**JobView (Detail Page):**
-- "[📝 View Task]" link in metadata bar (right-aligned)
-- Only shows if job.taskId exists
-- Same link format: `/tasks?task={taskId}`
-
-### 3. **Code Changes**
-
-**New Service:** `AiSummaryGenerator.cs`
-- `GenerateNarrativeAsync(job, taskTitle, events)` → calls Foundry
-- Returns null on any error (non-blocking)
-- Extracts last assistant message for context
-- Counts events for summary context
-
-**Updated:** `JobSummarizer.cs`
-- Now injects `AiSummaryGenerator`
-- Calls it after structured summary generation
-- Combines both: `GenerateStructuredSummary() + narrative`
-
-**DI Registration:**
-- API: `builder.Services.AddScoped<AiSummaryGenerator>();`
-- Processor: Same registration
-
-**TypeScript Fix:**
-- Added `search: {}` to navigate() calls in App.tsx
-- Satisfies TanStack Router v2 type requirements
-
-### 4. **Deployed**
-
-- **API `73f9711`** — Task links, AiSummaryGenerator service
-- **Processor `73f9711`** — Generates AI narratives on job completion
-- **Worker `bf3d21e`** — (unchanged from previous)
+---
 
 ## 🧪 Testing AI Narratives
 
