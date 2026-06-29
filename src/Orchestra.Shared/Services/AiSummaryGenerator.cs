@@ -10,6 +10,7 @@ namespace Orchestra.Shared.Services;
 
 /// <summary>
 /// Generates AI narrative summaries of job runs using Azure AI Foundry.
+/// Analyzes ALL job events (tool calls, findings, file changes) not just the final message.
 /// Non-blocking: failures don't crash, job keeps structured summary only.
 /// </summary>
 public class AiSummaryGenerator
@@ -26,9 +27,10 @@ public class AiSummaryGenerator
     }
 
     /// <summary>
-    /// Generates a narrative summary of a job run using Claude/Foundry.
+    /// Generates a narrative summary of a job run using Azure AI Foundry.
+    /// Analyzes ALL job events (tool calls, findings, file changes) not just the final message.
     /// Returns null on any failure (non-blocking).
-    /// Example output: "Agent reviewed chapter for typos and structure. Found 2 issues (fixed inline), confirmed 5.2k words. Code samples verified."
+    /// Example output: "Agent reviewed chapter structure (4 turns), found 2 typos and fixed inline, verified 5 code samples compile, confirmed 5.2k word target met."
     /// </summary>
     public async Task<string?> GenerateNarrativeAsync(
         Job job,
@@ -38,51 +40,14 @@ public class AiSummaryGenerator
     {
         try
         {
-            // Extract last assistant message for context
-            var lastAssistantMessage = events
-                .Where(e => e.EventType == "message_end" && e.Data?.Contains("\"role\":\"assistant\"") == true)
-                .LastOrDefault();
-
-            if (lastAssistantMessage == null)
-                return null; // No assistant messages, skip narrative
-
-            // Build context for Claude
-            var context = new StringBuilder();
-            context.AppendLine($"Task: {taskTitle}");
-            context.AppendLine($"Job Status: {job.Status}");
+            // Build comprehensive job analysis from events
+            var analysis = BuildJobAnalysis(job, taskTitle, events);
             
-            if (!string.IsNullOrEmpty(job.WorkBranch))
-                context.AppendLine($"Branch: {job.WorkBranch}");
-            
-            if (job.Status == JobStatus.Completed && job.GitCommitSha != null)
-                context.AppendLine($"Changes: Commits pushed");
+            if (string.IsNullOrWhiteSpace(analysis))
+                return null; // No meaningful events to analyze
 
-            // Count events for brief summary
-            var turns = events.Count(e => e.EventType == "turn_end");
-            var filesWritten = events.Count(e => e.EventType == "tool_execution_end" && e.Data?.Contains("\"write\"") == true);
-            var tasksCreated = events.Count(e => e.EventType == "orca_task_create");
-
-            if (turns > 0)
-                context.AppendLine($"Agent took {turns} turn(s)");
-            if (filesWritten > 0)
-                context.AppendLine($"Files modified: {filesWritten}");
-            if (tasksCreated > 0)
-                context.AppendLine($"Follow-up tasks created: {tasksCreated}");
-
-            // Build prompt for Claude
-            var prompt = $"""
-            Summarize this agent job in 1-2 concise sentences. What did the agent accomplish? 
-            Any key findings, blockers, or recommendations? Be direct and actionable.
-
-            Context:
-            {context}
-
-            Agent's final message:
-            {ExtractTextFromMessage(lastAssistantMessage.Data)}
-            """;
-
-            // Call Foundry
-            var narrative = await CallFoundryAsync(prompt, ct);
+            // Call Foundry with full analysis
+            var narrative = await CallFoundryAsync(analysis, ct);
             return narrative;
         }
         catch (Exception ex)
@@ -92,7 +57,136 @@ public class AiSummaryGenerator
         }
     }
 
-    private async Task<string?> CallFoundryAsync(string prompt, CancellationToken ct)
+    private string BuildJobAnalysis(Job job, string taskTitle, List<JobEvent> events)
+    {
+        var analysis = new StringBuilder();
+        
+        analysis.AppendLine($"Task: {taskTitle}");
+        analysis.AppendLine($"Job Status: {job.Status}");
+        analysis.AppendLine($"Branch: {job.WorkBranch ?? "(none)"}");
+        analysis.AppendLine();
+        
+        // Count key metrics
+        var turns = events.Count(e => e.EventType == "turn_end");
+        var filesWritten = events.Count(e => e.EventType == "tool_execution_end" && e.Data?.Contains("\"toolName\":\"write\"") == true);
+        var tasksCreated = events.Count(e => e.EventType == "orca_task_create");
+        var commitsPushed = events.Count(e => e.EventType == "git.branch-pushed");
+        var toolExecutions = events.Where(e => e.EventType == "tool_execution_end").ToList();
+        
+        analysis.AppendLine($"Execution Summary:");
+        analysis.AppendLine($"- {turns} turn{(turns > 1 ? "s" : "")} total");
+        if (filesWritten > 0)
+            analysis.AppendLine($"- {filesWritten} file{(filesWritten > 1 ? "s" : "")} modified");
+        if (tasksCreated > 0)
+            analysis.AppendLine($"- {tasksCreated} follow-up task{(tasksCreated > 1 ? "s" : "")} created");
+        if (commitsPushed > 0)
+            analysis.AppendLine($"- {commitsPushed} commit{(commitsPushed > 1 ? "s" : "")} pushed");
+        analysis.AppendLine();
+        
+        // Extract tool calls and findings
+        var readCount = 0;
+        var searchCount = 0;
+        var modifyCount = 0;
+        var errors = new List<string>();
+        
+        foreach (var evt in toolExecutions)
+        {
+            if (evt.Data == null) continue;
+            try
+            {
+                if (evt.Data.Contains("\"toolName\":\"read\"")) readCount++;
+                else if (evt.Data.Contains("\"toolName\":\"bash\"")) searchCount++;
+                else if (evt.Data.Contains("\"toolName\":\"write\"")) modifyCount++;
+                
+                // Extract error messages
+                if (evt.Data.Contains("\"error\":") || evt.Data.Contains("\"failed\":true"))
+                {
+                    using var doc = JsonDocument.Parse(evt.Data);
+                    if (doc.RootElement.TryGetProperty("result", out var result) &&
+                        result.TryGetProperty("error", out var errProp))
+                    {
+                        var errMsg = errProp.GetString();
+                        if (!string.IsNullOrEmpty(errMsg) && !errors.Contains(errMsg))
+                            errors.Add(errMsg[..Math.Min(100, errMsg.Length)]);
+                    }
+                }
+            }
+            catch { }
+        }
+        
+        analysis.AppendLine($"Tools Used:");
+        if (readCount > 0) analysis.AppendLine($"- read: {readCount}");
+        if (searchCount > 0) analysis.AppendLine($"- bash/search: {searchCount}");
+        if (modifyCount > 0) analysis.AppendLine($"- write: {modifyCount}");
+        analysis.AppendLine();
+        
+        // Extract agent log findings
+        var logs = events.Where(e => e.EventType == "agent_log").ToList();
+        var findingsSummary = ExtractFindingsSummary(logs);
+        if (!string.IsNullOrEmpty(findingsSummary))
+        {
+            analysis.AppendLine($"Agent Findings:");
+            analysis.AppendLine(findingsSummary);
+            analysis.AppendLine();
+        }
+        
+        // Include errors if any
+        if (errors.Count > 0)
+        {
+            analysis.AppendLine($"Issues Encountered:");
+            foreach (var err in errors.Take(3))
+                analysis.AppendLine($"- {err}");
+            analysis.AppendLine();
+        }
+        
+        // Include final agent message
+        var lastMsg = events
+            .Where(e => e.EventType == "message_end" && e.Data?.Contains("\"role\":\"assistant\"") == true)
+            .LastOrDefault();
+        
+        if (lastMsg != null)
+        {
+            var finalText = ExtractTextFromMessage(lastMsg.Data);
+            if (!string.IsNullOrEmpty(finalText))
+            {
+                analysis.AppendLine($"Agent's Final Summary:");
+                analysis.AppendLine(finalText[..Math.Min(300, finalText.Length)]);
+                if (finalText.Length > 300) analysis.AppendLine("[...]");
+            }
+        }
+        
+        return analysis.ToString();
+    }
+    
+    private string ExtractFindingsSummary(List<JobEvent> logs)
+    {
+        // Try to extract key findings from agent logs
+        var findings = new List<string>();
+        foreach (var log in logs.Take(5)) // Check first 5 logs for context
+        {
+            if (log.Data == null) continue;
+            try
+            {
+                using var doc = JsonDocument.Parse(log.Data);
+                if (doc.RootElement.TryGetProperty("log", out var logText))
+                {
+                    var text = logText.GetString();
+                    // Look for keywords indicating findings
+                    if (!string.IsNullOrEmpty(text) && 
+                        (text.Contains("found") || text.Contains("issue") || text.Contains("problem") ||
+                         text.Contains("fixed") || text.Contains("verified") || text.Contains("confirmed")))
+                    {
+                        findings.Add(text[..Math.Min(150, text.Length)]);
+                    }
+                }
+            }
+            catch { }
+        }
+        
+        return string.Join("\n", findings);
+    }
+
+    private async Task<string?> CallFoundryAsync(string jobAnalysis, CancellationToken ct)
     {
         var resourceId = _config["Foundry:ResourceId"];
         var projectId = _config["Foundry:ProjectId"];
@@ -103,9 +197,9 @@ public class AiSummaryGenerator
             return null;
         }
 
-        // Use a fast, cheap model for narrative generation
-        var model = "gpt-4o"; // Available deployment on Foundry
-        var deploymentUrl = $"https://{resourceId}.openai.azure.com/openai/deployments/{model}/chat/completions?api-version=2024-08-01-preview";
+        // Use gpt-4o for comprehensive analysis
+        var model = "gpt-4o";
+        var deploymentUrl = $"https://{resourceId}.cognitiveservices.azure.com/openai/deployments/{model}/chat/completions?api-version=2024-08-01-preview";
 
         using var client = _httpFactory.CreateClient();
         
@@ -127,14 +221,22 @@ public class AiSummaryGenerator
             client.DefaultRequestHeaders.Add("Authorization", $"Bearer {token}");
         }
 
+        var prompt = $"""
+        Summarize this agent job execution in 1-2 concise sentences. What did the agent accomplish?
+        Include any key findings, blockers, or notable results. Be direct and actionable.
+        
+        Job Execution Analysis:
+        {jobAnalysis}
+        """;
+
         var request = new
         {
             messages = new[]
             {
-                new { role = "system", content = "You are a concise technical summarizer. Be brief and actionable." },
+                new { role = "system", content = "You are a concise technical summarizer. Summarize job executions objectively." },
                 new { role = "user", content = prompt }
             },
-            max_tokens = 100,
+            max_tokens = 120,
             temperature = 0.3
         };
 
