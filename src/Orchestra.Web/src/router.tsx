@@ -34,9 +34,6 @@ const tasksRoute = new Route({
   getParentRoute: () => rootRoute,
   path: '/tasks',
   component: TaskBoard,
-  validateSearch: (search: Record<string, unknown>) => ({
-    task: (search.task as string) || undefined,
-  }),
 })
 
 // Events route

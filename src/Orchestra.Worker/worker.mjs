@@ -110,7 +110,7 @@ const PROMPT_TIMEOUT_MS = parseInt(process.env.PROMPT_TIMEOUT_MS ?? "480000");
 const JOB_IDLE_TIMEOUT_MS = parseInt(process.env.JOB_IDLE_TIMEOUT_MS ?? "300000");
 const JOB_AUTONOMOUS_IDLE_MS = parseInt(process.env.JOB_AUTONOMOUS_IDLE_MS ?? "5000");
 const JOB_WAITING_HUMAN_TIMEOUT_MS = parseInt(process.env.JOB_WAITING_HUMAN_TIMEOUT_MS ?? "86400000");
-const JOB_AUTO_CONTINUE_MAX = parseInt(process.env.JOB_AUTO_CONTINUE_MAX ?? "2");
+const JOB_AUTO_CONTINUE_MAX = parseInt(process.env.JOB_AUTO_CONTINUE_MAX ?? "3");
 const autonomousMode = process.env.ORCHESTRA_AUTONOMOUS !== "false";
 
 function resolveIdleTimeoutMs(needsHuman) {
@@ -280,23 +280,62 @@ function shouldAutoContinuePrompt(userPrompt, stats) {
   if (!autonomousMode || lastTurnNeedsHuman) return false;
   const wantsOrcaTasks = /\borca\s+task|create.*(task|orca)|task per|per chapter|fan.?out|batch.*task/i.test(userPrompt);
   const wantsScript = /\bscript\b/i.test(userPrompt);
+  const hasDeliverables = stats.filesWritten > 0 || stats.scratchFilesWritten > 0 || stats.orcaTaskCreates > 0;
   const scriptDelivered = stats.scratchFilesWritten > 0 || stats.filesWritten > 0;
+  
+  // Retry if orca tasks were requested but not created
   if (wantsOrcaTasks && stats.orcaTaskCreates === 0) return true;
+  // Retry if scripts were requested but not delivered
   if (wantsScript && !scriptDelivered && stats.orcaTaskCreates === 0) return true;
+  // Retry if agent went silent while requesting tasks/scripts
   if (!lastAssistantText?.trim() && stats.turnCount >= 3 && (wantsOrcaTasks || wantsScript)) return true;
+  
+  // NEW: For general work (edits, expansions, refactoring), if agent has done exploration
+  // (multiple turns) but NO deliverables (file writes/edits) yet, retry once more.
+  // This catches cases where agent plans/reads but hasn't executed the actual work.
+  const hasExplored = stats.turnCount >= 3;
+  const noDeliverables = !hasDeliverables;
+  const hasRelevantText = lastAssistantText?.trim()?.length > 20;
+  if (hasExplored && noDeliverables && hasRelevantText) return true;
+  
   return false;
 }
 
 function buildAutoContinueMessage(userPrompt) {
-  return [
+  const isEditWork = /expand|rewrite|refactor|fix|update|edit|change|modify|add|improve|enhance/i.test(userPrompt);
+  const isScriptWork = /script/i.test(userPrompt);
+  const isTaskWork = /orca\s+task|create.*task|task per|per chapter|fan.?out|batch/i.test(userPrompt);
+  
+  const parts = [
     "Continue and complete the user's request in full.",
-    "Do not stop at exploration or help output.",
-    `If they asked for orca tasks, run \`orca task create\` for each item (or write and execute a script in ${scriptScratchDir} that does).`,
-    `If they asked for a script, write it under ${scriptScratchDir} and run it — do NOT add scripts to the repo.`,
+    "Do not stop at exploration or help output. You must deliver working changes.",
+  ];
+  
+  if (isEditWork) {
+    parts.push(
+      "You explored the codebase/content but have NOT made the actual changes yet.",
+      "Now execute the edits, writes, or modifications needed to complete the request.",
+      `Use edit, write, or patch tools to make changes to repo files (${repoDir}).`,
+      "Verify your changes are correct before ending."
+    );
+  } else if (isScriptWork) {
+    parts.push(
+      `Write and execute the script(s) under ${scriptScratchDir}.`,
+      "Do NOT add orchestration scripts to the repo itself."
+    );
+  } else if (isTaskWork) {
+    parts.push(
+      `Run \`orca task create\` for each item (or write and execute a script in ${scriptScratchDir} that does).`
+    );
+  }
+  
+  parts.push(
     "",
     "Original request:",
-    userPrompt.slice(0, 2500),
-  ].join("\n");
+    userPrompt.slice(0, 2500)
+  );
+  
+  return parts.join("\n");
 }
 
 function buildPrompt(userPrompt) {
@@ -978,7 +1017,15 @@ try {
         });
         lastTurnNeedsHuman = outcome.needsHuman;
         if (outcome.needsHuman) logContinuationTaskHint(outcome.reason);
-        const autonomousExit = autonomousMode && !outcome.needsHuman;
+        
+        // Check if agent ended due to a recoverable error (e.g., 429, rate limit)
+        const hasError = event.error || event.isError;
+        if (hasError) {
+          log(`Agent ended with error: ${event.error || event.errorMessage || "unknown"}. Treating as needs-human to allow retry/follow-up.`);
+          lastTurnNeedsHuman = true;
+        }
+        
+        const autonomousExit = autonomousMode && !outcome.needsHuman && !hasError;
         if (autonomousExit) {
           log(`Autonomous turn complete — exiting after ${JOB_AUTONOMOUS_IDLE_MS}ms idle grace`);
         }
@@ -986,10 +1033,12 @@ try {
           type: "agent_end",
           turnCount: currentTurnId,
           messageCount: event.messages?.length ?? 0,
-          needsHuman: outcome.needsHuman,
+          needsHuman: lastTurnNeedsHuman,
           autonomousExit,
           reason: outcome.reason,
           source: outcome.source,
+          hasError,
+          error: hasError ? (event.error || event.errorMessage) : undefined,
         });
         await pushBranchIfChanged("agent_end");
         break;

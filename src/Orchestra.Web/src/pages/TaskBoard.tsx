@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback } from 'react';
-import { Link, useSearch } from '@tanstack/react-router';
+import { Link, useLocation } from '@tanstack/react-router';
 import {
   fetchTasks,
   fetchTask,
@@ -37,6 +37,7 @@ export function TaskBoard() {
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
   const [filterRole, setFilterRole] = useState('');
   const [filterStatus, setFilterStatus] = useState('');
+  const location = useLocation();
 
   const loadTasks = useCallback(async () => {
     const filters: Record<string, string> = {};
@@ -45,12 +46,21 @@ export function TaskBoard() {
     setTasks(await fetchTasks(Object.keys(filters).length ? filters : undefined));
   }, [filterRole, filterStatus]);
 
+  // Load tasks on mount and periodically
   useEffect(() => {
     loadTasks();
     const interval = setInterval(loadTasks, 5000);
     return () => clearInterval(interval);
   }, [loadTasks]);
 
+  // Open task modal from URL query parameter
+  useEffect(() => {
+    const params = new URLSearchParams(location.search);
+    const taskParam = params.get('task');
+    if (taskParam) {
+      setSelectedTaskId(taskParam);
+    }
+  }, [location.search]);
   const tasksByColumn = (statuses: TaskStatus[]) =>
     tasks.filter((t) => statuses.includes(t.status as TaskStatus));
 
@@ -111,7 +121,10 @@ export function TaskBoard() {
                   <TaskCard
                     key={task.id}
                     task={task}
-                    onOpen={() => setSelectedTaskId(task.id)}
+                    onOpen={() => {
+                      setSelectedTaskId(task.id);
+                      window.history.pushState(null, '', `?task=${task.id}`);
+                    }}
                     allTasks={tasks}
                   />
                 ))}
@@ -130,7 +143,10 @@ export function TaskBoard() {
         <TaskDetailModal
           taskId={selectedTaskId}
           allTasks={tasks}
-          onClose={() => setSelectedTaskId(null)}
+          onClose={() => {
+            setSelectedTaskId(null);
+            window.history.pushState(null, '', window.location.pathname);
+          }}
           onUpdated={() => { loadTasks(); }}
         />
       )}
