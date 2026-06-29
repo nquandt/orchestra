@@ -87,6 +87,11 @@ public class JobRepository
             new { Limit = limit });
     }
 
+    public async Task<IEnumerable<Job>> ListOrderedAsync(int limit = 100, bool includeArchived = false)
+    {
+        return await ListAsync(limit, includeArchived);
+    }
+
     public async Task<bool> SetArchivedAsync(string id, bool archived)
     {
         using var conn = _factory.CreateConnection();
