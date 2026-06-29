@@ -1,5 +1,7 @@
 using System.Text;
 using System.Text.Json;
+using Azure.Core;
+using Azure.Identity;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
 using Orchestra.Shared.Models;
@@ -107,10 +109,23 @@ public class AiSummaryGenerator
 
         using var client = _httpFactory.CreateClient();
         
-        // Add auth header (Managed Identity via Azure SDK would be better, but API key works for now)
+        // Try API key first, fall back to managed identity access token
         var apiKey = _config["Foundry:ApiKey"];
         if (!string.IsNullOrEmpty(apiKey))
+        {
             client.DefaultRequestHeaders.Add("api-key", apiKey);
+        }
+        else
+        {
+            // Use managed identity to get access token
+            var token = await GetAccessTokenAsync(ct);
+            if (string.IsNullOrEmpty(token))
+            {
+                _logger.LogWarning("Failed to obtain access token for Foundry");
+                return null;
+            }
+            client.DefaultRequestHeaders.Add("Authorization", $"Bearer {token}");
+        }
 
         var request = new
         {
@@ -150,6 +165,24 @@ public class AiSummaryGenerator
         }
 
         return null;
+    }
+
+    private async Task<string?> GetAccessTokenAsync(CancellationToken ct)
+    {
+        try
+        {
+            // Use DefaultAzureCredential which respects AZURE_CLIENT_ID environment variable
+            var credential = new DefaultAzureCredential();
+            var token = await credential.GetTokenAsync(
+                new TokenRequestContext(new[] { "https://cognitiveservices.azure.com/.default" }),
+                ct);
+            return token.Token;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Failed to get access token via managed identity");
+            return null;
+        }
     }
 
     private static string ExtractTextFromMessage(string? messageData)
