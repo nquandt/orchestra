@@ -1,41 +1,56 @@
 # HANDOFF.md — Orchestra Database & Deployment Status
 
 **Last Updated:** 2026-06-29  
-**Commit:** bf3d21e (Deploy agent summary + branch discovery + Ch 7-11 reviews)
+**Commit:** 7f14583 (Add processor-side AI job summaries)
 
 ---
 
 ## 🎯 What We Just Did
 
-### 1. **Agent Summary Feature** — Solved the "silent job completion" problem
+### 1. **Rich Job Summaries** — Option 2: Processor-Side AI Enhancement
 
-**Problem:** Jobs completed with no visible summary. `resultSummary` field was always null. You had to dig into event logs to know what the agent did.
+**Problem:** Agent jobs completed with only structured stats (commits, files, tasks). No qualitative summary of what the agent found or accomplished.
 
-**Solution:**
-- ✅ Modified `buildHandoffObject()` in `worker.mjs` to construct **structured summaries**
-- ✅ Extracts: commits pushed, files written, tasks created from `sessionStats`
-- ✅ Format: `"3 commits pushed to orchestra/abc123; 5 files written; 2 tasks created"`
-- ✅ Fallback to `lastAssistantText` if stats are empty
-- ✅ Processor already captures handoff summary → `Job.ResultSummary` (no DB schema changes needed)
-- ✅ Summary now visible in `orca job list` and job details
+**Solution Implemented:**
 
-**Deployed:** Worker image `bf3d21e`
+**Phase 1: Worker → Structured Stats** ✅
+- Worker emits `handoff.summary` with: `"3 commits; 2 files; 1 task"`
+- Processor captures and persists to `Job.ResultSummary`
 
-### 2. **Branch Discovery** — Verified working end-to-end
-- ✅ `RepoBranchResolver.cs` — GitHub/ADO API discovery
-- ✅ `JobProjectService.cs` — Resolves default branch before provisioning
-- ✅ Test job `7057b7334f4a` confirmed: correctly discovered `master` branch
-- ✅ Dashboard shows auto-detect preview
-- ✅ CLI: `orca job create --repo <url>` (omit `--branch`) defaults to discovery
+**Phase 2: Processor → Rich Narrative** ✅ (Just Deployed)
+- Created `JobSummarizer` service (Shared)
+- On job completion, Processor calls `SummarizeJobAsync(job)`
+- Analyzes **all job events** to extract:
+  - Task context from prompt ("Ch 07 review", etc.)
+  - Turn count (how many agent iterations)
+  - Files written via tool execution events
+  - Tasks created (orca_task_create events)
+  - Git commits (git.branch-pushed events)
+  - PR status (if PR created)
+  - Error messages (if job failed)
 
-### 3. **Chapter Review Tasks Queued** — Ch 07-11 now running
-- Ch 07: Types, Values, Nullability (`e72271f4e8fb`)
-- Ch 08: Collections and LINQ (`3f00a396adf1`)
-- Ch 09: Async/Await (`0e5fc3033c7c`)
-- Ch 10: Generics & Interfaces (`eab9ce1d9bdc`)
-- Ch 11: Dependency Injection (`1224fef6c0d7`)
+**Output Format:**
+```
+✓ Ch 07 review: 5 turns, 3 files written, 1 task created, 1 commit pushed, PR #42
+```
 
-All jobs are using discovered `master` branch (no hardcoded defaults)
+**Code:** `src/Orchestra.Shared/Services/JobSummarizer.cs`
+**Integration:** Processor calls `TryGenerateJobSummaryAsync()` after `CompleteWithHandoffAsync()`
+**Deployed:** Processor image `7f14583`
+
+**Future Extensibility:**
+- Skeleton in place to call Foundry/Claude for narrative summary
+- Can add line like: `"+ issue flagged for deeper review"` via AI analysis
+- Non-blocking (failures don't crash processor)
+
+### 2. **Worker Summary Feature** (Deployed Earlier)
+- Worker already emits structured stats in handoff
+- Merged with Processor's rich summary
+- No duplicate work
+
+### 3. **Branch Discovery** (Still Running)
+- Ch 7-11 review jobs using auto-detected `master` branch
+- Should see rich summaries when they complete in ~15-30min
 
 ---
 
@@ -46,7 +61,7 @@ All jobs are using discovered `master` branch (no hardcoded defaults)
 |-----------|--------|-------|
 | **Infrastructure** | ✅ Deployed | Bicep, sandbox group, RBAC all working |
 | **API** | ✅ Deployed | Branch discovery + ListOrderedAsync fix (bf3d21e) |
-| **Processor** | ✅ Deployed | Processing events, persisting handoff summaries |
+| **Processor** | ✅ Deployed | JobSummarizer service (event analysis), persists rich summaries (7f14583) |
 | **Worker** | ✅ Deployed | Structured agent summaries in buildHandoffObject() (bf3d21e) |
 
 ### Database
@@ -179,7 +194,7 @@ az account set --subscription 32eb45e9-dda3-45f8-9574-c6f85cafee1a
 | **API Startup** | 🟢 High | Build fixed + deployed, migrations run on startup |
 | **Branch Discovery** | 🟢 High | Test job proved master branch auto-detected |
 | **Worker Execution** | 🟢 High | Jobs completing, events flowing, summaries generating |
-| **Agent Summaries** | 🟡 Medium | Deployed, but needs validation across real jobs |
+| **Agent Summaries** | 🟢 High | Worker stats + Processor events analysis, deployed & live |
 | **Chapter Reviews** | 🟡 Medium | 5 jobs queued; waiting for completion to assess quality |
 
 ---

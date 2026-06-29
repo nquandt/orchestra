@@ -29,6 +29,7 @@ builder.Services.AddSingleton<IDbConnectionFactory>(new DbConnectionFactory(conn
 builder.Services.AddScoped<JobRepository>();
 builder.Services.AddScoped<JobEventRepository>();
 builder.Services.AddScoped<TaskRepository>();
+builder.Services.AddScoped<JobSummarizer>();
 builder.Services.AddSingleton<CredentialService>();
 builder.Services.AddHttpClient();
 builder.Services.AddSingleton<PullRequestService>();
@@ -316,6 +317,9 @@ public class JobEventProcessor : BackgroundService
         {
             await jobs.CompleteWithHandoffAsync(job);
             _logger.LogInformation("Job {JobId} update complete (completed + handoff)", evt.JobId);
+            
+            // Generate comprehensive summary from job events
+            await TryGenerateJobSummaryAsync(scope, job, ct);
         }
         else
         {
@@ -470,6 +474,27 @@ public class JobEventProcessor : BackgroundService
         catch (Exception ex)
         {
             _logger.LogWarning(ex, "Failed to delete sandbox {SandboxId} for job {JobId}", job.ContainerId, job.Id);
+        }
+    }
+
+    private async Task TryGenerateJobSummaryAsync(IServiceScope scope, Job job, CancellationToken ct)
+    {
+        try
+        {
+            var summarizer = scope.ServiceProvider.GetRequiredService<JobSummarizer>();
+            var summary = await summarizer.SummarizeJobAsync(job, ct);
+            
+            if (!string.IsNullOrEmpty(summary))
+            {
+                job.ResultSummary = summary;
+                var jobs = scope.ServiceProvider.GetRequiredService<JobRepository>();
+                await jobs.UpdateAsync(job);
+                _logger.LogInformation("Job {JobId} summary generated: {Summary}", job.Id, summary);
+            }
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Failed to generate summary for job {JobId}", job.Id);
         }
     }
 }
