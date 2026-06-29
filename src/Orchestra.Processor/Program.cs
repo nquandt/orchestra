@@ -21,11 +21,8 @@ builder.AddServiceDefaults();
 // Increase log verbosity for diagnostics
 builder.Logging.SetMinimumLevel(LogLevel.Debug);
 
-// Database
-var sqlConn = builder.Configuration.GetConnectionString("orchestradb-v2");
-var connStr = !string.IsNullOrEmpty(sqlConn)
-    ? sqlConn
-    : $"Data Source={Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "..", "orchestra.db")}";
+// Database: SQL Server required (Aspire Docker container locally, connection string in Azure)
+var connStr = DatabaseConnection.RequireConnectionString(builder.Configuration);
 
 DataServiceExtensions.RegisterDapperTypeHandlers();
 builder.Services.AddSingleton<IDbConnectionFactory>(new DbConnectionFactory(connStr));
@@ -43,9 +40,9 @@ builder.Services.AddSingleton<JobPullRequestService>();
 var sbConn = builder.Configuration.GetConnectionString("messaging");
 var logger = LoggerFactory.Create(b => b.AddConsole().SetMinimumLevel(LogLevel.Debug)).CreateLogger("Startup");
 logger.LogInformation("Processor starting. SB connection present: {HasSb}, SQL: {HasSql}",
-    !string.IsNullOrEmpty(sbConn), !string.IsNullOrEmpty(sqlConn));
+    !string.IsNullOrEmpty(sbConn), !string.IsNullOrEmpty(connStr));
 logger.LogDebug("SB endpoint: {Endpoint}", sbConn?.Split(';')[0] ?? "none");
-logger.LogDebug("SQL host: {Host}", sqlConn?.Split(';').FirstOrDefault(s => s.StartsWith("Server=")) ?? connStr[..Math.Min(50, connStr.Length)]);
+logger.LogDebug("SQL host: {Host}", connStr.Split(';').FirstOrDefault(s => s.StartsWith("Server=")) ?? connStr[..Math.Min(50, connStr.Length)]);
 
 if (!string.IsNullOrEmpty(sbConn))
 {

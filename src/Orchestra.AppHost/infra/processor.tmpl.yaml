@@ -18,8 +18,8 @@ properties:
     secrets:
       - name: connectionstrings--messaging
         value: '{{ .Env.MESSAGING_SERVICEBUSENDPOINT }}'
-      - name: connectionstrings--orchestradb
-        value: Server=tcp:{{ .Env.SQL_SQLSERVERFQDN }},1433;Encrypt=True;Authentication="Active Directory Default";Database=orchestradb
+      - name: connectionstrings--orchestradb-v2
+        value: Server=tcp:{{ .Env.SQL_SQLSERVERFQDN }},1433;Encrypt=True;Authentication="Active Directory Default";Database=orchestradb-v2
   template:
     containers:
       - image: {{ .Image }}
@@ -32,21 +32,21 @@ properties:
           - name: MESSAGING_URI
             value: '{{ .Env.MESSAGING_SERVICEBUSENDPOINT }}'
           - name: ORCHESTRADB_DATABASENAME
-            value: orchestradb
+            value: orchestradb-v2
           - name: ORCHESTRADB_HOST
             value: '{{ .Env.SQL_SQLSERVERFQDN }}'
           - name: ORCHESTRADB_JDBCCONNECTIONSTRING
-            value: jdbc:sqlserver://{{ .Env.SQL_SQLSERVERFQDN }}:1433;database=orchestradb;encrypt=true;trustServerCertificate=false
+            value: jdbc:sqlserver://{{ .Env.SQL_SQLSERVERFQDN }}:1433;database=orchestradb-v2;encrypt=true;trustServerCertificate=false
           - name: ORCHESTRADB_PORT
             value: "1433"
           - name: ORCHESTRADB_URI
-            value: mssql://{{ .Env.SQL_SQLSERVERFQDN }}:1433/orchestradb
+            value: mssql://{{ .Env.SQL_SQLSERVERFQDN }}:1433/orchestradb-v2
           - name: OTEL_DOTNET_EXPERIMENTAL_OTLP_RETRY
             value: in_memory
           - name: ConnectionStrings__messaging
             secretRef: connectionstrings--messaging
-          - name: ConnectionStrings__orchestradb
-            secretRef: connectionstrings--orchestradb
+          - name: ConnectionStrings__orchestradb-v2
+            secretRef: connectionstrings--orchestradb-v2
     scale:
       minReplicas: 1
 tags:

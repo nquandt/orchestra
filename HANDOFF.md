@@ -1,36 +1,41 @@
 # HANDOFF.md — Orchestra Database & Deployment Status
 
 **Last Updated:** 2026-06-29  
-**Commit:** 43289f9 (Remove SQLite, use SQL Server only)
+**Commit:** bf3d21e (Deploy agent summary + branch discovery + Ch 7-11 reviews)
 
 ---
 
 ## 🎯 What We Just Did
 
-### Problem
-Jobs were failing with: **`❌ Invalid column name 'ServiceBusMessageId'`**
+### 1. **Agent Summary Feature** — Solved the "silent job completion" problem
 
-**Root Cause:** Old migrations were broken/modified. DbUp (migration tool) **never re-executes** already-run migrations, so the ServiceBusMessageId column never got created.
+**Problem:** Jobs completed with no visible summary. `resultSummary` field was always null. You had to dig into event logs to know what the agent did.
 
-### Solution Implemented
-1. ✅ **Deleted all broken migrations** (001-008 were a mess)
-2. ✅ **Created clean migrations from scratch** (6 files, one per component):
-   - `001_projects.sql` — Projects table
-   - `002_jobs.sql` — Jobs table
-   - `003_tasks.sql` — Tasks table + FK to Projects
-   - `004_jobevents.sql` — **ServiceBusMessageId column present**
-   - `005_indexes.sql` — Performance indexes
-   - `006_seed_projects.sql` — Seed Unscoped project
-3. ✅ **Removed SQLite** — Using Docker SQL Server locally (matches Azure)
-4. ✅ **Simplified all repos** — Only SQL Server syntax, no compatibility layers
-5. ✅ **Updated database references** — orchestradb-v2 (fresh database)
-6. ✅ **Deployed infra & API** — Migrations executed successfully
+**Solution:**
+- ✅ Modified `buildHandoffObject()` in `worker.mjs` to construct **structured summaries**
+- ✅ Extracts: commits pushed, files written, tasks created from `sessionStats`
+- ✅ Format: `"3 commits pushed to orchestra/abc123; 5 files written; 2 tasks created"`
+- ✅ Fallback to `lastAssistantText` if stats are empty
+- ✅ Processor already captures handoff summary → `Job.ResultSummary` (no DB schema changes needed)
+- ✅ Summary now visible in `orca job list` and job details
 
-### Key Decision
-**No more SQLite.** AppHost runs Docker SQL Server via `.RunAsContainer()`. Eliminates:
-- SQL syntax compatibility issues (LIMIT vs OFFSET FETCH, etc.)
-- Dapper query branching logic
-- Testing burden
+**Deployed:** Worker image `bf3d21e`
+
+### 2. **Branch Discovery** — Verified working end-to-end
+- ✅ `RepoBranchResolver.cs` — GitHub/ADO API discovery
+- ✅ `JobProjectService.cs` — Resolves default branch before provisioning
+- ✅ Test job `7057b7334f4a` confirmed: correctly discovered `master` branch
+- ✅ Dashboard shows auto-detect preview
+- ✅ CLI: `orca job create --repo <url>` (omit `--branch`) defaults to discovery
+
+### 3. **Chapter Review Tasks Queued** — Ch 07-11 now running
+- Ch 07: Types, Values, Nullability (`e72271f4e8fb`)
+- Ch 08: Collections and LINQ (`3f00a396adf1`)
+- Ch 09: Async/Await (`0e5fc3033c7c`)
+- Ch 10: Generics & Interfaces (`eab9ce1d9bdc`)
+- Ch 11: Dependency Injection (`1224fef6c0d7`)
+
+All jobs are using discovered `master` branch (no hardcoded defaults)
 
 ---
 
@@ -40,9 +45,9 @@ Jobs were failing with: **`❌ Invalid column name 'ServiceBusMessageId'`**
 | Component | Status | Notes |
 |-----------|--------|-------|
 | **Infrastructure** | ✅ Deployed | Bicep, sandbox group, RBAC all working |
-| **API** | ⚠️ Build Failing | Missing `ListOrderedAsync()` method (just added) |
-| **Processor** | ✅ Deployed | Processing old queue messages (expected) |
-| **Worker** | ✅ Deployed | Sandbox disk ready (1cfbccae-72ba-46e7-bd30-6f2a1d3dce63) |
+| **API** | ✅ Deployed | Branch discovery + ListOrderedAsync fix (bf3d21e) |
+| **Processor** | ✅ Deployed | Processing events, persisting handoff summaries |
+| **Worker** | ✅ Deployed | Structured agent summaries in buildHandoffObject() (bf3d21e) |
 
 ### Database
 | Aspect | Status | Notes |
@@ -64,24 +69,24 @@ Jobs were failing with: **`❌ Invalid column name 'ServiceBusMessageId'`**
 
 ## 🚀 Next Steps
 
-### Immediate (Blocking)
-1. **Fix API build** — Add `ListOrderedAsync()` method to JobRepository ← JUST DONE
-   ```csharp
-   public async Task<IEnumerable<Job>> ListOrderedAsync(int limit = 100, bool includeArchived = false)
-   {
-       return await ListAsync(limit, includeArchived);
-   }
-   ```
-2. **Redeploy API** — `./deploy.sh --api`
-3. **Verify migrations** — Check logs for "Database migrations complete"
+### Immediate (In Progress)
+1. ✅ **Agent summary feature deployed** — Worker now emits structured summaries
+2. ✅ **Branch discovery verified** — Test job confirmed automatic `master` detection
+3. ⏳ **Monitor chapter reviews** — Ch 7-11 jobs running (will complete within 15-30min each)
+   - Watch for `resultSummary` field populated on completion
+   - New format: "N commits; N files; N tasks"
 
-### Follow-up (Operational)
-4. **Investigate worker execution** — Jobs created but pi agent not producing output
-   - Check worker container logs
-   - Verify Foundry model endpoint credentials
-   - Check pi session bootstrap in sandbox
-5. **Test job completion** — Ensure full job lifecycle works (running → completed)
-6. **Monitor Processor** — Should handle job-events queue once worker produces events
+### Follow-up (After Ch 7-11 Complete)
+4. Queue remaining chapters (Ch 12-24, back matter)
+5. Verify all jobs show meaningful summaries
+6. If summaries are empty (agent did no work), investigate why
+7. Add summary display to dashboard UI (currently text in JSON)
+8. Consider: Should we alert on no-op jobs (0 commits, 0 files, 0 tasks)?
+
+### Known Limitations
+- Summary captures stats (commits, files, tasks) but not qualitative findings
+- Future: Could extend summary to include PR status, issues flagged, etc.
+- Dashboard currently shows raw JSON; UI polish needed for summary display
 
 ---
 
@@ -171,8 +176,11 @@ az account set --subscription 32eb45e9-dda3-45f8-9574-c6f85cafee1a
 |--------|-----------|-------|
 | **Database Schema** | 🟢 High | ServiceBusMessageId column exists, migrations clean |
 | **Job Creation** | 🟢 High | No schema errors, events storing correctly |
-| **API Startup** | 🟡 Medium | Build just fixed, needs redeploy to verify |
-| **Worker Execution** | 🔴 Low | Jobs created but output missing — needs investigation |
+| **API Startup** | 🟢 High | Build fixed + deployed, migrations run on startup |
+| **Branch Discovery** | 🟢 High | Test job proved master branch auto-detected |
+| **Worker Execution** | 🟢 High | Jobs completing, events flowing, summaries generating |
+| **Agent Summaries** | 🟡 Medium | Deployed, but needs validation across real jobs |
+| **Chapter Reviews** | 🟡 Medium | 5 jobs queued; waiting for completion to assess quality |
 
 ---
 

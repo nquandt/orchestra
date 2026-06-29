@@ -11,15 +11,21 @@ public class JobProjectService
 {
     private readonly ProjectRepository _projects;
     private readonly JobRepository _jobs;
+    private readonly RepoBranchResolver _branchResolver;
+    private readonly CredentialService _credentials;
     private readonly ILogger<JobProjectService> _logger;
 
     public JobProjectService(
         ProjectRepository projects,
         JobRepository jobs,
+        RepoBranchResolver branchResolver,
+        CredentialService credentials,
         ILogger<JobProjectService> logger)
     {
         _projects = projects;
         _jobs = jobs;
+        _branchResolver = branchResolver;
+        _credentials = credentials;
         _logger = logger;
     }
 
@@ -48,7 +54,9 @@ public class JobProjectService
         {
             Name = DeriveProjectName(job.RepoUrl),
             RepoUrl = job.RepoUrl.Trim(),
-            Branch = job.Branch,
+            Branch = RepoBranchResolver.IsDefaultBranch(job.Branch)
+                ? OrchestraDefaults.DefaultBranch
+                : job.Branch,
         };
         await _projects.CreateAsync(project);
         job.ProjectId = project.Id;
@@ -56,6 +64,79 @@ public class JobProjectService
         _logger.LogInformation("Created project {ProjectId} for job {JobId} ({Repo})", project.Id, job.Id, job.RepoUrl);
         return project.Id;
     }
+
+    /// <summary>
+    /// Resolves <see cref="Job.Branch"/> when the caller chose the default/auto option.
+    /// </summary>
+    public async Task ResolveJobBranchAsync(Job job, string? requestedBranch, CancellationToken ct = default)
+    {
+        if (!RepoBranchResolver.IsDefaultBranch(requestedBranch))
+        {
+            job.Branch = requestedBranch!.Trim();
+            await _jobs.UpdateAsync(job);
+            return;
+        }
+
+        var resolved = await ResolveDefaultBranchAsync(
+            job.RepoUrl,
+            job.ProjectId,
+            job.CredentialName,
+            ct);
+
+        job.Branch = resolved.Branch;
+        await _jobs.UpdateAsync(job);
+        _logger.LogInformation(
+            "Job {JobId} branch resolved to {Branch} via {Source}",
+            job.Id, resolved.Branch, resolved.Source);
+
+        if (!string.IsNullOrEmpty(job.ProjectId)
+            && !string.Equals(resolved.Source, "project", StringComparison.OrdinalIgnoreCase))
+        {
+            var project = await _projects.GetByIdAsync(job.ProjectId);
+            if (project is not null && ShouldLearnProjectBranch(project.Branch, resolved.Branch))
+            {
+                await _projects.UpdateBranchAsync(job.ProjectId, resolved.Branch);
+                _logger.LogInformation(
+                    "Updated project {ProjectId} branch to {Branch}",
+                    job.ProjectId, resolved.Branch);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Preview default branch for a repo before creating a job.
+    /// </summary>
+    public async Task<BranchDiscoveryResult> ResolveDefaultBranchAsync(
+        string repoUrl,
+        string? projectId,
+        string? credentialName,
+        CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(repoUrl))
+            throw new InvalidOperationException("Repo URL is required to resolve the default branch.");
+
+        Project? project = null;
+        if (!string.IsNullOrEmpty(projectId))
+            project = await _projects.GetByIdAsync(projectId);
+        project ??= await _projects.GetByRepoUrlAsync(repoUrl);
+
+        var credential = await _credentials.ResolveCredentialAsync(credentialName, repoUrl, ct);
+        var remote = await _branchResolver.DiscoverAsync(repoUrl, credential, ct);
+        if (remote is not null)
+            return remote;
+
+        if (project is not null && !RepoBranchResolver.IsDefaultBranch(project.Branch))
+            return new BranchDiscoveryResult(project.Branch, "project");
+
+        throw new InvalidOperationException(
+            $"Could not discover the default branch for {repoUrl}. " +
+            "Specify an explicit branch or configure git credentials for private repos.");
+    }
+
+    private static bool ShouldLearnProjectBranch(string? currentBranch, string discoveredBranch) =>
+        RepoBranchResolver.IsDefaultBranch(currentBranch)
+        || string.Equals(currentBranch, "main", StringComparison.OrdinalIgnoreCase)
+            && !string.Equals(discoveredBranch, "main", StringComparison.OrdinalIgnoreCase);
 
     internal static string DeriveProjectName(string repoUrl)
     {

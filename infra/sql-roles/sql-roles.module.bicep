@@ -23,8 +23,8 @@ resource mi 'Microsoft.ManagedIdentity/userAssignedIdentities@2024-11-30' existi
   name: principalName
 }
 
-resource script_sql_orchestradb 'Microsoft.Resources/deploymentScripts@2023-08-01' = {
-  name: take('script-${uniqueString('sql', principalName, 'orchestradb', resourceGroup().id)}', 24)
+resource script_sql_orchestradb_v2 'Microsoft.Resources/deploymentScripts@2023-08-01' = {
+  name: take('script-${uniqueString('sql', principalName, 'orchestradb-v2', resourceGroup().id)}', 24)
   location: location
   identity: {
     type: 'UserAssigned'
@@ -39,7 +39,7 @@ resource script_sql_orchestradb 'Microsoft.Resources/deploymentScripts@2023-08-0
     environmentVariables: [
       {
         name: 'DBNAME'
-        value: 'orchestradb'
+        value: 'orchestradb-v2'
       }
       {
         name: 'DBSERVER'

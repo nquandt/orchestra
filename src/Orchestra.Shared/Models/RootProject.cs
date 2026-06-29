@@ -14,7 +14,7 @@ public static class RootProject
         Name = Name,
         RepoUrl = string.Empty,
         Branch = "main",
-        DefaultModel = "gpt-5.4-nano",
+        DefaultModel = OrchestraDefaults.Model,
         DefaultMode = "wait-for-human",
     };
 

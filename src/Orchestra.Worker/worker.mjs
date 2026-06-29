@@ -102,12 +102,15 @@ const sbEnabled = sbConn.includes("Endpoint=");
 const repoDir = process.env.ORCHESTRA_REPO_DIR
   || (existsSync("/sandbox/repo/.git") ? "/sandbox/repo" : "/workspace");
 const scratchDir = process.env.ORCHESTRA_SCRATCH_DIR || "/sandbox/.orchestra";
+const scriptScratchDir = join(scratchDir, "scripts");
+mkdirSync(scriptScratchDir, { recursive: true });
 
 const WORKER_TIMEOUT_MS = parseInt(process.env.WORKER_TIMEOUT_MS ?? "600000");
 const PROMPT_TIMEOUT_MS = parseInt(process.env.PROMPT_TIMEOUT_MS ?? "480000");
 const JOB_IDLE_TIMEOUT_MS = parseInt(process.env.JOB_IDLE_TIMEOUT_MS ?? "300000");
 const JOB_AUTONOMOUS_IDLE_MS = parseInt(process.env.JOB_AUTONOMOUS_IDLE_MS ?? "5000");
 const JOB_WAITING_HUMAN_TIMEOUT_MS = parseInt(process.env.JOB_WAITING_HUMAN_TIMEOUT_MS ?? "86400000");
+const JOB_AUTO_CONTINUE_MAX = parseInt(process.env.JOB_AUTO_CONTINUE_MAX ?? "2");
 const autonomousMode = process.env.ORCHESTRA_AUTONOMOUS !== "false";
 
 function resolveIdleTimeoutMs(needsHuman) {
@@ -119,21 +122,33 @@ function resolveIdleTimeoutMs(needsHuman) {
 const NEEDS_HUMAN_RE = /\[\[\[ORCHESTRA:NEEDS_HUMAN(?::([^\]]*))?\]\]\]/g;
 const BLOCKING_UI = new Set(["confirm", "select", "input", "editor"]);
 
+const SANDBOX_PATHS_DIRECTIVE = `SANDBOX PATHS (critical — do not mix repo and scratch):
+- ${repoDir}: cloned git repo (pi cwd). Edit ONLY when delivering code or content the user wants committed to the repo.
+- ${scratchDir}: Orchestra scratch — never committed or pushed.
+- ${scriptScratchDir}: ephemeral helper scripts (batch orca, one-off automation). Write and run scripts here, NOT under the repo.
+- PR drafts: ${join(scratchDir, "pr.md")} when you made repo changes worth merging.
+- Do NOT add orchestration or batch scripts to the repo (e.g. no scripts/create-*-tasks.sh in the clone).`;
+
 const AUTONOMOUS_DIRECTIVE = `ORCHESTRA AUTONOMOUS MODE — follow strictly:
 - Do NOT ask the user clarifying questions in prose. Make reasonable decisions and proceed.
 - When choosing file locations or similar ambiguities, pick the best option and implement it.
-- Write files and commit-worthy changes; do not only propose plans unless truly blocked.
-- Do NOT run git commit, git push, or git checkout — Orchestra auto-commits and pushes your file changes when the turn completes.
-- If you made code changes, optionally write a PR description to ../.orchestra/pr.md (first line as # title, body below). Never commit that file.
+- Repo edits (${repoDir}): only for code/content deliverables the user wants in git. Orchestration scripts belong in ${scriptScratchDir}.
+- Do NOT stop after exploration (ls, find, read, --help). Deliver what the user asked for: scripts written and executed, orca tasks created, edits made.
+- Do NOT end with an empty message while work remains. If the user asked for N tasks/scripts, produce them before stopping.
+- Do NOT run git commit, git push, or git checkout — Orchestra auto-commits and pushes repo file changes when the turn completes.
+- If you made repo code changes, optionally write a PR description to ${join(scratchDir, "pr.md")} (first line as # title, body below). Never commit that file.
 - If you are TRULY blocked and cannot proceed without a human decision, end your last message with exactly:
   [[[ORCHESTRA:NEEDS_HUMAN]]]
   Optionally include a short reason on the line above. Do not use this token unless genuinely blocked.`;
 
 const ORCA_CLI_DIRECTIVE = `ORCHESTRA CLI (orca):
-- The \`orca\` command is pre-installed at /usr/local/bin/orca with ORCA_TOKEN, ORCA_API_URL, ORCA_JOB_ID, ORCA_PROJECT_ID, and ORCA_TASK_ID injected when task-linked.
+- The \`orca\` command is pre-installed at /usr/local/bin/orca with ORCA_TOKEN, ORCA_API_URL, ORCA_JOB_ID, and ORCA_PROJECT_ID injected.
 - Use \`orca\` for task management and platform dogfooding — do NOT npm install or run src/Orchestra.Cli from the cloned repo.
+- When the user asks to create tasks (fan-out, per-chapter, per-file, batch review, etc.), you MUST run \`orca task create\` for each item OR write and execute a script in ${scriptScratchDir} that calls it. Help/exploration alone does not satisfy the request.
+- For chapter/file batch work: write a script under ${scriptScratchDir}/, loop paths, call \`orca task create --title "Review ch-NN ..." --description "<prompt with chapter path>" --mode auto-continue --role engineer\` (adjust role/mode as appropriate), then run it with bash.
+- Include repo context in task descriptions: repo URL from \`orca whoami\`, primary branch as the user specified (e.g. master/main).
 - Examples: \`orca whoami\`, \`orca task create --title "..." --description "..."\`, \`orca task list\`, \`orca task note --summary "..."\`, \`orca task complete --summary "..."\`.
-- Run \`orca --help\` or \`orca task --help\` for full usage.`;
+- Run \`orca task --help\` for flags; prefer executing creates over reading help repeatedly.`;
 
 function buildTaskNotesDirective() {
   const taskId = process.env.ORCA_TASK_ID;
@@ -187,9 +202,106 @@ function classifyTurnOutcome({ lastAssistantText, pendingHitlCount, agentEndMess
   return { needsHuman: false, reason: null, source: "none" };
 }
 
+/** Serialize pi tool stream chunks (avoids "[object Object]" in logs and model context). */
+function formatToolChunk(value) {
+  if (value == null) return "";
+  if (typeof value === "string") return value;
+  if (typeof value === "object") {
+    if (Array.isArray(value.content)) {
+      return value.content.map((c) => c.text ?? (typeof c === "string" ? c : JSON.stringify(c))).join("");
+    }
+    try {
+      return JSON.stringify(value);
+    } catch {
+      return String(value);
+    }
+  }
+  return String(value);
+}
+
+const sessionStats = {
+  orcaTaskCreates: 0,
+  orcaRuns: 0,
+  filesWritten: 0,
+  scratchFilesWritten: 0,
+  turnCount: 0,
+};
+
+function isScratchPath(filePath) {
+  if (!filePath) return false;
+  const norm = String(filePath).replace(/\\/g, "/");
+  const scratchNorm = scratchDir.replace(/\\/g, "/");
+  return norm.startsWith(scratchNorm) || norm.includes("/.orchestra/");
+}
+
+function countOrcaTaskCreatesInOutput(resultText) {
+  if (!resultText || !/Creating task|"id"\s*:\s*"[a-f0-9]{12}"/i.test(resultText)) return 0;
+  return (resultText.match(/"id"\s*:\s*"[a-f0-9]{12}"/g) || []).length;
+}
+
+function recordToolDeliverable(toolName, args, resultText = "") {
+  const name = (toolName || "").toLowerCase();
+  if (name === "write" || name === "edit" || name === "patch") {
+    const filePath = args?.path ?? args?.file ?? "";
+    if (isScratchPath(filePath)) sessionStats.scratchFilesWritten++;
+    else sessionStats.filesWritten++;
+  }
+  if (name !== "bash") return;
+  const cmd = args?.command ?? args?.cmd ?? "";
+  if (!/\borca\b/.test(cmd) && !countOrcaTaskCreatesInOutput(resultText)) return;
+  sessionStats.orcaRuns++;
+  if (/\borca\s+task\s+create\b/.test(cmd)) sessionStats.orcaTaskCreates++;
+  else sessionStats.orcaTaskCreates += countOrcaTaskCreatesInOutput(resultText);
+}
+
+function isOrchestrationOnlyPrompt(userPrompt) {
+  return /\borca\s+task|create\s+(one\s+)?(orca\s+)?task|task\s+per|per\s+chapter|fan.?out|batch.*task/i.test(userPrompt);
+}
+
+function parsePorcelainPaths(porcelain) {
+  return porcelain.split("\n").filter(Boolean).map((line) => {
+    const rest = line.slice(3).trim();
+    const arrow = rest.indexOf(" -> ");
+    return arrow >= 0 ? rest.slice(arrow + 4) : rest;
+  });
+}
+
+function areEphemeralRepoChanges(paths) {
+  if (paths.length === 0) return false;
+  return paths.every((p) => /^scripts\/[^/]+\.(sh|bash|py|js|mjs)$/i.test(p));
+}
+
+function discardEphemeralRepoChanges() {
+  git(["restore", "."]);
+  gitTry(["clean", "-fd", "--", "scripts/"]);
+}
+
+function shouldAutoContinuePrompt(userPrompt, stats) {
+  if (!autonomousMode || lastTurnNeedsHuman) return false;
+  const wantsOrcaTasks = /\borca\s+task|create.*(task|orca)|task per|per chapter|fan.?out|batch.*task/i.test(userPrompt);
+  const wantsScript = /\bscript\b/i.test(userPrompt);
+  const scriptDelivered = stats.scratchFilesWritten > 0 || stats.filesWritten > 0;
+  if (wantsOrcaTasks && stats.orcaTaskCreates === 0) return true;
+  if (wantsScript && !scriptDelivered && stats.orcaTaskCreates === 0) return true;
+  if (!lastAssistantText?.trim() && stats.turnCount >= 3 && (wantsOrcaTasks || wantsScript)) return true;
+  return false;
+}
+
+function buildAutoContinueMessage(userPrompt) {
+  return [
+    "Continue and complete the user's request in full.",
+    "Do not stop at exploration or help output.",
+    `If they asked for orca tasks, run \`orca task create\` for each item (or write and execute a script in ${scriptScratchDir} that does).`,
+    `If they asked for a script, write it under ${scriptScratchDir} and run it — do NOT add scripts to the repo.`,
+    "",
+    "Original request:",
+    userPrompt.slice(0, 2500),
+  ].join("\n");
+}
+
 function buildPrompt(userPrompt) {
-  if (process.env.ORCHESTRA_AUTONOMOUS === "false") return userPrompt;
-  const parts = [AUTONOMOUS_DIRECTIVE];
+  const parts = [SANDBOX_PATHS_DIRECTIVE];
+  if (process.env.ORCHESTRA_AUTONOMOUS !== "false") parts.push(AUTONOMOUS_DIRECTIVE);
   const taskNotes = buildTaskNotesDirective();
   if (taskNotes) parts.push(taskNotes);
   if (process.env.ORCA_API_URL && process.env.ORCA_TOKEN) parts.push(ORCA_CLI_DIRECTIVE);
@@ -200,6 +312,7 @@ function buildPrompt(userPrompt) {
 log(`Job ${jobId} starting`);
 log(`Prompt: ${prompt.length} chars`);
 log(`Repo dir: ${repoDir}`);
+log(`Scratch dir: ${scratchDir} (scripts → ${scriptScratchDir})`);
 if (process.env.ORCA_API_URL && process.env.ORCA_TOKEN) {
   log(`Orca CLI: /usr/local/bin/orca (project=${process.env.ORCA_PROJECT_ID || "none"})`);
 }
@@ -498,13 +611,29 @@ function buildCommitMessage() {
 function buildHandoffObject() {
   if (existsSync(`${repoDir}/.git`)) refreshRemoteRefs();
   const prDraft = readPrDraft();
-  const summary = stripNeedsHumanToken(lastAssistantText) || "";
   const trunkRef = gitTry(["rev-parse", "--verify", `origin/${trunkBranch()}`]);
   const commitsAheadOfTrunk = trunkRef
     ? parseInt(gitTry(["rev-list", "--count", `${trunkRef}..HEAD`]) ?? "0", 10)
     : null;
   const diffStat = trunkRef ? gitTry(["diff", "--stat", `${trunkRef}..HEAD`]) : null;
   const commitLog = trunkRef ? gitTry(["log", "--oneline", `${trunkRef}..HEAD`]) : null;
+  
+  // Build a structured agent summary instead of just lastAssistantText
+  const summaryParts = [];
+  if (commitsAheadOfTrunk && commitsAheadOfTrunk > 0) {
+    summaryParts.push(`${commitsAheadOfTrunk} commit${commitsAheadOfTrunk === 1 ? "" : "s"} pushed to ${workBranch}`);
+  }
+  if (sessionStats?.filesWritten && sessionStats.filesWritten > 0) {
+    summaryParts.push(`${sessionStats.filesWritten} file${sessionStats.filesWritten === 1 ? "" : "s"} written`);
+  }
+  if (sessionStats?.orcaTaskCreates && sessionStats.orcaTaskCreates > 0) {
+    summaryParts.push(`${sessionStats.orcaTaskCreates} task${sessionStats.orcaTaskCreates === 1 ? "" : "s"} created`);
+  }
+  // Fallback to lastAssistantText if structured summary is empty
+  const finalSummary = summaryParts.length > 0 
+    ? summaryParts.join("; ")
+    : stripNeedsHumanToken(lastAssistantText) || "";
+  
   return {
     jobId,
     workBranch,
@@ -514,9 +643,9 @@ function buildHandoffObject() {
     // Any successful push is PR-eligible; commitsAheadOfTrunk can be 0 when origin/main
     // ref is missing/stale at handoff even though orchestra/{jobId} was pushed.
     hasMergeableChanges: lastPushedCommitSha != null,
-    summary,
+    summary: finalSummary,
     prTitle: prDraft?.title ?? null,
-    prDescription: prDraft?.body || summary || null,
+    prDescription: prDraft?.body || finalSummary || null,
     diffStat,
     commitLog,
   };
@@ -619,7 +748,16 @@ async function pushBranchIfChanged(reason = "session end") {
   refreshRemoteRefs();
 
   try {
-    const status = git(["status", "--porcelain"]);
+    let status = git(["status", "--porcelain"]);
+
+    if (status && isOrchestrationOnlyPrompt(prompt)) {
+      const paths = parsePorcelainPaths(status);
+      if (areEphemeralRepoChanges(paths)) {
+        log(`Orchestration-only job — discarding ephemeral repo script changes: ${paths.join(", ")}`);
+        discardEphemeralRepoChanges();
+        status = gitTry(["status", "--porcelain"]) ?? "";
+      }
+    }
 
     if (status) {
       const message = buildCommitMessage();
@@ -803,16 +941,18 @@ try {
         break;
 
       case "tool_execution_update":
-        pendingToolOutput += event.partialResult ?? event.output ?? event.data ?? "";
+        pendingToolOutput += formatToolChunk(event.partialResult ?? event.output ?? event.data);
         scheduleToolFlush();
         break;
 
       case "tool_execution_end": {
         await flushAllStreams();
-        const resultText = pendingToolOutput
-          || (typeof event.result === "string" ? event.result : event.result != null ? JSON.stringify(event.result) : "")
-          || event.output || "";
+        const streamed = formatToolChunk(pendingToolOutput);
+        const resultText = streamed
+          || formatToolChunk(event.result)
+          || formatToolChunk(event.output);
         pendingToolOutput = "";
+        recordToolDeliverable(currentToolName, currentToolArgs, resultText);
         await emit("tool_execution_end", {
           type: "tool_execution_end",
           turnId: currentTurnId,
@@ -830,6 +970,7 @@ try {
       case "agent_end": {
         await flushAllStreams();
         agentEnded = true;
+        sessionStats.turnCount = currentTurnId;
         const outcome = classifyTurnOutcome({
           lastAssistantText,
           pendingHitlCount: pendingHitl.size,
@@ -871,6 +1012,35 @@ try {
   await Promise.race([promptPromise, timeoutPromise]);
 
   log("Prompt completed ✓");
+
+  let autoContinueAttempts = 0;
+  while (
+    autonomousMode &&
+    !lastTurnNeedsHuman &&
+    autoContinueAttempts < JOB_AUTO_CONTINUE_MAX &&
+    shouldAutoContinuePrompt(prompt, sessionStats)
+  ) {
+    autoContinueAttempts++;
+    log(`Auto-continuing (${autoContinueAttempts}/${JOB_AUTO_CONTINUE_MAX}) — deliverable incomplete (orcaCreates=${sessionStats.orcaTaskCreates}, files=${sessionStats.filesWritten})`);
+    agentEnded = false;
+    lastAssistantText = "";
+    const followUpText = buildAutoContinueMessage(prompt);
+    await emit("user.message", { type: "user.message", content: followUpText, timestamp: Date.now(), autoContinue: true });
+    await emit("worker.auto_continue", {
+      type: "worker.auto_continue",
+      jobId,
+      attempt: autoContinueAttempts,
+      reason: "incomplete_deliverable",
+      stats: { ...sessionStats },
+    });
+    const followUpPromise = session.followUp(followUpText);
+    const followUpTimeout = new Promise((_, reject) =>
+      setTimeout(() => reject(new Error(`Auto-continue timeout after ${PROMPT_TIMEOUT_MS}ms`)), PROMPT_TIMEOUT_MS)
+    );
+    await Promise.race([followUpPromise, followUpTimeout]);
+    log("Auto-continue completed ✓");
+    await pushBranchIfChanged("auto_continue");
+  }
 
   // Stay alive for follow-up messages until idle timeout or worker timeout
   while (Date.now() - startTime < WORKER_TIMEOUT_MS - 5000) {

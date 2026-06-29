@@ -43,4 +43,12 @@ public class ProjectRepository
             VALUES (@Id, @Name, @RepoUrl, @Branch, @DefaultModel, @DefaultMode, @CreatedAt)
             """, project);
     }
+
+    public async Task UpdateBranchAsync(string id, string branch)
+    {
+        using var conn = _factory.CreateConnection();
+        await conn.ExecuteAsync(
+            "UPDATE Projects SET Branch = @Branch WHERE Id = @Id",
+            new { Id = id, Branch = branch });
+    }
 }

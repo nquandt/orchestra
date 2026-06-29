@@ -1,7 +1,7 @@
 "use strict";
 
 const { Command } = require("commander");
-const { getConfig, validateConfig } = require("../lib/config");
+const { getConfig, validateConfig, DEFAULT_MODEL } = require("../lib/config");
 const { request } = require("../lib/api");
 const { print, error, success } = require("../lib/output");
 
@@ -147,8 +147,8 @@ function registerJobCommands(program) {
     .description("Create and submit a new job")
     .requiredOption("--repo <url>", "Repository URL")
     .requiredOption("--prompt <text>", "Task prompt for the agent")
-    .option("--branch <branch>", "Branch", "main")
-    .option("--model <model>", "Model to use", "gpt-5.4-nano")
+    .option("--branch <branch>", "Branch (default: auto-detect from remote)", "default")
+    .option("--model <model>", "Model to use", DEFAULT_MODEL)
     .option("--credential <name>", "Git credential name")
     .addHelpText("after", `
 Examples:

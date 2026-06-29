@@ -1,6 +1,4 @@
 using DbUp;
-using DbUp.Engine;
-using Microsoft.Data.SqlClient;
 using Microsoft.Extensions.Logging;
 
 namespace Orchestra.Shared.Data;
@@ -9,11 +7,13 @@ public static class DatabaseMigrator
 {
     public static void Migrate(string connectionString, ILogger? logger = null)
     {
+        if (string.IsNullOrWhiteSpace(connectionString))
+            throw new ArgumentException("SQL Server connection string is required.", nameof(connectionString));
+
         logger?.LogInformation("Running database migrations (SQL Server)");
 
-        var builder = DeployChanges.To.SqlDatabase(connectionString);
-
-        var upgrader = builder
+        var upgrader = DeployChanges.To
+            .SqlDatabase(connectionString)
             .WithScriptsEmbeddedInAssembly(
                 typeof(DatabaseMigrator).Assembly,
                 s => s.StartsWith("Orchestra.Shared.Migrations.SqlServer.", StringComparison.OrdinalIgnoreCase))
@@ -31,9 +31,4 @@ public static class DatabaseMigrator
         logger?.LogInformation("Database migrations complete. Scripts applied: {Count}",
             result.Scripts.Count());
     }
-
-    private static bool IsConnectionStringSqlite(string connectionString) =>
-        connectionString.StartsWith("Data Source=", StringComparison.OrdinalIgnoreCase)
-        || connectionString.Contains(".db", StringComparison.OrdinalIgnoreCase)
-        || connectionString.StartsWith("URI=", StringComparison.OrdinalIgnoreCase);
 }

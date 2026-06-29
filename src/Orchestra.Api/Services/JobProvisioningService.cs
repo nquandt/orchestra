@@ -35,6 +35,10 @@ public class JobProvisioningService
             job.Status = JobStatus.Provisioning;
             await jobs.UpdateAsync(job);
 
+            var jobProjects = scope.ServiceProvider.GetRequiredService<JobProjectService>();
+            if (RepoBranchResolver.IsDefaultBranch(job.Branch))
+                await jobProjects.ResolveJobBranchAsync(job, job.Branch);
+
             var creds = scope.ServiceProvider.GetRequiredService<CredentialService>();
             var gitCredential = await creds.ResolveCredentialAsync(job.CredentialName, job.RepoUrl);
             if (gitCredential is null)

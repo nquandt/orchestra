@@ -1,5 +1,8 @@
 "use strict";
 
+/** Default Foundry deployment when --model is omitted (keep in sync with Orchestra.Shared/OrchestraDefaults.cs). */
+const DEFAULT_MODEL = "DeepSeek-V4-Flash";
+
 /**
  * Resolve configuration from environment variables and CLI flags.
  *
@@ -36,4 +39,4 @@ function validateConfig(cfg, required = ["apiUrl"]) {
   return null;
 }
 
-module.exports = { getConfig, validateConfig };
+module.exports = { getConfig, validateConfig, DEFAULT_MODEL };

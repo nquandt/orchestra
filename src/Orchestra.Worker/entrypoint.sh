@@ -45,7 +45,7 @@ trap 'rmdir "$ENTRYPOINT_LOCK_DIR" 2>/dev/null || true' EXIT
 export ORCHESTRA_REPO_DIR="${ORCHESTRA_REPO_DIR:-/sandbox/repo}"
 export ORCHESTRA_SCRATCH_DIR="${ORCHESTRA_SCRATCH_DIR:-/sandbox/.orchestra}"
 export ORCHESTRA_REPO_STAGING="${ORCHESTRA_REPO_STAGING:-/tmp/orchestra-repo-staging}"
-mkdir -p "$(dirname "$ORCHESTRA_REPO_DIR")" "$ORCHESTRA_SCRATCH_DIR"
+mkdir -p "$(dirname "$ORCHESTRA_REPO_DIR")" "$ORCHESTRA_SCRATCH_DIR" "$ORCHESTRA_SCRATCH_DIR/scripts"
 
 # Drop legacy /workspace dir so the symlink below is unambiguous.
 if [ -d /workspace ] && [ ! -L /workspace ]; then
@@ -78,7 +78,11 @@ prepare_repo() {
         return 0
     fi
 
-    local TRUNK="${REPO_BRANCH:-main}"
+    local TRUNK="${REPO_BRANCH:-}"
+    if [ -z "$TRUNK" ] || [ "$TRUNK" = "default" ]; then
+        log_err "REPO_BRANCH is unset — API must resolve default branch before provisioning"
+        return 1
+    fi
     local CLEAN
     CLEAN="$(strip_repo_credentials "$REPO_URL")"
     export ORCHESTRA_BRANCH="orchestra/${JOB_ID}"

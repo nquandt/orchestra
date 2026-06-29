@@ -16,15 +16,19 @@ set -euo pipefail
 #   1. app   — azd up (Aspire: provision SQL/SB/Storage/KV/ACR + deploy Processor)
 #   2. infra — Bicep (sandbox group + RBAC)
 #   3. roles — aca CLI role assignments for API MI
+#   3b. db    — orchestradb-v2 MI grant + Container App connection strings
 #   4. worker — build linux/amd64, push to ACR, update sandbox disk image
 #   5. api        — build linux/amd64 with aca CLI, push to ACR, update Container App
 #   6. processor  — build linux/amd64 with aca CLI, push to ACR, update Container App
 #   7. entra      — Entra app registration (ORCA_TOKEN MI role + Azure CLI pre-auth)
 #
+# All Azure Container App env/secret updates go through this script — do not run ad-hoc az commands.
+#
 # Usage:
 #   ./deploy.sh              # full deploy
-#   ./deploy.sh --app        # azd only
+#   ./deploy.sh --app        # azd only (Aspire templates → orchestradb-v2)
 #   ./deploy.sh --infra      # Bicep only
+#   ./deploy.sh --db         # orchestradb-v2 MI access + connection strings only (no image build)
 #   ./deploy.sh --worker     # worker image + sandbox disk
 #   ./deploy.sh --api        # API image (+ entra auth); SPA rebuild uses --no-cache by default
 #   ./deploy.sh --web        # alias for --api (React SPA is bundled in API image)
@@ -60,7 +64,7 @@ warn() { echo -e "${YELLOW}[orchestra]${NC} $1" >&2; }
 die()  { echo -e "${RED}[orchestra][ERROR]${NC} $1" >&2; exit 1; }
 
 # --- Parse args ---
-DO_APP=false; DO_INFRA=false; DO_WORKER=false; DO_API=false; DO_PROCESSOR=false; DO_ENTRA=false; DO_ALL=false
+DO_APP=false; DO_INFRA=false; DO_WORKER=false; DO_API=false; DO_PROCESSOR=false; DO_ENTRA=false; DO_DB=false; DO_ALL=false
 # Docker: worker always rebuilds fresh (npm). API defaults to --no-cache (bundled SPA went stale once).
 DOCKER_FORCE_NO_CACHE=false
 DOCKER_ALLOW_API_CACHE=false
@@ -74,6 +78,7 @@ for arg in "$@"; do
     --web)       DO_API=true ;;
     --processor) DO_PROCESSOR=true ;;
     --entra)     DO_ENTRA=true ;;
+    --db)        DO_DB=true ;;
     --no-cache)  DOCKER_FORCE_NO_CACHE=true ;;
     --cache)     DOCKER_ALLOW_API_CACHE=true ;;
     --help|-h)
@@ -85,6 +90,7 @@ for arg in "$@"; do
       echo "  --web       Same as --api (React SPA is served from API container)"
       echo "  --processor Processor OCI (with aca CLI) + update Container App"
       echo "  --entra     Entra app registration (API MI app role + Azure CLI pre-auth)"
+      echo "  --db        Sync orchestradb-v2 connection strings + MI db_owner (no image build)"
       echo "  --no-cache  Force fresh docker build for selected images (default for --api/--web)"
       echo "  --cache     Allow docker layer cache for API (faster; risk stale SPA bundle)"
       exit 0 ;;
@@ -170,6 +176,95 @@ discover_processor_mi() {
   PROCESSOR_MI_PRINCIPAL=$(az identity list -g "$RG" \
     --query "[?clientId=='$PROCESSOR_MI_CLIENT'].principalId" -o tsv 2>/dev/null | head -1)
   log "Processor MI client=$PROCESSOR_MI_CLIENT principal=$PROCESSOR_MI_PRINCIPAL"
+}
+
+# Discover Azure SQL (Aspire-provisioned)
+discover_sql() {
+  SQL_SERVER=$(az sql server list -g "$RG" --query '[0].name' -o tsv 2>/dev/null) \
+    || die "No SQL server in $RG — run --app first"
+  SQL_FQDN=$(az sql server show -g "$RG" -n "$SQL_SERVER" --query fullyQualifiedDomainName -o tsv)
+  SQL_ADMIN_MI=$(az identity list -g "$RG" --query "[?starts_with(name,'sql-admin')].name | [0]" -o tsv)
+  log "SQL: $SQL_FQDN → orchestradb-v2"
+}
+
+# Shared orchestradb-v2 connection string pieces (plain env var — MI auth, no password)
+discover_db_env() {
+  discover_sql
+  DB_CONN="Server=tcp:${SQL_FQDN},1433;Encrypt=True;Authentication=Active Directory Default;Database=orchestradb-v2"
+  DB_JDBC="jdbc:sqlserver://${SQL_FQDN}:1433;database=orchestradb-v2;encrypt=true;trustServerCertificate=false"
+  DB_URI="mssql://${SQL_FQDN}:1433/orchestradb-v2"
+}
+
+revision_suffix() {
+  echo "r$(date -u +%Y%m%d%H%M%S)-$1"
+}
+
+# Grant Container Apps MI db_owner on orchestradb-v2 (Bicep deployment script)
+ensure_sql_v2_access() {
+  discover_sql
+  discover_mi
+  local MI_NAME MI_PRINCIPAL
+  MI_NAME=$(az identity list -g "$RG" --query "[?clientId=='$ACA_SANDBOX_MANAGED_IDENTITY'].name | [0]" -o tsv)
+  MI_PRINCIPAL=$(az identity show -g "$RG" -n "$MI_NAME" --query principalId -o tsv)
+  log "Granting $MI_NAME db_owner on orchestradb-v2..."
+  az deployment group create -g "$RG" \
+    --template-file infra/sql-roles/sql-roles.module.bicep \
+    --parameters \
+      location="$LOCATION" \
+      sql_outputs_name="$SQL_SERVER" \
+      sql_outputs_sqlserveradminname="$SQL_ADMIN_MI" \
+      principalId="$MI_PRINCIPAL" \
+      principalName="$MI_NAME" \
+      principalType="ServicePrincipal" \
+    -o none
+  log "SQL MI access configured for orchestradb-v2"
+}
+
+# Point api + processor Container Apps at orchestradb-v2 (not legacy orchestradb)
+sync_db_connection() {
+  discover_db_env
+  local app rev
+  for app in api processor; do
+    rev=$(revision_suffix "$app")
+    log "Syncing $app → orchestradb-v2..."
+    if [ "$app" = "api" ]; then
+      az containerapp update -n "$app" -g "$RG" \
+        --revision-suffix "$rev" \
+        --set-env-vars \
+          "ConnectionStrings__orchestradb-v2=$DB_CONN" \
+          "ORCHESTRADB_DATABASENAME=orchestradb-v2" \
+          "ORCHESTRADB_HOST=$SQL_FQDN" \
+          "ORCHESTRADB_JDBCCONNECTIONSTRING=$DB_JDBC" \
+          "ORCHESTRADB_URI=$DB_URI" \
+          "Sandbox__Provider=aca" \
+          "Sandbox__Group=$SANDBOX_GROUP" \
+          "Sandbox__ResourceGroup=$RG" \
+          "Sandbox__SubscriptionId=$SUBSCRIPTION" \
+          "Sandbox__Region=$LOCATION" \
+          "Foundry__ResourceId=$FOUNDRY_RESOURCE" \
+          "Foundry__ProjectId=$FOUNDRY_PROJECT" \
+        --remove-env-vars "ConnectionStrings__orchestradb" \
+        -o none
+    else
+      az containerapp update -n "$app" -g "$RG" \
+        --revision-suffix "$rev" \
+        --set-env-vars \
+          "ConnectionStrings__orchestradb-v2=$DB_CONN" \
+          "ORCHESTRADB_DATABASENAME=orchestradb-v2" \
+          "ORCHESTRADB_HOST=$SQL_FQDN" \
+          "ORCHESTRADB_JDBCCONNECTIONSTRING=$DB_JDBC" \
+          "ORCHESTRADB_URI=$DB_URI" \
+        --remove-env-vars "ConnectionStrings__orchestradb" \
+        -o none
+    fi
+  done
+  log "Container Apps configured for orchestradb-v2"
+}
+
+step_db() {
+  log "=== DB: orchestradb-v2 connection + MI access ==="
+  ensure_sql_v2_access
+  sync_db_connection
 }
 
 # --- Step 1: Aspire app ---
@@ -318,15 +413,23 @@ step_api() {
   log "API image pushed: $IMG:$SHA"
 
   log "Updating Container App..."
-  local API_URL
+  ensure_sql_v2_access
+  discover_db_env
+  local API_URL REV_SUFFIX
   API_URL=$(az containerapp show -n api -g "$RG" --query 'properties.configuration.ingress.fqdn' -o tsv 2>/dev/null || true)
   [ -n "$API_URL" ] && API_URL="https://$API_URL"
+  API_URL="${API_URL:-https://api.whitesand-cfabba7d.centralus.azurecontainerapps.io}"
+  REV_SUFFIX=$(revision_suffix api)
 
-  local REV_SUFFIX="r$(date -u +%Y%m%d%H%M%S)"
   az containerapp update -n api -g "$RG" \
     --image "$IMG:$SHA" \
     --revision-suffix "$REV_SUFFIX" \
     --set-env-vars \
+      "ConnectionStrings__orchestradb-v2=$DB_CONN" \
+      "ORCHESTRADB_DATABASENAME=orchestradb-v2" \
+      "ORCHESTRADB_HOST=$SQL_FQDN" \
+      "ORCHESTRADB_JDBCCONNECTIONSTRING=$DB_JDBC" \
+      "ORCHESTRADB_URI=$DB_URI" \
       "ACA_SUBSCRIPTION=$SUBSCRIPTION" \
       "ACA_RESOURCE_GROUP=$RG" \
       "ACA_SANDBOX_GROUP=$SANDBOX_GROUP" \
@@ -334,8 +437,14 @@ step_api() {
       "ACA_SANDBOX_MANAGED_IDENTITY=$ACA_SANDBOX_MANAGED_IDENTITY" \
       "Foundry__ResourceId=$FOUNDRY_RESOURCE" \
       "Foundry__ProjectId=$FOUNDRY_PROJECT" \
-      "Orchestra__ApiUrl=${API_URL:-https://api.whitesand-cfabba7d.centralus.azurecontainerapps.io}" \
-      "Orchestra__PublicUrl=${API_URL:-https://api.whitesand-cfabba7d.centralus.azurecontainerapps.io}" \
+      "Sandbox__Provider=aca" \
+      "Sandbox__Group=$SANDBOX_GROUP" \
+      "Sandbox__ResourceGroup=$RG" \
+      "Sandbox__SubscriptionId=$SUBSCRIPTION" \
+      "Sandbox__Region=$LOCATION" \
+      "Orchestra__ApiUrl=$API_URL" \
+      "Orchestra__PublicUrl=$API_URL" \
+    --remove-env-vars "ConnectionStrings__orchestradb" \
     -o none
 
   log "API deployed: $IMG:$SHA"
@@ -361,6 +470,7 @@ step_processor() {
 
   log "Updating Processor Container App..."
   discover_processor_mi
+  ensure_sql_v2_access
 
   local KV_NAME
   KV_NAME=$(az keyvault list -g "$RG" --query '[0].name' -o tsv 2>/dev/null || true)
@@ -372,17 +482,23 @@ step_processor() {
       -o none 2>&1 || warn "Processor MI → KV role may already exist"
   fi
 
-  local API_URL KV_URI
+  local API_URL KV_URI REV_SUFFIX
   API_URL=$(az containerapp show -n api -g "$RG" --query 'properties.configuration.ingress.fqdn' -o tsv 2>/dev/null || true)
   [ -n "$API_URL" ] && API_URL="https://$API_URL"
   API_URL="${API_URL:-https://api.whitesand-cfabba7d.centralus.azurecontainerapps.io}"
   KV_URI=$(az keyvault list -g "$RG" --query '[0].properties.vaultUri' -o tsv 2>/dev/null || true)
+  discover_db_env
+  REV_SUFFIX=$(revision_suffix processor)
 
-  local REV_SUFFIX="r$(date -u +%Y%m%d%H%M%S)"
   az containerapp update -n processor -g "$RG" \
     --image "$IMG:$SHA" \
     --revision-suffix "$REV_SUFFIX" \
     --set-env-vars \
+      "ConnectionStrings__orchestradb-v2=$DB_CONN" \
+      "ORCHESTRADB_DATABASENAME=orchestradb-v2" \
+      "ORCHESTRADB_HOST=$SQL_FQDN" \
+      "ORCHESTRADB_JDBCCONNECTIONSTRING=$DB_JDBC" \
+      "ORCHESTRADB_URI=$DB_URI" \
       "ACA_SUBSCRIPTION=$SUBSCRIPTION" \
       "ACA_RESOURCE_GROUP=$RG" \
       "ACA_SANDBOX_GROUP=$SANDBOX_GROUP" \
@@ -396,6 +512,7 @@ step_processor() {
       "Orchestra__ApiUrl=$API_URL" \
       "Orchestra__PublicUrl=$API_URL" \
       ${KV_URI:+KEYVAULT_URI=$KV_URI} \
+    --remove-env-vars "ConnectionStrings__orchestradb" \
     -o none
 
   log "Processor deployed: $IMG:$SHA"
@@ -535,6 +652,7 @@ if $DO_ALL; then
   step_app
   step_infra
   step_roles
+  step_db
   step_worker
   step_api
   step_processor
@@ -547,6 +665,7 @@ else
   $DO_APP    && step_app
   $DO_INFRA  && step_infra
   $DO_INFRA  && step_roles
+  $DO_DB     && step_db
   $DO_WORKER && step_worker
   $DO_API       && step_api
   $DO_PROCESSOR && step_processor

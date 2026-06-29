@@ -88,11 +88,8 @@ builder.Services.AddAuthorizationBuilder()
         .RequireAuthenticatedUser()
         .Build());
 
-// Database: build connection string — SQL Server via Aspire or SQLite fallback
-var sqlConn = builder.Configuration.GetConnectionString("orchestradb-v2");
-var connStr = !string.IsNullOrEmpty(sqlConn)
-    ? sqlConn
-    : $"Data Source={Path.GetFullPath(Path.Combine(builder.Environment.ContentRootPath, "..", "..", "orchestra.db"))}";
+// Database: SQL Server required (Aspire Docker container locally, connection string in Azure)
+var connStr = DatabaseConnection.RequireConnectionString(builder.Configuration);
 
 DataServiceExtensions.RegisterDapperTypeHandlers();
 builder.Services.AddSingleton<IDbConnectionFactory>(new DbConnectionFactory(connStr));
@@ -131,6 +128,7 @@ builder.Services.AddSingleton(sp =>
 
 builder.Services.AddSingleton<CredentialService>();
 builder.Services.AddHttpClient();
+builder.Services.AddSingleton<RepoBranchResolver>();
 builder.Services.AddSingleton<PullRequestService>();
 builder.Services.AddSingleton(sp => new JobEventPublisher(sp.GetService<ServiceBusClient>()));
 builder.Services.AddSingleton<PrEventHandler>();
@@ -251,15 +249,29 @@ app.MapPost("/api/jobs", async (
     var job = new Job
     {
         RepoUrl = req.RepoUrl,
-        Branch = req.Branch ?? "main",
+        Branch = RepoBranchResolver.IsDefaultBranch(req.Branch)
+            ? OrchestraDefaults.DefaultBranch
+            : req.Branch!.Trim(),
         Prompt = req.Prompt,
-        Model = req.Model ?? "gpt-5.4-nano",
+        Model = req.Model ?? OrchestraDefaults.Model,
         ProjectId = req.ProjectId,
         CredentialName = req.CredentialName,
         Status = JobStatus.Queued,
     };
     await jobs.CreateAsync(job);
     await jobProjects.EnsureProjectForJobAsync(job);
+    try
+    {
+        await jobProjects.ResolveJobBranchAsync(job, req.Branch);
+    }
+    catch (InvalidOperationException ex)
+    {
+        job.Status = JobStatus.Failed;
+        job.ErrorMessage = ex.Message;
+        job.CompletedAt = DateTime.UtcNow;
+        await jobs.UpdateAsync(job);
+        return Results.BadRequest(new { error = ex.Message, jobId = job.Id });
+    }
 
     // Emit synthetic job.created event
     var eventsRepo = app.Services.GetRequiredService<IServiceScopeFactory>();
@@ -460,14 +472,34 @@ app.MapPost("/api/jobs/{id}/steer", async (
 app.MapGet("/api/projects", async (ProjectRepository projects) =>
     await projects.ListAsync());
 
+app.MapGet("/api/repos/default-branch", async (
+    string repoUrl,
+    JobProjectService jobProjects,
+    string? projectId = null,
+    string? credentialName = null) =>
+{
+    if (string.IsNullOrWhiteSpace(repoUrl))
+        return Results.BadRequest(new { error = "repoUrl is required" });
+
+    try
+    {
+        var result = await jobProjects.ResolveDefaultBranchAsync(repoUrl, projectId, credentialName);
+        return Results.Ok(new { branch = result.Branch, source = result.Source });
+    }
+    catch (InvalidOperationException ex)
+    {
+        return Results.BadRequest(new { error = ex.Message });
+    }
+});
+
 app.MapPost("/api/projects", async (CreateProjectRequest req, ProjectRepository projects) =>
 {
     var project = new Project
     {
         Name = req.Name,
         RepoUrl = req.RepoUrl,
-        Branch = req.Branch ?? "main",
-        DefaultModel = req.DefaultModel ?? "gpt-5.4-nano",
+        Branch = req.Branch ?? OrchestraDefaults.DefaultBranch,
+        DefaultModel = req.DefaultModel ?? OrchestraDefaults.Model,
     };
     await projects.CreateAsync(project);
     return Results.Created($"/api/projects/{project.Id}", project);
@@ -497,6 +529,8 @@ app.MapGet("/api/models", async (IConfiguration cfg) =>
                 name = d.TryGetProperty("modelName", out var mn) ? mn.GetString() : d.GetProperty("name").GetString(),
                 provider = d.TryGetProperty("modelPublisher", out var mp) ? mp.GetString() : "OpenAI",
             })
+            .OrderBy(d => d.id == OrchestraDefaults.Model ? 0 : d.id?.StartsWith("DeepSeek", StringComparison.OrdinalIgnoreCase) == true ? 1 : 2)
+            .ThenBy(d => d.id)
             .ToArray();
         return Results.Ok(deployments);
     }
@@ -735,6 +769,21 @@ app.MapPost("/api/tasks/{id}/run", async (
     var job = TaskJobService.CreateJobFromTask(task, project);
     await jobs.CreateAsync(job);
     await jobProjects.EnsureProjectForJobAsync(job);
+    if (RepoBranchResolver.IsDefaultBranch(job.Branch))
+    {
+        try
+        {
+            await jobProjects.ResolveJobBranchAsync(job, job.Branch);
+        }
+        catch (InvalidOperationException ex)
+        {
+            job.Status = JobStatus.Failed;
+            job.ErrorMessage = ex.Message;
+            job.CompletedAt = DateTime.UtcNow;
+            await jobs.UpdateAsync(job);
+            return Results.BadRequest(new { error = ex.Message, jobId = job.Id });
+        }
+    }
 
     task.Status = Orchestra.Shared.Models.TaskStatus.Assigned;
     task.AssignedJobId = job.Id;

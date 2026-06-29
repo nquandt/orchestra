@@ -1,42 +1,50 @@
-using Microsoft.Data.Sqlite;
+using Microsoft.Data.SqlClient;
 using Orchestra.Shared.Data;
 using Orchestra.Shared.Models;
 using Xunit;
 
 namespace Orchestra.Shared.Tests;
 
+/// <summary>
+/// Integration tests — require SQL Server. Set ConnectionStrings__orchestradb-v2
+/// (Aspire AppHost, Docker SQL Server, or Azure SQL connection string).
+/// </summary>
 public class JobEventRepositoryTests : IDisposable
 {
-    private readonly SqliteConnection _conn;
-    private readonly JobEventRepository _repo;
+    private readonly JobEventRepository? _repo;
+    private readonly string? _skipReason;
+    private readonly string? _connectionString;
 
     public JobEventRepositoryTests()
     {
-        _conn = new SqliteConnection("Data Source=JobEventRepoTests;Mode=Memory;Cache=Shared");
-        _conn.Open();
-        Exec("""
-            CREATE TABLE JobEvents (
-                Id TEXT NOT NULL PRIMARY KEY,
-                JobId TEXT NOT NULL,
-                EventType TEXT NOT NULL,
-                Data TEXT NOT NULL,
-                CreatedAt TEXT NOT NULL,
-                ServiceBusMessageId TEXT NULL
-            );
-            CREATE UNIQUE INDEX UX_JobEvents_ServiceBusMessageId ON JobEvents (ServiceBusMessageId)
-                WHERE ServiceBusMessageId IS NOT NULL;
-            """);
-        _repo = new JobEventRepository(new InlineConnectionFactory(_conn.ConnectionString));
+        _connectionString = Environment.GetEnvironmentVariable("ConnectionStrings__orchestradb-v2");
+        if (string.IsNullOrWhiteSpace(_connectionString))
+        {
+            _skipReason = "Set ConnectionStrings__orchestradb-v2 to run (Aspire AppHost or Docker SQL Server)";
+            return;
+        }
+
+        EnsureJobEventsTable();
+        _repo = new JobEventRepository(new DbConnectionFactory(_connectionString));
     }
 
-    public void Dispose() => _conn.Dispose();
+    public void Dispose()
+    {
+        if (_connectionString is null) return;
+        using var conn = new SqlConnection(_connectionString);
+        conn.Open();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = "DELETE FROM JobEvents WHERE JobId IN ('job1', 'j2')";
+        cmd.ExecuteNonQuery();
+    }
 
     [Fact]
     public async Task TryAppendAsync_Dedupes_ServiceBusMessageId()
     {
+        RequireSql();
         var evt = new JobEvent { JobId = "job1", EventType = "worker.completed", Data = "{}" };
 
-        Assert.True(await _repo.TryAppendAsync(evt, "msg-abc"));
+        Assert.True(await _repo!.TryAppendAsync(evt, "msg-abc"));
         Assert.False(await _repo.TryAppendAsync(
             new JobEvent { JobId = "job1", EventType = "worker.completed", Data = "{}" },
             "msg-abc"));
@@ -48,23 +56,37 @@ public class JobEventRepositoryTests : IDisposable
     [Fact]
     public async Task TryAppendAsync_Allows_Null_MessageId()
     {
-        Assert.True(await _repo.TryAppendAsync(new JobEvent { JobId = "j2", EventType = "agent_log", Data = "{}" }));
+        RequireSql();
+        Assert.True(await _repo!.TryAppendAsync(new JobEvent { JobId = "j2", EventType = "agent_log", Data = "{}" }));
         Assert.True(await _repo.TryAppendAsync(new JobEvent { JobId = "j2", EventType = "agent_log", Data = "{}" }));
         Assert.Equal(2, (await _repo.GetByJobIdAsync("j2")).Count());
     }
 
-    private void Exec(string sql)
+    private void RequireSql()
     {
-        using var cmd = _conn.CreateCommand();
-        cmd.CommandText = sql;
-        cmd.ExecuteNonQuery();
+        if (_repo is null)
+            Assert.Fail(_skipReason ?? "SQL Server connection string required");
     }
 
-    private sealed class InlineConnectionFactory : IDbConnectionFactory
+    private void EnsureJobEventsTable()
     {
-        public InlineConnectionFactory(string connectionString) => ConnectionString = connectionString;
-        public string ConnectionString { get; }
-        public bool IsSqlite => true;
-        public System.Data.IDbConnection CreateConnection() => new SqliteConnection(ConnectionString);
+        using var conn = new SqlConnection(_connectionString);
+        conn.Open();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            IF OBJECT_ID('JobEvents', 'U') IS NULL
+            CREATE TABLE JobEvents (
+                Id NVARCHAR(12) NOT NULL PRIMARY KEY,
+                JobId NVARCHAR(12) NOT NULL,
+                EventType NVARCHAR(255) NOT NULL,
+                Data NVARCHAR(MAX) NOT NULL,
+                ServiceBusMessageId NVARCHAR(128) NULL,
+                CreatedAt DATETIME2 NOT NULL CONSTRAINT DF_JobEvents_Test_CreatedAt DEFAULT GETUTCDATE()
+            );
+            IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'UX_JobEvents_ServiceBusMessageId')
+            CREATE UNIQUE INDEX UX_JobEvents_ServiceBusMessageId ON JobEvents (ServiceBusMessageId)
+                WHERE ServiceBusMessageId IS NOT NULL;
+            """;
+        cmd.ExecuteNonQuery();
     }
 }

@@ -18,9 +18,9 @@ public class Job
     public string? ProjectId { get; set; }
     public string? TaskId { get; set; }
     public string RepoUrl { get; set; } = string.Empty;
-    public string Branch { get; set; } = "main";
+    public string Branch { get; set; } = OrchestraDefaults.DefaultBranch;
     public string Prompt { get; set; } = string.Empty;
-    public string Model { get; set; } = "gpt-5.4-nano";
+    public string Model { get; set; } = OrchestraDefaults.Model;
     public JobStatus Status { get; set; } = JobStatus.Queued;
     public string? ContainerId { get; set; }
     public string? ContainerHost { get; set; }

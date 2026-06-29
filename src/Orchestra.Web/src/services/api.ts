@@ -291,6 +291,21 @@ export async function fetchProjects(): Promise<Project[]> {
   return res.json();
 }
 
+export async function fetchDefaultBranch(
+  repoUrl: string,
+  credentialName?: string,
+  signal?: AbortSignal,
+): Promise<{ branch: string; source: string }> {
+  const params = new URLSearchParams({ repoUrl });
+  if (credentialName) params.set('credentialName', credentialName);
+  const res = await apiFetch(`/api/repos/default-branch?${params.toString()}`, { signal });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.error || `Branch discovery failed (${res.status})`);
+  }
+  return res.json();
+}
+
 export async function fetchTasks(filters?: {
   projectId?: string;
   status?: string;

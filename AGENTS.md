@@ -44,6 +44,7 @@ az account set --subscription 32eb45e9-dda3-45f8-9574-c6f85cafee1a
 | `./deploy.sh --worker` | Worker image → ACR → ACA sandbox disk image |
 | `./deploy.sh --infra` | Bicep (sandbox group, RBAC) + sandbox roles |
 | `./deploy.sh --entra` | Entra app role for API MI (ORCA_TOKEN) |
+| `./deploy.sh --db` | `orchestradb-v2` MI grant + connection strings on api/processor (no image build) |
 | `./deploy.sh --app` | `azd up` (Aspire provision: SQL, SB, KV, ACR, baseline ACA apps) |
 | `./deploy.sh` | Full deploy (all steps) |
 
@@ -83,7 +84,7 @@ Set by `deploy.sh --api` on the `api` container app:
 - `Orchestra__ApiUrl` — public API/dashboard base URL
 - `Orchestra__PublicUrl` — same; used in PR descriptions to link back to `/jobs/{id}`
 
-Aspire local/cloud defaults live in `src/Orchestra.AppHost/AppHost.cs` (`.WithEnvironment(...)`). **Do not rely on manual `az containerapp update --set-env-vars`** — `azd deploy` can wipe them; keep env vars in AppHost or deploy.sh.
+Aspire local/cloud defaults live in `src/Orchestra.AppHost/AppHost.cs` (`.WithEnvironment(...)`). **All Container App env/connection-string updates go through `deploy.sh`** — do not run ad-hoc `az containerapp update`. After DB migration changes, run `./deploy.sh --db` then `./deploy.sh --api`.
 
 ### When to deploy what
 
@@ -149,7 +150,7 @@ az containerapp logs show -n api -g rg-orchestra-v2 --tail 100
 **CRITICAL RULES:**
 
 ### How DbUp Works
-- Migrations are tracked in a `SchemaVersions` table (SQL Server) or `sqlite_sequence` (SQLite)
+- Migrations are tracked in a `SchemaVersions` table (SQL Server)
 - **DbUp NEVER re-executes a migration once it's marked as applied**
 - Modifying an already-applied migration does NOTHING on existing databases
 - The only way to "fix" a bad migration is to create a NEW migration

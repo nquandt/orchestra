@@ -1,6 +1,8 @@
 import { useState, useEffect } from 'react';
 import { useNavigate } from '@tanstack/react-router';
-import { fetchJobs, createJob, cancelJob, archiveJob, fetchCredentials, fetchModels, type Job, type GitCredentialInfo, type Model } from '../services/api';
+import { fetchJobs, createJob, cancelJob, archiveJob, fetchCredentials, fetchModels, fetchDefaultBranch, type Job, type GitCredentialInfo, type Model } from '../services/api';
+
+const DEFAULT_MODEL = 'DeepSeek-V4-Flash';
 
 const TERMINAL_STATUSES = new Set(['Completed', 'Failed', 'Cancelled']);
 
@@ -129,7 +131,8 @@ function StatusBadge({ status, archived }: { status: string; archived?: boolean 
 function NewJobForm({ onCreated }: { onCreated: () => void }) {
   const [repoUrl, setRepoUrl] = useState('https://github.com/nquandt/orchestra');
   const [prompt, setPrompt] = useState('');
-  const [branch, setBranch] = useState('main');
+  const [branch, setBranch] = useState('');
+  const [detectedBranch, setDetectedBranch] = useState<string | null>(null);
   const [model, setModel] = useState('');
   const [credentialName, setCredentialName] = useState('');
   const [credentials, setCredentials] = useState<GitCredentialInfo[]>([]);
@@ -140,7 +143,11 @@ function NewJobForm({ onCreated }: { onCreated: () => void }) {
     fetchCredentials().then(setCredentials);
     fetchModels().then(ms => {
       setModels(ms);
-      if (ms.length > 0 && !model) setModel(ms[0].id);
+      if (ms.length > 0 && !model) {
+        const preferred = ms.find(m => m.id === DEFAULT_MODEL)
+          ?? ms.find(m => m.id.toLowerCase().includes('deepseek'));
+        setModel(preferred?.id ?? ms[0].id);
+      }
     });
   }, []);
 
@@ -161,11 +168,30 @@ function NewJobForm({ onCreated }: { onCreated: () => void }) {
     }
   }, [repoUrl, credentials]);
 
+  // Preview discovered default branch when repo URL changes (unless user typed a branch)
+  useEffect(() => {
+    if (!repoUrl || branch.trim()) {
+      setDetectedBranch(null);
+      return;
+    }
+    const ctrl = new AbortController();
+    fetchDefaultBranch(repoUrl, credentialName || undefined, ctrl.signal)
+      .then((r) => setDetectedBranch(r.branch))
+      .catch(() => setDetectedBranch(null));
+    return () => ctrl.abort();
+  }, [repoUrl, credentialName, branch]);
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setSubmitting(true);
     try {
-      await createJob({ repoUrl, prompt, branch, model, credentialName: credentialName || undefined });
+      await createJob({
+        repoUrl,
+        prompt,
+        branch: branch.trim() || undefined,
+        model,
+        credentialName: credentialName || undefined,
+      });
       onCreated();
     } finally {
       setSubmitting(false);
@@ -180,8 +206,20 @@ function NewJobForm({ onCreated }: { onCreated: () => void }) {
       </div>
       <div style={{ display: 'flex', gap: '0.5rem', marginBottom: '0.5rem' }}>
         <div style={{ flex: 1 }}>
-          <label>Branch</label>
-          <input value={branch} onChange={(e) => setBranch(e.target.value)} style={input} />
+          <label>
+            Branch
+            {!branch.trim() && detectedBranch && (
+              <span style={{ marginLeft: '0.5rem', color: '#9ca3af', fontWeight: 'normal' }}>
+                (detected: {detectedBranch})
+              </span>
+            )}
+          </label>
+          <input
+            value={branch}
+            onChange={(e) => setBranch(e.target.value)}
+            placeholder="default (auto-detect)"
+            style={input}
+          />
         </div>
         <div style={{ flex: 1 }}>
           <label>Git Credential</label>
