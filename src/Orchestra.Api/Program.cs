@@ -99,6 +99,7 @@ builder.Services.AddScoped<ProjectRepository>();
 builder.Services.AddScoped<TaskRepository>();
 builder.Services.AddScoped<JobProjectService>();
 builder.Services.AddScoped<JobSummarizer>();
+builder.Services.AddScoped<AiSummaryGenerator>();
 
 // Sandbox service
 if (builder.Configuration["Sandbox:Provider"] == "aca" ||

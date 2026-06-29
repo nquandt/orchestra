@@ -30,6 +30,7 @@ builder.Services.AddScoped<JobRepository>();
 builder.Services.AddScoped<JobEventRepository>();
 builder.Services.AddScoped<TaskRepository>();
 builder.Services.AddScoped<JobSummarizer>();
+builder.Services.AddScoped<AiSummaryGenerator>();
 builder.Services.AddSingleton<CredentialService>();
 builder.Services.AddHttpClient();
 builder.Services.AddSingleton<PullRequestService>();

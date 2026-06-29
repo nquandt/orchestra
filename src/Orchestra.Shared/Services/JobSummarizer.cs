@@ -7,25 +7,32 @@ namespace Orchestra.Shared.Services;
 
 /// <summary>
 /// Generates comprehensive summaries of completed job runs by analyzing structured event data and task metadata.
+/// Includes both structured stats (turns, files, tasks) and AI-generated narrative.
 /// Uses database records (tasks, events) instead of text parsing for accuracy.
 /// </summary>
 public class JobSummarizer
 {
     private readonly JobEventRepository _events;
     private readonly TaskRepository _tasks;
+    private readonly AiSummaryGenerator _aiGenerator;
     private readonly ILogger<JobSummarizer> _logger;
 
-    public JobSummarizer(JobEventRepository events, TaskRepository tasks, ILogger<JobSummarizer> logger)
+    public JobSummarizer(
+        JobEventRepository events,
+        TaskRepository tasks,
+        AiSummaryGenerator aiGenerator,
+        ILogger<JobSummarizer> logger)
     {
         _events = events;
         _tasks = tasks;
+        _aiGenerator = aiGenerator;
         _logger = logger;
     }
 
     /// <summary>
-    /// Generates a comprehensive summary for a completed job based on structured task data and events.
-    /// Format: "✓ [TASK_TITLE] [N turns] [Key actions: files, tasks, commits]"
-    /// Example: "✓ Ch 07 Types Values Nullability: 5 turns, 3 files written, 1 task created, 1 commit pushed"
+    /// Generates a comprehensive summary for a completed job based on structured task data, events, and AI narrative.
+    /// Format: "✓ [TASK_TITLE] [N turns] [Key actions] | [AI narrative]"
+    /// Example: "✓ Ch 07 Types Values Nullability: 5 turns, 3 files written | Agent reviewed chapter, found 2 typos (fixed), confirmed word count target."
     /// </summary>
     public async Task<string> SummarizeJobAsync(Job job, CancellationToken ct = default)
     {
@@ -38,65 +45,35 @@ public class JobSummarizer
             if (events.Count == 0)
                 return job.Status == JobStatus.Completed ? "✓ Job completed" : $"✗ Job {job.Status}";
 
-            var summary = new StringBuilder();
+            // Generate structured summary (stats)
+            var structuredSummary = GenerateStructuredSummary(job, events);
 
-            // Status indicator
-            var statusEmoji = job.Status switch
-            {
-                JobStatus.Completed => "✓",
-                JobStatus.Failed => "✗",
-                JobStatus.Cancelled => "⊘",
-                _ => "?"
-            };
-            summary.Append($"{statusEmoji} ");
-
-            // Get task title from database (structured, not parsed from text)
-            var taskTitle = "";
+            // Generate AI narrative (non-blocking)
+            string? taskTitle = null;
             if (!string.IsNullOrEmpty(job.TaskId))
             {
                 try
                 {
                     var task = await _tasks.GetByIdAsync(job.TaskId);
-                    taskTitle = task?.Title ?? "";
+                    taskTitle = task?.Title;
                 }
                 catch (Exception ex)
                 {
-                    _logger.LogWarning(ex, "Failed to load task {TaskId} for summary", job.TaskId);
+                    _logger.LogWarning(ex, "Failed to load task {TaskId}", job.TaskId);
                 }
             }
 
-            if (!string.IsNullOrEmpty(taskTitle))
-                summary.Append($"{taskTitle}: ");
+            var narrative = await _aiGenerator.GenerateNarrativeAsync(
+                job,
+                taskTitle ?? "(Unknown task)",
+                events,
+                ct);
 
-            // Analyze events for key metrics (all structured event data, no text parsing)
-            var stats = AnalyzeEvents(events, job);
+            // Combine structured + narrative
+            if (!string.IsNullOrEmpty(narrative))
+                return $"{structuredSummary} | {narrative}";
 
-            // Build summary string from structured stats
-            var parts = new List<string>();
-            
-            if (stats.TurnCount > 0)
-                parts.Add($"{stats.TurnCount} turn{(stats.TurnCount > 1 ? "s" : "")}");
-
-            if (stats.FilesWritten > 0)
-                parts.Add($"{stats.FilesWritten} file{(stats.FilesWritten > 1 ? "s" : "")} written");
-
-            if (stats.TasksCreated > 0)
-                parts.Add($"{stats.TasksCreated} task{(stats.TasksCreated > 1 ? "s" : "")} created");
-
-            if (stats.CommitsPushed > 0)
-                parts.Add($"{stats.CommitsPushed} commit{(stats.CommitsPushed > 1 ? "s" : "")} pushed");
-
-            summary.Append(string.Join(", ", parts));
-
-            // Add PR status if applicable
-            if (!string.IsNullOrEmpty(job.PrUrl))
-                summary.Append($" (PR #{job.PrId})");
-
-            // Add error message if failed
-            if (job.Status == JobStatus.Failed && !string.IsNullOrWhiteSpace(job.ErrorMessage))
-                summary.Append($" — {job.ErrorMessage}");
-
-            return summary.ToString();
+            return structuredSummary;
         }
         catch (Exception ex)
         {
@@ -105,6 +82,66 @@ public class JobSummarizer
                 ? "✓ Job completed (summary generation failed)"
                 : $"✗ Job {job.Status} (summary generation failed)";
         }
+    }
+
+    private string GenerateStructuredSummary(Job job, List<JobEvent> events)
+    {
+        var summary = new StringBuilder();
+
+        // Status indicator
+        var statusEmoji = job.Status switch
+        {
+            JobStatus.Completed => "✓",
+            JobStatus.Failed => "✗",
+            JobStatus.Cancelled => "⊘",
+            _ => "?"
+        };
+        summary.Append($"{statusEmoji} ");
+
+        // Get task title from database (structured, not parsed)
+        var taskTitle = "";
+        if (!string.IsNullOrEmpty(job.TaskId))
+        {
+            try
+            {
+                var task = _tasks.GetByIdAsync(job.TaskId).GetAwaiter().GetResult();
+                taskTitle = task?.Title ?? "";
+            }
+            catch { }
+        }
+
+        if (!string.IsNullOrEmpty(taskTitle))
+            summary.Append($"{taskTitle}: ");
+
+        // Analyze events for metrics
+        var stats = AnalyzeEvents(events, job);
+
+        // Build stats string
+        var parts = new List<string>();
+        
+        if (stats.TurnCount > 0)
+            parts.Add($"{stats.TurnCount} turn{(stats.TurnCount > 1 ? "s" : "")}");
+
+        if (stats.FilesWritten > 0)
+            parts.Add($"{stats.FilesWritten} file{(stats.FilesWritten > 1 ? "s" : "")} written");
+
+        if (stats.TasksCreated > 0)
+            parts.Add($"{stats.TasksCreated} task{(stats.TasksCreated > 1 ? "s" : "")} created");
+
+        if (stats.CommitsPushed > 0)
+            parts.Add($"{stats.CommitsPushed} commit{(stats.CommitsPushed > 1 ? "s" : "")} pushed");
+
+        summary.Append(string.Join(", ", parts.Where(p => !string.IsNullOrEmpty(p))));
+
+        // Add PR status if applicable
+        if (!string.IsNullOrEmpty(job.PrUrl))
+            summary.Append($" (PR #{job.PrId})");
+
+        // Add error message if failed
+        if (job.Status == JobStatus.Failed && !string.IsNullOrWhiteSpace(job.ErrorMessage))
+            summary.Append($" — {job.ErrorMessage}");
+
+        return summary.ToString();
     }
 
     private (int TurnCount, int FilesWritten, int TasksCreated, int CommitsPushed) AnalyzeEvents(
