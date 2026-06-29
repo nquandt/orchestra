@@ -36,7 +36,7 @@ resource sqlFirewallRule_AllowAllAzureIps 'Microsoft.Sql/servers/firewallRules@2
 }
 
 resource orchestradb 'Microsoft.Sql/servers/databases@2023-08-01' = {
-  name: 'orchestradb'
+  name: 'orchestradb-v2'
   location: location
   properties: {
     freeLimitExhaustionBehavior: 'AutoPause'

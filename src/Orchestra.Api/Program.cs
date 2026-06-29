@@ -89,7 +89,7 @@ builder.Services.AddAuthorizationBuilder()
         .Build());
 
 // Database: build connection string — SQL Server via Aspire or SQLite fallback
-var sqlConn = builder.Configuration.GetConnectionString("orchestradb");
+var sqlConn = builder.Configuration.GetConnectionString("orchestradb-v2");
 var connStr = !string.IsNullOrEmpty(sqlConn)
     ? sqlConn
     : $"Data Source={Path.GetFullPath(Path.Combine(builder.Environment.ContentRootPath, "..", "..", "orchestra.db"))}";

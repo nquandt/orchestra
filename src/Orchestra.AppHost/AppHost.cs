@@ -5,7 +5,7 @@ var builder = DistributedApplication.CreateBuilder(args);
 // Database: SQL Server locally, Azure SQL in cloud
 var sql = builder.AddAzureSqlServer("sql")
     .RunAsContainer()
-    .AddDatabase("orchestradb");
+    .AddDatabase("orchestradb-v2");
 
 // Service Bus: emulator locally, Azure Service Bus in cloud
 var messaging = builder.AddAzureServiceBus("messaging")

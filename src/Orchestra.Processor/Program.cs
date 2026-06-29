@@ -22,7 +22,7 @@ builder.AddServiceDefaults();
 builder.Logging.SetMinimumLevel(LogLevel.Debug);
 
 // Database
-var sqlConn = builder.Configuration.GetConnectionString("orchestradb");
+var sqlConn = builder.Configuration.GetConnectionString("orchestradb-v2");
 var connStr = !string.IsNullOrEmpty(sqlConn)
     ? sqlConn
     : $"Data Source={Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "..", "orchestra.db")}";
