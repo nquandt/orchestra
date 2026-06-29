@@ -70,7 +70,7 @@ public class JobEventRepository
         using var conn = _factory.CreateConnection();
         var sql = "SELECT TOP (@Limit) * FROM JobEvents WHERE 1=1";
         var p = new DynamicParameters();
-        p.Add("Limit", limit);
+        p.Add("Limit", Math.Min(limit, 500));
         if (!string.IsNullOrEmpty(jobId))    { sql += " AND JobId = @JobId";       p.Add("JobId", jobId); }
         if (!string.IsNullOrEmpty(eventType)){ sql += " AND EventType = @EventType"; p.Add("EventType", eventType); }
         if (since.HasValue)                  { sql += " AND CreatedAt > @Since";    p.Add("Since", since.Value); }

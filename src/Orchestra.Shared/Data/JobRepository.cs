@@ -31,16 +31,6 @@ public class JobRepository
     public async Task<IEnumerable<Job>> ListByTaskIdAsync(string taskId, int limit = 50)
     {
         using var conn = _factory.CreateConnection();
-        if (_factory.IsSqlite)
-        {
-            return await conn.QueryAsync<Job>(
-                """
-                SELECT * FROM Jobs WHERE TaskId = @TaskId
-                ORDER BY CreatedAt DESC LIMIT @Limit
-                """,
-                new { TaskId = taskId, Limit = limit });
-        }
-
         return await conn.QueryAsync<Job>(
             """
             SELECT * FROM Jobs WHERE TaskId = @TaskId
@@ -63,17 +53,6 @@ public class JobRepository
         var statuses = active.Select(s => s.ToString()).ToArray();
 
         using var conn = _factory.CreateConnection();
-        if (_factory.IsSqlite)
-        {
-            return await conn.QueryFirstOrDefaultAsync<Job>(
-                """
-                SELECT * FROM Jobs
-                WHERE TaskId = @TaskId AND Status IN @Statuses
-                ORDER BY CreatedAt DESC LIMIT 1
-                """,
-                new { TaskId = taskId, Statuses = statuses });
-        }
-
         return await conn.QueryFirstOrDefaultAsync<Job>(
             """
             SELECT TOP 1 * FROM Jobs
@@ -98,7 +77,6 @@ public class JobRepository
                 new { Limit = limit });
         }
 
-        // Non-archived: tolerate DBs that haven't run the IsArchived migration yet
         return await conn.QueryAsync<Job>(
             """
             SELECT * FROM Jobs
@@ -108,55 +86,6 @@ public class JobRepository
             """,
             new { Limit = limit });
     }
-
-    public async Task<IEnumerable<Job>> ListSqliteAsync(int limit = 100, bool includeArchived = false)
-    {
-        using var conn = _factory.CreateConnection();
-        if (includeArchived)
-        {
-            return await conn.QueryAsync<Job>(
-                """
-                SELECT * FROM Jobs
-                WHERE IsArchived = 1
-                ORDER BY CreatedAt DESC
-                LIMIT @Limit
-                """,
-                new { Limit = limit });
-        }
-
-        return await conn.QueryAsync<Job>(
-            """
-            SELECT * FROM Jobs
-            WHERE IsArchived = 0 OR IsArchived IS NULL
-            ORDER BY CreatedAt DESC
-            LIMIT @Limit
-            """,
-            new { Limit = limit });
-    }
-
-    public async Task<IEnumerable<Job>> ListOrderedAsync(int limit = 100, bool includeArchived = false)
-    {
-        try
-        {
-            if (_factory.IsSqlite) return await ListSqliteAsync(limit, includeArchived);
-            return await ListAsync(limit, includeArchived);
-        }
-        catch (Exception ex) when (IsMissingColumn(ex, "IsArchived"))
-        {
-            if (includeArchived) return [];
-            using var conn = _factory.CreateConnection();
-            return _factory.IsSqlite
-                ? await conn.QueryAsync<Job>(
-                    "SELECT * FROM Jobs ORDER BY CreatedAt DESC LIMIT @Limit", new { Limit = limit })
-                : await conn.QueryAsync<Job>(
-                    "SELECT * FROM Jobs ORDER BY CreatedAt DESC OFFSET 0 ROWS FETCH NEXT @Limit ROWS ONLY",
-                    new { Limit = limit });
-        }
-    }
-
-    private static bool IsMissingColumn(Exception ex, string column) =>
-        ex.Message.Contains(column, StringComparison.OrdinalIgnoreCase)
-        || (ex.InnerException?.Message.Contains(column, StringComparison.OrdinalIgnoreCase) ?? false);
 
     public async Task<bool> SetArchivedAsync(string id, bool archived)
     {

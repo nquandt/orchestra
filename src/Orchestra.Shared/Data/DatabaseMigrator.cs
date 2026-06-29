@@ -9,21 +9,14 @@ public static class DatabaseMigrator
 {
     public static void Migrate(string connectionString, ILogger? logger = null)
     {
-        var isSqlite = IsConnectionStringSqlite(connectionString);
-        var scriptFilter = isSqlite
-            ? "Orchestra.Shared.Migrations.Sqlite."
-            : "Orchestra.Shared.Migrations.SqlServer.";
+        logger?.LogInformation("Running database migrations (SQL Server)");
 
-        logger?.LogInformation("Running database migrations ({Provider})", isSqlite ? "SQLite" : "SQL Server");
-
-        var builder = isSqlite
-            ? DeployChanges.To.SQLiteDatabase(connectionString)
-            : DeployChanges.To.SqlDatabase(connectionString);
+        var builder = DeployChanges.To.SqlDatabase(connectionString);
 
         var upgrader = builder
             .WithScriptsEmbeddedInAssembly(
                 typeof(DatabaseMigrator).Assembly,
-                s => s.StartsWith(scriptFilter, StringComparison.OrdinalIgnoreCase))
+                s => s.StartsWith("Orchestra.Shared.Migrations.SqlServer.", StringComparison.OrdinalIgnoreCase))
             .LogToConsole()
             .Build();
 
