@@ -52,6 +52,7 @@ export function Dashboard() {
           <tr>
             <th style={th}>ID</th>
             <th style={th}>Prompt</th>
+            <th style={th}>Task</th>
             <th style={th}>Model</th>
             <th style={th}>Status</th>
             <th style={th}>Created</th>
@@ -67,6 +68,15 @@ export function Dashboard() {
                 </button>
               </td>
               <td style={td}>{job.prompt.slice(0, 60)}{job.prompt.length > 60 ? '...' : ''}</td>
+              <td style={td}>
+                {job.taskId ? (
+                  <a href={`/tasks?task=${job.taskId}`} style={{ color: '#58a6ff', cursor: 'pointer', textDecoration: 'none' }}>
+                    {job.taskId.slice(0, 8)}...
+                  </a>
+                ) : (
+                  <span style={{ color: '#6e7681' }}>—</span>
+                )}
+              </td>
               <td style={td}>{job.model}</td>
               <td style={td}><StatusBadge status={job.status} archived={job.isArchived} /></td>
               <td style={td}>{new Date(job.createdAt).toLocaleTimeString()}</td>
@@ -81,7 +91,7 @@ export function Dashboard() {
             </tr>
           ))}
           {jobs.length === 0 && (
-            <tr><td colSpan={6} style={{ ...td, textAlign: 'center', color: '#888' }}>
+            <tr><td colSpan={7} style={{ ...td, textAlign: 'center', color: '#888' }}>
               {showArchived ? 'No archived jobs' : 'No jobs yet'}
             </td></tr>
           )}

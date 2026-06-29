@@ -642,14 +642,33 @@ export function JobView({ jobId, onBack }: { jobId: string; onBack: () => void }
         </div>
       </div>
 
-      {/* Job meta */}
+      {/* Job meta + task link */}
       {job && (
-        <div style={{ padding: '0.5rem 0', fontSize: '0.8rem', color: '#8b949e', display: 'flex', gap: '1rem', flexWrap: 'wrap', flexShrink: 0 }}>
+        <div style={{ padding: '0.5rem 0', fontSize: '0.8rem', color: '#8b949e', display: 'flex', gap: '1rem', flexWrap: 'wrap', flexShrink: 0, alignItems: 'center' }}>
           <span>📦 {job.repoUrl.split('/').slice(-1)[0]}</span>
           <span>🌿 {job.workBranch ?? job.branch}</span>
           {job.gitCommitSha && <span title="Pushed commit">📌 {job.gitCommitSha.slice(0, 7)}</span>}
           <span>🤖 {messages.find(m => m.role === 'assistant')?.model || job.model}</span>
           {job.errorMessage && <span style={{ color: '#ef4444' }}>❌ {job.errorMessage}</span>}
+          {job.taskId && (
+            <span style={{ marginLeft: 'auto', display: 'flex', gap: '0.5rem', alignItems: 'center' }}>
+              <span style={{ color: '#8b949e' }}>[📝</span>
+              <a href={`/tasks?task=${job.taskId}`} style={{ color: '#58a6ff', cursor: 'pointer', textDecoration: 'none', fontSize: '0.75rem' }}>
+                View Task
+              </a>
+              <span style={{ color: '#8b949e' }}>]</span>
+            </span>
+          )}
+        </div>
+      )}
+
+      {/* Job summary (from agent run) */}
+      {job?.resultSummary && (
+        <div style={{ padding: '0.75rem', backgroundColor: '#0d1117', border: '1px solid #30363d', borderRadius: '6px', margin: '0.5rem 0', fontSize: '0.85rem', flexShrink: 0 }}>
+          <div style={{ color: '#8b949e', marginBottom: '0.25rem', fontSize: '0.75rem', textTransform: 'uppercase', fontWeight: 600 }}>📝 Summary</div>
+          <div style={{ whiteSpace: 'pre-wrap', wordBreak: 'break-word', color: '#c9d1d9', fontFamily: 'monospace' }}>
+            {job.resultSummary}
+          </div>
         </div>
       )}
 

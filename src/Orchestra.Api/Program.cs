@@ -98,6 +98,7 @@ builder.Services.AddScoped<JobEventRepository>();
 builder.Services.AddScoped<ProjectRepository>();
 builder.Services.AddScoped<TaskRepository>();
 builder.Services.AddScoped<JobProjectService>();
+builder.Services.AddScoped<JobSummarizer>();
 
 // Sandbox service
 if (builder.Configuration["Sandbox:Provider"] == "aca" ||
@@ -329,7 +330,40 @@ app.MapPost("/api/jobs/{id}/archive", async (string id, JobRepository jobs) =>
     return Results.Ok(job);
 });
 
-// --- SSE Event Stream (SQL polling) ---
+// --- Regenerate Summary for a completed job ---
+app.MapPost("/api/jobs/{id}/regenerate-summary", async (
+    string id,
+    JobRepository jobs,
+    JobEventRepository events,
+    JobSummarizer summarizer,
+    ILogger<Program> logger) =>
+{
+    var job = await jobs.GetByIdAsync(id);
+    if (job == null)
+        return Results.NotFound();
+
+    if (job.Status is not (JobStatus.Completed or JobStatus.Failed or JobStatus.Cancelled))
+        return Results.BadRequest(new { error = "Only completed, failed, or cancelled jobs can have summaries regenerated." });
+
+    try
+    {
+        var summary = await summarizer.SummarizeJobAsync(job);
+        if (!string.IsNullOrEmpty(summary))
+        {
+            job.ResultSummary = summary;
+            await jobs.UpdateAsync(job);
+            logger.LogInformation("Job {JobId} summary regenerated: {Summary}", id, summary);
+            return Results.Ok(new { resultSummary = summary });
+        }
+
+        return Results.Ok(new { resultSummary = "(no events to summarize)" });
+    }
+    catch (Exception ex)
+    {
+        logger.LogError(ex, "Failed to regenerate summary for job {JobId}", id);
+        return Results.StatusCode(500);
+    }
+});
 app.MapGet("/api/jobs/{id}/events", async (
     string id,
     string? since,
