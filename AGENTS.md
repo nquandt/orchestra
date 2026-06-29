@@ -145,6 +145,64 @@ az containerapp logs show -n api -g rg-orchestra-v2 --tail 100
 
 ---
 
+## 🏗️ Data Handling: Use Structured Records, Not Text Parsing
+
+**Principle:** When data exists in the database schema, query it directly. Do **not** parse text (prompts, descriptions, logs) to extract information.
+
+### ❌ Anti-pattern: Text Parsing
+```csharp
+// BAD: Fragile, breaks if format changes
+private string ExtractTaskTitle(string prompt)
+{
+    var parts = prompt.Split(":");
+    if (parts.Length > 1)
+    {
+        var extracted = parts[parts.Length - 1].Trim();
+        // ... more regex/string manipulation
+        return extracted;
+    }
+}
+```
+
+### ✅ Correct Pattern: Query Structured Data
+```csharp
+// GOOD: Direct database query, accurate and resilient
+var task = await _tasks.GetByIdAsync(job.TaskId);
+var title = task?.Title; // Database record, curated by users
+```
+
+### Real Example: Job Summaries
+**Before:** Tried to extract task title from `Job.Prompt` string → fragile, error-prone
+
+**After:** Query `Task.Title` from database + count structured `JobEvent` records:
+- `turn_end` events → agent iterations
+- `tool_execution_end` events → files written
+- `orca_task_create` events → tasks created
+- `git.branch-pushed` events → commits pushed
+
+**Result:** Clean, accurate summaries with zero text parsing
+```
+✓ [Part 5] Ch 18 Observability Opentelemetry: 4 turns
+```
+
+### When You Need Summary Data
+1. **Already have a database table?** Query it (Repositories)
+2. **Need to aggregate events?** Count/filter `JobEvent` records by `EventType`
+3. **Must extract from text?** Only as a last resort, and make it explicit:
+   ```csharp
+   _logger.LogWarning("Falling back to text parsing (brittle): {Reason}", reason);
+   ```
+
+### Adding New Structured Data
+Before adding text parsing logic, consider:
+- Can we add a new DB column?
+- Can we emit a structured event?
+- Can we create a new domain model table?
+
+This makes the codebase more resilient and auditable.
+
+---
+
 ## ⚠️ Database Migrations: Proper Management
 
 **CRITICAL RULES:**
