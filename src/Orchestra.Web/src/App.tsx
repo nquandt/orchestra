@@ -14,7 +14,7 @@ function App() {
 
   // Redirect root to /jobs
   if (location.pathname === '/') {
-    navigate({ to: '/jobs' })
+    navigate({ to: '/jobs', search: {} })
     return null
   }
 
@@ -48,9 +48,9 @@ function App() {
       {/* Tab Nav */}
       {!location.pathname.includes('/jobs/') && (
         <nav style={{ display: 'flex', gap: 0, borderBottom: '1px solid #333', marginBottom: '1rem' }}>
-          <TabButton label="Jobs" active={currentTab === 'jobs'} onClick={() => navigate({ to: '/jobs' })} />
-          <TabButton label="Tasks" active={currentTab === 'tasks'} onClick={() => navigate({ to: '/tasks' })} />
-          <TabButton label="Events" active={currentTab === 'events'} onClick={() => navigate({ to: '/events' })} />
+          <TabButton label="Jobs" active={currentTab === 'jobs'} onClick={() => navigate({ to: '/jobs', search: {} })} />
+          <TabButton label="Tasks" active={currentTab === 'tasks'} onClick={() => navigate({ to: '/tasks', search: {} })} />
+          <TabButton label="Events" active={currentTab === 'events'} onClick={() => navigate({ to: '/events', search: {} })} />
         </nav>
       )}
 
