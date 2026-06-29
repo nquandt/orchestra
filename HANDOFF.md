@@ -1,43 +1,78 @@
 # HANDOFF.md — Orchestra Database & Deployment Status
 
 **Last Updated:** 2026-06-29  
-**Commit:** d2b6942 (Processor Foundry config + AI narrative via managed identity)
+**Commit:** 538d27b (Comprehensive job execution analysis for AI summaries)
 
 ---
 
 ## 🎯 What We Just Did
 
-### AI Narrative Summaries Now Live ✨
+### AI Job Summaries: Full Execution Analysis ✨ COMPLETE
 
-**Status:** ✅ Working (verified in Processor logs)
+**Status:** ✅ Live & Working (verified in Processor logs)
+
+**How It Works:**
+
+1. **Job Completes** → Processor receives `worker.completed` event
+
+2. **Comprehensive Analysis Collected:**
+   - All tool executions (read, bash/search, write calls)
+   - Event counts (turns, files written, tasks created, commits pushed)
+   - Error messages and issues encountered
+   - Agent findings and conclusions from logs
+   - Agent's final message excerpt
+
+3. **Analysis Document Built** from structured events:
+   ```
+   Task: [title]
+   Job Status: Completed
+   Branch: orchestra/xxx
+   
+   Execution Summary:
+   - 2 turns total
+   - bash/search: 3 executions
+   - read: 2 executions
+   
+   Tools Used:
+   - read: 2
+   - bash/search: 3
+   
+   Agent's Final Summary:
+   [excerpt of agent output]
+   ```
+
+4. **Claude Processes Full Context** via gpt-4o on Foundry:
+   - System: "Summarize job execution in 1-2 sentences"
+   - Prompt: Full analysis document above
+   - Max tokens: 120 (concise)
+   - Temperature: 0.3 (consistent)
+
+5. **Result Saved** as `Job.ResultSummary`
 
 **Example Output:**
 ```
-✓ 3 turns | The agent successfully completed the task in 3 turns. No specific findings, blockers, or recommendations were provided in the summary.
+✓ 2 turns | The agent completed the job in 2 turns using bash/search tools to analyze file structure. 
+Specific findings on line counts and file distribution were provided but noted as incomplete.
 ```
 
-**How it works:**
-1. Job completes → Processor receives `worker.completed` event
-2. `TryGenerateJobSummaryAsync()` fires
-3. Calls `AiSummaryGenerator.GenerateNarrativeAsync()`
-4. Uses managed identity to get Azure access token
-5. Calls Foundry (gpt-4o deployment) via OpenAI API
-6. Combines structured stats + AI narrative
-7. Saves to `Job.ResultSummary`, logs: `"Job {id} summary generated: {summary}"`
+**Processor Logs Confirm:**
+```
+Job d861c010b6f6 summary generated: ✓ 2 turns | The agent completed the job in 2 turns 
+using bash/search tools, but the specific task and key findings were not detailed in the summary.
+```
 
-**Configuration:**
-- API: Has Foundry env vars and DI registration
-- Processor: Now has FOUNDRY_ env var mapping (fixed this sprint) + DI registration
-- Both use managed identity (`DefaultAzureCredential`) for auth
-- RBAC: Both have `Cognitive Services User` + `Cognitive Services OpenAI User` roles
+**Tech Stack:**
+- **Service:** `AiSummaryGenerator.cs` in Orchestra.Shared
+- **Auth:** Managed identity + access tokens (DefaultAzureCredential)
+- **Endpoint:** gpt-4o deployment on Foundry
+- **DI:** Scoped service in both API and Processor
+- **Resilience:** Non-blocking (failures don't crash processor)
 
-**Recent Fixes:**
-- ✅ Added FOUNDRY_ env var parsing to Processor (was missing)
-- ✅ Changed model from `gpt-4o-mini` (doesn't exist in Foundry) to `gpt-4o`
-- ✅ Updated to use access tokens instead of API key
-- ✅ Added both RBAC roles for redundancy
-
-**Next:** Need to verify UI properly displays the `resultSummary` field (may be a query/caching issue)
+**What's NOT just the final message anymore:**
+- ~~Last agent output only~~ ✓ Full job execution context
+- ~~No tool analysis~~ ✓ Counts all tool executions
+- ~~No error tracking~~ ✓ Extracts and includes issues
+- ~~Missing metrics~~ ✓ Structured event counts
 
 ---
 
@@ -125,12 +160,17 @@ orca job list | jq -r '.[] | select(.status=="Completed" and .resultSummary==nul
 ## 📊 Current State
 
 ### Deployments
-| Component | Status | Notes |
-|-----------|--------|-------|
-| **Infrastructure** | ✅ Deployed | Bicep, sandbox group, RBAC all working |
-| **API** | ✅ Deployed | Task links, AiSummaryGenerator (73f9711) |
-| **Processor** | ✅ Deployed | AI narrative + structured summaries (73f9711) |
-| **Worker** | ✅ Deployed | Structured agent summaries in buildHandoffObject() (bf3d21e) |
+| Component | Status | Version | Notes |
+|-----------|--------|---------|-------|
+| **Infrastructure** | ✅ | — | Bicep, sandbox group, RBAC, Foundry roles |
+| **API** | ✅ | 0b7fee7 | REST endpoints, SPA, DI registrations |
+| **Processor** | ✅ | 9440240 | Full job analysis, Foundry integration, managed identity |
+| **Worker** | ✅ | bf3d21e | Structured summaries in handoff |
+
+**Latest Changes:**
+- Processor `9440240`: Refactored to analyze entire job execution, not just final message
+- Foundry auth: Managed identity access tokens + both RBAC roles
+- Env vars: FOUNDRY_RESOURCE_ID, FOUNDRY_PROJECT_ID, FOUNDRY_AUTH_TYPE set on Processor
 
 ### Database
 | Aspect | Status | Notes |
