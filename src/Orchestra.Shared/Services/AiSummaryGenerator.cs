@@ -104,7 +104,7 @@ public class AiSummaryGenerator
         }
 
         // Use a fast, cheap model for narrative generation
-        var model = "gpt-4o-mini"; // or your preferred model
+        var model = "gpt-4o"; // Available deployment on Foundry
         var deploymentUrl = $"https://{resourceId}.openai.azure.com/openai/deployments/{model}/chat/completions?api-version=2024-08-01-preview";
 
         using var client = _httpFactory.CreateClient();
