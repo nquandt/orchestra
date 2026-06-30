@@ -120,8 +120,8 @@
 - [ ] Entra ID login (MSAL)
 - [ ] Role-based agent execution
 
-## Phase 10: TypeScript SDK Worker + Events Feed 🟡
-- [ ] worker.ts (Bun): pi SDK + Service Bus publisher + job-commands subscriber
+## Phase 10: SDK Worker + Events Feed 🟡
+- [x] worker.mjs (Node ESM): pi SDK + Service Bus publisher + job-commands subscriber
 - [ ] Remove shim.js, RpcBridgeService, WebSocket connection management
 - [ ] job-commands queue in AppHost + AcaSandboxService injects SB connection
 - [ ] POST /api/jobs/{id}/steer endpoint

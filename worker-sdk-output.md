@@ -2,13 +2,16 @@
 
 ## Summary
 
-Replaced the WebSocket shim + RpcBridgeService with a clean TypeScript SDK worker.
+Replaced the WebSocket shim + RpcBridgeService with a clean pi SDK worker.
+
+> Originally prototyped as a Bun `worker.ts`; the shipped worker is a Node.js ESM
+> `worker.mjs` (run via `node worker.mjs`). `worker.ts` has been removed.
 
 ## What Was Built
 
-### `worker.ts` (Bun TypeScript)
+### `worker.mjs` (Node.js ESM)
 - Reads JOB_ID, JOB_PROMPT (or JOB_PROMPT_FILE for large prompts), SERVICE_BUS_CONNECTION
-- Creates pi agent session via `createAgentSession({ sessionManager: SessionManager.inMemory(), cwd: '/workspace' })`
+- Creates pi agent session via `createAgentSession({ sessionManager: SessionManager.inMemory(), cwd: repoDir })`
 - `session.subscribe()` → publishes all events to Service Bus `job-events` queue
 - Subscribes to `job-commands` queue, filters by `applicationProperties.jobId`
 - Routes commands to `session.steer()`, `session.followUp()`, `session.abort()`
@@ -29,14 +32,14 @@ After:  pi SDK (in-process) → SB directly
 - **shim_event emitted on error**: Keeps Processor compatibility (it watches for `shim_event.pi_exit`)
 
 ### Open Questions (from spec/worker-sdk.md)
-- **WQ-02** (pi SDK + Bun): Needs runtime testing in a sandbox — pi-azure-foundry extension loading with Bun untested
+- **WQ-02** (pi SDK runtime): Resolved — worker runs under Node.js; `pi-azure-foundry` loads via `settings.json` `packages`.
 - **WQ-03** (session receiver): Used property filter instead of session receiver to avoid Premium SB requirement
 
 ## Validation
 - `dotnet build`: ✅ 0 errors, 0 warnings
-- Worker TypeScript: syntactically correct, needs runtime spike to verify Bun + pi SDK compatibility
+- Worker: `node --check worker.mjs` passes
 
 ## Recommended Next Step
-1. Run `./deploy.sh --worker` to rebuild worker image with Bun + worker.ts
+1. Run `./deploy.sh --worker` to rebuild the worker image with worker.mjs
 2. Submit a test job and check Service Bus for events
-3. If pi SDK loads correctly under Bun, full end-to-end should work
+3. Verify pi SDK loads the Foundry extension and runs end-to-end

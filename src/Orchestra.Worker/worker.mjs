@@ -357,7 +357,10 @@ if (process.env.ORCA_API_URL && process.env.ORCA_TOKEN) {
 }
 log(`Service Bus: ${sbEnabled ? "enabled" : "DISABLED (stdout only)"}`);
 
-setTimeout(() => { logError("Hard timeout"); process.exit(2); }, WORKER_TIMEOUT_MS).unref();
+setTimeout(() => {
+  logError(`Worker hard timeout after ${WORKER_TIMEOUT_MS}ms — draining gracefully`);
+  void gracefulShutdown("worker hard timeout", 0);
+}, WORKER_TIMEOUT_MS).unref();
 
 // ── Service Bus ───────────────────────────────────────────────────────────────
 let sbClient, sender, receiver;
@@ -417,7 +420,12 @@ const followUpQueue = [];
 const pendingHitl = new Map();
 let idleWake = null;
 let lastAssistantText = "";
+// Last *non-empty* assistant text seen across all turns. Unlike lastAssistantText,
+// this is never reset by the auto-continue / follow-up loops, so a later empty or
+// no-op turn cannot wipe an earlier meaningful result out of the handoff summary.
+let bestAssistantText = "";
 let lastTurnNeedsHuman = false;
+let timedOut = false;
 
 function wakeIdleWaiter() {
   if (idleWake) {
@@ -632,7 +640,7 @@ function firstMeaningfulLine(text) {
 
 function buildCommitMessage() {
   const prDraft = readPrDraft();
-  const summary = stripNeedsHumanToken(lastAssistantText);
+  const summary = stripNeedsHumanToken(bestAssistantText || lastAssistantText);
   const subject = prDraft?.title
     || firstMeaningfulLine(summary)
     || firstMeaningfulLine(prompt)?.slice(0, 100)
@@ -669,9 +677,9 @@ function buildHandoffObject() {
     summaryParts.push(`${sessionStats.orcaTaskCreates} task${sessionStats.orcaTaskCreates === 1 ? "" : "s"} created`);
   }
   // Fallback to lastAssistantText if structured summary is empty
-  const finalSummary = summaryParts.length > 0 
+  const finalSummary = summaryParts.length > 0
     ? summaryParts.join("; ")
-    : stripNeedsHumanToken(lastAssistantText) || "";
+    : stripNeedsHumanToken(bestAssistantText || lastAssistantText) || "";
   
   return {
     jobId,
@@ -863,6 +871,62 @@ async function cleanup(exitCode) {
   process.exit(exitCode);
 }
 
+// Run a single agent turn with a wall-clock cap. On timeout we ABORT the live
+// session (instead of abandoning a still-running prompt) and mark the turn as
+// needing a human, so the job pauses for follow-up rather than hard-failing.
+// Returns true if the turn finished on its own, false if it was timed out.
+async function runTurn(startPrompt, label) {
+  let timer;
+  const run = Promise.resolve().then(startPrompt);
+  run.catch(() => {}); // swallow late rejection if the race already settled (e.g. after abort)
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(
+      () => reject(new Error(`${label} timeout after ${PROMPT_TIMEOUT_MS}ms`)),
+      PROMPT_TIMEOUT_MS,
+    );
+  });
+  try {
+    await Promise.race([run, timeout]);
+    return true;
+  } catch (err) {
+    if (String(err?.message ?? "").includes("timeout")) {
+      logError(`${label} exceeded ${PROMPT_TIMEOUT_MS}ms — aborting agent (job will pause, not fail)`);
+      try { await session?.abort(); } catch (e) { logError("abort after timeout failed", e); }
+      await flushAllStreams();
+      lastTurnNeedsHuman = true;
+      timedOut = true;
+      await emit("worker.prompt_timeout", { type: "worker.prompt_timeout", jobId, label, timeoutMs: PROMPT_TIMEOUT_MS });
+      return false;
+    }
+    throw err; // genuine error — let the outer handler fail the job
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+// Idempotent graceful drain: abort the agent, flush streams, push the branch,
+// write/emit the handoff, then exit. Used by the worker hard-timeout and the
+// normal completion path so neither one loses work or skips the handoff.
+let shuttingDown = false;
+async function gracefulShutdown(reason, exitCode) {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  log(`Graceful shutdown (${reason})`);
+  try { await session?.abort(); } catch {}
+  try { await flushAllStreams(); } catch {}
+  try { await pushBranchIfChanged(reason); } catch (e) { logError(`shutdown push failed (${reason})`, e); }
+  try {
+    const handoff = buildHandoffObject();
+    writeHandoffFile(handoff);
+    await postTaskNoteIfNeeded(handoff);
+    await emit("job.handoff", { type: "job.handoff", ...handoff });
+    await emit("worker.completed", { type: "worker.completed", jobId, handoff });
+  } catch (e) {
+    logError(`shutdown handoff failed (${reason})`, e);
+  }
+  await cleanup(exitCode);
+}
+
 // ── Session state ─────────────────────────────────────────────────────────────
 let currentTurnId = 0;
 let assistantModel = "";
@@ -951,6 +1015,7 @@ try {
         await flushAllStreams();
         if (event.message?.role === "assistant") {
           lastAssistantText = extractAssistantText(event.message);
+          if (lastAssistantText && lastAssistantText.trim()) bestAssistantText = lastAssistantText;
           await emit("message_end", {
             type: "message_end",
             turnId: currentTurnId,
@@ -1015,7 +1080,8 @@ try {
           pendingHitlCount: pendingHitl.size,
           agentEndMessages: event.messages,
         });
-        lastTurnNeedsHuman = outcome.needsHuman;
+        // Don't let an abort-triggered agent_end downgrade a pause we set on timeout.
+        lastTurnNeedsHuman = outcome.needsHuman || timedOut;
         if (outcome.needsHuman) logContinuationTaskHint(outcome.reason);
         
         // Check if agent ended due to a recoverable error (e.g., 429, rate limit)
@@ -1054,11 +1120,7 @@ try {
 
   log("Running prompt...");
   const fullPrompt = buildPrompt(prompt);
-  const promptPromise = session.prompt(fullPrompt);
-  const timeoutPromise = new Promise((_, reject) =>
-    setTimeout(() => reject(new Error(`Prompt timeout after ${PROMPT_TIMEOUT_MS}ms`)), PROMPT_TIMEOUT_MS)
-  );
-  await Promise.race([promptPromise, timeoutPromise]);
+  await runTurn(() => session.prompt(fullPrompt), "Prompt");
 
   log("Prompt completed ✓");
 
@@ -1066,6 +1128,7 @@ try {
   while (
     autonomousMode &&
     !lastTurnNeedsHuman &&
+    !timedOut &&
     autoContinueAttempts < JOB_AUTO_CONTINUE_MAX &&
     shouldAutoContinuePrompt(prompt, sessionStats)
   ) {
@@ -1082,11 +1145,10 @@ try {
       reason: "incomplete_deliverable",
       stats: { ...sessionStats },
     });
-    const followUpPromise = session.followUp(followUpText);
-    const followUpTimeout = new Promise((_, reject) =>
-      setTimeout(() => reject(new Error(`Auto-continue timeout after ${PROMPT_TIMEOUT_MS}ms`)), PROMPT_TIMEOUT_MS)
-    );
-    await Promise.race([followUpPromise, followUpTimeout]);
+    // The agent is idle after agent_end — use prompt() to actually start a new
+    // turn. followUp() only delivers a queued message to a *streaming* agent and
+    // would no-op here (the original cause of "completed with no output").
+    await runTurn(() => session.prompt(followUpText), "Auto-continue");
     log("Auto-continue completed ✓");
     await pushBranchIfChanged("auto_continue");
   }
@@ -1103,30 +1165,28 @@ try {
     log(`Follow-up received (${next.length} chars)`);
     agentEnded = false;
     lastTurnNeedsHuman = false;
+    timedOut = false;
     lastAssistantText = "";
     await emit("user.message", { type: "user.message", content: next, timestamp: Date.now() });
     await emit("worker.follow_up", { type: "worker.follow_up", jobId, textLength: next.length });
-    const followUpPromise = session.followUp(next);
-    const followUpTimeout = new Promise((_, reject) =>
-      setTimeout(() => reject(new Error(`Follow-up timeout after ${PROMPT_TIMEOUT_MS}ms`)), PROMPT_TIMEOUT_MS)
-    );
-    await Promise.race([followUpPromise, followUpTimeout]);
+    // Idle session — start a fresh turn with prompt(), not followUp() (which no-ops
+    // when the agent is not streaming).
+    await runTurn(() => session.prompt(next), "Follow-up");
     log("Follow-up completed ✓");
     await pushBranchIfChanged("follow_up");
   }
 
-  await pushBranchIfChanged("worker exit");
-  const handoff = buildHandoffObject();
-  writeHandoffFile(handoff);
-  await postTaskNoteIfNeeded(handoff);
-  await emit("job.handoff", { type: "job.handoff", ...handoff });
-  await emit("worker.completed", { type: "worker.completed", jobId, handoff });
-  await cleanup(0);
+  await gracefulShutdown("worker exit", 0);
 
 } catch (err) {
-  logError("Worker failed", err);
-  await pushBranchIfChanged("worker error");
-  await emit("worker.error", { type: "worker.error", jobId, error: redactSecrets(err?.message ?? String(err)) });
-  await emit("shim_event", { event: "pi_exit", code: 1, jobId });
-  await cleanup(1);
+  if (shuttingDown) {
+    // Already draining via gracefulShutdown — don't double-emit a failure.
+    await cleanup(1);
+  } else {
+    logError("Worker failed", err);
+    await pushBranchIfChanged("worker error");
+    await emit("worker.error", { type: "worker.error", jobId, error: redactSecrets(err?.message ?? String(err)) });
+    await emit("shim_event", { event: "pi_exit", code: 1, jobId });
+    await cleanup(1);
+  }
 }

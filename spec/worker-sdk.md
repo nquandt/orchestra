@@ -1,4 +1,9 @@
-# TypeScript SDK Worker — Architecture
+# SDK Worker — Architecture
+
+> **Implemented as `src/Orchestra.Worker/worker.mjs`** (Node.js ESM, run via `node worker.mjs`).
+> Earlier drafts of this doc described a Bun `worker.ts`; that file was removed. The code
+> sample below is illustrative of the SDK shape — the live worker adds timeouts, auto-commit/push,
+> handoff, auto-continue, and HITL handling on top.
 
 ## Why
 
@@ -14,7 +19,7 @@ The current worker uses `pi --mode rpc` + a WebSocket shim + `RpcBridgeService` 
 ┌─────────────────────────────────────────────────────┐
 │  ACA Sandbox (Worker)                                │
 │                                                      │
-│  worker.ts (Bun)                                     │
+│  worker.mjs (Node)                                   │
 │   ├── createAgentSession() from pi SDK               │
 │   ├── session.subscribe() → publishes to SB          │
 │   ├── Subscribes to job-commands-{jobId} queue       │
@@ -41,7 +46,7 @@ The current worker uses `pi --mode rpc` + a WebSocket shim + `RpcBridgeService` 
     Frontend
 ```
 
-## Worker Script (worker.ts)
+## Worker Script (worker.mjs — illustrative)
 
 ```typescript
 import { createAgentSession, SessionManager } from "@earendil-works/pi-coding-agent";
@@ -125,7 +130,7 @@ process.exit(0);
 
 ## What Gets Added
 
-- `src/Orchestra.Worker/worker.ts` — Bun TypeScript entry point
+- `src/Orchestra.Worker/worker.mjs` — Node.js ESM entry point (run via `node worker.mjs`)
 - `src/Orchestra.Worker/package.json` — updated with `@azure/service-bus`
 - `POST /api/jobs/{id}/steer` — sends steer command to job-commands queue
 - `POST /api/jobs/{id}/cancel` (already exists as DELETE, keeps working)
@@ -209,9 +214,9 @@ No `SHIM_SECRET` / `SHIM_PORT` — WebSocket shim removed; worker uses Service B
 
 | # | Question |
 |---|---------|
-| WQ-01 | Should `job-commands` be a Service Bus queue or session-aware topic? Queue-per-job is cleaner but creates many queues. Session-enabled queue on a shared queue filters by `sessionId=jobId`. |
-| WQ-02 | pi SDK extension loading in Bun — does `pi-azure-foundry` work without the global `pi` CLI install? Test in spike. |
-| WQ-03 | Session ID for SB commands — does Bun+ServiceBus support session receivers? |
+| WQ-01 | Should `job-commands` be a Service Bus queue or session-aware topic? Currently a single shared queue filtered by `applicationProperties.jobId` (each worker abandons non-matching messages) — does not scale to many concurrent workers. Session-aware routing needs SB Premium. |
+| WQ-02 | ~~pi SDK extension loading in Bun~~ — resolved: worker runs under **Node.js** (`worker.mjs`); `pi-azure-foundry` loads via `settings.json` `packages`. |
+| WQ-03 | ~~Session ID for SB commands under Bun~~ — resolved: Node + ServiceBus; uses a non-session receiver with `jobId` property filter (session receivers require SB Premium). |
 
 ---
 
@@ -231,7 +236,9 @@ The Processor marks the job Completed and should call `DeleteAsync` to fully cle
 Two patterns:
 1. **Same sandbox, same session** — sandbox is still suspended (not deleted), worker still in memory.
    Send a new prompt via `job-commands` queue `{ type: "follow_up", text: "..." }`.
-   The worker's `session.followUp()` continues the conversation.
+   The worker queues it and continues the conversation with `session.prompt()` once the agent is idle.
+   (Note: `session.followUp()` only delivers to a *streaming* agent; after `agent_end` the worker
+   must use `session.prompt()` to start a new turn — see worker.mjs idle loop.)
    
 2. **New sandbox, continued session** — job completed, sandbox deleted.
    Create a new job with `parentJobId` pointing to the previous job.
