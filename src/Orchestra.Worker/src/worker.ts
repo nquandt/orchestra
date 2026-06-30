@@ -24,6 +24,7 @@ import {
   formatToolChunk,
 } from "./turn-outcome.js";
 import {
+  announcedMoreWork,
   buildAutoContinueMessage,
   recordToolDeliverable,
   shouldAutoContinuePrompt,
@@ -130,6 +131,7 @@ function subscribeToSession(ctx: WorkerContext): void {
       case "turn_start":
         await flushAllStreams(ctx);
         ctx.currentTurnId++;
+        ctx.toolCallsThisTurn = 0;
         ctx.assistantModel = "";
         await ctx.emit("turn_start", {
           type: "turn_start",
@@ -179,6 +181,7 @@ function subscribeToSession(ctx: WorkerContext): void {
 
       case "tool_execution_start":
         await flushAllStreams(ctx);
+        ctx.toolCallsThisTurn++;
         ctx.currentToolCallId = event.toolCallId || `tool-${ctx.eventCount}`;
         ctx.currentToolName = event.toolName || event.tool?.name || event.name || "unknown";
         ctx.currentToolArgs = event.args ?? event.tool?.input ?? {};
@@ -241,11 +244,24 @@ function subscribeToSession(ctx: WorkerContext): void {
           ctx.lastTurnNeedsHuman = true;
         }
 
-        const autonomousExit = ctx.cfg.autonomousMode && !outcome.needsHuman && !hasError;
+        // Premature stop: the final turn made no tool calls yet the agent
+        // announced more work, and nothing has been delivered. Not a clean
+        // autonomous completion — the auto-continue loop will re-prompt.
+        const noDeliverables =
+          ctx.stats.filesWritten === 0 &&
+          ctx.stats.scratchFilesWritten === 0 &&
+          ctx.stats.orcaTaskCreates === 0;
+        const prematureStop =
+          ctx.toolCallsThisTurn === 0 && noDeliverables && announcedMoreWork(ctx.lastAssistantText);
+
+        const autonomousExit =
+          ctx.cfg.autonomousMode && !outcome.needsHuman && !hasError && !prematureStop;
         if (autonomousExit) {
           ctx.log(
             `Autonomous turn complete — exiting after ${ctx.cfg.jobAutonomousIdleMs}ms idle grace`,
           );
+        } else if (prematureStop) {
+          ctx.log("Agent stopped after announcing more work with no tool call — premature stop, will auto-continue");
         }
         await ctx.emit("agent_end", {
           type: "agent_end",
@@ -253,6 +269,7 @@ function subscribeToSession(ctx: WorkerContext): void {
           messageCount: event.messages?.length ?? 0,
           needsHuman: ctx.lastTurnNeedsHuman,
           autonomousExit,
+          prematureStop,
           reason: outcome.reason,
           source: outcome.source,
           hasError,
@@ -354,12 +371,20 @@ export async function runWorker(ctx: WorkerContext): Promise<void> {
       shouldAutoContinuePrompt(ctx, cfg.prompt)
     ) {
       autoContinueAttempts++;
+      // The agent ended after announcing more work but emitting no tool call —
+      // a premature stop. Respect its own plan with a light "continue" rather
+      // than the heavy deliverable-demand block.
+      const prematureStop = ctx.toolCallsThisTurn === 0 && announcedMoreWork(ctx.lastAssistantText);
       ctx.log(
-        `Auto-continuing (${autoContinueAttempts}/${cfg.jobAutoContinueMax}) — deliverable incomplete (orcaCreates=${ctx.stats.orcaTaskCreates}, files=${ctx.stats.filesWritten})`,
+        `Auto-continuing (${autoContinueAttempts}/${cfg.jobAutoContinueMax}) — ` +
+          `${prematureStop ? "premature stop (announced more work, no tool call)" : "deliverable incomplete"} ` +
+          `(orcaCreates=${ctx.stats.orcaTaskCreates}, files=${ctx.stats.filesWritten})`,
       );
       ctx.agentEnded = false;
       ctx.lastAssistantText = "";
-      const followUpText = buildAutoContinueMessage(cfg, cfg.prompt);
+      const followUpText = prematureStop
+        ? "Continue — carry out the steps you just described, then complete the request."
+        : buildAutoContinueMessage(cfg, cfg.prompt);
       await ctx.emit("user.message", {
         type: "user.message",
         content: followUpText,
@@ -370,14 +395,23 @@ export async function runWorker(ctx: WorkerContext): Promise<void> {
         type: "worker.auto_continue",
         jobId: cfg.jobId,
         attempt: autoContinueAttempts,
-        reason: "incomplete_deliverable",
+        reason: prematureStop ? "premature_stop" : "incomplete_deliverable",
         stats: { ...ctx.stats },
       });
       // The agent is idle after agent_end — use prompt() to actually start a new
       // turn. followUp() only delivers a queued message to a *streaming* agent.
+      const turnsBefore = ctx.currentTurnId;
       await runTurn(ctx, () => ctx.session!.prompt(followUpText), "Auto-continue");
       ctx.log("Auto-continue completed ✓");
       await pushBranchIfChanged(ctx, "auto_continue");
+
+      // If the nudge produced no new turn, the agent is not re-engaging — stop
+      // here instead of spinning through the remaining attempts in a tight loop
+      // (each prompt() returns instantly, as in job 733525008b96).
+      if (ctx.currentTurnId === turnsBefore) {
+        ctx.log("Auto-continue produced no new turn — agent not re-engaging, stopping");
+        break;
+      }
     }
 
     // Stay alive for follow-up messages until idle timeout or worker timeout.

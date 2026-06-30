@@ -39,6 +39,12 @@ export class WorkerContext {
   currentToolCallId = "";
   eventCount = 0;
   agentEnded = false;
+  /**
+   * Tool calls observed in the current turn. Reset on each turn_start, so at
+   * agent_end it reflects the FINAL turn's tool count. Zero here when the agent
+   * ended a turn without doing any work — the premature-stop / no-op signature.
+   */
+  toolCallsThisTurn = 0;
 
   // ── Turn outcome state ──
   lastAssistantText = "";

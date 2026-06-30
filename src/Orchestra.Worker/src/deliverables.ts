@@ -78,6 +78,24 @@ export function shouldAutoContinuePrompt(ctx: WorkerContext, userPrompt: string)
   return false;
 }
 
+/**
+ * Detect when the agent's last message announced more work it was about to do
+ * ("Let me also check…", "Now I'll…", "Next, I'll…") — the signature of a model
+ * (esp. smaller ones) that emitted preamble text then ended the turn WITHOUT
+ * actually calling the tool it described. When this fires and the last turn made
+ * no tool calls, a light "continue" nudge respects the agent's own plan instead
+ * of slamming it with the heavy "do not stop at exploration" block.
+ */
+export function announcedMoreWork(text: string | null | undefined): boolean {
+  const t = (text ?? "").trim();
+  if (!t) return false;
+  // Look at the tail — the announcement is typically the final sentence.
+  const tail = t.slice(-200);
+  return /\b(let me|let's|now i('|i\s+w)?ll|now i will|next,?\s+i('|i\s+w)?ll|i('|i\s+w)?ll (also|now|next)|i will (now|also)|going to (check|read|look|review|verify|examine))\b/i.test(
+    tail,
+  );
+}
+
 /** Build the auto-continue nudge prompt, tailored to the kind of work requested. */
 export function buildAutoContinueMessage(cfg: Config, userPrompt: string): string {
   const isEditWork =
