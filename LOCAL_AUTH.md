@@ -105,6 +105,29 @@ az account get-access-token --resource api://74c31f09-333d-408c-b53e-fc0cb2f4efc
 
 Should return a JSON response with an `accessToken` field. This token is what the `orca` CLI uses under the hood.
 
+## Running the CLI
+
+`orca` is a Bun + TypeScript (bunli) CLI in `src/Orchestra.Cli`. Locally you can
+run it from source or build a standalone binary — see
+[src/Orchestra.Cli/README.md](src/Orchestra.Cli/README.md):
+
+```bash
+cd src/Orchestra.Cli && bun install   # one-time
+
+# Simplest: use the repo-root launcher (pre-sets ORCA_API_URL for you)
+./orca task list      # bash / git-bash, from repo root
+.\orca task list      # PowerShell / cmd, from repo root
+
+# Or run from source directly / build a binary:
+bun run src/index.ts task list
+bun run build  →  ./dist/index.exe task list
+```
+
+The repo-root `./orca` launcher defaults `ORCA_API_URL` to the Azure Container
+App, so **Step 4 below is optional when you use it** (set the var only to point
+at a different deployment). In worker sandboxes `orca` is already on PATH with
+`ORCA_TOKEN` injected.
+
 ## Common `orca` Commands
 
 ```bash

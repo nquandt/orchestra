@@ -1,1 +1,0 @@
-https://github.com/nquandt/pi-azure-foundry/blob/main/README.md

@@ -1,27 +1,30 @@
-FROM node:24-bookworm-slim
+FROM oven/bun:1-debian
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     bash ca-certificates git ripgrep curl jq \
     && rm -rf /var/lib/apt/lists/*
 
-# Install pi and the Azure Foundry extension globally
-RUN npm install -g --ignore-scripts @earendil-works/pi-coding-agent @nquandt/pi-azure-foundry
+# Install pi and the Azure Foundry extension globally (pi CLI is still a Node tool).
+RUN bun install -g @earendil-works/pi-coding-agent @nquandt/pi-azure-foundry
 
 # Install worker dependencies (pi SDK + Service Bus + orca deps)
 COPY Orchestra.Worker/package.json /opt/orchestra/package.json
-RUN cd /opt/orchestra && npm install --production
+RUN cd /opt/orchestra && bun install
 
 ENV NODE_PATH=/opt/orchestra/node_modules
 
-# Install orca CLI
-COPY Orchestra.Cli/ /opt/orchestra/cli/
-RUN cd /opt/orchestra/cli && npm install --production \
-    && ln -s /opt/orchestra/cli/bin/orca.js /usr/local/bin/orca \
-    && chmod +x /opt/orchestra/cli/bin/orca.js
+# Copy worker TypeScript sources — Bun runs them directly, no build step.
+COPY Orchestra.Worker/tsconfig.json /opt/orchestra/tsconfig.json
+COPY Orchestra.Worker/src/ /opt/orchestra/src/
 
-# Copy worker files
-COPY Orchestra.Worker/worker.mjs /opt/orchestra/worker.mjs
-COPY Orchestra.Worker/emit-failure.mjs /opt/orchestra/emit-failure.mjs
+# Install orca CLI (TypeScript, run under Bun). The agent invokes `orca` directly,
+# so expose a small wrapper that runs the Bun entry point.
+COPY Orchestra.Cli/ /opt/orchestra/cli/
+RUN cd /opt/orchestra/cli && bun install --production \
+    && printf '#!/bin/bash\nexec bun /opt/orchestra/cli/src/index.ts "$@"\n' > /usr/local/bin/orca \
+    && chmod +x /usr/local/bin/orca
+
+# Copy the thin launcher (bootstrap now lives in src/index.ts)
 COPY Orchestra.Worker/entrypoint.sh /opt/orchestra/entrypoint.sh
 RUN chmod +x /opt/orchestra/entrypoint.sh
 

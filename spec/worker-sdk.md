@@ -1,8 +1,11 @@
 # SDK Worker — Architecture
 
-> **Implemented as `src/Orchestra.Worker/worker.mjs`** (Node.js ESM, run via `node worker.mjs`).
-> Earlier drafts of this doc described a Bun `worker.ts`; that file was removed. The code
-> sample below is illustrative of the SDK shape — the live worker adds timeouts, auto-commit/push,
+> **Implemented as a Bun + TypeScript project under `src/Orchestra.Worker/src/`**
+> (entry `src/index.ts`, run via `bun run src/index.ts` — no build step). The original
+> single-file `worker.mjs` was split into focused modules (config, context, service-bus,
+> git-handoff, hitl, stream-throttle, deliverables, turn-outcome, prompt-directives) plus
+> a `bootstrap/` folder that absorbs the old `entrypoint.sh` setup. The code sample below
+> is illustrative of the SDK shape — the live worker adds timeouts, auto-commit/push,
 > handoff, auto-continue, and HITL handling on top.
 
 ## Why

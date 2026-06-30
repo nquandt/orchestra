@@ -230,34 +230,69 @@ orca whoami
 
 ### Technology
 
-**Node.js CLI** — same runtime as pi, no additional dependency in the worker image.
+**Bun + TypeScript, built with [bunli](https://bunli.dev).** The CLI uses bunli's
+`createCLI` / `defineCommand` / `defineGroup` / `option` (zod schemas) and runs
+directly under Bun (`bun run src/index.ts`) — no build step needed for the worker.
+bunli generates `--help` and parses/validates flags from the zod option schemas.
 
 ```
 src/Orchestra.Cli/
-  package.json
+  package.json        ← type:module, bin.orca → src/index.ts, Bun scripts
+  bunli.config.ts     ← bunli build/dev config (name, version, build target)
+  tsconfig.json       ← noEmit (Bun runs .ts sources directly)
+  bun.lock
   src/
-    index.ts          ← entry point, command routing
+    index.ts          ← entry (#!/usr/bin/env bun): createCLI + cli.command(...)
+    types.ts          ← shared types (Config, RequestOpts, AuthConfig)
     commands/
-      task.ts         ← task subcommands
-      job.ts          ← job subcommands
-      git.ts          ← git helpers
-      whoami.ts       ← identity
+      task.ts         ← defineGroup("task") + subcommands
+      job.ts          ← defineGroup("job") + subcommands
+      git.ts          ← defineGroup("git") + helpers
+      whoami.ts       ← defineCommand (identity)
+      login.ts        ← Entra device-code login
+      logout.ts       ← clear cached credentials
     lib/
       api.ts          ← HTTP client for Orchestra API
-      output.ts       ← JSON/table/plain formatting
+      auth.ts         ← Entra ID / MSAL token resolution
+      output.ts       ← JSON/table/plain formatting (print/error/success)
       config.ts       ← env var + flag resolution
+      options.ts      ← shared --api-url/--token options + resolveConfig helper
 ```
 
-Use `commander` or `yargs` for arg parsing — both produce excellent `--help` output.
+**Dependencies:** runtime needs only `@bunli/core` + `zod` (plus the Azure auth
+SDKs); `bunli` itself is a dev dependency (build/dev tooling).
+
+**Build & run** (full guide: [../src/Orchestra.Cli/README.md](../src/Orchestra.Cli/README.md)):
+
+```bash
+bun run src/index.ts task list   # dev: run from source (what the worker does)
+bun run build                    # one-liner → bunli build → standalone dist/index.exe
+```
+
+> Conventions worth knowing:
+> - Multi-word flags use **hyphenated option keys** (`"task-id"`, `"depends-on"`) —
+>   bunli maps the key verbatim to the flag name, so camelCase keys would yield
+>   `--taskId`, not `--task-id`.
+> - Output uses our own `print()` (console-based, TTY-aware), **not** bunli's
+>   `output()` — the latter loads bunli's OpenTUI/React render runtime, which is
+>   unnecessary weight for a headless agent CLI and fails to resolve under a bare
+>   `bun run`. Avoiding `output()`/`render` keeps the runtime to `@bunli/core` alone.
 
 ### Installation in Worker Image
 
+The worker image is Bun-based and has no Node. `orca` is exposed as a small
+wrapper that runs the Bun entry point under Bun:
+
 ```dockerfile
 # In Orchestra.Worker/Dockerfile
-COPY cli/ /opt/orchestra/cli/
-RUN cd /opt/orchestra/cli && npm install --production
-RUN ln -s /opt/orchestra/cli/bin/orca /usr/local/bin/orca
+COPY Orchestra.Cli/ /opt/orchestra/cli/
+RUN cd /opt/orchestra/cli && bun install --production \
+    && printf '#!/bin/bash\nexec bun /opt/orchestra/cli/src/index.ts "$@"\n' > /usr/local/bin/orca \
+    && chmod +x /usr/local/bin/orca
 ```
+
+`bun install --production` pulls `@bunli/core` + `zod` (the `bunli` build tool is
+a devDependency and is skipped — the CLI runs from source).
 
 ### Pi Skill (thin wrapper)
 

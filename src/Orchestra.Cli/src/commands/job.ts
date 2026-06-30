@@ -1,0 +1,178 @@
+import { defineCommand, defineGroup, option } from "@bunli/core";
+import { z } from "zod";
+import { DEFAULT_MODEL } from "../lib/config.ts";
+import { request } from "../lib/api.ts";
+import { print, error, success } from "../lib/output.ts";
+import { baseOptions, requirePositional, resolveConfig } from "../lib/options.ts";
+
+const list = defineCommand({
+  name: "list",
+  description: "List jobs",
+  options: { ...baseOptions },
+  handler: async ({ flags }) => {
+    const cfg = resolveConfig(flags);
+    const result = await request(cfg.apiUrl, "/api/jobs", { token: cfg.token });
+    print(result, {
+      columns: ["id", "status", "gitCommitSha", "prUrl", "model", "createdAt"],
+      headers: { createdAt: "CREATED", gitCommitSha: "COMMIT", prUrl: "PR" },
+    });
+  },
+});
+
+const events = defineCommand({
+  name: "events",
+  description: "List persisted events for a job (git, handoff, PR, lifecycle) — usage: orca job events <id>",
+  options: {
+    type: option(z.string().optional(), { description: "Filter by event type (e.g. git.branch-pushed)" }),
+    ...baseOptions,
+  },
+  handler: async ({ flags, positional }) => {
+    const cfg = resolveConfig(flags);
+    const id = requirePositional(positional, 0, "id");
+
+    let result = await request(cfg.apiUrl, `/api/jobs/${id}/event-log`, { token: cfg.token });
+    if (!Array.isArray(result)) {
+      const params = new URLSearchParams({ jobId: id, limit: "500" });
+      if (flags.type) params.set("eventType", flags.type);
+      result = await request(cfg.apiUrl, `/api/events?${params}`, { token: cfg.token });
+    }
+    const filtered = flags.type ? result.filter((e: any) => e.eventType === flags.type) : result;
+    print(filtered, {
+      columns: ["createdAt", "eventType", "id"],
+      headers: { createdAt: "TIME", eventType: "EVENT", id: "ID" },
+    });
+  },
+});
+
+const reconcile = defineCommand({
+  name: "reconcile",
+  description: "Heal job status from persisted events and attempt auto-PR — usage: orca job reconcile <id>",
+  options: { ...baseOptions },
+  handler: async ({ flags, positional }) => {
+    const cfg = resolveConfig(flags);
+    const id = requirePositional(positional, 0, "id");
+
+    const result = await request(cfg.apiUrl, `/api/jobs/${id}/reconcile`, { method: "POST", token: cfg.token });
+    if (result.reconciled) {
+      success(`Job ${id} reconciled → ${result.job?.status ?? "unknown"}`);
+    } else {
+      print(result);
+    }
+    if (result.prUrl) success(`PR: ${result.prUrl}`);
+  },
+});
+
+const refreshPr = defineCommand({
+  name: "refresh-pr",
+  description: "Enqueue a PR status check (merged/closed) for a completed job — usage: orca job refresh-pr <id>",
+  options: { ...baseOptions },
+  handler: async ({ flags, positional }) => {
+    const cfg = resolveConfig(flags);
+    const id = requirePositional(positional, 0, "id");
+
+    await request(cfg.apiUrl, `/api/jobs/${id}/refresh-pr`, { method: "POST", token: cfg.token });
+    success(`PR status check enqueued for job ${id}`);
+  },
+});
+
+const inspect = defineCommand({
+  name: "inspect",
+  description: "Job + git/PR diagnostics (why auto-PR did or did not run) — usage: orca job inspect <id>",
+  options: { ...baseOptions },
+  handler: async ({ flags, positional }) => {
+    const cfg = resolveConfig(flags);
+    const id = requirePositional(positional, 0, "id");
+    const result = await request(cfg.apiUrl, `/api/jobs/${id}/diagnostics`, { token: cfg.token });
+    print(result);
+  },
+});
+
+const status = defineCommand({
+  name: "status",
+  description: "Get job status (default: current job) — usage: orca job status [id]",
+  options: { ...baseOptions },
+  handler: async ({ flags, positional }) => {
+    const cfg = resolveConfig(flags);
+    const jobId = positional[0] || cfg.jobId;
+    if (!jobId) error("No job ID. Set ORCA_JOB_ID or pass an ID argument.", 2);
+    const result = await request(cfg.apiUrl, `/api/jobs/${jobId}`, { token: cfg.token });
+    print(result);
+  },
+});
+
+const create = defineCommand({
+  name: "create",
+  description: "Create and submit a new job",
+  options: {
+    repo: option(z.string(), { description: "Repository URL" }),
+    prompt: option(z.string(), { description: "Task prompt for the agent" }),
+    branch: option(z.string().default("default"), { description: "Branch (default: auto-detect from remote)" }),
+    model: option(z.string().default(DEFAULT_MODEL), { description: "Model to use" }),
+    credential: option(z.string().optional(), { description: "Git credential name" }),
+    ...baseOptions,
+  },
+  handler: async ({ flags }) => {
+    const cfg = resolveConfig(flags);
+    const result = await request(cfg.apiUrl, "/api/jobs", {
+      method: "POST",
+      token: cfg.token,
+      body: {
+        repoUrl: flags.repo,
+        prompt: flags.prompt,
+        branch: flags.branch,
+        model: flags.model,
+        credentialName: flags.credential,
+      },
+    });
+    print(result);
+  },
+});
+
+const wait = defineCommand({
+  name: "wait",
+  description: "Poll a job until it reaches a terminal state — usage: orca job wait <id>",
+  options: {
+    timeout: option(z.coerce.number().default(120), { description: "Max wait time in seconds" }),
+    interval: option(z.coerce.number().default(3), { description: "Poll interval in seconds" }),
+    ...baseOptions,
+  },
+  handler: async ({ flags, positional }) => {
+    const cfg = resolveConfig(flags);
+    const id = requirePositional(positional, 0, "id");
+
+    const timeout = flags.timeout * 1000;
+    const interval = flags.interval * 1000;
+    const deadline = Date.now() + timeout;
+    const terminal = ["Completed", "Failed", "Cancelled"];
+
+    process.stderr.write(`Waiting for job ${id}...\n`);
+    while (Date.now() < deadline) {
+      const result = await request(cfg.apiUrl, `/api/jobs/${id}`, { token: cfg.token });
+      if (terminal.includes(result.status)) {
+        print(result);
+        process.exit(result.status === "Completed" ? 0 : 1);
+      }
+      process.stderr.write(`  status=${result.status}\n`);
+      await new Promise((r) => setTimeout(r, interval));
+    }
+    error(`Timed out after ${flags.timeout}s waiting for job ${id}`, 1);
+  },
+});
+
+const cancel = defineCommand({
+  name: "cancel",
+  description: "Cancel a running job — usage: orca job cancel <id>",
+  options: { ...baseOptions },
+  handler: async ({ flags, positional }) => {
+    const cfg = resolveConfig(flags);
+    const id = requirePositional(positional, 0, "id");
+    const result = await request(cfg.apiUrl, `/api/jobs/${id}`, { method: "DELETE", token: cfg.token });
+    print(result);
+  },
+});
+
+export default defineGroup({
+  name: "job",
+  description: "Manage jobs (list, status, events, inspect, cancel)",
+  commands: [list, events, reconcile, refreshPr, inspect, status, create, wait, cancel],
+});

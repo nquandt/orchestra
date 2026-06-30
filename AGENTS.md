@@ -101,10 +101,58 @@ Aspire local/cloud defaults live in `src/Orchestra.AppHost/AppHost.cs` (`.WithEn
 
 ## Local development
 
+### Prerequisites
+
+- .NET 10 SDK, Node.js 24+, Docker Desktop
+- `cloudflared` (optional, for public tunnel): `brew install cloudflared`
+- `aca` CLI (optional, for Azure sandbox testing)
+
+### Quick start
+
 ```bash
-dotnet run --project src/Orchestra.AppHost   # API + Processor + emulators
-cd src/Orchestra.Web && npm run build        # rebuild SPA for local API
+# One-time: build worker Docker image
+cd src/Orchestra.Worker && docker build -t orchestra-worker .
+
+# Start everything (API on :5013, Processor, Aspire Dashboard on :17096)
+dotnet run --project src/Orchestra.AppHost
+
+# (Optional) Expose publicly
+cloudflared tunnel --no-autoupdate --url http://127.0.0.1:5013
 ```
+
+Open http://localhost:5013 in your browser.
+
+### Development workflow
+
+| Change | Steps |
+|--------|-------|
+| API/Processor code | Restart `dotnet run --project src/Orchestra.AppHost` |
+| React frontend | `cd src/Orchestra.Web && npm run build` then restart AppHost |
+| Worker image | `docker build -t orchestra-worker src/Orchestra.Worker` (no restart needed) |
+
+**Hot-reload frontend:** `cd src/Orchestra.Api && dotnet run --urls "http://localhost:5013"` + `cd src/Orchestra.Web && npm run dev -- --port 5173 --host` (Vite proxies `/api` to API)
+
+### Configuration
+
+`.env` at repo root (gitignored) for local Azure AI Foundry credentials:
+
+```env
+FOUNDRY_RESOURCE_ID=alwaysonaiiirla6dym62tk
+FOUNDRY_PROJECT_ID=alwaysonproj
+FOUNDRY_AUTH_TYPE=api-key
+FOUNDRY_API_KEY=<your-foundry-api-key>
+```
+
+Get the key: `az cognitiveservices account keys list -n <resource-name> -g <resource-group> --query key1 -o tsv`
+
+### Troubleshooting
+
+| Symptom | Check |
+|---------|-------|
+| "No API key found" | `.env` missing or worker image needs rebuild |
+| Worker exits immediately | `docker logs orchestra-worker-<jobid>` |
+| Job stuck "Provisioning" | Docker running? Worker image built? |
+| Aspire times out | Use `dotnet run --project src/Orchestra.AppHost` directly |
 
 ---
 
@@ -112,8 +160,12 @@ cd src/Orchestra.Web && npm run build        # rebuild SPA for local API
 
 **Use the `orca` CLI first** when inspecting Orchestra state — jobs, tasks, events, git/PR diagnostics. Do not reach for raw `curl`, Python one-liners, or `az` queries against the API unless the CLI cannot answer the question.
 
+The CLI is a Bun + TypeScript (bunli) project — see [src/Orchestra.Cli/README.md](src/Orchestra.Cli/README.md).
+Locally, run it from source with `bun run src/index.ts <args>` (or alias it to `orca`);
+in sandboxes `orca` is already on PATH.
+
 ```bash
-# From repo root (see src/Orchestra.Cli)
+# Local (from src/Orchestra.Cli): bun run src/index.ts <args>, or build with `bun run build`
 export ORCA_API_URL=https://api.whitesand-cfabba7d.centralus.azurecontainerapps.io
 # Auth (local): az login works automatically after ./deploy.sh --entra; or run orca login once
 # Auth (sandboxes): ORCA_TOKEN is injected — never overridden by az login

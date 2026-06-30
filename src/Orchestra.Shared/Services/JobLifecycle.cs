@@ -215,7 +215,7 @@ public static class JobLifecycle
     }
 
     /// <summary>
-    /// Worker idle timeout after a turn (mirrors worker.mjs).
+    /// Worker idle timeout after a turn (mirrors Orchestra.Worker src/config.ts resolveIdleTimeoutMs).
     /// </summary>
     public static int ResolveIdleTimeoutMs(
         bool autonomous,

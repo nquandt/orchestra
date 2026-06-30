@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+# Repo-root launcher for the Orchestra CLI (orca).
+# Runs the current TypeScript source under Bun — no build step, always reflects
+# local changes. Run `bun install` in src/Orchestra.Cli once before first use.
+# Usage from repo root:  ./orca task list
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# Default API URL to the Azure Container App (override by exporting ORCA_API_URL).
+: "${ORCA_API_URL:=https://api.whitesand-cfabba7d.centralus.azurecontainerapps.io}"
+export ORCA_API_URL
+exec bun run "$here/src/Orchestra.Cli/src/index.ts" "$@"

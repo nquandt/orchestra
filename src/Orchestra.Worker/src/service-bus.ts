@@ -1,0 +1,83 @@
+/**
+ * Azure Service Bus transport: connect (sender + command receiver), job-command
+ * dispatch, and resource cleanup. Event emission itself lives on WorkerContext.
+ */
+
+import { ServiceBusClient } from "@azure/service-bus";
+import type { WorkerContext } from "./context.js";
+import { respondToHitl, wakeIdleWaiter } from "./hitl.js";
+import type { JobCommand } from "./types.js";
+
+/** Connect the sender and subscribe to job-commands (no-op when SB disabled). */
+export async function connectServiceBus(ctx: WorkerContext): Promise<void> {
+  if (!ctx.cfg.sbEnabled) return;
+  ctx.log("Connecting to Service Bus...");
+  const WebSocket = (await import("ws")).default;
+  ctx.sbClient = new ServiceBusClient(ctx.cfg.sbConn, {
+    webSocketOptions: { webSocket: WebSocket as unknown as typeof globalThis.WebSocket },
+    retryOptions: { maxRetries: 2, retryDelayInMs: 2000, timeoutInMs: 15000 },
+  });
+  ctx.sender = ctx.sbClient.createSender("job-events");
+  await ctx.sender.createMessageBatch();
+  ctx.log("Service Bus connected ✓");
+  await ctx.flushPendingLogs();
+  await ctx.emitEntrypointLogs();
+
+  try {
+    ctx.receiver = ctx.sbClient.createReceiver("job-commands");
+    ctx.receiver.subscribe(
+      {
+        processMessage: async (msg) => {
+          if ((msg.applicationProperties ?? {})["jobId"] !== ctx.cfg.jobId) {
+            await ctx.receiver!.abandonMessage(msg);
+            return;
+          }
+          const cmd = (typeof msg.body === "string" ? JSON.parse(msg.body) : msg.body) as JobCommand;
+          ctx.log(`← Command: ${cmd.type}`);
+          await handleJobCommand(ctx, cmd);
+          await ctx.receiver!.completeMessage(msg);
+        },
+        processError: async (args) => ctx.logError("cmd error", args.error),
+      },
+      { autoCompleteMessages: false },
+    );
+    ctx.log("Command listener ready ✓");
+  } catch (err) {
+    ctx.logError("job-commands subscription failed (non-fatal)", err);
+  }
+}
+
+export async function handleJobCommand(ctx: WorkerContext, cmd: JobCommand): Promise<void> {
+  if (cmd.type === "steer" && cmd.text && ctx.session?.isStreaming) {
+    await ctx.session.steer(cmd.text);
+  } else if (cmd.type === "follow_up" && cmd.text) {
+    ctx.followUpQueue.push(cmd.text);
+    wakeIdleWaiter(ctx);
+  } else if (cmd.type === "hitl_response" && cmd.payload) {
+    await respondToHitl(ctx, cmd.payload);
+  } else if (
+    cmd.type === "extension_ui_response" ||
+    cmd.type === "confirm_response" ||
+    cmd.type === "input_response"
+  ) {
+    await respondToHitl(ctx, cmd);
+  } else if (cmd.type === "cancel") {
+    await ctx.session?.abort();
+  }
+}
+
+/** Close Service Bus resources and exit the process. */
+export async function cleanup(ctx: WorkerContext, exitCode: number): Promise<never> {
+  ctx.log(`Cleaning up (exit=${exitCode})...`);
+  try {
+    if (ctx.receiver) await ctx.receiver.close();
+  } catch {}
+  try {
+    if (ctx.sender) await ctx.sender.close();
+  } catch {}
+  try {
+    if (ctx.sbClient) await ctx.sbClient.close();
+  } catch {}
+  ctx.log(`Done. Runtime: ${((Date.now() - ctx.startTime) / 1000).toFixed(1)}s`);
+  process.exit(exitCode);
+}

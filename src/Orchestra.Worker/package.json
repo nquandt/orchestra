@@ -1,10 +1,22 @@
 {
   "name": "orchestra-worker",
   "private": true,
+  "type": "module",
+  "module": "src/index.ts",
+  "scripts": {
+    "start": "bun run src/index.ts",
+    "typecheck": "tsc --noEmit"
+  },
   "dependencies": {
     "@azure/service-bus": "^7",
     "@earendil-works/pi-coding-agent": "latest",
     "@nquandt/pi-azure-foundry": "latest",
     "ws": "^8.0.0"
+  },
+  "devDependencies": {
+    "@types/bun": "latest",
+    "@types/node": "^22",
+    "@types/ws": "^8",
+    "typescript": "^5"
   }
 }
