@@ -133,7 +133,14 @@ async function getAzureCredentialToken(apiUrl) {
     const config = await fetchAuthConfig(apiUrl);
     const { DefaultAzureCredential } = await import("@azure/identity");
     const credential = new DefaultAzureCredential();
-    const result = await credential.getToken(config.scopes);
+    // AzureCliCredential converts a scope to az's --resource by stripping only a
+    // trailing "/.default". A "/user_impersonation" scope would be passed through
+    // verbatim as --resource api://<id>/user_impersonation, which Entra rejects
+    // (AADSTS500011). Request the resource's "/.default" scope so the conversion
+    // yields the correct --resource api://<id>. MSAL/device-code paths still use
+    // the raw user_impersonation scope from config.scopes.
+    const azureScopes = config.scopes.map((s) => s.replace(/\/[^/]+$/, "/.default"));
+    const result = await credential.getToken(azureScopes);
     return result?.token ?? null;
   } catch {
     return null;
