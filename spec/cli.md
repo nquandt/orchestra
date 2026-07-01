@@ -2,7 +2,7 @@
 
 ## Philosophy
 
-Orchestra's dogfooding loop depends on agents being able to interact with the platform **from inside their sandbox**. The CLI is the primary interface — not MCP, not a REST wrapper, not a pi extension directly. A good CLI with `--help` on every command is universally usable by any agent, any shell, any automation. The pi skill/extension is a thin wrapper that just calls the CLI.
+Orchestra's dogfooding loop depends on agents being able to interact with the platform **from inside their sandbox**. The CLI is the primary interface — not MCP, not a REST wrapper, not an agent extension directly. A good CLI with `--help` on every command is universally usable by any agent, any shell, any automation. The worker's system prompt (`src/Orchestra.Worker/src/prompt-directives.ts`) is a thin layer that just tells the agent `orca` is available and how to use it.
 
 **CLI first. Always.**
 
@@ -294,9 +294,11 @@ RUN cd /opt/orchestra/cli && bun install --production \
 `bun install --production` pulls `@bunli/core` + `zod` (the `bunli` build tool is
 a devDependency and is skipped — the CLI runs from source).
 
-### Pi Skill (thin wrapper)
+### System-prompt directive (thin wrapper)
 
-The pi skill just documents that `orca` is available and provides usage examples:
+The worker's system prompt documents that `orca` is available and provides usage examples
+(this used to be a "pi skill" markdown file; the content shape is unchanged, it's just
+built into `prompt-directives.ts` now):
 
 ```markdown
 # Orchestra CLI Skill
@@ -329,7 +331,8 @@ orca git pr --title "Fix login authentication"
 Run `orca --help` or `orca <command> --help` for full usage.
 ```
 
-The skill is NOT an extension — it doesn't register tools. It just tells pi that `orca` exists and how to use it. Pi will naturally call it via `bash` tool.
+This is NOT a tool registration — it doesn't register `orca` as a tool. It just tells the
+agent that `orca` exists and how to use it; the agent calls it via the `bash` tool.
 
 ---
 

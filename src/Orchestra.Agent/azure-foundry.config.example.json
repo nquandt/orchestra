@@ -1,0 +1,7 @@
+{
+  "resourceId": "my-resource-eastus2",
+  "projectId": "my-project-eastus2",
+  "auth": {
+    "type": "azure-identity"
+  }
+}

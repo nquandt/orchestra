@@ -1,6 +1,8 @@
 # Orchestra — Project Spec
 
-> **Orchestra** is an always-on, cloud-hosted orchestration platform for agentic workloads. It wraps [pi](https://pi.dev) in Azure Container Apps Sandboxes, uses Azure AI Foundry for model access, and exposes a web UI so developers can launch, observe, and collaborate with coding agents without leaving a laptop running.
+> **Orchestra** is an always-on, cloud-hosted orchestration platform for agentic workloads. It runs a custom coding agent (`@orchestra/agent`, see `src/Orchestra.Agent/`) in Azure Container Apps Sandboxes, uses Azure AI Foundry for model access, and exposes a web UI so developers can launch, observe, and collaborate with coding agents without leaving a laptop running.
+
+> **Note:** This directory was written pre-build ("Status: Pre-build — spec phase" below) and has not been kept in sync with implementation since. In particular, docs here describing "pi" / "pi-azure-foundry" as the sandbox agent harness are stale — the worker now runs `@orchestra/agent`, a purpose-built replacement (see `src/Orchestra.Agent/README.md`). There is no OpenSpec change proposal for that rewrite; OpenSpec itself is not an adopted process in this repo (see `docs/references/openspec.md` — status: future exploration).
 
 ---
 
@@ -35,8 +37,8 @@ User (browser)
        └─ Orchestrator API (ASP.NET Core)
             ├─ Azure DevOps API  ← repo browsing
             ├─ ACA Sandbox Service  ← provisions worker VMs
-            │    └─ Worker Sandbox  ← pi + pi-azure-foundry running in RPC mode
-            │         └─ Azure AI Foundry  ← model completions (managed identity)
+            │    └─ Worker Sandbox  ← @orchestra/agent (in-process, no RPC shim)
+            │         └─ Azure AI Foundry  ← model completions (managed identity or api-key)
             ├─ Azure Service Bus  ← event streaming
             └─ Azure SQL  ← job / session state
 ```

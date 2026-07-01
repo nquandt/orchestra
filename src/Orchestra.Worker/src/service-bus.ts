@@ -5,7 +5,7 @@
 
 import { ServiceBusClient } from "@azure/service-bus";
 import type { WorkerContext } from "./context.js";
-import { respondToHitl, wakeIdleWaiter } from "./hitl.js";
+import { wakeIdleWaiter } from "./hitl.js";
 import type { JobCommand } from "./types.js";
 
 /** Connect the sender and subscribe to job-commands (no-op when SB disabled). */
@@ -48,19 +48,20 @@ export async function connectServiceBus(ctx: WorkerContext): Promise<void> {
 }
 
 export async function handleJobCommand(ctx: WorkerContext, cmd: JobCommand): Promise<void> {
-  if (cmd.type === "steer" && cmd.text && ctx.session?.isStreaming) {
-    await ctx.session.steer(cmd.text);
-  } else if (cmd.type === "follow_up" && cmd.text) {
+  // "steer" (mid-turn interruption) isn't supported by the agent's synchronous
+  // turn loop — queue it as a follow-up instead, same as "follow_up".
+  if ((cmd.type === "steer" || cmd.type === "follow_up") && cmd.text) {
     ctx.followUpQueue.push(cmd.text);
     wakeIdleWaiter(ctx);
-  } else if (cmd.type === "hitl_response" && cmd.payload) {
-    await respondToHitl(ctx, cmd.payload);
   } else if (
+    cmd.type === "hitl_response" ||
     cmd.type === "extension_ui_response" ||
     cmd.type === "confirm_response" ||
     cmd.type === "input_response"
   ) {
-    await respondToHitl(ctx, cmd);
+    // No-op: HITL is now the NEEDS_HUMAN text-token + follow-up protocol, not
+    // a blocking extension-UI request — nothing to respond to on this path.
+    ctx.log(`Ignoring legacy HITL command: ${cmd.type}`);
   } else if (cmd.type === "cancel") {
     await ctx.session?.abort();
   }

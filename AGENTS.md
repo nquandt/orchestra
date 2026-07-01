@@ -4,7 +4,7 @@
 
 ## What is this project?
 
-Orchestra is a cloud-hosted agent orchestration platform. It wraps [pi](https://pi.dev) in Azure Container Apps Sandboxes, uses Azure AI Foundry for models, and exposes a React SPA (served from the API) for launching and observing coding agents.
+Orchestra is a cloud-hosted agent orchestration platform. It runs a custom-built coding agent (`@orchestra/agent`, see `src/Orchestra.Agent/`) in Azure Container Apps Sandboxes, uses Azure AI Foundry for models, and exposes a React SPA (served from the API) for launching and observing coding agents.
 
 **Live dashboard:** https://api.whitesand-cfabba7d.centralus.azurecontainerapps.io
 
@@ -16,7 +16,8 @@ src/Orchestra.Api/           → REST API + SPA host + PullRequestService
 src/Orchestra.Processor/     → Service Bus consumer (events, job lifecycle, sandbox cleanup)
 src/Orchestra.Shared/        → Models, Dapper repos, migrations, JobLifecycle
 src/Orchestra.Web/           → React frontend (bundled into API container)
-src/Orchestra.Worker/        → Sandbox worker image (pi + worker.mjs)
+src/Orchestra.Worker/        → Sandbox worker image (@orchestra/agent + worker.ts)
+src/Orchestra.Agent/         → Coding agent SDK/CLI (Azure Foundry provider, tool loop)
 deploy.sh                    → **Primary cloud deploy script — use this, not ad-hoc docker/az commands**
 spec/                        → Architecture specs
 ```
@@ -73,7 +74,7 @@ az account set --subscription 32eb45e9-dda3-45f8-9574-c6f85cafee1a
 |-----------|-------|------------|--------|
 | API + Web | `orchestra-api` | `--api` / `--web` | REST, SPA, PR creation, sandbox provisioning |
 | Processor | `orchestra-processor` | `--processor` | SB → SQL, job status, git metadata on Jobs row |
-| Worker | `orchestra-worker` disk | `--worker` | pi sessions inside sandboxes |
+| Worker | `orchestra-worker` disk | `--worker` | agent sessions inside sandboxes |
 
 The React SPA is **not** deployed separately — it is built inside `src/Orchestra.Api/Dockerfile` (`npm run build` then `dotnet publish` with `DOTNET_RUNNING_IN_CONTAINER=true`).
 

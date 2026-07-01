@@ -17,6 +17,7 @@
     "@azure/identity": "^4",
     "@azure/msal-node": "^2",
     "@bunli/core": "^0.9.1",
+    "@orchestra/agent": "file:../Orchestra.Agent",
     "zod": "^4"
   },
   "devDependencies": {

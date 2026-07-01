@@ -16,7 +16,6 @@ import { runWorker } from "./worker.js";
 import { setupGitCredentials } from "./bootstrap/credentials.js";
 import { prepareRepo } from "./bootstrap/repo.js";
 import { spillLargePrompt } from "./bootstrap/prompt-file.js";
-import { writeFoundryConfig } from "./bootstrap/foundry.js";
 import { bootErr, bootLog, initBootstrapLog } from "./bootstrap/log.js";
 
 const LOCK_DIR = "/tmp/orchestra-entrypoint.lock.d";
@@ -73,7 +72,6 @@ async function bootstrap(): Promise<void> {
   }
 
   spillLargePrompt();
-  writeFoundryConfig();
 }
 
 async function main(): Promise<void> {

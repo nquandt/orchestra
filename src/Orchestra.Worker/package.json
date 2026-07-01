@@ -9,8 +9,7 @@
   },
   "dependencies": {
     "@azure/service-bus": "^7",
-    "@earendil-works/pi-coding-agent": "latest",
-    "@nquandt/pi-azure-foundry": "latest",
+    "@orchestra/agent": "file:../Orchestra.Agent",
     "ws": "^8.0.0"
   },
   "devDependencies": {

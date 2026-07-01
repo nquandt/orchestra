@@ -6,7 +6,7 @@
 
 - Azure account with access to the Orchestra subscription (`32eb45e9-dda3-45f8-9574-c6f85cafee1a`)
 - Terminal/shell access
-- `npm` or Homebrew (for installing `orca` CLI)
+- [Bun](https://bun.sh) (for running the `orca` CLI from source)
 
 ## Step 1: Install Azure CLI
 
@@ -35,14 +35,19 @@ az --version
 
 ## Step 2: Install `orca` CLI
 
+`orca` is not published to npm — run it from source with Bun (repo-relative):
+
 ```bash
-npm install -g @earendil-works/orca-cli
+cd src/Orchestra.Cli && bun install
 ```
 
 **Verify installation:**
 ```bash
-orca --version
+bun run src/index.ts --version
 ```
+
+Alias it to `orca` locally if you'd rather not type `bun run src/index.ts` every time
+(see `AGENTS.md` for the exact invocation pattern used elsewhere in this repo).
 
 ## Step 3: Authenticate with Azure
 

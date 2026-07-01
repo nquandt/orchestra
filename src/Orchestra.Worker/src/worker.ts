@@ -1,15 +1,10 @@
 /**
- * Main worker orchestration: create the pi session, subscribe to its event
+ * Main worker orchestration: create the agent session, subscribe to its event
  * stream, run the initial prompt, then the auto-continue and idle follow-up
  * loops. Entry point is runWorker(ctx), called after bootstrap.
  */
 
-import {
-  createAgentSession,
-  SessionManager,
-  AuthStorage,
-  ModelRegistry,
-} from "@earendil-works/pi-coding-agent";
+import { createSession, resolveModel, RateLimitError, buildTools } from "@orchestra/agent";
 import { existsSync } from "node:fs";
 import type { WorkerContext } from "./context.js";
 import { redactSecrets } from "./logging.js";
@@ -17,7 +12,7 @@ import { formatLine } from "./logging.js";
 import { resolveIdleTimeoutMs } from "./config.js";
 import { buildPrompt } from "./prompt-directives.js";
 import { connectServiceBus, cleanup } from "./service-bus.js";
-import { handleExtensionUiRequest, logContinuationTaskHint, waitForFollowUp } from "./hitl.js";
+import { logContinuationTaskHint, waitForFollowUp } from "./hitl.js";
 import {
   classifyTurnOutcome,
   extractAssistantText,
@@ -36,7 +31,7 @@ import {
   postTaskNoteIfNeeded,
   writeHandoffFile,
 } from "./git-handoff.js";
-import type { ModelInfo, PiEvent } from "./types.js";
+import type { AgentEvent } from "./types.js";
 
 /**
  * Run a single agent turn with a wall-clock cap. On timeout we ABORT the live
@@ -62,6 +57,7 @@ async function runTurn(
     await Promise.race([run, timeout]);
     return true;
   } catch (err) {
+    if (err instanceof RateLimitError) throw err; // let the rate-limit retry wrapper handle it
     if (String((err as { message?: string })?.message ?? "").includes("timeout")) {
       ctx.logError(
         `${label} exceeded ${ctx.cfg.promptTimeoutMs}ms — aborting agent (job will pause, not fail)`,
@@ -85,6 +81,53 @@ async function runTurn(
     throw err; // genuine error — let the outer handler fail the job
   } finally {
     clearTimeout(timer!);
+  }
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/**
+ * Run a turn, and if the provider fetch layer throws a real RateLimitError
+ * (HTTP 429), wait it out with backoff and retry rather than burning an
+ * auto-continue attempt or failing the job. Prefers the server's Retry-After
+ * (err.retryAfterMs) over the fixed exponential formula when present.
+ */
+async function runTurnWithRateLimitRetry(
+  ctx: WorkerContext,
+  promptText: string,
+  label: string,
+): Promise<boolean> {
+  let attempt = 0;
+  while (true) {
+    try {
+      return await runTurn(ctx, () => ctx.session!.prompt(promptText), attempt === 0 ? label : `${label} (rate-limit retry ${attempt})`);
+    } catch (err) {
+      if (!(err instanceof RateLimitError) || attempt >= ctx.cfg.rateLimitMaxRetries) throw err;
+      attempt++;
+      const delayMs =
+        err.retryAfterMs ??
+        Math.min(ctx.cfg.rateLimitBaseDelayMs * 2 ** (attempt - 1), ctx.cfg.rateLimitMaxDelayMs);
+      ctx.log(
+        `${label}: rate limited (${err.message}) — waiting ${Math.round(delayMs / 1000)}s ` +
+          `before retry ${attempt}/${ctx.cfg.rateLimitMaxRetries}`,
+      );
+      await ctx.emit("worker.rate_limited", {
+        type: "worker.rate_limited",
+        jobId: ctx.cfg.jobId,
+        attempt,
+        delayMs,
+        error: err.message,
+      });
+      await sleep(delayMs);
+      ctx.agentEnded = false;
+      promptText =
+        attempt === 1
+          ? "The previous attempt failed due to a temporary rate limit from the model provider. " +
+            "Retry now and continue from where you left off."
+          : promptText;
+    }
   }
 }
 
@@ -120,12 +163,12 @@ async function gracefulShutdown(ctx: WorkerContext, reason: string, exitCode: nu
   await cleanup(ctx, exitCode);
 }
 
-/** Wire the pi session event stream to the event feed + worker bookkeeping. */
+/** Wire the agent session event stream to the event feed + worker bookkeeping. */
 function subscribeToSession(ctx: WorkerContext): void {
-  ctx.session!.subscribe(async (event: PiEvent) => {
+  ctx.session!.subscribe(async (event: AgentEvent) => {
     if (ctx.agentEnded) return;
     ctx.eventCount++;
-    console.log(formatLine(ctx.startTime, `← pi #${ctx.eventCount}: ${event.type}`));
+    console.log(formatLine(ctx.startTime, `← agent #${ctx.eventCount}: ${event.type}`));
 
     switch (event.type) {
       case "turn_start":
@@ -175,16 +218,12 @@ function subscribeToSession(ctx: WorkerContext): void {
         }
         break;
 
-      case "extension_ui_request":
-        await handleExtensionUiRequest(ctx, event);
-        break;
-
       case "tool_execution_start":
         await flushAllStreams(ctx);
         ctx.toolCallsThisTurn++;
-        ctx.currentToolCallId = event.toolCallId || `tool-${ctx.eventCount}`;
-        ctx.currentToolName = event.toolName || event.tool?.name || event.name || "unknown";
-        ctx.currentToolArgs = event.args ?? event.tool?.input ?? {};
+        ctx.currentToolCallId = event.toolCallId;
+        ctx.currentToolName = event.toolName;
+        ctx.currentToolArgs = event.args ?? {};
         ctx.pendingToolOutput = "";
         await ctx.emit("tool_execution_start", {
           type: "tool_execution_start",
@@ -197,15 +236,14 @@ function subscribeToSession(ctx: WorkerContext): void {
         break;
 
       case "tool_execution_update":
-        ctx.pendingToolOutput += formatToolChunk(event.partialResult ?? event.output ?? event.data);
+        ctx.pendingToolOutput += formatToolChunk(event.output);
         scheduleToolFlush(ctx);
         break;
 
       case "tool_execution_end": {
         await flushAllStreams(ctx);
         const streamed = formatToolChunk(ctx.pendingToolOutput);
-        const resultText =
-          streamed || formatToolChunk(event.result) || formatToolChunk(event.output);
+        const resultText = streamed || formatToolChunk(event.result);
         ctx.pendingToolOutput = "";
         recordToolDeliverable(ctx, ctx.currentToolName, ctx.currentToolArgs, resultText);
         await ctx.emit("tool_execution_end", {
@@ -228,19 +266,16 @@ function subscribeToSession(ctx: WorkerContext): void {
         ctx.stats.turnCount = ctx.currentTurnId;
         const outcome = classifyTurnOutcome({
           lastAssistantText: ctx.lastAssistantText,
-          pendingHitlCount: ctx.pendingHitl.size,
+          pendingHitlCount: 0,
           agentEndMessages: event.messages,
         });
         // Don't let an abort-triggered agent_end downgrade a pause we set on timeout.
         ctx.lastTurnNeedsHuman = outcome.needsHuman || ctx.timedOut;
         if (outcome.needsHuman) logContinuationTaskHint(ctx, outcome.reason);
 
-        // Check if the agent ended due to a recoverable error (e.g. 429, rate limit).
-        const hasError = event.error || event.isError;
+        const hasError = event.isError || !!event.error;
         if (hasError) {
-          ctx.log(
-            `Agent ended with error: ${event.error || event.errorMessage || "unknown"}. Treating as needs-human to allow retry/follow-up.`,
-          );
+          ctx.log(`Agent ended with error: ${event.error ?? "unknown"}. Treating as needs-human to allow retry/follow-up.`);
           ctx.lastTurnNeedsHuman = true;
         }
 
@@ -273,16 +308,13 @@ function subscribeToSession(ctx: WorkerContext): void {
           reason: outcome.reason,
           source: outcome.source,
           hasError,
-          error: hasError ? event.error || event.errorMessage : undefined,
+          error: hasError ? event.error : undefined,
         });
         await pushBranchIfChanged(ctx, "agent_end");
         break;
       }
 
       default:
-        if (event.type?.includes?.("extension_ui")) {
-          await handleExtensionUiRequest(ctx, event);
-        }
         break;
     }
   });
@@ -320,45 +352,26 @@ export async function runWorker(ctx: WorkerContext): Promise<void> {
       await cleanup(ctx, 1);
     }
 
-    ctx.log("Creating pi agent session...");
-    const authStorage = AuthStorage.create();
-    const modelRegistry = ModelRegistry.create(authStorage);
+    ctx.log("Creating agent session...");
+    const { client, model } = await resolveModel(cfg.requestedModel);
+    ctx.log(`Available models resolved via Foundry discovery; using ${model.publisher}/${model.id} (requested: ${cfg.requestedModel})`);
 
-    const result = await createAgentSession({
-      sessionManager: SessionManager.inMemory(),
-      cwd: cfg.repoDir,
-      authStorage,
-      modelRegistry,
-    });
-    ctx.session = result.session;
-
-    const available: ModelInfo[] = await modelRegistry.getAvailable();
-    ctx.log(`Available models: ${available.map((m) => `${m.provider}/${m.id}`).join(", ") || "none"}`);
-
-    const requestedModel = cfg.requestedModel;
-    const foundryModel =
-      available.find((m) => m.provider === "azure-foundry" && m.id === requestedModel) ??
-      available.find((m) => m.provider === "azure-foundry") ??
-      available[0];
-    if (!foundryModel) throw new Error("No models available after extension load");
-
-    ctx.log(`Setting model: ${foundryModel.provider}/${foundryModel.id} (requested: ${requestedModel})`);
-    await ctx.session!.setModel(foundryModel);
+    ctx.session = createSession({ cwd: cfg.repoDir, model, client, tools: buildTools() });
 
     await ctx.emit("worker.started", {
       type: "worker.started",
       jobId: cfg.jobId,
       promptLength: cfg.prompt.length,
-      model: `${foundryModel.provider}/${foundryModel.id}`,
+      model: `${model.publisher}/${model.id}`,
     });
 
-    ctx.log("Pi session created ✓");
+    ctx.log("Agent session created ✓");
 
     subscribeToSession(ctx);
 
     ctx.log("Running prompt...");
     const fullPrompt = buildPrompt(cfg, cfg.prompt);
-    await runTurn(ctx, () => ctx.session!.prompt(fullPrompt), "Prompt");
+    await runTurnWithRateLimitRetry(ctx, fullPrompt, "Prompt");
 
     ctx.log("Prompt completed ✓");
 
@@ -398,16 +411,13 @@ export async function runWorker(ctx: WorkerContext): Promise<void> {
         reason: prematureStop ? "premature_stop" : "incomplete_deliverable",
         stats: { ...ctx.stats },
       });
-      // The agent is idle after agent_end — use prompt() to actually start a new
-      // turn. followUp() only delivers a queued message to a *streaming* agent.
       const turnsBefore = ctx.currentTurnId;
-      await runTurn(ctx, () => ctx.session!.prompt(followUpText), "Auto-continue");
+      await runTurnWithRateLimitRetry(ctx, followUpText, "Auto-continue");
       ctx.log("Auto-continue completed ✓");
       await pushBranchIfChanged(ctx, "auto_continue");
 
       // If the nudge produced no new turn, the agent is not re-engaging — stop
-      // here instead of spinning through the remaining attempts in a tight loop
-      // (each prompt() returns instantly, as in job 733525008b96).
+      // here instead of spinning through the remaining attempts in a tight loop.
       if (ctx.currentTurnId === turnsBefore) {
         ctx.log("Auto-continue produced no new turn — agent not re-engaging, stopping");
         break;
@@ -436,8 +446,7 @@ export async function runWorker(ctx: WorkerContext): Promise<void> {
         jobId: cfg.jobId,
         textLength: next.length,
       });
-      // Idle session — start a fresh turn with prompt(), not followUp().
-      await runTurn(ctx, () => ctx.session!.prompt(next), "Follow-up");
+      await runTurnWithRateLimitRetry(ctx, next, "Follow-up");
       ctx.log("Follow-up completed ✓");
       await pushBranchIfChanged(ctx, "follow_up");
     }
@@ -455,7 +464,7 @@ export async function runWorker(ctx: WorkerContext): Promise<void> {
         jobId: cfg.jobId,
         error: redactSecrets((err as { message?: string })?.message ?? String(err)),
       });
-      await ctx.emit("shim_event", { event: "pi_exit", code: 1, jobId: cfg.jobId });
+      await ctx.emit("shim_event", { event: "agent_exit", code: 1, jobId: cfg.jobId });
       await cleanup(ctx, 1);
     }
   }

@@ -30,6 +30,9 @@ export interface Config {
   jobWaitingHumanTimeoutMs: number;
   jobAutoContinueMax: number;
   autonomousMode: boolean;
+  rateLimitMaxRetries: number;
+  rateLimitBaseDelayMs: number;
+  rateLimitMaxDelayMs: number;
 
   requestedModel: string;
 }
@@ -83,6 +86,11 @@ export function loadConfig(): Config {
     jobWaitingHumanTimeoutMs: intEnv("JOB_WAITING_HUMAN_TIMEOUT_MS", 86400000),
     jobAutoContinueMax: intEnv("JOB_AUTO_CONTINUE_MAX", 3),
     autonomousMode: process.env.ORCHESTRA_AUTONOMOUS !== "false",
+    // Provider rate limits (429s) are transient — wait them out with exponential
+    // backoff instead of burning auto-continue attempts or giving up instantly.
+    rateLimitMaxRetries: intEnv("JOB_RATE_LIMIT_MAX_RETRIES", 5),
+    rateLimitBaseDelayMs: intEnv("JOB_RATE_LIMIT_BASE_DELAY_MS", 8000),
+    rateLimitMaxDelayMs: intEnv("JOB_RATE_LIMIT_MAX_DELAY_MS", 90000),
     requestedModel: process.env.JOB_MODEL || "gpt-4o",
   };
 }

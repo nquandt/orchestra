@@ -1,5 +1,14 @@
 # SDK Worker — Architecture
 
+> **Superseded, 2026-06-30:** the `pi` SDK (`@earendil-works/pi-coding-agent` +
+> `@nquandt/pi-azure-foundry`) described throughout this doc has been replaced by a
+> custom-built agent, `@orchestra/agent` (`src/Orchestra.Agent/`), for both the worker and
+> the `orca agent` CLI command. Reason: pi's 429 handling from Azure AI Foundry was
+> string-matched off an error message rather than the real HTTP status, and pi itself
+> wasn't well-suited to Foundry's auth/endpoint shape. See `src/Orchestra.Agent/README.md`
+> for the current design. The pi-specific content below (createAgentSession, extension_ui
+> HITL, ModelRegistry) is historical.
+
 > **Implemented as a Bun + TypeScript project under `src/Orchestra.Worker/src/`**
 > (entry `src/index.ts`, run via `bun run src/index.ts` — no build step). The original
 > single-file `worker.mjs` was split into focused modules (config, context, service-bus,

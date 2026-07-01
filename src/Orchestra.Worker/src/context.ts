@@ -10,7 +10,7 @@ import { existsSync, readFileSync } from "node:fs";
 import type { ServiceBusClient, ServiceBusSender, ServiceBusReceiver } from "@azure/service-bus";
 import type { Config } from "./config.js";
 import { formatLine, redactSecrets } from "./logging.js";
-import type { PiSession, SessionStats } from "./types.js";
+import type { AgentSession, SessionStats } from "./types.js";
 
 const STREAM_FLUSH_MS = 150;
 
@@ -28,8 +28,8 @@ export class WorkerContext {
   logSenderReady = false;
   pendingLogs: Array<Record<string, unknown>> = [];
 
-  // ── Pi session ──
-  session?: PiSession;
+  // ── Agent session ──
+  session?: AgentSession;
 
   // ── Session event state ──
   currentTurnId = 0;

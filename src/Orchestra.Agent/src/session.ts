@@ -1,0 +1,71 @@
+import { FoundryClient } from "./provider/foundry.js";
+import { loadFoundryConfig } from "./config/foundry-config.js";
+import { buildTools } from "./tools/index.js";
+import { runTurn, type LoopState } from "./loop.js";
+import type { Message, ModelInfo, ToolDefinition } from "./types.js";
+import type { AgentEvent, AgentEventHandler } from "./events.js";
+
+export interface AgentSession {
+  prompt(text: string): Promise<void>;
+  /** Alias for prompt() — a session is always idle between turns, so steering starts a fresh turn. */
+  steer(text: string): Promise<void>;
+  abort(): Promise<void>;
+  subscribe(handler: AgentEventHandler): () => void;
+  setModel(model: ModelInfo): void;
+  readonly model: ModelInfo;
+}
+
+export interface CreateSessionOptions {
+  cwd: string;
+  model: ModelInfo;
+  client?: FoundryClient;
+  systemPrompt?: string;
+  tools?: ToolDefinition[];
+  maxSteps?: number;
+}
+
+export async function resolveModel(requestedModelId?: string): Promise<{ client: FoundryClient; model: ModelInfo }> {
+  const cfg = loadFoundryConfig();
+  const client = new FoundryClient(cfg);
+  const models = await client.listModels();
+  if (models.length === 0) throw new Error("No chat-capable Foundry deployments found");
+  const model = (requestedModelId ? models.find((m) => m.id === requestedModelId) : undefined) ?? models[0];
+  return { client, model };
+}
+
+export function createSession(opts: CreateSessionOptions): AgentSession {
+  const client = opts.client ?? new FoundryClient(loadFoundryConfig());
+  const state: LoopState = {
+    cwd: opts.cwd,
+    client,
+    model: opts.model,
+    systemPrompt: opts.systemPrompt ?? "",
+    tools: opts.tools ?? buildTools(),
+    history: [] as Message[],
+    maxSteps: opts.maxSteps ?? 50,
+    handlers: new Set(),
+    abortController: null,
+  };
+
+  return {
+    get model() {
+      return state.model;
+    },
+    async prompt(text: string) {
+      await runTurn(state, text);
+    },
+    async steer(text: string) {
+      await runTurn(state, text);
+    },
+    async abort() {
+      state.abortController?.abort();
+    },
+    subscribe(handler: AgentEventHandler) {
+      state.handlers.add(handler);
+      return () => state.handlers.delete(handler);
+    },
+    setModel(model: ModelInfo) {
+      state.model = model;
+    },
+  };
+}

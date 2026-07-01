@@ -7,6 +7,7 @@ import git from "./commands/git.ts";
 import whoami from "./commands/whoami.ts";
 import login from "./commands/login.ts";
 import logout from "./commands/logout.ts";
+import agent from "./commands/agent.ts";
 
 const cli = await createCLI({
   name: "orca",
@@ -20,5 +21,6 @@ cli.command(git);
 cli.command(whoami);
 cli.command(login);
 cli.command(logout);
+cli.command(agent);
 
 await cli.run();
