@@ -246,10 +246,27 @@ app.MapPost("/api/jobs", async (
     CreateJobRequest req,
     JobRepository jobs,
     JobProjectService jobProjects,
-    JobProvisioningService provisioner) =>
+    JobProvisioningService provisioner,
+    TaskRepository tasks) =>
 {
+    // If a job is created from the UI (i.e. not linked to an existing task), we
+    // auto-create a synthetic task so the job is fully attributable.
+    // This keeps Task board + job history consistent.
+    var syntheticTask = new AgentTask
+    {
+        Title = req.Title ?? "Ad-hoc job",
+        Description = req.Description ?? "",
+        ProjectId = string.IsNullOrEmpty(req.ProjectId) ? RootProject.Id : req.ProjectId,
+        RoleId = req.RoleId,
+        Mode = "auto-continue",
+        CreatedBy = "dashboard",
+        Status = TaskStatuses.Ready,
+    };
+    await tasks.CreateAsync(syntheticTask);
+
     var job = new Job
     {
+        TaskId = syntheticTask.Id,
         RepoUrl = req.RepoUrl,
         Branch = RepoBranchResolver.IsDefaultBranch(req.Branch)
             ? OrchestraDefaults.DefaultBranch
@@ -261,6 +278,12 @@ app.MapPost("/api/jobs", async (
         Status = JobStatuses.Queued,
     };
     await jobs.CreateAsync(job);
+
+    // Backfill task linkage and mark as assigned.
+    syntheticTask.AssignedJobId = job.Id;
+    syntheticTask.Status = TaskStatuses.Assigned;
+    syntheticTask.StartedAt ??= DateTime.UtcNow;
+    await tasks.UpdateAsync(syntheticTask);
     await jobProjects.EnsureProjectForJobAsync(job);
     try
     {
@@ -292,7 +315,7 @@ app.MapPost("/api/jobs", async (
 
     provisioner.StartProvisioning(job.Id);
 
-    return Results.Created($"/api/jobs/{job.Id}", job);
+    return Results.Created($"/api/jobs/{job.Id}", new { job, task = syntheticTask });
 });
 
 app.MapDelete("/api/jobs/{id}", async (
@@ -1039,7 +1062,7 @@ static string MergeTaskArtifacts(string? existing, string[] incoming)
     return JsonSerializer.Serialize(merged);
 }
 
-record CreateJobRequest(string RepoUrl, string Prompt, string? Branch, string? Model, string? ProjectId, string? CredentialName);
+record CreateJobRequest(string RepoUrl, string Prompt, string? Branch, string? Model, string? ProjectId, string? CredentialName, string? Title = null, string? RoleId = null, string? Description = null);
 record CreateProjectRequest(string Name, string RepoUrl, string? Branch, string? DefaultModel);
 record HitlResponse(JsonElement Payload);
 record CreateTaskRequest(
