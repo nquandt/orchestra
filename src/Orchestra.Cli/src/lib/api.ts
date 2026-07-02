@@ -4,7 +4,9 @@
  * Token resolution order (see auth.resolveToken):
  *   1. opts.token (ORCA_TOKEN / --token — worker sandboxes)
  *   2. ~/.orca/token-cache.json (orca login)
- *   3. DefaultAzureCredential (local dev only; skipped when ORCA_JOB_ID is set)
+ *   3. AzureCliCredential (local dev only; skipped when ORCA_JOB_ID is set)
+ *
+ * Commands should pass cfg.token from resolveConfig() so auth runs once per command.
  */
 
 import { error } from "./output.ts";

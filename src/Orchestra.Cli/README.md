@@ -71,6 +71,7 @@ In the **worker image** none of this is needed: the Dockerfile drops a wrapper a
 orca whoami                                   # identity + context
 orca task list                                # list tasks (JSON when piped, table in a TTY)
 orca task create --title "Fix bug" --role engineer --mode auto-continue
+orca task update <id> --status ready          # reopen / move task (PATCH /api/tasks/{id})
 orca task note --summary "findings..."        # notes only (no status change)
 orca task complete --summary "Done"           # close task, unlock dependents
 orca job list

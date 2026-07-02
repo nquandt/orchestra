@@ -12,8 +12,10 @@ public class JobRepository
     public async Task<Job?> GetByIdAsync(string id)
     {
         using var conn = _factory.CreateConnection();
-        return await conn.QueryFirstOrDefaultAsync<Job>(
+        var job = await conn.QueryFirstOrDefaultAsync<Job>(
             "SELECT * FROM Jobs WHERE Id = @Id", new { Id = id });
+        Normalize(job);
+        return job;
     }
 
     public async Task<IReadOnlyDictionary<string, Job>> GetByIdsAsync(IEnumerable<string> ids)
@@ -25,6 +27,7 @@ public class JobRepository
         using var conn = _factory.CreateConnection();
         var jobs = await conn.QueryAsync<Job>(
             "SELECT * FROM Jobs WHERE Id IN @Ids", new { Ids = list });
+        foreach (var job in jobs) Normalize(job);
         return jobs.ToDictionary(j => j.Id);
     }
 
@@ -42,24 +45,16 @@ public class JobRepository
 
     public async Task<Job?> GetActiveByTaskIdAsync(string taskId)
     {
-        var active = new[]
-        {
-            JobStatus.Queued,
-            JobStatus.Provisioning,
-            JobStatus.Running,
-            JobStatus.Paused,
-            JobStatus.WaitingHuman,
-        };
-        var statuses = active.Select(s => s.ToString()).ToArray();
-
         using var conn = _factory.CreateConnection();
-        return await conn.QueryFirstOrDefaultAsync<Job>(
+        var job = await conn.QueryFirstOrDefaultAsync<Job>(
             """
             SELECT TOP 1 * FROM Jobs
             WHERE TaskId = @TaskId AND Status IN @Statuses
             ORDER BY CreatedAt DESC
             """,
-            new { TaskId = taskId, Statuses = statuses });
+            new { TaskId = taskId, Statuses = JobStatuses.Active });
+        Normalize(job);
+        return job;
     }
 
     public async Task<IEnumerable<Job>> ListAsync(int limit = 100, bool includeArchived = false)
@@ -103,6 +98,7 @@ public class JobRepository
 
     public async Task CreateAsync(Job job)
     {
+        job.Status = JobStatuses.Normalize(job.Status);
         using var conn = _factory.CreateConnection();
         await conn.ExecuteAsync("""
             INSERT INTO Jobs (Id, ProjectId, TaskId, RepoUrl, Branch, Prompt, Model,
@@ -118,6 +114,7 @@ public class JobRepository
 
     public async Task UpdateAsync(Job job)
     {
+        job.Status = JobStatuses.Normalize(job.Status);
         using var conn = _factory.CreateConnection();
         await conn.ExecuteAsync("""
             UPDATE Jobs SET
@@ -179,6 +176,7 @@ public class JobRepository
     /// </summary>
     public async Task CompleteWithHandoffAsync(Job job)
     {
+        job.Status = JobStatuses.Normalize(job.Status);
         using var conn = _factory.CreateConnection();
         await conn.ExecuteAsync("""
             UPDATE Jobs SET
@@ -191,5 +189,11 @@ public class JobRepository
                 ErrorMessage = @ErrorMessage
             WHERE Id = @Id
             """, job);
+    }
+
+    private static void Normalize(Job? job)
+    {
+        if (job is null) return;
+        job.Status = JobStatuses.Normalize(job.Status);
     }
 }

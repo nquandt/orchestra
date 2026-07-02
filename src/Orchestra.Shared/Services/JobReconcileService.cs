@@ -42,7 +42,7 @@ public class JobReconcileService
         CancellationToken ct = default)
     {
         var result = await TryReconcileAsync(job, events, jobs);
-        if (result.Job.Status != JobStatus.Completed || !string.IsNullOrEmpty(result.Job.PrUrl))
+        if (result.Job.Status != JobStatuses.Completed || !string.IsNullOrEmpty(result.Job.PrUrl))
             return result;
 
         if (!prService.ShouldAutoCreate(result.Job))

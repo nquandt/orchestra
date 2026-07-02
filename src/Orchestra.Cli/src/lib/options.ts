@@ -9,6 +9,7 @@
 import { option } from "@bunli/core";
 import { z } from "zod";
 import { getConfig, validateConfig } from "./config.ts";
+import { resolveToken } from "./auth.ts";
 import { error } from "./output.ts";
 import type { Config } from "../types.ts";
 
@@ -17,14 +18,18 @@ export const baseOptions = {
   token: option(z.string().optional(), { description: "Auth token (default: $ORCA_TOKEN)" }),
 };
 
-/** Resolve config from flags and exit(2) if required fields are missing. */
-export function resolveConfig(
+/** Resolve config from flags, resolve auth once, and exit(2) if required fields are missing. */
+export async function resolveConfig(
   flags: Record<string, unknown>,
   required: Array<keyof Config> = ["apiUrl"],
-): Config {
+): Promise<Config> {
   const cfg = getConfig(flags);
   const err = validateConfig(cfg, required);
   if (err) error(err, 2);
+  if (!cfg.token && cfg.apiUrl) {
+    const { token } = await resolveToken(cfg.apiUrl);
+    if (token) cfg.token = token;
+  }
   return cfg;
 }
 

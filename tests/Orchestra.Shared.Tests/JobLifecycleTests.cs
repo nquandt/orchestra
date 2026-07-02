@@ -7,9 +7,9 @@ namespace Orchestra.Shared.Tests;
 public class JobLifecycleTests
 {
     [Theory]
-    [InlineData(true, JobStatus.WaitingHuman)]
-    [InlineData(false, JobStatus.Paused)]
-    public void StatusAfterAgentEnd_maps_needsHuman(bool needsHuman, JobStatus expected) =>
+    [InlineData(true, JobStatuses.WaitingHuman)]
+    [InlineData(false, JobStatuses.Paused)]
+    public void StatusAfterAgentEnd_maps_needsHuman(bool needsHuman, string expected) =>
         Assert.Equal(expected, JobLifecycle.StatusAfterAgentEnd(needsHuman));
 
     [Fact]
@@ -111,7 +111,7 @@ public class JobLifecycleTests
     {
         // Document the intended lifecycle: agent_end → Paused briefly → worker.completed → Completed
         var afterTurn = JobLifecycle.StatusAfterAgentEnd(needsHuman: false);
-        Assert.Equal(JobStatus.Paused, afterTurn);
+        Assert.Equal(JobStatuses.Paused, afterTurn);
 
         var idleMs = JobLifecycle.ResolveIdleTimeoutMs(
             autonomous: true, needsHuman: false,
@@ -125,19 +125,19 @@ public class JobLifecycleTests
         var eligible = new Job
         {
             Id = "j1",
-            Status = JobStatus.Completed,
+            Status = JobStatuses.Completed,
             RepoUrl = "https://github.com/org/repo",
             GitCommitSha = "abc123",
         };
         Assert.True(JobLifecycle.ShouldAutoCreatePullRequest(eligible));
 
-        var withPr = new Job { Id = "j1", Status = JobStatus.Completed, RepoUrl = eligible.RepoUrl, GitCommitSha = "abc123", PrUrl = "https://github.com/pr/1" };
+        var withPr = new Job { Id = "j1", Status = JobStatuses.Completed, RepoUrl = eligible.RepoUrl, GitCommitSha = "abc123", PrUrl = "https://github.com/pr/1" };
         Assert.False(JobLifecycle.ShouldAutoCreatePullRequest(withPr));
 
-        var noSha = new Job { Id = "j1", Status = JobStatus.Completed, RepoUrl = eligible.RepoUrl };
+        var noSha = new Job { Id = "j1", Status = JobStatuses.Completed, RepoUrl = eligible.RepoUrl };
         Assert.False(JobLifecycle.ShouldAutoCreatePullRequest(noSha));
 
-        var running = new Job { Id = "j1", Status = JobStatus.Running, RepoUrl = eligible.RepoUrl, GitCommitSha = "abc123" };
+        var running = new Job { Id = "j1", Status = JobStatuses.Running, RepoUrl = eligible.RepoUrl, GitCommitSha = "abc123" };
         Assert.False(JobLifecycle.ShouldAutoCreatePullRequest(running));
 
         Assert.False(JobLifecycle.ShouldAutoCreatePullRequest(eligible, autoCreateEnabled: false));
@@ -172,7 +172,7 @@ public class JobLifecycleTests
         var job = new Job
         {
             Id = "j1",
-            Status = JobStatus.Completed,
+            Status = JobStatuses.Completed,
             RepoUrl = "https://github.com/org/repo",
             GitCommitSha = "abc123def",
         };
@@ -189,7 +189,7 @@ public class JobLifecycleTests
         var job = new Job
         {
             Id = "j1",
-            Status = JobStatus.Completed,
+            Status = JobStatuses.Completed,
             RepoUrl = "https://github.com/org/repo",
         };
         Assert.False(JobLifecycle.ShouldAttemptAutoPullRequest(job, """{"handoff":{"hasMergeableChanges":true}}"""));
@@ -197,5 +197,64 @@ public class JobLifecycleTests
         job.GitCommitSha = "abc";
         Assert.True(JobLifecycle.ShouldAttemptAutoPullRequest(
             job, """{"handoff":{"commitSha":"abc","hasMergeableChanges":false}}"""));
+    }
+
+    [Fact]
+    public void ResolveTerminalStatusFromWorkerCompleted_respects_handoff_success()
+    {
+        var (ok, err) = JobLifecycle.ResolveTerminalStatusFromWorkerCompleted("""
+            {"handoff":{"success":true,"exitReason":"worker exit"}}
+            """);
+        Assert.Equal(JobStatuses.Completed, ok);
+        Assert.Null(err);
+
+        var (failed, reason) = JobLifecycle.ResolveTerminalStatusFromWorkerCompleted("""
+            {"handoff":{"success":false,"exitReason":"worker hard timeout"}}
+            """);
+        Assert.Equal(JobStatuses.Failed, failed);
+        Assert.Equal("worker hard timeout", reason);
+    }
+
+    [Fact]
+    public void AnalyzeOutcome_marks_hard_timeout_as_failed_even_when_job_completed()
+    {
+        var job = new Job { Id = "62c86bd749e6", Status = JobStatuses.Completed };
+        var events = new[]
+        {
+            new JobEvent
+            {
+                EventType = "git.no-changes",
+                Data = """{"reason":"worker hard timeout","branch":"orchestra/62c86bd749e6"}""",
+            },
+            new JobEvent
+            {
+                EventType = "worker.completed",
+                Data = """{"handoff":{"summary":"partial","success":false,"exitReason":"worker hard timeout"}}""",
+            },
+        };
+
+        var outcome = JobLifecycle.AnalyzeOutcome(job, events);
+        Assert.False(outcome.Succeeded);
+        Assert.True(outcome.HardTimeout);
+        Assert.Contains("hard timeout", JobLifecycle.FormatOutcomeNotes(outcome));
+    }
+
+    [Fact]
+    public void ReconcileTerminalFromEvents_fails_on_unsuccessful_handoff()
+    {
+        var job = new Job { Id = "j3", Status = JobStatuses.Running };
+        var events = new[]
+        {
+            new JobEvent
+            {
+                EventType = "worker.completed",
+                Data = """{"handoff":{"success":false,"exitReason":"worker hard timeout","summary":"timed out"}}""",
+                CreatedAt = DateTime.UtcNow,
+            },
+        };
+
+        Assert.True(JobLifecycle.ReconcileTerminalFromEvents(job, events));
+        Assert.Equal(JobStatuses.Failed, job.Status);
+        Assert.Equal("worker hard timeout", job.ErrorMessage);
     }
 }

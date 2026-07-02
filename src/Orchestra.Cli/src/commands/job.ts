@@ -10,7 +10,7 @@ const list = defineCommand({
   description: "List jobs",
   options: { ...baseOptions },
   handler: async ({ flags }) => {
-    const cfg = resolveConfig(flags);
+    const cfg = await resolveConfig(flags);
     const result = await request(cfg.apiUrl, "/api/jobs", { token: cfg.token });
     print(result, {
       columns: ["id", "status", "gitCommitSha", "prUrl", "model", "createdAt"],
@@ -27,7 +27,7 @@ const events = defineCommand({
     ...baseOptions,
   },
   handler: async ({ flags, positional }) => {
-    const cfg = resolveConfig(flags);
+    const cfg = await resolveConfig(flags);
     const id = requirePositional(positional, 0, "id");
 
     let result = await request(cfg.apiUrl, `/api/jobs/${id}/event-log`, { token: cfg.token });
@@ -49,7 +49,7 @@ const reconcile = defineCommand({
   description: "Heal job status from persisted events and attempt auto-PR — usage: orca job reconcile <id>",
   options: { ...baseOptions },
   handler: async ({ flags, positional }) => {
-    const cfg = resolveConfig(flags);
+    const cfg = await resolveConfig(flags);
     const id = requirePositional(positional, 0, "id");
 
     const result = await request(cfg.apiUrl, `/api/jobs/${id}/reconcile`, { method: "POST", token: cfg.token });
@@ -67,7 +67,7 @@ const refreshPr = defineCommand({
   description: "Enqueue a PR status check (merged/closed) for a completed job — usage: orca job refresh-pr <id>",
   options: { ...baseOptions },
   handler: async ({ flags, positional }) => {
-    const cfg = resolveConfig(flags);
+    const cfg = await resolveConfig(flags);
     const id = requirePositional(positional, 0, "id");
 
     await request(cfg.apiUrl, `/api/jobs/${id}/refresh-pr`, { method: "POST", token: cfg.token });
@@ -80,7 +80,7 @@ const inspect = defineCommand({
   description: "Job + git/PR diagnostics (why auto-PR did or did not run) — usage: orca job inspect <id>",
   options: { ...baseOptions },
   handler: async ({ flags, positional }) => {
-    const cfg = resolveConfig(flags);
+    const cfg = await resolveConfig(flags);
     const id = requirePositional(positional, 0, "id");
     const result = await request(cfg.apiUrl, `/api/jobs/${id}/diagnostics`, { token: cfg.token });
     print(result);
@@ -92,7 +92,7 @@ const status = defineCommand({
   description: "Get job status (default: current job) — usage: orca job status [id]",
   options: { ...baseOptions },
   handler: async ({ flags, positional }) => {
-    const cfg = resolveConfig(flags);
+    const cfg = await resolveConfig(flags);
     const jobId = positional[0] || cfg.jobId;
     if (!jobId) error("No job ID. Set ORCA_JOB_ID or pass an ID argument.", 2);
     const result = await request(cfg.apiUrl, `/api/jobs/${jobId}`, { token: cfg.token });
@@ -112,7 +112,7 @@ const create = defineCommand({
     ...baseOptions,
   },
   handler: async ({ flags }) => {
-    const cfg = resolveConfig(flags);
+    const cfg = await resolveConfig(flags);
     const result = await request(cfg.apiUrl, "/api/jobs", {
       method: "POST",
       token: cfg.token,
@@ -137,7 +137,7 @@ const wait = defineCommand({
     ...baseOptions,
   },
   handler: async ({ flags, positional }) => {
-    const cfg = resolveConfig(flags);
+    const cfg = await resolveConfig(flags);
     const id = requirePositional(positional, 0, "id");
 
     const timeout = flags.timeout * 1000;
@@ -164,7 +164,7 @@ const cancel = defineCommand({
   description: "Cancel a running job — usage: orca job cancel <id>",
   options: { ...baseOptions },
   handler: async ({ flags, positional }) => {
-    const cfg = resolveConfig(flags);
+    const cfg = await resolveConfig(flags);
     const id = requirePositional(positional, 0, "id");
     const result = await request(cfg.apiUrl, `/api/jobs/${id}`, { method: "DELETE", token: cfg.token });
     print(result);

@@ -155,6 +155,8 @@ public class AcaSandboxService : ISandboxService
         AddEnv("JOB_IDLE_TIMEOUT_MS", _config["Orchestra:JobIdleTimeoutMs"] ?? "300000");
         AddEnv("JOB_AUTONOMOUS_IDLE_MS", _config["Orchestra:JobAutonomousIdleMs"] ?? "5000");
         AddEnv("JOB_WAITING_HUMAN_TIMEOUT_MS", _config["Orchestra:JobWaitingHumanTimeoutMs"] ?? "86400000");
+        AddEnv("WORKER_TIMEOUT_MS", _config["Orchestra:WorkerTimeoutMs"] ?? OrchestraDefaults.WorkerTimeoutMs.ToString());
+        AddEnv("PROMPT_TIMEOUT_MS", _config["Orchestra:PromptTimeoutMs"] ?? OrchestraDefaults.PromptTimeoutMs.ToString());
 
         // Persist job identity for the worker entrypoint.
         AddEnv("ORCHESTRA_JOB_ID", job.Id);

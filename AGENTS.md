@@ -46,6 +46,7 @@ az account set --subscription 32eb45e9-dda3-45f8-9574-c6f85cafee1a
 | `./deploy.sh --infra` | Bicep (sandbox group, RBAC) + sandbox roles |
 | `./deploy.sh --entra` | Entra app role for API MI (ORCA_TOKEN) |
 | `./deploy.sh --db` | `orchestradb-v2` MI grant + connection strings on api/processor (no image build) |
+| `./deploy.sh --db-access` | Add your public IP to SQL firewall + print AAD connection string (local debugging) |
 | `./deploy.sh --app` | `azd up` (Aspire provision: SQL, SB, KV, ACR, baseline ACA apps) |
 | `./deploy.sh` | Full deploy (all steps) |
 
@@ -154,6 +155,8 @@ Get the key: `az cognitiveservices account keys list -n <resource-name> -g <reso
 | Worker exits immediately | `docker logs orchestra-worker-<jobid>` |
 | Job stuck "Provisioning" | Docker running? Worker image built? |
 | Aspire times out | Use `dotnet run --project src/Orchestra.AppHost` directly |
+| Agent says no completed tasks but Task Board shows many | Task Board loads all tasks client-side; `orca task list --status completed` uses SQL `WHERE Status = 'Completed'`. If DB rows store enum ordinals (`'5'` not `'Completed'`), the filter returns `[]`. Migration `009_status_strings.sql` fixes this; status fields are plain strings (`TaskStatuses`/`JobStatuses`), not C# enums. Deploy API after Shared changes. See ADR-10 in `spec/decisions.md`. |
+| Cannot connect to cloud SQL from laptop | SQL is Entra-only + firewall blocks non-Azure IPs. Run `./deploy.sh --db-access` (requires `az login`), then use printed connection string. See `spec/infra.md`. |
 
 ---
 
@@ -195,6 +198,7 @@ az containerapp logs show -n api -g rg-orchestra-v2 --tail 100
 - PRs created via `POST /api/jobs/{id}/pr` (GitHub/ADO REST) — not compare URLs
 - Git push metadata: worker emits `git.branch-pushed`; Processor should persist `WorkBranch` / `GitCommitSha` (API backfills from JobEvents if missing)
 - Secrets in Key Vault / `.env` — never commit
+- **Avoid C# enums for DB-backed categorical values** (status, type, mode, etc.). Use plain `string` columns with static constant classes (`TaskStatuses`, `JobStatuses`) and string union types in TypeScript. C# enums + Dapper historically persisted **ordinals** (`'5'`) instead of names (`'Completed'`), breaking SQL filters. See ADR-10 in `spec/decisions.md`.
 
 ---
 

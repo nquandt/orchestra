@@ -33,7 +33,7 @@ public static class JobDiagnostics
         var list = events.OrderBy(e => e.CreatedAt).ThenBy(e => e.Id).ToList();
         var blockers = new List<string>();
 
-        if (job.Status != JobStatus.Completed)
+        if (job.Status != JobStatuses.Completed)
             blockers.Add($"job_not_completed:{job.Status}");
         if (!string.IsNullOrEmpty(job.PrUrl))
             blockers.Add("pr_already_exists");

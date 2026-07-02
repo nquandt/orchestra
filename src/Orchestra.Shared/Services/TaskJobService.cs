@@ -7,31 +7,28 @@ public static class TaskJobService
 {
     public static (bool Ok, string? Error) ValidateCanRun(AgentTask task, Job? activeJob)
     {
-        if (task.Status is Orchestra.Shared.Models.TaskStatus.Completed
-            or Orchestra.Shared.Models.TaskStatus.Cancelled)
+        if (TaskStatuses.IsAny(task.Status, TaskStatuses.Completed, TaskStatuses.Cancelled))
             return (false, "Task is already finished.");
 
         if (activeJob is not null && TaskLifecycle.IsActiveJob(activeJob.Status))
             return (false, $"Task already has active job {activeJob.Id} (status={activeJob.Status}).");
 
-        if (task.Status == Orchestra.Shared.Models.TaskStatus.WaitingHuman)
+        if (TaskStatuses.Is(task.Status, TaskStatuses.WaitingHuman))
             return (false, "Approve the task on the board before running again.");
 
-        if (task.Status == Orchestra.Shared.Models.TaskStatus.InReview)
+        if (TaskStatuses.Is(task.Status, TaskStatuses.InReview))
             return (false, "Task is waiting for PR merge.");
 
-        if (task.Status == Orchestra.Shared.Models.TaskStatus.Pending)
+        if (TaskStatuses.Is(task.Status, TaskStatuses.Pending))
             return (false, "Task dependencies are not satisfied yet.");
 
-        if (task.Status is Orchestra.Shared.Models.TaskStatus.Ready
-            or Orchestra.Shared.Models.TaskStatus.Failed
-            or Orchestra.Shared.Models.TaskStatus.Assigned)
+        if (TaskStatuses.IsAny(task.Status, TaskStatuses.Ready, TaskStatuses.Failed, TaskStatuses.Assigned))
             return (true, null);
 
         return (false, $"Task status {task.Status} is not runnable.");
     }
 
-    public static Job CreateJobFromTask(AgentTask task, Project project)
+    public static Job CreateJobFromTask(AgentTask task, Project project, string? model = null)
     {
         return new Job
         {
@@ -40,8 +37,8 @@ public static class TaskJobService
             RepoUrl = project.RepoUrl,
             Branch = project.Branch,
             Prompt = BuildPrompt(task),
-            Model = project.DefaultModel,
-            Status = JobStatus.Queued,
+            Model = string.IsNullOrWhiteSpace(model) ? project.DefaultModel : model.Trim(),
+            Status = JobStatuses.Queued,
         };
     }
 

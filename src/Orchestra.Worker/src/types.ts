@@ -61,4 +61,8 @@ export interface HandoffObject {
   prDescription: string | null;
   diffStat: string | null;
   commitLog: string | null;
+  /** False when the worker exited due to hard timeout or other non-success drain. */
+  success: boolean;
+  /** e.g. "worker exit", "worker hard timeout" */
+  exitReason: string;
 }

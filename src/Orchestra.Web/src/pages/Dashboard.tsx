@@ -1,8 +1,6 @@
 import { useState, useEffect } from 'react';
 import { useNavigate } from '@tanstack/react-router';
-import { fetchJobs, createJob, cancelJob, archiveJob, fetchCredentials, fetchModels, fetchDefaultBranch, type Job, type GitCredentialInfo, type Model } from '../services/api';
-
-const DEFAULT_MODEL = 'DeepSeek-V4-Flash';
+import { fetchJobs, createJob, cancelJob, archiveJob, fetchCredentials, fetchModels, fetchDefaultBranch, DEFAULT_MODEL, type Job, type GitCredentialInfo, type Model } from '../services/api';
 
 const TERMINAL_STATUSES = new Set(['Completed', 'Failed', 'Cancelled']);
 

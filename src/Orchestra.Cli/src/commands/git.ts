@@ -78,7 +78,7 @@ const pr = defineCommand({
     ...baseOptions,
   },
   handler: async ({ flags }) => {
-    const cfg = resolveConfig(flags);
+    const cfg = await resolveConfig(flags);
 
     const jobId = flags["job-id"] || cfg.jobId;
     if (!jobId) error("No job ID. Set ORCA_JOB_ID or pass --job-id.", 2);

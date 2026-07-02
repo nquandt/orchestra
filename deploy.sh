@@ -17,6 +17,7 @@ set -euo pipefail
 #   2. infra — Bicep (sandbox group + RBAC)
 #   3. roles — aca CLI role assignments for API MI
 #   3b. db    — orchestradb-v2 MI grant + Container App connection strings
+#   3c. db-access — add your public IP to SQL firewall + print AAD connection string
 #   4. worker — build linux/amd64, push to ACR, update sandbox disk image
 #   5. api        — build linux/amd64 with aca CLI, push to ACR, update Container App
 #   6. processor  — build linux/amd64 with aca CLI, push to ACR, update Container App
@@ -29,6 +30,7 @@ set -euo pipefail
 #   ./deploy.sh --app        # azd only (Aspire templates → orchestradb-v2)
 #   ./deploy.sh --infra      # Bicep only
 #   ./deploy.sh --db         # orchestradb-v2 MI access + connection strings only (no image build)
+#   ./deploy.sh --db-access  # add your IP to SQL firewall + print AAD connection string
 #   ./deploy.sh --worker     # worker image + sandbox disk
 #   ./deploy.sh --api        # API image (+ entra auth); SPA rebuild uses --no-cache by default
 #   ./deploy.sh --web        # alias for --api (React SPA is bundled in API image)
@@ -63,8 +65,22 @@ log()  { echo -e "${GREEN}[orchestra]${NC} $1" >&2; }
 warn() { echo -e "${YELLOW}[orchestra]${NC} $1" >&2; }
 die()  { echo -e "${RED}[orchestra][ERROR]${NC} $1" >&2; exit 1; }
 
+# Legacy orchestradb v1 env var — az errors if --remove-env-vars names a var that is not set.
+remove_legacy_db_env_if_set() {
+  local app=$1
+  local present
+  present=$(az containerapp show -n "$app" -g "$RG" \
+    --query "properties.template.containers[0].env[?name=='ConnectionStrings__orchestradb'].name | [0]" \
+    -o tsv 2>/dev/null || true)
+  if [ -n "$present" ] && [ "$present" != "None" ]; then
+    az containerapp update -n "$app" -g "$RG" \
+      --remove-env-vars "ConnectionStrings__orchestradb" \
+      -o none
+  fi
+}
+
 # --- Parse args ---
-DO_APP=false; DO_INFRA=false; DO_WORKER=false; DO_API=false; DO_PROCESSOR=false; DO_ENTRA=false; DO_DB=false; DO_ALL=false
+DO_APP=false; DO_INFRA=false; DO_WORKER=false; DO_API=false; DO_PROCESSOR=false; DO_ENTRA=false; DO_DB=false; DO_DB_ACCESS=false; DO_ALL=false
 # Docker: worker always rebuilds fresh (npm). API defaults to --no-cache (bundled SPA went stale once).
 DOCKER_FORCE_NO_CACHE=false
 DOCKER_ALLOW_API_CACHE=false
@@ -79,10 +95,11 @@ for arg in "$@"; do
     --processor) DO_PROCESSOR=true ;;
     --entra)     DO_ENTRA=true ;;
     --db)        DO_DB=true ;;
+    --db-access) DO_DB_ACCESS=true ;;
     --no-cache)  DOCKER_FORCE_NO_CACHE=true ;;
     --cache)     DOCKER_ALLOW_API_CACHE=true ;;
     --help|-h)
-      echo "Usage: $0 [--app|--infra|--worker|--api|--web|--processor|--entra] [--no-cache|--cache]"
+      echo "Usage: $0 [--app|--infra|--worker|--api|--web|--processor|--entra|--db|--db-access] [--no-cache|--cache]"
       echo "  --app       azd up (Aspire provision + deploy Processor)"
       echo "  --infra     Bicep (sandbox group, RBAC)"
       echo "  --worker    Worker OCI + sandbox disk image (always --no-cache)"
@@ -91,6 +108,7 @@ for arg in "$@"; do
       echo "  --processor Processor OCI (with aca CLI) + update Container App"
       echo "  --entra     Entra app registration (API MI app role + Azure CLI pre-auth)"
       echo "  --db        Sync orchestradb-v2 connection strings + MI db_owner (no image build)"
+      echo "  --db-access Add your public IP to SQL firewall + print AAD connection string (az login required)"
       echo "  --no-cache  Force fresh docker build for selected images (default for --api/--web)"
       echo "  --cache     Allow docker layer cache for API (faster; risk stale SPA bundle)"
       exit 0 ;;
@@ -243,8 +261,8 @@ sync_db_connection() {
           "Sandbox__Region=$LOCATION" \
           "Foundry__ResourceId=$FOUNDRY_RESOURCE" \
           "Foundry__ProjectId=$FOUNDRY_PROJECT" \
-        --remove-env-vars "ConnectionStrings__orchestradb" \
         -o none
+      remove_legacy_db_env_if_set "$app"
     else
       az containerapp update -n "$app" -g "$RG" \
         --revision-suffix "$rev" \
@@ -254,8 +272,8 @@ sync_db_connection() {
           "ORCHESTRADB_HOST=$SQL_FQDN" \
           "ORCHESTRADB_JDBCCONNECTIONSTRING=$DB_JDBC" \
           "ORCHESTRADB_URI=$DB_URI" \
-        --remove-env-vars "ConnectionStrings__orchestradb" \
         -o none
+      remove_legacy_db_env_if_set "$app"
     fi
   done
   log "Container Apps configured for orchestradb-v2"
@@ -265,6 +283,50 @@ step_db() {
   log "=== DB: orchestradb-v2 connection + MI access ==="
   ensure_sql_v2_access
   sync_db_connection
+}
+
+# Allow developer machine to reach Azure SQL (Entra auth — az login, not SQL password)
+step_db_access() {
+  discover_db_env
+  local MYIP RULE_NAME
+  MYIP=$(curl -sf https://api.ipify.org 2>/dev/null || curl -sf https://ifconfig.me/ip 2>/dev/null || true)
+  [ -n "$MYIP" ] || die "Could not detect public IP (needed for SQL firewall rule)"
+  RULE_NAME="dev-$(whoami 2>/dev/null || echo access)"
+  RULE_NAME=$(echo "$RULE_NAME" | tr '[:upper:]' '[:lower:]' | tr -c 'a-z0-9-' '-' | sed 's/-$//')
+
+  log "=== DB access: firewall + connection string ==="
+  log "Adding firewall rule '$RULE_NAME' for $MYIP on $SQL_SERVER..."
+  az sql server firewall-rule create -g "$RG" -s "$SQL_SERVER" \
+    -n "$RULE_NAME" \
+    --start-ip-address "$MYIP" \
+    --end-ip-address "$MYIP" \
+    -o none
+  warn "Firewall changes can take up to 5 minutes to propagate"
+
+  cat <<EOF
+
+Azure SQL (orchestradb-v2)
+  Server:   $SQL_FQDN
+  Database: orchestradb-v2
+  Auth:     Azure AD (run 'az login' first — Entra-only, no SQL password)
+
+Connection string:
+  $DB_CONN
+
+Export for local tools / dotnet tests:
+  export ConnectionStrings__orchestradb-v2='$DB_CONN'
+
+Quick checks:
+  # Task counts by status
+  sqlcmd -G -S "$SQL_FQDN" -d orchestradb-v2 -Q "SELECT Status, COUNT(*) AS Cnt FROM Tasks GROUP BY Status ORDER BY Status"
+
+  # API filter sanity (after ./deploy.sh --api)
+  orca task list --status completed
+
+Remove firewall rule when done:
+  az sql server firewall-rule delete -g $RG -s $SQL_SERVER -n $RULE_NAME
+
+EOF
 }
 
 # --- Step 1: Aspire app ---
@@ -444,8 +506,10 @@ step_api() {
       "Sandbox__Region=$LOCATION" \
       "Orchestra__ApiUrl=$API_URL" \
       "Orchestra__PublicUrl=$API_URL" \
-    --remove-env-vars "ConnectionStrings__orchestradb" \
+      "Orchestra__WorkerTimeoutMs=3600000" \
+      "Orchestra__PromptTimeoutMs=2700000" \
     -o none
+  remove_legacy_db_env_if_set api
 
   log "API deployed: $IMG:$SHA"
 }
@@ -512,8 +576,8 @@ step_processor() {
       "Orchestra__ApiUrl=$API_URL" \
       "Orchestra__PublicUrl=$API_URL" \
       ${KV_URI:+KEYVAULT_URI=$KV_URI} \
-    --remove-env-vars "ConnectionStrings__orchestradb" \
     -o none
+  remove_legacy_db_env_if_set processor
 
   log "Processor deployed: $IMG:$SHA"
 }
@@ -666,8 +730,11 @@ else
   $DO_INFRA  && step_infra
   $DO_INFRA  && step_roles
   $DO_DB     && step_db
+  $DO_DB_ACCESS && step_db_access
   $DO_WORKER && step_worker
   $DO_API       && step_api
   $DO_PROCESSOR && step_processor
-  if $DO_ENTRA || $DO_API; then step_entra_auth; fi
+  if $DO_ENTRA || $DO_API; then
+    step_entra_auth
+  fi
 fi

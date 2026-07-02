@@ -20,7 +20,7 @@ const create = defineCommand({
     ...baseOptions,
   },
   handler: async ({ flags }) => {
-    const cfg = resolveConfig(flags);
+    const cfg = await resolveConfig(flags);
 
     const labels: Record<string, string> = {};
     for (const kv of flags.label ?? []) {
@@ -60,7 +60,7 @@ const list = defineCommand({
     ...baseOptions,
   },
   handler: async ({ flags }) => {
-    const cfg = resolveConfig(flags);
+    const cfg = await resolveConfig(flags);
 
     const query: Record<string, string> = {};
     if (flags.status) query.status = flags.status;
@@ -86,10 +86,50 @@ const get = defineCommand({
   description: "Get task details — usage: orca task get <id>",
   options: { ...baseOptions },
   handler: async ({ flags, positional }) => {
-    const cfg = resolveConfig(flags);
+    const cfg = await resolveConfig(flags);
     const id = requirePositional(positional, 0, "id");
     const result = await request(cfg.apiUrl, `/api/tasks/${id}`, { token: cfg.token });
     print(result);
+  },
+});
+
+const update = defineCommand({
+  name: "update",
+  description: "Update task fields — usage: orca task update <id> [--status ready]",
+  options: {
+    status: option(z.string().optional(), {
+      description: "New status (ready, completed, pending, inreview, etc.)",
+    }),
+    title: option(z.string().optional(), { description: "New title" }),
+    description: option(z.string().optional(), { description: "New description (agent prompt)" }),
+    role: option(z.string().optional(), { description: "New role (engineer, architect, etc.)" }),
+    mode: option(z.string().optional(), { description: "Execution mode: auto-continue or wait-for-human" }),
+    priority: option(z.coerce.number().optional(), { description: "Priority (lower = higher priority)" }),
+    ...baseOptions,
+  },
+  handler: async ({ flags, positional }) => {
+    const cfg = await resolveConfig(flags);
+    const id = requirePositional(positional, 0, "id");
+
+    const body: Record<string, string | number> = {};
+    if (flags.status !== undefined) body.status = flags.status;
+    if (flags.title !== undefined) body.title = flags.title;
+    if (flags.description !== undefined) body.description = flags.description;
+    if (flags.role !== undefined) body.roleId = flags.role;
+    if (flags.mode !== undefined) body.mode = flags.mode;
+    if (flags.priority !== undefined) body.priority = flags.priority;
+
+    if (Object.keys(body).length === 0) {
+      error("Provide at least one field to update (--status, --title, --description, --role, --mode, --priority).", 2);
+    }
+
+    const result = await request(cfg.apiUrl, `/api/tasks/${id}`, {
+      method: "PATCH",
+      body,
+      token: cfg.token,
+    });
+    print(result);
+    success(`Task ${id} updated${result.status ? ` → ${result.status}` : ""}`);
   },
 });
 
@@ -98,7 +138,7 @@ const run = defineCommand({
   description: "Start a sandbox job for a ready or failed task — usage: orca task run <id>",
   options: { ...baseOptions },
   handler: async ({ flags, positional }) => {
-    const cfg = resolveConfig(flags);
+    const cfg = await resolveConfig(flags);
     const id = requirePositional(positional, 0, "id");
     const result = await request(cfg.apiUrl, `/api/tasks/${id}/run`, { method: "POST", token: cfg.token });
     print(result);
@@ -111,7 +151,7 @@ const approve = defineCommand({
   description: "Approve a wait-for-human task and return it to Ready — usage: orca task approve <id>",
   options: { ...baseOptions },
   handler: async ({ flags, positional }) => {
-    const cfg = resolveConfig(flags);
+    const cfg = await resolveConfig(flags);
     const id = requirePositional(positional, 0, "id");
     const result = await request(cfg.apiUrl, `/api/tasks/${id}/approve`, { method: "POST", token: cfg.token });
     print(result);
@@ -124,7 +164,7 @@ const jobs = defineCommand({
   description: "List jobs that ran for a task — usage: orca task jobs <id>",
   options: { ...baseOptions },
   handler: async ({ flags, positional }) => {
-    const cfg = resolveConfig(flags);
+    const cfg = await resolveConfig(flags);
     const id = requirePositional(positional, 0, "id");
     const result = await request(cfg.apiUrl, `/api/tasks/${id}/jobs`, { token: cfg.token });
     print(result, {
@@ -145,7 +185,7 @@ const note = defineCommand({
     ...baseOptions,
   },
   handler: async ({ flags }) => {
-    const cfg = resolveConfig(flags);
+    const cfg = await resolveConfig(flags);
 
     const taskId = flags["task-id"] || cfg.taskId;
     if (!taskId) error("No task ID. Set ORCA_TASK_ID or pass --task-id.", 2);
@@ -176,7 +216,7 @@ const complete = defineCommand({
     ...baseOptions,
   },
   handler: async ({ flags }) => {
-    const cfg = resolveConfig(flags);
+    const cfg = await resolveConfig(flags);
 
     const taskId = flags["task-id"] || cfg.taskId;
     if (!taskId) error("No task ID. Set ORCA_TASK_ID or pass --task-id.", 2);
@@ -203,7 +243,7 @@ const fail = defineCommand({
     ...baseOptions,
   },
   handler: async ({ flags }) => {
-    const cfg = resolveConfig(flags);
+    const cfg = await resolveConfig(flags);
 
     const taskId = flags["task-id"] || cfg.taskId;
     if (!taskId) error("No task ID. Set ORCA_TASK_ID or pass --task-id.", 2);
@@ -224,7 +264,7 @@ const children = defineCommand({
     ...baseOptions,
   },
   handler: async ({ flags }) => {
-    const cfg = resolveConfig(flags);
+    const cfg = await resolveConfig(flags);
 
     const taskId = flags["task-id"] || cfg.taskId;
     if (!taskId) error("No task ID. Set ORCA_TASK_ID or pass --task-id.", 2);
@@ -246,7 +286,7 @@ const wait = defineCommand({
     ...baseOptions,
   },
   handler: async ({ flags, positional }) => {
-    const cfg = resolveConfig(flags);
+    const cfg = await resolveConfig(flags);
     if (positional.length === 0) error("Missing required argument <ids...>.", 2);
 
     const timeout = flags.timeout * 1000;
@@ -281,8 +321,8 @@ const wait = defineCommand({
 
 export default defineGroup({
   name: "task",
-  description: "Manage tasks (create, list, get, complete, fail, children, wait)",
-  commands: [create, list, get, run, approve, jobs, note, complete, fail, children, wait],
+  description: "Manage tasks (create, list, get, update, complete, fail, children, wait)",
+  commands: [create, list, get, update, run, approve, jobs, note, complete, fail, children, wait],
 });
 
 /** Print tasks as an indented dependency tree. */

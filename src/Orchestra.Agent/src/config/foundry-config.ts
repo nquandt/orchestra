@@ -14,10 +14,24 @@ export type FoundryAuth =
   | { type: "api-key"; apiKey: string }
   | { type: "azure-identity" };
 
+export interface FoundryRateLimitConfig {
+  maxRetries: number;
+  baseDelayMs: number;
+  maxDelayMs: number;
+  onRateLimited?: (info: { attempt: number; delayMs: number; error: string }) => void | Promise<void>;
+}
+
 export interface FoundryConfig {
   resourceId: string;
   projectId: string;
   auth: FoundryAuth;
+  rateLimit?: FoundryRateLimitConfig;
+}
+
+function intEnv(name: string, fallback: number): number {
+  const raw = process.env[name];
+  const parsed = parseInt(raw ?? String(fallback), 10);
+  return Number.isNaN(parsed) ? fallback : parsed;
 }
 
 const CONFIG_FILENAME = "azure-foundry.config.json";
@@ -54,5 +68,14 @@ export function loadFoundryConfig(): FoundryConfig {
   const auth: FoundryAuth =
     authType === "api-key" && apiKey ? { type: "api-key", apiKey } : { type: "azure-identity" };
 
-  return { resourceId, projectId, auth };
+  return {
+    resourceId,
+    projectId,
+    auth,
+    rateLimit: {
+      maxRetries: intEnv("JOB_RATE_LIMIT_MAX_RETRIES", 30),
+      baseDelayMs: intEnv("JOB_RATE_LIMIT_BASE_DELAY_MS", 8000),
+      maxDelayMs: intEnv("JOB_RATE_LIMIT_MAX_DELAY_MS", 90000),
+    },
+  };
 }

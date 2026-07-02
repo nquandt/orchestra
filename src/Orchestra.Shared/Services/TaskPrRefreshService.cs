@@ -9,17 +9,17 @@ namespace Orchestra.Shared.Services;
 /// </summary>
 public static class TaskPrRefreshService
 {
-    private static readonly Models.TaskStatus[] PrWaitStatuses =
+    private static readonly string[] PrWaitStatuses =
     [
-        Models.TaskStatus.InReview,
-        Models.TaskStatus.Assigned,
+        TaskStatuses.InReview,
+        TaskStatuses.Assigned,
     ];
 
     public static bool ShouldCheckPrForTask(AgentTask task, Job? job) =>
-        PrWaitStatuses.Contains(task.Status)
+        TaskStatuses.IsAny(task.Status, PrWaitStatuses)
         && !string.IsNullOrEmpty(task.AssignedJobId)
         && job is not null
-        && job.Status == JobStatus.Completed
+        && JobStatuses.Is(job.Status, JobStatuses.Completed)
         && (!string.IsNullOrEmpty(job.PrUrl) || job.PrId is not null)
         && job.PrStatus is not ("merged" or "closed");
 
@@ -54,7 +54,7 @@ public static class TaskPrRefreshService
         JobEventPublisher publisher)
     {
         if (!publisher.IsConfigured) return false;
-        if (job.Status != JobStatus.Completed) return false;
+        if (!JobStatuses.Is(job.Status, JobStatuses.Completed)) return false;
         if (string.IsNullOrEmpty(job.PrUrl) && job.PrId is null) return false;
         if (job.PrStatus is "merged" or "closed") return false;
 

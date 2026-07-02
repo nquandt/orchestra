@@ -258,7 +258,7 @@ app.MapPost("/api/jobs", async (
         Model = req.Model ?? OrchestraDefaults.Model,
         ProjectId = req.ProjectId,
         CredentialName = req.CredentialName,
-        Status = JobStatus.Queued,
+        Status = JobStatuses.Queued,
     };
     await jobs.CreateAsync(job);
     await jobProjects.EnsureProjectForJobAsync(job);
@@ -268,7 +268,7 @@ app.MapPost("/api/jobs", async (
     }
     catch (InvalidOperationException ex)
     {
-        job.Status = JobStatus.Failed;
+        job.Status = JobStatuses.Failed;
         job.ErrorMessage = ex.Message;
         job.CompletedAt = DateTime.UtcNow;
         await jobs.UpdateAsync(job);
@@ -307,7 +307,7 @@ app.MapDelete("/api/jobs/{id}", async (
     if (!string.IsNullOrEmpty(job.ContainerId))
         try { await sandbox.DeleteAsync(job.ContainerId); } catch { }
 
-    job.Status = JobStatus.Cancelled;
+    job.Status = JobStatuses.Cancelled;
     job.CompletedAt = DateTime.UtcNow;
     await jobs.UpdateAsync(job);
     await TaskLifecycle.SyncFromJobAsync(tasks, job);
@@ -319,7 +319,7 @@ app.MapPost("/api/jobs/{id}/archive", async (string id, JobRepository jobs) =>
     var job = await jobs.GetByIdAsync(id);
     if (job is null) return Results.NotFound();
 
-    if (job.Status is not (JobStatus.Completed or JobStatus.Failed or JobStatus.Cancelled))
+    if (job.Status is not (JobStatuses.Completed or JobStatuses.Failed or JobStatuses.Cancelled))
         return Results.BadRequest(new { error = "Only completed, failed, or cancelled jobs can be archived." });
 
     if (!job.IsArchived)
@@ -343,7 +343,7 @@ app.MapPost("/api/jobs/{id}/regenerate-summary", async (
     if (job == null)
         return Results.NotFound();
 
-    if (job.Status is not (JobStatus.Completed or JobStatus.Failed or JobStatus.Cancelled))
+    if (job.Status is not (JobStatuses.Completed or JobStatuses.Failed or JobStatuses.Cancelled))
         return Results.BadRequest(new { error = "Only completed, failed, or cancelled jobs can have summaries regenerated." });
 
     try
@@ -425,7 +425,7 @@ app.MapGet("/api/jobs/{id}/events", async (
                 break;
             }
 
-            var isTerminal = job.Status is JobStatus.Completed or JobStatus.Failed or JobStatus.Cancelled;
+            var isTerminal = job.Status is JobStatuses.Completed or JobStatuses.Failed or JobStatuses.Cancelled;
             if (isTerminal && (DateTime.UtcNow - noNewEventsSince).TotalSeconds >= 2)
             {
                 // Send a terminal signal so the client knows to stop reconnecting
@@ -473,11 +473,11 @@ app.MapPost("/api/jobs/{id}/pr", async (
     if (!string.IsNullOrEmpty(job.PrUrl))
         return Results.Ok(new { url = job.PrUrl, existing = true });
 
-    if (job.Status is JobStatus.Queued or JobStatus.Provisioning or JobStatus.Running)
+    if (job.Status is JobStatuses.Queued or JobStatuses.Provisioning or JobStatuses.Running)
     {
         var events = await jobEvents.GetByJobIdAsync(id);
         var healed = await reconcile.TryReconcileAsync(job, events, jobs);
-        if (!healed.Reconciled && job.Status is JobStatus.Queued or JobStatus.Provisioning or JobStatus.Running)
+        if (!healed.Reconciled && job.Status is JobStatuses.Queued or JobStatuses.Provisioning or JobStatuses.Running)
             return Results.BadRequest(new { error = $"Job is still running (status={job.Status})" });
     }
 
@@ -564,7 +564,7 @@ app.MapGet("/api/models", async (IConfiguration cfg) =>
                 name = d.TryGetProperty("modelName", out var mn) ? mn.GetString() : d.GetProperty("name").GetString(),
                 provider = d.TryGetProperty("modelPublisher", out var mp) ? mp.GetString() : "OpenAI",
             })
-            .OrderBy(d => d.id == OrchestraDefaults.Model ? 0 : d.id?.StartsWith("DeepSeek", StringComparison.OrdinalIgnoreCase) == true ? 1 : 2)
+            .OrderBy(d => d.id == OrchestraDefaults.Model ? 0 : 1)
             .ThenBy(d => d.id)
             .ToArray();
         return Results.Ok(deployments);
@@ -607,8 +607,8 @@ app.MapPost("/api/tasks", async (CreateTaskRequest req, TaskRepository tasks, Pr
         Priority = req.Priority ?? 100,
         CreatedBy = string.IsNullOrEmpty(req.CreatedBy) ? "dashboard" : req.CreatedBy,
         Status = (req.DependencyIds == null || req.DependencyIds.Length == 0)
-            ? Orchestra.Shared.Models.TaskStatus.Ready
-            : Orchestra.Shared.Models.TaskStatus.Pending,
+            ? TaskStatuses.Ready
+            : TaskStatuses.Pending,
     };
     await tasks.CreateAsync(task);
     Job? sourceJob = null;
@@ -699,12 +699,20 @@ app.MapMethods("/api/tasks/{id}", new[] { "PATCH" }, async (string id, UpdateTas
     var task = await tasks.GetByIdAsync(id);
     if (task is null) return Results.NotFound();
 
-    if (req.Status != null && Enum.TryParse<Orchestra.Shared.Models.TaskStatus>(req.Status, true, out var newStatus))
+    if (req.Status != null)
     {
+        if (!TaskStatuses.IsValid(req.Status))
+            return Results.BadRequest(new { error = $"Invalid task status: {req.Status}" });
+        var newStatus = TaskStatuses.Normalize(req.Status);
         task.Status = newStatus;
-        if (newStatus == Orchestra.Shared.Models.TaskStatus.Assigned && task.StartedAt is null)
+        if (TaskStatuses.Is(newStatus, TaskStatuses.Assigned) && task.StartedAt is null)
             task.StartedAt = DateTime.UtcNow;
-        if (newStatus is Orchestra.Shared.Models.TaskStatus.Completed or Orchestra.Shared.Models.TaskStatus.Failed or Orchestra.Shared.Models.TaskStatus.Cancelled)
+        if (TaskStatuses.Is(newStatus, TaskStatuses.Ready))
+        {
+            task.CompletedAt = null;
+            task.AssignedJobId = null;
+        }
+        if (TaskStatuses.IsAny(newStatus, TaskStatuses.Completed, TaskStatuses.Failed, TaskStatuses.Cancelled))
             task.CompletedAt ??= DateTime.UtcNow;
     }
     if (req.Title != null) task.Title = req.Title;
@@ -752,7 +760,7 @@ app.MapPost("/api/tasks/{id}/complete", async (string id, CompleteTaskRequest re
 {
     var task = await tasks.GetByIdAsync(id);
     if (task is null) return Results.NotFound();
-    task.Status = Orchestra.Shared.Models.TaskStatus.Completed;
+    task.Status = TaskStatuses.Completed;
     task.ResultSummary = req.Summary;
     task.ResultArtifacts = req.Artifacts != null ? JsonSerializer.Serialize(req.Artifacts) : null;
     task.CompletedAt = DateTime.UtcNow;
@@ -765,7 +773,7 @@ app.MapPost("/api/tasks/{id}/fail", async (string id, FailTaskRequest req, TaskR
 {
     var task = await tasks.GetByIdAsync(id);
     if (task is null) return Results.NotFound();
-    task.Status = Orchestra.Shared.Models.TaskStatus.Failed;
+    task.Status = TaskStatuses.Failed;
     task.ResultSummary = $"[{req.Severity ?? "rework"}] {req.Reason}";
     task.CompletedAt = DateTime.UtcNow;
     await tasks.UpdateAsync(task);
@@ -781,6 +789,7 @@ app.MapGet("/api/tasks/{id}/children", async (string id, TaskRepository tasks) =
 
 app.MapPost("/api/tasks/{id}/run", async (
     string id,
+    RunTaskRequest? req,
     TaskRepository tasks,
     ProjectRepository projects,
     JobRepository jobs,
@@ -801,7 +810,7 @@ app.MapPost("/api/tasks/{id}/run", async (
     if (project is null)
         return Results.BadRequest(new { error = "Project not found." });
 
-    var job = TaskJobService.CreateJobFromTask(task, project);
+    var job = TaskJobService.CreateJobFromTask(task, project, req?.Model);
     await jobs.CreateAsync(job);
     await jobProjects.EnsureProjectForJobAsync(job);
     if (RepoBranchResolver.IsDefaultBranch(job.Branch))
@@ -812,7 +821,7 @@ app.MapPost("/api/tasks/{id}/run", async (
         }
         catch (InvalidOperationException ex)
         {
-            job.Status = JobStatus.Failed;
+            job.Status = JobStatuses.Failed;
             job.ErrorMessage = ex.Message;
             job.CompletedAt = DateTime.UtcNow;
             await jobs.UpdateAsync(job);
@@ -820,7 +829,7 @@ app.MapPost("/api/tasks/{id}/run", async (
         }
     }
 
-    task.Status = Orchestra.Shared.Models.TaskStatus.Assigned;
+    task.Status = TaskStatuses.Assigned;
     task.AssignedJobId = job.Id;
     task.StartedAt ??= DateTime.UtcNow;
     task.CompletedAt = null;
@@ -854,10 +863,10 @@ app.MapPost("/api/tasks/{id}/approve", async (string id, TaskRepository tasks) =
 {
     var task = await tasks.GetByIdAsync(id);
     if (task is null) return Results.NotFound();
-    if (task.Status != Orchestra.Shared.Models.TaskStatus.WaitingHuman)
+    if (task.Status != TaskStatuses.WaitingHuman)
         return Results.BadRequest(new { error = "Task is not waiting for human approval." });
 
-    task.Status = Orchestra.Shared.Models.TaskStatus.Ready;
+    task.Status = TaskStatuses.Ready;
     await tasks.UpdateAsync(task);
     return Results.Ok(task);
 });
@@ -928,7 +937,7 @@ static async Task<IResult> SendJobCommandAsync(
 {
     var job = await jobs.GetByIdAsync(id);
     if (job is null) return Results.NotFound();
-    if (job.Status is not (JobStatus.Running or JobStatus.Paused or JobStatus.WaitingHuman))
+    if (job.Status is not (JobStatuses.Running or JobStatuses.Paused or JobStatuses.WaitingHuman))
         return Results.BadRequest(new { error = $"Job is not accepting input (status={job.Status})" });
     if (sbClient is null)
         return Results.Problem("Service Bus not configured");
@@ -1041,6 +1050,7 @@ record UpdateTaskRequest(string? Title, string? Status, string? Description, str
 record NoteTaskRequest(string? Summary, string[]? Artifacts, bool Append = false, bool OnlyIfEmpty = false);
 record CompleteTaskRequest(string Summary, string[]? Artifacts);
 record FailTaskRequest(string Reason, string? Severity);
+record RunTaskRequest(string? Model);
 record CreateCredentialRequest(string Name, string Type, string Pat);
 record SteerRequest(string Text);
 record CreatePrRequest(string? Title, string? Description);

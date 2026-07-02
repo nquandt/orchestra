@@ -57,6 +57,8 @@ export class WorkerContext {
   lastTurnNeedsHuman = false;
   timedOut = false;
   shuttingDown = false;
+  shutdownReason: string | null = null;
+  shutdownSuccess = true;
 
   // ── Follow-up queue / HITL ──
   followUpQueue: string[] = [];
@@ -71,6 +73,9 @@ export class WorkerContext {
 
   // ── Git ──
   lastPushedCommitSha: string | null = null;
+
+  /** Rate-limit wait time accumulated during the current runTurn (ms). */
+  turnRateLimitWaitMs = 0;
 
   // ── Deliverable counters ──
   stats: SessionStats = {

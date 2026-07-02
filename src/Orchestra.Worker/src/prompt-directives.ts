@@ -36,7 +36,7 @@ function orcaCliDirective(cfg: Config): string {
 - When the user asks to create tasks (fan-out, per-chapter, per-file, batch review, etc.), you MUST run \`orca task create\` for each item OR write and execute a script in ${cfg.scriptScratchDir} that calls it. Help/exploration alone does not satisfy the request.
 - For chapter/file batch work: write a script under ${cfg.scriptScratchDir}/, loop paths, call \`orca task create --title "Review ch-NN ..." --description "<prompt with chapter path>" --mode auto-continue --role engineer\` (adjust role/mode as appropriate), then run it with bash.
 - Include repo context in task descriptions: repo URL from \`orca whoami\`, primary branch as the user specified (e.g. master/main).
-- Examples: \`orca whoami\`, \`orca task create --title "..." --description "..."\`, \`orca task list\`, \`orca task note --summary "..."\`, \`orca task complete --summary "..."\`.
+- Examples: \`orca whoami\`, \`orca task create --title "..." --description "..."\`, \`orca task list --status completed\`, \`orca task update <id> --status ready\` (reopen a task), \`orca task note --summary "..."\`, \`orca task complete --summary "..."\`.
 - Run \`orca task --help\` for flags; prefer executing creates over reading help repeatedly.`;
 }
 

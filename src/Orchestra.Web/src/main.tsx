@@ -12,7 +12,15 @@ async function bootstrap() {
   const msalInstance = await initializeMsal();
 
   // Process any redirect response that came back from Entra ID login.
-  await msalInstance.handleRedirectPromise();
+  const redirectResult = await msalInstance.handleRedirectPromise();
+  if (redirectResult?.account) {
+    msalInstance.setActiveAccount(redirectResult.account);
+  } else {
+    const accounts = msalInstance.getAllAccounts();
+    if (accounts.length > 0) {
+      msalInstance.setActiveAccount(accounts[0]);
+    }
+  }
 
   createRoot(document.getElementById('root')!).render(
     <StrictMode>

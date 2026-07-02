@@ -130,15 +130,32 @@ orca task fail \
 # severity: rework (retry with feedback) or redesign (kick to architect)
 ```
 
+#### `orca task update`
+
+Update task fields via `PATCH /api/tasks/{id}`. Status values are case-insensitive (`ready` = `Ready`).
+
+```
+orca task update t-0044 --status ready              # Reopen a completed/failed/in-review task
+orca task update t-0044 --status ready --title "Re-run chapter review"
+orca task update t-0044 --role engineer --priority 50
+```
+
+Moving to `ready` clears `completedAt` and `assignedJobId` so the task can be run again with `orca task run`.
+
 #### `orca task list`
 
 ```
 orca task list                          # All tasks in current project
 orca task list --status ready           # Only ready tasks
+orca task list --status completed       # Only completed tasks (case-insensitive)
 orca task list --role engineer          # Tasks for engineers
 orca task list --label component=api    # Filter by label
 orca task list --tree                   # Show dependency tree
 ```
+
+**Status filter:** hits `GET /api/tasks?status=…` (server-side). Status values are case-insensitive (`completed` = `Completed`). The Task Board does **not** use this filter — it loads all tasks and groups by column in the browser. If an agent reports "no completed tasks" but the board shows many, inspect the API filter first (see ADR-10 in [decisions.md](decisions.md)).
+
+**Project scope:** In sandboxes, `ORCA_PROJECT_ID` is injected — `orca task list` only returns tasks for that project unless `--project-id` overrides.
 
 ---
 

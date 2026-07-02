@@ -13,7 +13,7 @@
 import type { Config } from "../types.ts";
 
 /** Default Foundry deployment when --model is omitted (keep in sync with Orchestra.Shared/OrchestraDefaults.cs). */
-export const DEFAULT_MODEL = "DeepSeek-V4-Flash";
+export const DEFAULT_MODEL = "gpt-5.4-nano";
 
 /** Resolve config from a command's parsed flags (`--api-url`/`--token`) plus env. */
 export function getConfig(flags: Record<string, unknown> = {}): Config {

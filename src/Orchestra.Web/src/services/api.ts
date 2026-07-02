@@ -73,6 +73,8 @@ export interface Model {
   provider: string;
 }
 
+export const DEFAULT_MODEL = 'gpt-5.4-nano';
+
 // ---------------------------------------------------------------------------
 // Jobs
 // ---------------------------------------------------------------------------
@@ -364,8 +366,11 @@ export async function failTask(id: string, reason: string, severity: string): Pr
   });
 }
 
-export async function runTask(id: string): Promise<{ job: Job; task: AgentTask }> {
-  const res = await apiFetch(`/api/tasks/${id}/run`, { method: 'POST' });
+export async function runTask(id: string, model?: string): Promise<{ job: Job; task: AgentTask }> {
+  const res = await apiFetch(`/api/tasks/${id}/run`, {
+    method: 'POST',
+    body: JSON.stringify(model ? { model } : {}),
+  });
   if (!res.ok) {
     const err = await res.json().catch(() => ({}));
     throw new Error(err.error || err.detail || `Failed to run task (${res.status})`);

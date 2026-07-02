@@ -32,7 +32,7 @@ public class JobProvisioningService
 
         try
         {
-            job.Status = JobStatus.Provisioning;
+            job.Status = JobStatuses.Provisioning;
             await jobs.UpdateAsync(job);
 
             var jobProjects = scope.ServiceProvider.GetRequiredService<JobProjectService>();
@@ -63,7 +63,7 @@ public class JobProvisioningService
 
             await Task.Delay(5000);
 
-            job.Status = JobStatus.Running;
+            job.Status = JobStatuses.Running;
             job.StartedAt = DateTime.UtcNow;
             await jobs.UpdateAsync(job);
 
@@ -81,7 +81,7 @@ public class JobProvisioningService
         catch (Exception ex)
         {
             _logger.LogError(ex, "Failed to provision job {JobId}", job.Id);
-            job.Status = JobStatus.Failed;
+            job.Status = JobStatuses.Failed;
             job.ErrorMessage = ex.Message;
             job.CompletedAt = DateTime.UtcNow;
             await jobs.UpdateAsync(job);

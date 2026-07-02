@@ -32,7 +32,8 @@ export async function initializeMsal(): Promise<IPublicClientApplication> {
       redirectUri: window.location.origin,
     },
     cache: {
-      cacheLocation: 'sessionStorage',
+      // localStorage is shared across tabs; sessionStorage is per-tab and forces re-login.
+      cacheLocation: 'localStorage',
       storeAuthStateInCookie: false,
     },
   });

@@ -11,12 +11,15 @@ import {
   approveTask,
   fetchTaskJobs,
   fetchProjects,
+  fetchModels,
+  DEFAULT_MODEL,
   type AgentTask,
   type Job,
   type TaskStatus,
   type CreateTaskRequest,
   type UpdateTaskRequest,
   type Project,
+  type Model,
 } from '../services/api';
 
 const COLUMNS: { key: TaskStatus | 'active'; label: string; statuses: TaskStatus[] }[] = [
@@ -229,14 +232,22 @@ function TaskDetailModal({
   const [showComplete, setShowComplete] = useState(false);
   const [showFail, setShowFail] = useState(false);
   const [jobHistory, setJobHistory] = useState<Job[]>([]);
+  const [model, setModel] = useState('');
+  const [models, setModels] = useState<Model[]>([]);
 
   useEffect(() => {
     let cancelled = false;
     (async () => {
       setLoading(true);
       setError(null);
+      setModel('');
       try {
-        const t = await fetchTask(taskId);
+        const [t, jobs, projectList, modelList] = await Promise.all([
+          fetchTask(taskId),
+          fetchTaskJobs(taskId),
+          fetchProjects(),
+          fetchModels(),
+        ]);
         if (cancelled) return;
         setTask(t);
         setTitle(t.title);
@@ -246,7 +257,16 @@ function TaskDetailModal({
         setMode(t.mode ?? 'wait-for-human');
         setPriority(t.priority ?? 100);
         setResultSummary(t.resultSummary ?? '');
-        setJobHistory(await fetchTaskJobs(taskId));
+        setJobHistory(jobs);
+        setModels(modelList);
+        const project = t.projectId ? projectList.find((p) => p.id === t.projectId) : null;
+        const preferred =
+          project?.defaultModel
+          ?? modelList.find((m) => m.id === DEFAULT_MODEL)?.id
+          ?? modelList.find((m) => m.id.toLowerCase().includes('deepseek'))?.id
+          ?? modelList[0]?.id
+          ?? '';
+        setModel(preferred);
       } catch (err) {
         if (!cancelled) setError(err instanceof Error ? err.message : 'Failed to load task');
       } finally {
@@ -323,7 +343,7 @@ function TaskDetailModal({
     setSaving(true);
     setError(null);
     try {
-      const { job, task: updated } = await runTask(taskId);
+      const { job, task: updated } = await runTask(taskId, model || undefined);
       setTask(updated);
       setStatus(updated.status);
       setJobHistory(await fetchTaskJobs(taskId));
@@ -523,9 +543,20 @@ function TaskDetailModal({
               </div>
             )}
 
+            {showRun && (
+              <Field label="Model">
+                <select value={model} onChange={(e) => setModel(e.target.value)} style={inputStyle}>
+                  {models.length === 0 && <option value="">Loading models…</option>}
+                  {models.map((m) => (
+                    <option key={m.id} value={m.id}>{m.name} ({m.provider})</option>
+                  ))}
+                </select>
+              </Field>
+            )}
+
             <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap', marginTop: '0.5rem' }}>
               {showRun && (
-                <button type="button" onClick={handleRun} disabled={saving}>
+                <button type="button" onClick={handleRun} disabled={saving || !model}>
                   {saving ? 'Starting…' : status === 'Failed' ? 'Retry' : 'Run agent'}
                 </button>
               )}

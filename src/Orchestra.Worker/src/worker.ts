@@ -4,7 +4,7 @@
  * loops. Entry point is runWorker(ctx), called after bootstrap.
  */
 
-import { createSession, resolveModel, RateLimitError, buildTools } from "@orchestra/agent";
+import { createSession, resolveModel, FoundryClient, loadFoundryConfig, RateLimitError, buildTools } from "@orchestra/agent";
 import { existsSync } from "node:fs";
 import type { WorkerContext } from "./context.js";
 import { redactSecrets } from "./logging.js";
@@ -44,20 +44,33 @@ async function runTurn(
   startPrompt: () => Promise<unknown>,
   label: string,
 ): Promise<boolean> {
-  let timer: NodeJS.Timeout;
+  const rateLimitWaitAtStart = ctx.turnRateLimitWaitMs;
+  const startedAt = Date.now();
+  let timer: NodeJS.Timeout | undefined;
+  let settled = false;
   const run = Promise.resolve().then(startPrompt);
   run.catch(() => {}); // swallow late rejection if the race already settled (e.g. after abort)
   const timeout = new Promise<never>((_, reject) => {
-    timer = setTimeout(
-      () => reject(new Error(`${label} timeout after ${ctx.cfg.promptTimeoutMs}ms`)),
-      ctx.cfg.promptTimeoutMs,
-    );
+    const check = () => {
+      if (settled) return;
+      const rateLimitWait = ctx.turnRateLimitWaitMs - rateLimitWaitAtStart;
+      const activeMs = Date.now() - startedAt - rateLimitWait;
+      if (activeMs >= ctx.cfg.promptTimeoutMs) {
+        reject(new Error(`${label} timeout after ${ctx.cfg.promptTimeoutMs}ms`));
+        return;
+      }
+      const remaining = ctx.cfg.promptTimeoutMs - activeMs;
+      timer = setTimeout(check, Math.min(1000, remaining));
+    };
+    check();
   });
   try {
     await Promise.race([run, timeout]);
+    settled = true;
     return true;
   } catch (err) {
-    if (err instanceof RateLimitError) throw err; // let the rate-limit retry wrapper handle it
+    settled = true;
+    if (err instanceof RateLimitError) throw err; // provider exhausted per-request retries
     if (String((err as { message?: string })?.message ?? "").includes("timeout")) {
       ctx.logError(
         `${label} exceeded ${ctx.cfg.promptTimeoutMs}ms — aborting agent (job will pause, not fail)`,
@@ -80,54 +93,8 @@ async function runTurn(
     }
     throw err; // genuine error — let the outer handler fail the job
   } finally {
-    clearTimeout(timer!);
-  }
-}
-
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
-/**
- * Run a turn, and if the provider fetch layer throws a real RateLimitError
- * (HTTP 429), wait it out with backoff and retry rather than burning an
- * auto-continue attempt or failing the job. Prefers the server's Retry-After
- * (err.retryAfterMs) over the fixed exponential formula when present.
- */
-async function runTurnWithRateLimitRetry(
-  ctx: WorkerContext,
-  promptText: string,
-  label: string,
-): Promise<boolean> {
-  let attempt = 0;
-  while (true) {
-    try {
-      return await runTurn(ctx, () => ctx.session!.prompt(promptText), attempt === 0 ? label : `${label} (rate-limit retry ${attempt})`);
-    } catch (err) {
-      if (!(err instanceof RateLimitError) || attempt >= ctx.cfg.rateLimitMaxRetries) throw err;
-      attempt++;
-      const delayMs =
-        err.retryAfterMs ??
-        Math.min(ctx.cfg.rateLimitBaseDelayMs * 2 ** (attempt - 1), ctx.cfg.rateLimitMaxDelayMs);
-      ctx.log(
-        `${label}: rate limited (${err.message}) — waiting ${Math.round(delayMs / 1000)}s ` +
-          `before retry ${attempt}/${ctx.cfg.rateLimitMaxRetries}`,
-      );
-      await ctx.emit("worker.rate_limited", {
-        type: "worker.rate_limited",
-        jobId: ctx.cfg.jobId,
-        attempt,
-        delayMs,
-        error: err.message,
-      });
-      await sleep(delayMs);
-      ctx.agentEnded = false;
-      promptText =
-        attempt === 1
-          ? "The previous attempt failed due to a temporary rate limit from the model provider. " +
-            "Retry now and continue from where you left off."
-          : promptText;
-    }
+    settled = true;
+    if (timer) clearTimeout(timer);
   }
 }
 
@@ -139,6 +106,8 @@ async function runTurnWithRateLimitRetry(
 async function gracefulShutdown(ctx: WorkerContext, reason: string, exitCode: number): Promise<void> {
   if (ctx.shuttingDown) return;
   ctx.shuttingDown = true;
+  ctx.shutdownReason = reason;
+  ctx.shutdownSuccess = reason === "worker exit";
   ctx.log(`Graceful shutdown (${reason})`);
   try {
     await ctx.session?.abort();
@@ -334,7 +303,7 @@ export async function runWorker(ctx: WorkerContext): Promise<void> {
 
   setTimeout(() => {
     ctx.logError(`Worker hard timeout after ${cfg.workerTimeoutMs}ms — draining gracefully`);
-    void gracefulShutdown(ctx, "worker hard timeout", 0);
+    void gracefulShutdown(ctx, "worker hard timeout", 1);
   }, cfg.workerTimeoutMs).unref();
 
   try {
@@ -353,7 +322,29 @@ export async function runWorker(ctx: WorkerContext): Promise<void> {
     }
 
     ctx.log("Creating agent session...");
-    const { client, model } = await resolveModel(cfg.requestedModel);
+    const foundryCfg = loadFoundryConfig();
+    const client = new FoundryClient({
+      ...foundryCfg,
+      rateLimit: {
+        maxRetries: cfg.rateLimitMaxRetries,
+        baseDelayMs: cfg.rateLimitBaseDelayMs,
+        maxDelayMs: cfg.rateLimitMaxDelayMs,
+        onRateLimited: async ({ attempt, delayMs, error }) => {
+          ctx.turnRateLimitWaitMs += delayMs;
+          ctx.log(
+            `Rate limited (${error}) — waiting ${Math.round(delayMs / 1000)}s before retry ${attempt}/${cfg.rateLimitMaxRetries}`,
+          );
+          await ctx.emit("worker.rate_limited", {
+            type: "worker.rate_limited",
+            jobId: cfg.jobId,
+            attempt,
+            delayMs,
+            error,
+          });
+        },
+      },
+    });
+    const { model } = await resolveModel(cfg.requestedModel, client);
     ctx.log(`Available models resolved via Foundry discovery; using ${model.publisher}/${model.id} (requested: ${cfg.requestedModel})`);
 
     ctx.session = createSession({ cwd: cfg.repoDir, model, client, tools: buildTools() });
@@ -371,7 +362,7 @@ export async function runWorker(ctx: WorkerContext): Promise<void> {
 
     ctx.log("Running prompt...");
     const fullPrompt = buildPrompt(cfg, cfg.prompt);
-    await runTurnWithRateLimitRetry(ctx, fullPrompt, "Prompt");
+    await runTurn(ctx, () => ctx.session!.prompt(fullPrompt), "Prompt");
 
     ctx.log("Prompt completed ✓");
 
@@ -412,7 +403,7 @@ export async function runWorker(ctx: WorkerContext): Promise<void> {
         stats: { ...ctx.stats },
       });
       const turnsBefore = ctx.currentTurnId;
-      await runTurnWithRateLimitRetry(ctx, followUpText, "Auto-continue");
+      await runTurn(ctx, () => ctx.session!.prompt(followUpText), "Auto-continue");
       ctx.log("Auto-continue completed ✓");
       await pushBranchIfChanged(ctx, "auto_continue");
 
@@ -446,7 +437,7 @@ export async function runWorker(ctx: WorkerContext): Promise<void> {
         jobId: cfg.jobId,
         textLength: next.length,
       });
-      await runTurnWithRateLimitRetry(ctx, next, "Follow-up");
+      await runTurn(ctx, () => ctx.session!.prompt(next), "Follow-up");
       ctx.log("Follow-up completed ✓");
       await pushBranchIfChanged(ctx, "follow_up");
     }

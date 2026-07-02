@@ -79,19 +79,19 @@ export function loadConfig(): Config {
     scriptScratchDir,
     workBranch: process.env.ORCHESTRA_BRANCH || `orchestra/${jobId}`,
     trunkBranch: process.env.REPO_BRANCH || "main",
-    workerTimeoutMs: intEnv("WORKER_TIMEOUT_MS", 600000),
-    promptTimeoutMs: intEnv("PROMPT_TIMEOUT_MS", 480000),
+    workerTimeoutMs: intEnv("WORKER_TIMEOUT_MS", 3_600_000),
+    promptTimeoutMs: intEnv("PROMPT_TIMEOUT_MS", 2_700_000),
     jobIdleTimeoutMs: intEnv("JOB_IDLE_TIMEOUT_MS", 300000),
     jobAutonomousIdleMs: intEnv("JOB_AUTONOMOUS_IDLE_MS", 5000),
     jobWaitingHumanTimeoutMs: intEnv("JOB_WAITING_HUMAN_TIMEOUT_MS", 86400000),
     jobAutoContinueMax: intEnv("JOB_AUTO_CONTINUE_MAX", 3),
     autonomousMode: process.env.ORCHESTRA_AUTONOMOUS !== "false",
-    // Provider rate limits (429s) are transient — wait them out with exponential
-    // backoff instead of burning auto-continue attempts or giving up instantly.
-    rateLimitMaxRetries: intEnv("JOB_RATE_LIMIT_MAX_RETRIES", 5),
+    // Provider rate limits (429s) are retried per HTTP request in FoundryClient
+    // (not accumulated across a whole job turn or session).
+    rateLimitMaxRetries: intEnv("JOB_RATE_LIMIT_MAX_RETRIES", 30),
     rateLimitBaseDelayMs: intEnv("JOB_RATE_LIMIT_BASE_DELAY_MS", 8000),
     rateLimitMaxDelayMs: intEnv("JOB_RATE_LIMIT_MAX_DELAY_MS", 90000),
-    requestedModel: process.env.JOB_MODEL || "gpt-4o",
+    requestedModel: process.env.JOB_MODEL || "gpt-5.4-nano",
   };
 }
 

@@ -1,17 +1,5 @@
 namespace Orchestra.Shared.Models;
 
-public enum TaskStatus
-{
-    Pending,
-    Ready,
-    Assigned,
-    WaitingHuman,
-    InReview,
-    Completed,
-    Failed,
-    Cancelled
-}
-
 public class AgentTask
 {
     public string Id { get; set; } = Guid.NewGuid().ToString("N")[..12];
@@ -20,7 +8,7 @@ public class AgentTask
     public string? AssignedJobId { get; set; }
     public string Title { get; set; } = string.Empty;
     public string Description { get; set; } = string.Empty;
-    public TaskStatus Status { get; set; } = TaskStatus.Pending;
+    public string Status { get; set; } = TaskStatuses.Pending;
     public int Priority { get; set; } = 100;
     public string? RoleId { get; set; }
     public string Mode { get; set; } = "wait-for-human";

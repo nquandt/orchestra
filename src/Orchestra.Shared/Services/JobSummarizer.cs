@@ -43,7 +43,7 @@ public class JobSummarizer
         {
             var events = (await _events.GetByJobIdAsync(job.Id)).ToList();
             if (events.Count == 0)
-                return job.Status == JobStatus.Completed ? "✓ Job completed" : $"✗ Job {job.Status}";
+                return job.Status == JobStatuses.Completed ? "✓ Job completed" : $"✗ Job {job.Status}";
 
             // Generate structured summary (stats)
             var structuredSummary = GenerateStructuredSummary(job, events);
@@ -78,7 +78,7 @@ public class JobSummarizer
         catch (Exception ex)
         {
             _logger.LogError(ex, "Failed to summarize job {JobId}", job.Id);
-            return job.Status == JobStatus.Completed
+            return job.Status == JobStatuses.Completed
                 ? "✓ Job completed (summary generation failed)"
                 : $"✗ Job {job.Status} (summary generation failed)";
         }
@@ -87,15 +87,10 @@ public class JobSummarizer
     private string GenerateStructuredSummary(Job job, List<JobEvent> events)
     {
         var summary = new StringBuilder();
+        var outcome = JobLifecycle.AnalyzeOutcome(job, events);
 
-        // Status indicator
-        var statusEmoji = job.Status switch
-        {
-            JobStatus.Completed => "✓",
-            JobStatus.Failed => "✗",
-            JobStatus.Cancelled => "⊘",
-            _ => "?"
-        };
+        // Status indicator — prefer event-derived outcome over a stale Completed row
+        var statusEmoji = outcome.Succeeded ? "✓" : "✗";
         summary.Append($"{statusEmoji} ");
 
         // Get task title from database (structured, not parsed)
@@ -133,12 +128,21 @@ public class JobSummarizer
 
         summary.Append(string.Join(", ", parts.Where(p => !string.IsNullOrEmpty(p))));
 
+        // Outcome details (timeouts, rate limits, exit reason)
+        if (!outcome.Succeeded)
+        {
+            var notes = JobLifecycle.FormatOutcomeNotes(outcome);
+            if (!string.IsNullOrEmpty(notes))
+                summary.Append($" — {notes}");
+        }
+
         // Add PR status if applicable
         if (!string.IsNullOrEmpty(job.PrUrl))
             summary.Append($" (PR #{job.PrId})");
 
-        // Add error message if failed
-        if (job.Status == JobStatus.Failed && !string.IsNullOrWhiteSpace(job.ErrorMessage))
+        // Add error message if failed (when not already covered by outcome notes)
+        if (!outcome.Succeeded && !string.IsNullOrWhiteSpace(job.ErrorMessage)
+            && !summary.ToString().Contains(job.ErrorMessage, StringComparison.Ordinal))
             summary.Append($" — {job.ErrorMessage}");
 
         return summary.ToString();

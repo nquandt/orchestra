@@ -1,17 +1,5 @@
 namespace Orchestra.Shared.Models;
 
-public enum JobStatus
-{
-    Queued,
-    Provisioning,
-    Running,
-    Paused,
-    WaitingHuman,
-    Completed,
-    Failed,
-    Cancelled
-}
-
 public class Job
 {
     public string Id { get; set; } = Guid.NewGuid().ToString("N")[..12];
@@ -21,7 +9,7 @@ public class Job
     public string Branch { get; set; } = OrchestraDefaults.DefaultBranch;
     public string Prompt { get; set; } = string.Empty;
     public string Model { get; set; } = OrchestraDefaults.Model;
-    public JobStatus Status { get; set; } = JobStatus.Queued;
+    public string Status { get; set; } = JobStatuses.Queued;
     public string? ContainerId { get; set; }
     public string? ContainerHost { get; set; }
     public int ContainerPort { get; set; } = 8765;

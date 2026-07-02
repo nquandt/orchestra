@@ -146,6 +146,8 @@ export function buildHandoffObject(ctx: WorkerContext): HandoffObject {
     prDescription: prDraft?.body || finalSummary || null,
     diffStat,
     commitLog,
+    success: ctx.shutdownSuccess,
+    exitReason: ctx.shutdownReason ?? "worker exit",
   };
 }
 

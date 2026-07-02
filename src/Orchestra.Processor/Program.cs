@@ -229,7 +229,7 @@ public class JobEventProcessor : BackgroundService
             if (evt.EventType == "agent_end")
             {
                 var idleJob = await jobs.GetByIdAsync(evt.JobId);
-                if (idleJob is not null && idleJob.Status == JobStatus.Running)
+                if (idleJob is not null && idleJob.Status == JobStatuses.Running)
                 {
                     var needsHuman = JobLifecycle.ParseAgentEndNeedsHuman(evt.Data);
                     idleJob.Status = JobLifecycle.StatusAfterAgentEnd(needsHuman);
@@ -244,9 +244,9 @@ public class JobEventProcessor : BackgroundService
                 if (IsBlockingExtensionUiRequest(evt.Data))
                 {
                     var hitlJob = await jobs.GetByIdAsync(evt.JobId);
-                    if (hitlJob is not null && hitlJob.Status == JobStatus.Running)
+                    if (hitlJob is not null && hitlJob.Status == JobStatuses.Running)
                     {
-                        hitlJob.Status = JobStatus.WaitingHuman;
+                        hitlJob.Status = JobStatuses.WaitingHuman;
                         await jobs.UpdateAsync(hitlJob);
                         _logger.LogInformation("Job {JobId} → WaitingHuman (HITL dialog)", evt.JobId);
                     }
@@ -255,9 +255,9 @@ public class JobEventProcessor : BackgroundService
             else if (evt.EventType is "worker.follow_up" or "worker.hitl_respond")
             {
                 var activeJob = await jobs.GetByIdAsync(evt.JobId);
-                if (activeJob is not null && activeJob.Status is JobStatus.Paused or JobStatus.WaitingHuman)
+                if (activeJob is not null && activeJob.Status is JobStatuses.Paused or JobStatuses.WaitingHuman)
                 {
-                    activeJob.Status = JobStatus.Running;
+                    activeJob.Status = JobStatuses.Running;
                     await jobs.UpdateAsync(activeJob);
                     _logger.LogInformation("Job {JobId} → Running ({Event})", evt.JobId, evt.EventType);
                 }
@@ -281,7 +281,7 @@ public class JobEventProcessor : BackgroundService
             _logger.LogWarning("Job {JobId} not found in DB for lifecycle update", evt.JobId);
             return;
         }
-        if (job.Status is JobStatus.Completed or JobStatus.Failed or JobStatus.Cancelled)
+        if (job.Status is JobStatuses.Completed or JobStatuses.Failed or JobStatuses.Cancelled)
         {
             if (!appended)
             {
@@ -301,16 +301,18 @@ public class JobEventProcessor : BackgroundService
 
         if (evt.EventType == "worker.completed")
         {
-            job.Status = JobStatus.Completed;
+            var (status, errorMessage) = JobLifecycle.ResolveTerminalStatusFromWorkerCompleted(evt.Data);
+            job.Status = status;
+            job.ErrorMessage = errorMessage;
             job.CompletedAt = DateTime.UtcNow;
             JobLifecycle.ApplyHandoff(job, evt.Data);
-            _logger.LogInformation("Job {JobId} → Completed (worker.completed)", evt.JobId);
+            _logger.LogInformation("Job {JobId} → {Status} (worker.completed)", evt.JobId, job.Status);
         }
         else if (evt.EventType is "worker_error" or "worker.error")
         {
             using var errDoc = JsonDocument.Parse(evt.Data ?? "{}");
             var errMsg = errDoc.RootElement.TryGetProperty("error", out var e) ? e.GetString() : "Worker error";
-            job.Status = JobStatus.Failed;
+            job.Status = JobStatuses.Failed;
             job.ErrorMessage = errMsg;
             job.CompletedAt = DateTime.UtcNow;
             _logger.LogError("Job {JobId} → Failed ({EventType}): {Error}", evt.JobId, evt.EventType, errMsg);
@@ -321,7 +323,7 @@ public class JobEventProcessor : BackgroundService
             var shimEvt = dataDoc.RootElement.TryGetProperty("event", out var e) ? e.GetString() : null;
             if (shimEvt != "pi_exit") return;
             var code = dataDoc.RootElement.TryGetProperty("code", out var c) ? c.GetInt32() : -1;
-            job.Status = code == 0 ? JobStatus.Completed : JobStatus.Failed;
+            job.Status = code == 0 ? JobStatuses.Completed : JobStatuses.Failed;
             job.ErrorMessage = code != 0 ? $"pi exited with code {code}" : null;
             job.CompletedAt = DateTime.UtcNow;
             _logger.LogInformation("Job {JobId} → {Status} (pi_exit code={Code})", evt.JobId, job.Status, code);
@@ -330,9 +332,8 @@ public class JobEventProcessor : BackgroundService
         if (evt.EventType == "worker.completed")
         {
             await jobs.CompleteWithHandoffAsync(job);
-            _logger.LogInformation("Job {JobId} update complete (completed + handoff)", evt.JobId);
-            
-            // Generate comprehensive summary from job events
+            _logger.LogInformation("Job {JobId} update complete ({Status} + handoff)", evt.JobId, job.Status);
+
             await TryGenerateJobSummaryAsync(scope, job, ct);
         }
         else
@@ -340,9 +341,12 @@ public class JobEventProcessor : BackgroundService
             _logger.LogInformation("Updating job {JobId} status to {Status}", evt.JobId, job.Status);
             await jobs.UpdateAsync(job);
             _logger.LogInformation("Job {JobId} update complete", evt.JobId);
+
+            if (evt.EventType is "worker_error" or "worker.error")
+                await TryGenerateJobSummaryAsync(scope, job, ct);
         }
 
-        if (evt.EventType == "worker.completed" && job.Status == JobStatus.Completed)
+        if (evt.EventType == "worker.completed" && job.Status == JobStatuses.Completed)
             await TryAutoCreatePullRequestAsync(scope, job, evt.Data, ct);
 
         await RunTerminalFollowUpsAsync(scope, job, evt, ct);
@@ -357,7 +361,7 @@ public class JobEventProcessor : BackgroundService
                 scope.ServiceProvider.GetRequiredService<TaskRepository>(), job);
         }
 
-        if (job.Status is JobStatus.Completed or JobStatus.Failed or JobStatus.Cancelled)
+        if (job.Status is JobStatuses.Completed or JobStatuses.Failed or JobStatuses.Cancelled)
             await TryDeleteSandboxAsync(scope, job, ct);
     }
 
@@ -447,7 +451,7 @@ public class JobEventProcessor : BackgroundService
     {
         var job = await jobs.GetByIdAsync(evt.JobId);
         if (job is null) return;
-        if (job.Status is JobStatus.Completed or JobStatus.Failed or JobStatus.Cancelled)
+        if (job.Status is JobStatuses.Completed or JobStatuses.Failed or JobStatuses.Cancelled)
             return;
         if (JobLifecycle.ApplyHandoff(job, evt.Data))
             await jobs.UpdateHandoffFieldsAsync(job);

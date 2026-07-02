@@ -1,3 +1,4 @@
+using System.Net;
 using System.Text;
 using System.Text.Json;
 using Azure.Core;
@@ -60,9 +61,19 @@ public class AiSummaryGenerator
     private string BuildJobAnalysis(Job job, string taskTitle, List<JobEvent> events)
     {
         var analysis = new StringBuilder();
+        var outcome = JobLifecycle.AnalyzeOutcome(job, events);
         
         analysis.AppendLine($"Task: {taskTitle}");
-        analysis.AppendLine($"Job Status: {job.Status}");
+        analysis.AppendLine($"Job Status (DB): {job.Status}");
+        analysis.AppendLine($"Outcome: {(outcome.Succeeded ? "SUCCESS" : "FAILED or INCOMPLETE")}");
+        if (!string.IsNullOrEmpty(outcome.ExitReason))
+            analysis.AppendLine($"Exit reason: {outcome.ExitReason}");
+        if (outcome.HardTimeout) analysis.AppendLine("Signal: worker hard timeout (job ran out of wall-clock budget)");
+        if (outcome.PromptTimeout) analysis.AppendLine("Signal: prompt turn timed out");
+        if (outcome.RateLimitEvents > 0)
+            analysis.AppendLine($"Signal: {outcome.RateLimitEvents} provider rate-limit wait(s)");
+        if (outcome.NoGitChanges && string.IsNullOrEmpty(job.GitCommitSha))
+            analysis.AppendLine("Signal: no git commits pushed");
         analysis.AppendLine($"Branch: {job.WorkBranch ?? "(none)"}");
         analysis.AppendLine();
         
@@ -222,8 +233,10 @@ public class AiSummaryGenerator
         }
 
         var prompt = $"""
-        Summarize this agent job execution in 1-2 concise sentences. What did the agent accomplish?
-        Include any key findings, blockers, or notable results. Be direct and actionable.
+        Summarize this agent job execution in 1-2 concise sentences.
+        Start by stating clearly whether the job SUCCEEDED or FAILED/INCOMPLETE and why.
+        Use the Outcome and Signal lines — if the job hard-timed out, had no git output, or exited unsuccessfully, do NOT describe it as a success.
+        Include key findings or blockers when relevant.
         
         Job Execution Analysis:
         {jobAnalysis}
@@ -245,13 +258,49 @@ public class AiSummaryGenerator
             Encoding.UTF8,
             "application/json");
 
-        var response = await client.PostAsync(deploymentUrl, content, ct);
-        if (!response.IsSuccessStatusCode)
+        const int maxAttempts = 3;
+        for (var attempt = 1; attempt <= maxAttempts; attempt++)
         {
+            var response = await client.PostAsync(deploymentUrl, content, ct);
+            if (response.IsSuccessStatusCode)
+                return await ParseFoundryContentAsync(response, ct);
+
+            if (attempt >= maxAttempts)
+            {
+                _logger.LogWarning("Foundry call failed after {Attempts} attempts: {Status}",
+                    maxAttempts, (int)response.StatusCode);
+                return null;
+            }
+
+            if (response.StatusCode is HttpStatusCode.TooManyRequests
+                or HttpStatusCode.ServiceUnavailable
+                or HttpStatusCode.GatewayTimeout
+                or HttpStatusCode.RequestTimeout)
+            {
+                var delayMs = ParseRetryAfterMs(response) ?? 2000 * attempt;
+                delayMs += (int)Math.Ceiling(delayMs * 0.02) + 1500;
+                _logger.LogInformation(
+                    "Foundry summary retry {Attempt}/{Max} after {Status} — waiting {DelayMs}ms",
+                    attempt, maxAttempts, (int)response.StatusCode, delayMs);
+                await Task.Delay(delayMs, ct);
+                continue;
+            }
+
+            if ((int)response.StatusCode >= 500)
+            {
+                await Task.Delay(2000 * attempt, ct);
+                continue;
+            }
+
             _logger.LogWarning("Foundry call failed: {Status}", (int)response.StatusCode);
             return null;
         }
 
+        return null;
+    }
+
+    private static async Task<string?> ParseFoundryContentAsync(HttpResponseMessage response, CancellationToken ct)
+    {
         using var doc = JsonDocument.Parse(await response.Content.ReadAsStringAsync(ct));
         var root = doc.RootElement;
         
@@ -269,11 +318,21 @@ public class AiSummaryGenerator
         return null;
     }
 
+    private static int? ParseRetryAfterMs(HttpResponseMessage response)
+    {
+        if (!response.Headers.TryGetValues("Retry-After", out var values)) return null;
+        var header = values.FirstOrDefault();
+        if (string.IsNullOrEmpty(header)) return null;
+        if (int.TryParse(header, out var seconds)) return seconds * 1000;
+        if (DateTimeOffset.TryParse(header, out var when))
+            return Math.Max(0, (int)(when - DateTimeOffset.UtcNow).TotalMilliseconds);
+        return null;
+    }
+
     private async Task<string?> GetAccessTokenAsync(CancellationToken ct)
     {
         try
         {
-            // Use DefaultAzureCredential which respects AZURE_CLIENT_ID environment variable
             var credential = new DefaultAzureCredential();
             var token = await credential.GetTokenAsync(
                 new TokenRequestContext(new[] { "https://cognitiveservices.azure.com/.default" }),

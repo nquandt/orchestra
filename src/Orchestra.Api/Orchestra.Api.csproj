@@ -23,11 +23,14 @@
   </PropertyGroup>
 
   <!-- Build and include SPA in publish output -->
-  <!-- SPA is built in Dockerfile (deploy.sh) before dotnet publish; skip duplicate npm build -->
+  <!-- SPA is built in Dockerfile (deploy.sh) before dotnet publish; skip duplicate bun build -->
   <Target Name="BuildSpa" BeforeTargets="Build"
           Condition="Exists('$(SpaRoot)/package.json') AND '$(DOTNET_RUNNING_IN_CONTAINER)' != 'true' AND '$(SkipSpaBuild)' != 'true'">
-    <Exec Command="npm ci --silent" WorkingDirectory="$(SpaRoot)" Condition="!Exists('$(SpaRoot)/node_modules')" />
-    <Exec Command="npm run build" WorkingDirectory="$(SpaRoot)" />
+    <PropertyGroup>
+      <RepoRoot>$([System.IO.Path]::GetFullPath('$(MSBuildProjectDirectory)/../..'))</RepoRoot>
+    </PropertyGroup>
+    <Exec Command="bun install" WorkingDirectory="$(RepoRoot)" Condition="!Exists('$(RepoRoot)/node_modules')" />
+    <Exec Command="bun run build" WorkingDirectory="$(SpaRoot)" />
   </Target>
 
   <ItemGroup>

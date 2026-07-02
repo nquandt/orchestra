@@ -6,9 +6,9 @@
  * `retryAfterMs` parsed from the Retry-After header, instead of being buried
  * in a generic error string the caller has to regex-match.
  */
-import type { FoundryConfig } from "../config/foundry-config.js";
+import type { FoundryConfig, FoundryRateLimitConfig } from "../config/foundry-config.js";
 import { makeTokenGetter } from "./foundry-auth.js";
-import { ProviderHttpError, RateLimitError, parseRetryAfterMs } from "./errors.js";
+import { ProviderHttpError, RateLimitError, parseRetryAfterMs, computeRateLimitDelayMs } from "./errors.js";
 import type { ContentBlock, Message, ModelInfo, StopReason, ToolDefinition } from "../types.js";
 
 interface Deployment {
@@ -52,11 +52,13 @@ export class FoundryClient {
   private readonly getToken: () => Promise<string>;
   private readonly authType: "api-key" | "azure-identity";
   private readonly routes = new Map<string, ApiRoute>();
+  private readonly rateLimit: FoundryRateLimitConfig;
 
   constructor(private readonly cfg: FoundryConfig) {
     this.endpoint = `https://${cfg.resourceId}.services.ai.azure.com/api/projects/${cfg.projectId}`;
     this.getToken = makeTokenGetter(cfg.auth);
     this.authType = cfg.auth.type;
+    this.rateLimit = cfg.rateLimit ?? { maxRetries: 30, baseDelayMs: 8000, maxDelayMs: 90000 };
   }
 
   /** Discover chat-capable deployments in this Foundry project. */
@@ -106,23 +108,40 @@ export class FoundryClient {
   }
 
   private async request(url: string, headers: Record<string, string>, body: unknown, signal?: AbortSignal): Promise<Response> {
-    const response = await fetch(url, {
-      method: "POST",
-      headers: { "Content-Type": "application/json", ...headers },
-      body: JSON.stringify(body),
-      signal,
-    });
-    if (response.status === 429) {
+    let attempt = 0;
+    while (true) {
+      const response = await fetch(url, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...headers },
+        body: JSON.stringify(body),
+        signal,
+      });
+      if (response.status !== 429) {
+        if (!response.ok) {
+          const text = await response.text().catch(() => "");
+          throw new ProviderHttpError(response.status, `Azure Foundry ${response.status}: ${text.slice(0, 500)}`);
+        }
+        if (!response.body) throw new Error("No response body");
+        return response;
+      }
+
       const retryAfterMs = parseRetryAfterMs(response.headers.get("retry-after"));
       const text = await response.text().catch(() => "");
-      throw new RateLimitError(`Azure Foundry 429: ${text.slice(0, 300)}`, retryAfterMs);
+      const message = `Azure Foundry 429: ${text.slice(0, 300)}`;
+      if (attempt >= this.rateLimit.maxRetries) {
+        throw new RateLimitError(message, retryAfterMs);
+      }
+
+      attempt++;
+      const delayMs = computeRateLimitDelayMs({
+        retryAfterMs,
+        attempt,
+        baseDelayMs: this.rateLimit.baseDelayMs,
+        maxDelayMs: this.rateLimit.maxDelayMs,
+      });
+      await this.rateLimit.onRateLimited?.({ attempt, delayMs, error: message });
+      await sleep(delayMs);
     }
-    if (!response.ok) {
-      const text = await response.text().catch(() => "");
-      throw new ProviderHttpError(response.status, `Azure Foundry ${response.status}: ${text.slice(0, 500)}`);
-    }
-    if (!response.body) throw new Error("No response body");
-    return response;
   }
 
   private async streamOpenAI(
@@ -279,6 +298,10 @@ export class FoundryClient {
 
     return { role: "assistant", content, stopReason, model: model.id };
   }
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 async function* parseSSE(reader: any): AsyncGenerator<string> {

@@ -8,17 +8,8 @@ namespace Orchestra.Shared.Services;
 /// </summary>
 public static class TaskLifecycle
 {
-    private static readonly JobStatus[] ActiveJobStatuses =
-    [
-        JobStatus.Queued,
-        JobStatus.Provisioning,
-        JobStatus.Running,
-        JobStatus.Paused,
-        JobStatus.WaitingHuman,
-    ];
-
-    public static bool IsActiveJob(JobStatus status) =>
-        ActiveJobStatuses.Contains(status);
+    public static bool IsActiveJob(string status) =>
+        JobStatuses.Active.Any(s => JobStatuses.Is(status, s));
 
     /// <summary>
     /// Task-linked jobs with pushed commits wait for PR merge before completing.
@@ -29,20 +20,18 @@ public static class TaskLifecycle
     /// <summary>
     /// Task status after a linked job reaches a terminal state.
     /// </summary>
-    public static Orchestra.Shared.Models.TaskStatus StatusAfterJobTerminal(
-        JobStatus jobStatus,
-        string taskMode,
-        Job job)
+    public static string StatusAfterJobTerminal(string jobStatus, string taskMode, Job job)
     {
+        jobStatus = JobStatuses.Normalize(jobStatus);
         return jobStatus switch
         {
-            JobStatus.Completed when UsesPrMergedGate(job) => Orchestra.Shared.Models.TaskStatus.InReview,
-            JobStatus.Completed => taskMode == "auto-continue"
-                ? Orchestra.Shared.Models.TaskStatus.Completed
-                : Orchestra.Shared.Models.TaskStatus.WaitingHuman,
-            JobStatus.Failed => Orchestra.Shared.Models.TaskStatus.Failed,
-            JobStatus.Cancelled => Orchestra.Shared.Models.TaskStatus.Ready,
-            _ => Orchestra.Shared.Models.TaskStatus.Assigned,
+            JobStatuses.Completed when UsesPrMergedGate(job) => TaskStatuses.InReview,
+            JobStatuses.Completed => taskMode == "auto-continue"
+                ? TaskStatuses.Completed
+                : TaskStatuses.WaitingHuman,
+            JobStatuses.Failed => TaskStatuses.Failed,
+            JobStatuses.Cancelled => TaskStatuses.Ready,
+            _ => TaskStatuses.Assigned,
         };
     }
 
@@ -59,9 +48,9 @@ public static class TaskLifecycle
                 : task.ResultArtifacts + "," + job.PrUrl;
         }
 
-        if (job.Status is JobStatus.Completed or JobStatus.Failed or JobStatus.Cancelled)
+        if (JobStatuses.IsAny(job.Status, JobStatuses.Completed, JobStatuses.Failed, JobStatuses.Cancelled))
         {
-            if (task.Status != Orchestra.Shared.Models.TaskStatus.InReview)
+            if (!TaskStatuses.Is(task.Status, TaskStatuses.InReview))
                 task.CompletedAt ??= job.CompletedAt ?? DateTime.UtcNow;
         }
     }
@@ -73,15 +62,15 @@ public static class TaskLifecycle
         var task = await tasks.GetByIdAsync(job.TaskId);
         if (task is null) return;
 
-        if (job.Status is JobStatus.Completed or JobStatus.Failed or JobStatus.Cancelled)
+        if (JobStatuses.IsAny(job.Status, JobStatuses.Completed, JobStatuses.Failed, JobStatuses.Cancelled))
         {
             task.Status = StatusAfterJobTerminal(job.Status, task.Mode, job);
             ApplyJobResultToTask(task, job);
-            if (task.Status == Orchestra.Shared.Models.TaskStatus.InReview)
+            if (TaskStatuses.Is(task.Status, TaskStatuses.InReview))
                 task.CompletedAt = null;
             await tasks.UpdateAsync(task);
 
-            if (task.Status == Orchestra.Shared.Models.TaskStatus.Completed)
+            if (TaskStatuses.Is(task.Status, TaskStatuses.Completed))
                 await UnlockDependentsAsync(tasks, task.Id);
         }
     }
@@ -94,11 +83,9 @@ public static class TaskLifecycle
         if (task is null) return;
 
         ApplyJobResultToTask(task, job);
-        if (task.Status is Orchestra.Shared.Models.TaskStatus.Assigned
-            or Orchestra.Shared.Models.TaskStatus.WaitingHuman
-            or Orchestra.Shared.Models.TaskStatus.InReview)
+        if (TaskStatuses.IsAny(task.Status, TaskStatuses.Assigned, TaskStatuses.WaitingHuman, TaskStatuses.InReview))
         {
-            task.Status = Orchestra.Shared.Models.TaskStatus.InReview;
+            task.Status = TaskStatuses.InReview;
             task.CompletedAt = null;
         }
 
@@ -110,11 +97,11 @@ public static class TaskLifecycle
         if (string.IsNullOrEmpty(job.TaskId)) return;
 
         var task = await tasks.GetByIdAsync(job.TaskId);
-        if (task is null || task.Status == Orchestra.Shared.Models.TaskStatus.Completed)
+        if (task is null || TaskStatuses.Is(task.Status, TaskStatuses.Completed))
             return;
 
         ApplyJobResultToTask(task, job);
-        task.Status = Orchestra.Shared.Models.TaskStatus.Completed;
+        task.Status = TaskStatuses.Completed;
         task.CompletedAt = DateTime.UtcNow;
         await tasks.UpdateAsync(task);
         await UnlockDependentsAsync(tasks, task.Id);
@@ -125,12 +112,11 @@ public static class TaskLifecycle
         if (string.IsNullOrEmpty(job.TaskId)) return;
 
         var task = await tasks.GetByIdAsync(job.TaskId);
-        if (task is null || task.Status is Orchestra.Shared.Models.TaskStatus.Completed
-            or Orchestra.Shared.Models.TaskStatus.Failed)
+        if (task is null || TaskStatuses.IsAny(task.Status, TaskStatuses.Completed, TaskStatuses.Failed))
             return;
 
         ApplyJobResultToTask(task, job);
-        task.Status = Orchestra.Shared.Models.TaskStatus.Failed;
+        task.Status = TaskStatuses.Failed;
         task.ResultSummary = string.IsNullOrEmpty(task.ResultSummary)
             ? "Pull request closed without merge."
             : task.ResultSummary + " (PR closed without merge.)";
@@ -141,7 +127,7 @@ public static class TaskLifecycle
     public static async Task UnlockDependentsAsync(TaskRepository tasks, string completedTaskId)
     {
         var all = (await tasks.ListAsync()).ToList();
-        foreach (var dependent in all.Where(t => t.Status == Orchestra.Shared.Models.TaskStatus.Pending))
+        foreach (var dependent in all.Where(t => TaskStatuses.Is(t.Status, TaskStatuses.Pending)))
         {
             if (!DependsOn(dependent, completedTaskId))
                 continue;
@@ -149,8 +135,8 @@ public static class TaskLifecycle
                 continue;
 
             dependent.Status = dependent.Mode == "auto-continue"
-                ? Orchestra.Shared.Models.TaskStatus.Ready
-                : Orchestra.Shared.Models.TaskStatus.WaitingHuman;
+                ? TaskStatuses.Ready
+                : TaskStatuses.WaitingHuman;
             await tasks.UpdateAsync(dependent);
         }
     }
@@ -180,7 +166,7 @@ public static class TaskLifecycle
         {
             var dep = await tasks.GetByIdAsync(depId);
             if (dep is null) continue;
-            if (dep.Status == Orchestra.Shared.Models.TaskStatus.Completed)
+            if (TaskStatuses.Is(dep.Status, TaskStatuses.Completed))
                 completed++;
         }
 

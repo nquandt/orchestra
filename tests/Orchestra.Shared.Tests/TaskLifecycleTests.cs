@@ -1,19 +1,18 @@
 using Orchestra.Shared.Models;
 using Orchestra.Shared.Services;
 using Xunit;
-using TaskStatus = Orchestra.Shared.Models.TaskStatus;
 
 namespace Orchestra.Shared.Tests;
 
 public class TaskLifecycleTests
 {
     [Theory]
-    [InlineData("auto-continue", JobStatus.Completed, TaskStatus.Completed)]
-    [InlineData("wait-for-human", JobStatus.Completed, TaskStatus.WaitingHuman)]
-    [InlineData("auto-continue", JobStatus.Failed, TaskStatus.Failed)]
-    [InlineData("wait-for-human", JobStatus.Failed, TaskStatus.Failed)]
-    [InlineData("auto-continue", JobStatus.Cancelled, TaskStatus.Ready)]
-    public void StatusAfterJobTerminal_maps_by_mode(string mode, JobStatus jobStatus, TaskStatus expected)
+    [InlineData("auto-continue", JobStatuses.Completed, TaskStatuses.Completed)]
+    [InlineData("wait-for-human", JobStatuses.Completed, TaskStatuses.WaitingHuman)]
+    [InlineData("auto-continue", JobStatuses.Failed, TaskStatuses.Failed)]
+    [InlineData("wait-for-human", JobStatuses.Failed, TaskStatuses.Failed)]
+    [InlineData("auto-continue", JobStatuses.Cancelled, TaskStatuses.Ready)]
+    public void StatusAfterJobTerminal_maps_by_mode(string mode, string jobStatus, string expected)
     {
         var job = new Job { Id = "j1", TaskId = null, GitCommitSha = null };
         Assert.Equal(expected, TaskLifecycle.StatusAfterJobTerminal(jobStatus, mode, job));
@@ -24,8 +23,8 @@ public class TaskLifecycleTests
     {
         var job = new Job { Id = "j1", TaskId = "t1", GitCommitSha = "abc123" };
         Assert.Equal(
-            TaskStatus.InReview,
-            TaskLifecycle.StatusAfterJobTerminal(JobStatus.Completed, "auto-continue", job));
+            TaskStatuses.InReview,
+            TaskLifecycle.StatusAfterJobTerminal(JobStatuses.Completed, "auto-continue", job));
     }
 
     [Fact]
@@ -37,11 +36,11 @@ public class TaskLifecycleTests
     }
 
     [Theory]
-    [InlineData(JobStatus.Running, true)]
-    [InlineData(JobStatus.Queued, true)]
-    [InlineData(JobStatus.Completed, false)]
-    [InlineData(JobStatus.Failed, false)]
-    public void IsActiveJob(JobStatus status, bool expected) =>
+    [InlineData(JobStatuses.Running, true)]
+    [InlineData(JobStatuses.Queued, true)]
+    [InlineData(JobStatuses.Completed, false)]
+    [InlineData(JobStatuses.Failed, false)]
+    public void IsActiveJob(string status, bool expected) =>
         Assert.Equal(expected, TaskLifecycle.IsActiveJob(status));
 
     [Fact]
@@ -51,7 +50,7 @@ public class TaskLifecycleTests
         var job = new Job
         {
             Id = "j1",
-            Status = JobStatus.Completed,
+            Status = JobStatuses.Completed,
             ResultSummary = "Built the API",
             WorkBranch = "orchestra/j1",
             CompletedAt = DateTime.UtcNow,
@@ -67,11 +66,11 @@ public class TaskLifecycleTests
     [Fact]
     public void ApplyJobResultToTask_does_not_set_completed_at_for_in_review()
     {
-        var task = new AgentTask { Id = "t1", Status = TaskStatus.InReview };
+        var task = new AgentTask { Id = "t1", Status = TaskStatuses.InReview };
         var job = new Job
         {
             Id = "j1",
-            Status = JobStatus.Completed,
+            Status = JobStatuses.Completed,
             TaskId = "t1",
             GitCommitSha = "abc",
             CompletedAt = DateTime.UtcNow,
@@ -88,8 +87,8 @@ public class TaskJobServiceTests
     [Fact]
     public void ValidateCanRun_blocks_active_job()
     {
-        var task = new AgentTask { Id = "t1", Status = TaskStatus.Ready };
-        var active = new Job { Id = "j1", Status = JobStatus.Running };
+        var task = new AgentTask { Id = "t1", Status = TaskStatuses.Ready };
+        var active = new Job { Id = "j1", Status = JobStatuses.Running };
 
         var (ok, error) = TaskJobService.ValidateCanRun(task, active);
 
@@ -100,7 +99,7 @@ public class TaskJobServiceTests
     [Fact]
     public void ValidateCanRun_blocks_in_review()
     {
-        var task = new AgentTask { Id = "t1", Status = TaskStatus.InReview };
+        var task = new AgentTask { Id = "t1", Status = TaskStatuses.InReview };
         var (ok, error) = TaskJobService.ValidateCanRun(task, null);
         Assert.False(ok);
         Assert.Contains("PR merge", error, StringComparison.OrdinalIgnoreCase);
@@ -109,7 +108,7 @@ public class TaskJobServiceTests
     [Fact]
     public void ValidateCanRun_allows_ready_task()
     {
-        var task = new AgentTask { Id = "t1", Status = TaskStatus.Ready };
+        var task = new AgentTask { Id = "t1", Status = TaskStatuses.Ready };
         var (ok, _) = TaskJobService.ValidateCanRun(task, null);
         Assert.True(ok);
     }
@@ -117,7 +116,7 @@ public class TaskJobServiceTests
     [Fact]
     public void ValidateCanRun_allows_failed_retry()
     {
-        var task = new AgentTask { Id = "t1", Status = TaskStatus.Failed };
+        var task = new AgentTask { Id = "t1", Status = TaskStatuses.Failed };
         var (ok, _) = TaskJobService.ValidateCanRun(task, null);
         Assert.True(ok);
     }
@@ -149,5 +148,16 @@ public class TaskJobServiceTests
         Assert.Equal("gpt-4.1", job.Model);
         Assert.Contains("engineer", job.Prompt);
         Assert.Contains("Build API", job.Prompt);
+    }
+
+    [Fact]
+    public void CreateJobFromTask_uses_model_override_when_provided()
+    {
+        var task = new AgentTask { Id = "t1", Title = "Work", ProjectId = "p1" };
+        var project = new Project { Id = "p1", RepoUrl = "https://github.com/org/repo", DefaultModel = "gpt-4.1" };
+
+        var job = TaskJobService.CreateJobFromTask(task, project, "claude-sonnet");
+
+        Assert.Equal("claude-sonnet", job.Model);
     }
 }

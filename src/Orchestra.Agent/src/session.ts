@@ -24,12 +24,18 @@ export interface CreateSessionOptions {
   maxSteps?: number;
 }
 
-export async function resolveModel(requestedModelId?: string): Promise<{ client: FoundryClient; model: ModelInfo }> {
-  const cfg = loadFoundryConfig();
-  const client = new FoundryClient(cfg);
+export async function resolveModel(
+  requestedModelId?: string,
+  existingClient?: FoundryClient,
+): Promise<{ client: FoundryClient; model: ModelInfo }> {
+  const client = existingClient ?? new FoundryClient(loadFoundryConfig());
   const models = await client.listModels();
   if (models.length === 0) throw new Error("No chat-capable Foundry deployments found");
-  const model = (requestedModelId ? models.find((m) => m.id === requestedModelId) : undefined) ?? models[0];
+  const preferred = models.find((m) => m.id === "gpt-5.4-nano");
+  const model =
+    (requestedModelId ? models.find((m) => m.id === requestedModelId) : undefined) ??
+    preferred ??
+    models[0];
   return { client, model };
 }
 

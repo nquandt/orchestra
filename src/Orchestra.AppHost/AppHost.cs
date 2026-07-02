@@ -51,6 +51,8 @@ var api = builder.AddProject<Projects.Orchestra_Api>("api")
     .WithEnvironment("Foundry__ProjectId", "orchestra-project")
     .WithEnvironment("Orchestra__ApiUrl", "https://api.whitesand-cfabba7d.centralus.azurecontainerapps.io")
     .WithEnvironment("Orchestra__PublicUrl", "https://api.whitesand-cfabba7d.centralus.azurecontainerapps.io")
+    .WithEnvironment("Orchestra__WorkerTimeoutMs", "3600000")
+    .WithEnvironment("Orchestra__PromptTimeoutMs", "2700000")
     .WithExternalHttpEndpoints();
 
 var processor = builder.AddProject<Projects.Orchestra_Processor>("processor")

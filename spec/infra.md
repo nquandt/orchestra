@@ -118,6 +118,42 @@ The cloud deploy creates a **dedicated resource group** with everything Orchestr
 
 ---
 
+## Cloud SQL (`orchestradb-v2`)
+
+Production database: **`orchestradb-v2`** on the Aspire-provisioned SQL server in `rg-orchestra-v2`.
+
+| Setting | Value |
+|---------|--------|
+| Auth | **Entra ID only** (`azureADOnlyAuthentication: true` in `infra/sql/sql.module.bicep`) — no SQL username/password |
+| Public network | Enabled |
+| Firewall (default) | `AllowAllAzureIps` only — Container Apps can connect; **developer laptops are blocked** |
+| Container App connection | `Authentication=Active Directory Default` via managed identity (`./deploy.sh --db`) |
+
+### Developer access from a laptop
+
+```bash
+./deploy.sh --db-access   # adds your current public IP to SQL firewall + prints connection string
+az login                  # required — Entra auth, not SQL password
+export ConnectionStrings__orchestradb-v2='Server=tcp:…;Encrypt=True;Authentication=Active Directory Default;Database=orchestradb-v2'
+```
+
+Example sanity query (requires `sqlcmd`):
+
+```bash
+sqlcmd -G -S sql-<hash>.database.windows.net -d orchestradb-v2 \
+  -Q "SELECT Status, COUNT(*) AS Cnt FROM Tasks GROUP BY Status ORDER BY Status"
+```
+
+Remove the firewall rule when done (name printed by `--db-access`):
+
+```bash
+az sql server firewall-rule delete -g rg-orchestra-v2 -s <sql-server> -n <rule-name>
+```
+
+**Do not** disable Entra-only auth or open `0.0.0.0/0` without an explicit security review — use per-IP rules via `--db-access` instead.
+
+---
+
 ## Local Development Setup
 
 ### Prerequisites

@@ -16,7 +16,6 @@ export function AuthGuard({ children }: { children: React.ReactNode }) {
     if (!isAuthenticated && inProgress === InteractionStatus.None) {
       instance.loginRedirect({
         scopes: getAuthConfig().scopes,
-        prompt: 'select_account',
       });
     }
   }, [isAuthenticated, inProgress, instance]);

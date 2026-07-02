@@ -12,7 +12,7 @@ public class JobDiagnosticsTests
         var job = new Job
         {
             Id = "d4980e127dae",
-            Status = JobStatus.Completed,
+            Status = JobStatuses.Completed,
             RepoUrl = "https://github.com/org/repo",
             GitCommitSha = "abc123",
             WorkBranch = "orchestra/d4980e127dae",
@@ -51,7 +51,7 @@ public class JobDiagnosticsTests
         var job = new Job
         {
             Id = "j1",
-            Status = JobStatus.Completed,
+            Status = JobStatuses.Completed,
             RepoUrl = "https://github.com/org/repo",
             GitCommitSha = "abc",
         };

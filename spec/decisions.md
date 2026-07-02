@@ -184,6 +184,25 @@ These are small, time-boxed experiments to resolve blocking questions.
 
 ---
 
+### ADR-10: Dapper task status filter — never name a query param `@Status`
+
+**Status:** ✅ Fixed (2026-07)
+
+**Context:** Agents use `orca task list --status completed` inside sandboxes. The Task Board shows completed tasks, but the CLI/API filter returned `[]`.
+
+**Root cause:** `Tasks.Status` and `Jobs.Status` were stored as **enum ordinals** (`'0'`–`'7'`) in SQL, not PascalCase names. Dapper's enum type handler parsed those on read (so the API looked fine), but `WHERE Status = 'Completed'` matched nothing.
+
+**Fix (2026-07):**
+
+1. Migration `009_status_strings.sql` converts legacy numeric values to PascalCase names.
+2. `AgentTask.Status` and `Job.Status` are plain `string` — use `TaskStatuses` / `JobStatuses` constants.
+3. Removed Dapper enum type handlers for status fields.
+4. `TaskStatuses.Normalize()` / `JobStatuses.Normalize()` handle legacy numeric reads until migration runs.
+
+**Do not reintroduce** C# enums for DB-backed status columns — they caused ordinal persistence and filter mismatches.
+
+---
+
 ### ADR-09: Task ↔ Job lifecycle (planned)
 
 **Status:** 📋 Spec — see [task-job-lifecycle.md](task-job-lifecycle.md)

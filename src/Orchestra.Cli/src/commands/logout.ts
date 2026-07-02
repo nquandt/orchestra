@@ -4,7 +4,7 @@ import { error } from "../lib/output.ts";
 
 export default defineCommand({
   name: "logout",
-  description: "Clear stored Entra ID credentials (~/.orca/token-cache.json)",
+  description: "Clear stored Entra ID credentials (~/.orca/token-cache.json, ~/.orca/azure-cli-token.json)",
   handler: async () => {
     try {
       await logout();

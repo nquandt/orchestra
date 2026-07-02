@@ -23,11 +23,11 @@ public class PrIdentityTests
     [Fact]
     public void ShouldCheckPrForTask_includes_assigned_with_completed_job_pr()
     {
-        var task = new AgentTask { Id = "t1", Status = Models.TaskStatus.Assigned, AssignedJobId = "j1" };
+        var task = new AgentTask { Id = "t1", Status = TaskStatuses.Assigned, AssignedJobId = "j1" };
         var job = new Job
         {
             Id = "j1",
-            Status = JobStatus.Completed,
+            Status = JobStatuses.Completed,
             PrUrl = "https://github.com/nquandt/orchestra/pull/8",
         };
 

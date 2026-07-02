@@ -1,8 +1,9 @@
 {
   "private": true,
   "workspaces": [
-    "src/Orchestra.Worker",
     "src/Orchestra.Agent",
-    "src/Orchestra.Cli"
+    "src/Orchestra.Cli",
+    "src/Orchestra.Web",
+    "src/Orchestra.Worker"
   ]
 }
