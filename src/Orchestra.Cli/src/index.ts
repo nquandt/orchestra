@@ -8,6 +8,14 @@ import whoami from "./commands/whoami.ts";
 import login from "./commands/login.ts";
 import logout from "./commands/logout.ts";
 import agent from "./commands/agent.ts";
+import { assertKnownFlags } from "./lib/strict-args.ts";
+
+const commandTree = [task, job, git, whoami, login, logout, agent];
+
+// bunli silently drops any --flag it doesn't recognize for the resolved
+// command instead of erroring, so a typo'd/invented flag looks like it
+// succeeded while having no effect. Fail loudly before dispatch instead.
+assertKnownFlags(commandTree, process.argv.slice(2));
 
 const cli = await createCLI({
   name: "orca",
