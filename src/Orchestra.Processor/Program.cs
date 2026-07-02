@@ -224,6 +224,27 @@ public class JobEventProcessor : BackgroundService
         }
 
         // Lifecycle handling — only terminal events from worker process exit
+        if (evt.EventType == "job.cancelled")
+        {
+            // Idempotent cancellation: set job Cancelled, sync linked task (if any),
+            // and delete sandbox (if ContainerId present).
+            var job = await jobs.GetByIdAsync(evt.JobId);
+            if (job is null) return;
+
+            if (job.Status is not JobStatuses.Cancelled)
+            {
+                job.Status = JobStatuses.Cancelled;
+                job.CompletedAt = DateTime.UtcNow;
+                await jobs.UpdateAsync(job);
+            }
+
+            if (!string.IsNullOrEmpty(job.TaskId))
+                await TaskLifecycle.SyncFromJobAsync(scope.ServiceProvider.GetRequiredService<TaskRepository>(), job);
+
+            await TryDeleteSandboxAsync(scope, job, ct);
+            return;
+        }
+
         if (!IsTerminalLifecycleEvent(evt.EventType))
         {
             if (evt.EventType == "agent_end")
@@ -282,8 +303,6 @@ public class JobEventProcessor : BackgroundService
             return;
         }
         if (job.Status is JobStatuses.Completed or JobStatuses.Failed or JobStatuses.Cancelled)
-        {
-            if (!appended)
             {
                 _logger.LogInformation(
                     "Redelivered {EventType} for job {JobId} (already {Status}) — running idempotent follow-ups",
@@ -416,7 +435,7 @@ public class JobEventProcessor : BackgroundService
         eventType is "pr.status-check" or "pr.merged" or "pr.closed";
 
     private static bool IsTerminalLifecycleEvent(string eventType) =>
-        eventType is "shim_event" or "worker.completed" or "worker_error" or "worker.error";
+        eventType is "shim_event" or "worker.completed" or "worker_error" or "worker.error" or "job.cancelled";
 
     private static bool IsBlockingExtensionUiRequest(string? data)
     {
