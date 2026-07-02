@@ -8,9 +8,13 @@ import whoami from "./commands/whoami.ts";
 import login from "./commands/login.ts";
 import logout from "./commands/logout.ts";
 import agent from "./commands/agent.ts";
+import { applyAgentArgvDefaults } from "./lib/agent-argv.ts";
 import { assertKnownFlags } from "./lib/strict-args.ts";
 
 const commandTree = [task, job, git, whoami, login, logout, agent];
+
+// `orca agent --prompt` → `orca agent run --prompt` (backward compat).
+applyAgentArgvDefaults();
 
 // bunli silently drops any --flag it doesn't recognize for the resolved
 // command instead of erroring, so a typo'd/invented flag looks like it

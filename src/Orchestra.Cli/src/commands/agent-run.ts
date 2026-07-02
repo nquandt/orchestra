@@ -12,7 +12,9 @@ export default defineCommand({
   },
   handler: async ({ flags }) => {
     if (!flags.prompt) {
-      console.log('Pass --prompt "<text>" for a one-shot run. Configure Foundry first with: orca agent login');
+      console.log(
+        'Pass --prompt "<text>" for a one-shot run (orca agent --prompt also works). Configure Foundry with: orca agent login',
+      );
       return;
     }
 
