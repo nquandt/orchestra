@@ -203,6 +203,29 @@ These are small, time-boxed experiments to resolve blocking questions.
 
 ---
 
+### ADR-11: API ↔ Processor boundary (triggers vs side effects)
+
+**Status:** 📋 Spec — see [api-processor-boundary.md](api-processor-boundary.md)
+
+**Context:** API and Processor both touch jobs, tasks, sandboxes, and PRs. Duplicate paths (cancel, manual PR, reconcile) cause inconsistent outcomes — e.g. tasks stuck `InReview` when API lazy refresh fails while worker events flow through Processor normally.
+
+**Decision:**
+
+1. **API publishes triggers; Processor owns reactive side effects** — job terminal → task sync, PR poll/merge, sandbox cleanup on completion, auto-PR follow-up.
+2. **Direct API paths are allowed for:** CRUD, auth, human task overrides, interactive sandbox provision (`POST /jobs`, `POST /tasks/{id}/run`), and live worker commands (`job-commands`).
+3. **Service Bus is not the interactive job queue** — API writes SQL + provisions sandbox; workers publish `job-events`; Processor consumes. SB carries events and commands, not “dequeue this job” for MVP.
+4. **Phased alignment:** P0 fix API SB publisher for `pr.status-check`; P1 unify PR create follow-up; P2 cancel via `job.cancelled` event; P3 scheduler provision via Processor; P4 webhooks + stale PR scheduler.
+
+**Options considered:**
+
+- A. API does all lifecycle inline — fewer moving parts, duplicate logic, inconsistent task state ❌
+- B. Everything through Processor including interactive provision — consistent but adds latency to Run ❌
+- C. Split: direct for interactive + CRUD; Processor for consequences; API publishes triggers ✅
+
+**Implementation:** [api-processor-boundary.md](api-processor-boundary.md) gaps G-01–G-08 and phases P0–P4.
+
+---
+
 ### ADR-09: Task ↔ Job lifecycle (planned)
 
 **Status:** 📋 Spec — see [task-job-lifecycle.md](task-job-lifecycle.md)

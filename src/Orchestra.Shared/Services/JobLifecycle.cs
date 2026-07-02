@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using Orchestra.Shared.Models;
 
 namespace Orchestra.Shared.Services;
@@ -6,7 +7,7 @@ namespace Orchestra.Shared.Services;
 /// <summary>
 /// Pure job status + handoff rules — unit-tested, used by Processor.
 /// </summary>
-public static class JobLifecycle
+public static partial class JobLifecycle
 {
     /// <summary>
     /// After a pi turn ends: WaitingHuman if blocked, otherwise Paused (optional follow-up window).
@@ -339,6 +340,90 @@ public static class JobLifecycle
             return null;
         }
     }
+
+    /// <summary>
+    /// Extract a human-readable title from <see cref="TaskJobService.BuildPrompt"/> output,
+    /// skipping leading <c>Role:</c> metadata lines.
+    /// </summary>
+    public static string? ParseTaskTitleFromPrompt(string? prompt)
+    {
+        if (string.IsNullOrWhiteSpace(prompt)) return null;
+
+        foreach (var raw in prompt.Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))
+        {
+            var taskMatch = TaskPromptLineRegex().Match(raw);
+            if (taskMatch.Success)
+                return taskMatch.Groups[1].Value.Trim();
+
+            if (raw.StartsWith("Role:", StringComparison.OrdinalIgnoreCase))
+                continue;
+
+            return raw;
+        }
+
+        return null;
+    }
+
+    /// <summary>
+    /// First commit subject from worker handoff <c>commitLog</c> (strips sha and orchestra tag).
+    /// </summary>
+    public static string? ParseHandoffCommitSubject(string? data)
+    {
+        if (string.IsNullOrEmpty(data)) return null;
+        try
+        {
+            using var doc = JsonDocument.Parse(data);
+            var handoff = GetHandoffElement(doc.RootElement);
+            if (!handoff.TryGetProperty("commitLog", out var logProp)) return null;
+            var log = logProp.GetString()?.Trim();
+            if (string.IsNullOrEmpty(log)) return null;
+
+            var firstLine = log.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                .FirstOrDefault();
+            if (string.IsNullOrEmpty(firstLine)) return null;
+
+            var subject = CommitShaPrefixRegex().Replace(firstLine, "");
+            subject = OrchestraTagPrefixRegex().Replace(subject, "").Trim();
+            return subject.Length > 0 ? subject : null;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Best-effort PR title for a job. Prefers agent-authored handoff title, then linked task title,
+    /// then structured prompt parsing — never the bare <c>Role:</c> metadata line.
+    /// </summary>
+    public static string ResolvePrTitle(Job job, string? handoffData = null, string? taskTitle = null)
+    {
+        var handoffTitle = ParseHandoffPrTitle(handoffData);
+        if (!string.IsNullOrWhiteSpace(handoffTitle))
+            return handoffTitle.Trim();
+
+        if (!string.IsNullOrWhiteSpace(taskTitle))
+            return taskTitle.Trim();
+
+        var fromPrompt = ParseTaskTitleFromPrompt(job.Prompt);
+        if (!string.IsNullOrWhiteSpace(fromPrompt))
+            return fromPrompt;
+
+        var fromCommit = ParseHandoffCommitSubject(handoffData);
+        if (!string.IsNullOrWhiteSpace(fromCommit))
+            return fromCommit;
+
+        return $"Orchestra job {job.Id}";
+    }
+
+    [GeneratedRegex(@"^Task\s+\S+:\s+(.+)$", RegexOptions.IgnoreCase)]
+    private static partial Regex TaskPromptLineRegex();
+
+    [GeneratedRegex(@"^[0-9a-f]{7,40}\s+", RegexOptions.IgnoreCase)]
+    private static partial Regex CommitShaPrefixRegex();
+
+    [GeneratedRegex(@"^\[orchestra:[^\]]+\]\s*", RegexOptions.IgnoreCase)]
+    private static partial Regex OrchestraTagPrefixRegex();
 
     /// <summary>
     /// Worker idle timeout after a turn (mirrors Orchestra.Worker src/config.ts resolveIdleTimeoutMs).

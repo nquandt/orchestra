@@ -468,7 +468,7 @@ step_api() {
   IMG="$ACR_SERVER/orchestra-api"
 
   log "Building API image (linux/amd64, SPA + aca CLI)..."
-  SHA=$(docker_build_image src/Orchestra.Api/Dockerfile src "$IMG" false)
+  SHA=$(docker_build_image src/Orchestra.Api/Dockerfile . "$IMG" false)
 
   docker push "$IMG:latest"
   docker push "$IMG:$SHA"

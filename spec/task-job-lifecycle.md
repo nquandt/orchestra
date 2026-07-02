@@ -139,14 +139,14 @@ Agents on task-linked jobs must leave findings via **`orca task note`** (see [ta
 
 ## PR lifecycle → task status (events pipeline)
 
-PR status checks run through the **same `job-events` queue** as worker events. Lazy refresh and future webhooks are alternate **triggers**; Processor is the single handler.
+PR status checks run through the **same `job-events` queue** as worker events. Lazy refresh and future webhooks are alternate **triggers**; Processor is the single handler. See [api-processor-boundary.md](api-processor-boundary.md) for the full API vs Processor contract (ADR-11).
 
 | Event | Publisher | Task effect |
 |-------|-----------|-------------|
 | `git.branch-pushed` | Worker | none |
 | `job.handoff` | Worker | none |
 | `pr.created` | API / Processor (auto-PR) | `resultArtifacts` += prUrl; linked task → `InReview` |
-| `pr.status-check` | Lazy refresh (`GET /api/tasks*`), `pr.created` follow-up, future scheduler | Processor polls provider (throttled); emits outcome events |
+| `pr.status-check` | Manual refresh (`POST /api/tasks/refresh-pr`, Task Board button), `POST /api/tasks/{id}/refresh-pr`, `pr.created` follow-up, future scheduler | Processor polls provider (throttled); emits outcome events |
 | `pr.merged` | Outcome of status-check **or** future webhook | `Completed` — unlock dependents |
 | `pr.closed` | Outcome of status-check **or** future webhook (not merged) | `Failed` |
 | `pr.status-checked` | Processor (audit) | none — PR still open |
@@ -240,7 +240,7 @@ Edge case — **partial failure:**
 | **P0** (now) | `CreatedBy` job links in UI; `Job.TaskId` column exists; docs (this file) |
 | **P1** | `POST /api/tasks/{id}/run`; set `Job.TaskId` on provision; `GET /api/tasks/{id}/jobs`; Processor `OnJobTerminal` updates task | ✅ Implemented |
 | **P2** | Scheduler service (Ready queue + caps); `POST /api/tasks/{id}/approve`; duplicate-run guard |
-| **P3** | PR merge gate + `InReview` status; `pr.status-check` lazy refresh; dependency unlock on merge | ✅ Implemented |
+| **P3** | PR merge gate + `InReview` status; manual `pr.status-check` refresh; dependency unlock on merge | ✅ Implemented |
 | **P4** | Webhook `POST /webhooks/{provider}` → `pr.merged`/`pr.closed`; scheduled stale checks; project policy UI |
 | **P5** | Branch `orchestra/{taskId}/…`; evaluation queue for `propose` tasks |
 

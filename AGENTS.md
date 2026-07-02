@@ -56,7 +56,7 @@ az account set --subscription 32eb45e9-dda3-45f8-9574-c6f85cafee1a
 
 - **`linux/amd64`** — required for ACA
 - **`--build-arg GIT_SHA`** / **`BUILD_DATE`** — traceability + SPA cache bust
-- **Worker** — always `--no-cache` (npm layers go stale)
+- **Worker** — always `--no-cache` (Bun/npm layers go stale)
 - **API** — `--no-cache` by default (bundled SPA once served stale UI from cache)
 - **Processor** — layer cache allowed unless `--no-cache` is passed
 
@@ -65,7 +65,7 @@ az account set --subscription 32eb45e9-dda3-45f8-9574-c6f85cafee1a
 ./deploy.sh --api --cache      # faster API build if frontend unchanged (risk stale SPA)
 ./deploy.sh --api --no-cache   # explicit fresh build (also affects processor if combined)
 ./deploy.sh --processor        # after Processor / JobLifecycle changes
-./deploy.sh --worker           # after worker.mjs, entrypoint.sh, or npm deps change
+./deploy.sh --worker           # after worker.mjs, entrypoint.sh, or Bun deps change
 ./deploy.sh --api --processor  # typical backend-only deploy
 ```
 
@@ -77,7 +77,7 @@ az account set --subscription 32eb45e9-dda3-45f8-9574-c6f85cafee1a
 | Processor | `orchestra-processor` | `--processor` | SB → SQL, job status, git metadata on Jobs row |
 | Worker | `orchestra-worker` disk | `--worker` | agent sessions inside sandboxes |
 
-The React SPA is **not** deployed separately — it is built inside `src/Orchestra.Api/Dockerfile` (`npm run build` then `dotnet publish` with `DOTNET_RUNNING_IN_CONTAINER=true`).
+The React SPA is **not** deployed separately — it is built inside `src/Orchestra.Api/Dockerfile` (`bun run build` then `dotnet publish` with `DOTNET_RUNNING_IN_CONTAINER=true`).
 
 ### Environment variables (API)
 
@@ -129,10 +129,10 @@ Open http://localhost:5013 in your browser.
 | Change | Steps |
 |--------|-------|
 | API/Processor code | Restart `dotnet run --project src/Orchestra.AppHost` |
-| React frontend | `cd src/Orchestra.Web && npm run build` then restart AppHost |
+| React frontend | `cd src/Orchestra.Web && bun run build` then restart AppHost |
 | Worker image | `docker build -t orchestra-worker src/Orchestra.Worker` (no restart needed) |
 
-**Hot-reload frontend:** `cd src/Orchestra.Api && dotnet run --urls "http://localhost:5013"` + `cd src/Orchestra.Web && npm run dev -- --port 5173 --host` (Vite proxies `/api` to API)
+**Hot-reload frontend:** `cd src/Orchestra.Api && dotnet run --urls "http://localhost:5013"` + `cd src/Orchestra.Web && bun run dev -- --port 5173 --host` (Vite proxies `/api` to API)
 
 ### Configuration
 
@@ -164,20 +164,20 @@ Get the key: `az cognitiveservices account keys list -n <resource-name> -g <reso
 
 **Use the `orca` CLI first** when inspecting Orchestra state — jobs, tasks, events, git/PR diagnostics. Do not reach for raw `curl`, Python one-liners, or `az` queries against the API unless the CLI cannot answer the question.
 
+**Assume `./orca` works.** Run the command from this doc or `spec/cli.md` and trust the output. Do not pre-check whether the CLI is installed, on PATH, or authenticated — do not read CLI source to confirm flags, or fall back to `curl`/SQL/`az` "just in case." Only investigate setup or command syntax when a command actually fails.
+
 The CLI is a Bun + TypeScript (bunli) project — see [src/Orchestra.Cli/README.md](src/Orchestra.Cli/README.md).
-Locally, run it from source with `bun run src/index.ts <args>` (or alias it to `orca`);
-in sandboxes `orca` is already on PATH.
+**Locally, from the repo root, use `./orca`** (bash/git-bash) or **`./orca.cmd`** (cmd/PowerShell) — thin launchers that run the TypeScript source under Bun with no build step. In sandboxes, `orca` is already on PATH.
 
 ```bash
-# Local (from src/Orchestra.Cli): bun run src/index.ts <args>, or build with `bun run build`
-export ORCA_API_URL=https://api.whitesand-cfabba7d.centralus.azurecontainerapps.io
-# Auth (local): az login works automatically after ./deploy.sh --entra; or run orca login once
+# From repo root (defaults ORCA_API_URL to the cloud API; override with export if needed)
+./orca job list
+./orca job status <id>
+./orca job events <id>
+./orca job inspect <id>    # why auto-PR did or did not run
+./orca task list
+# Auth (local): az login works automatically after ./deploy.sh --entra; or run ./orca login once
 # Auth (sandboxes): ORCA_TOKEN is injected — never overridden by az login
-orca job list
-orca job status <id>
-orca job events <id>
-orca job inspect <id>    # why auto-PR did or did not run
-orca task list
 ```
 
 **After the CLI**, check service logs if behavior still does not match persisted state (e.g. processor did not transition a job, auto-PR skipped):

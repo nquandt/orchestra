@@ -4,30 +4,38 @@ FROM mcr.microsoft.com/dotnet/sdk:10.0 AS build
 ARG GIT_SHA=unknown
 ARG BUILD_DATE=unknown
 
-# Install Node.js for SPA build
-RUN curl -fsSL https://deb.nodesource.com/setup_24.x | bash - \
-    && apt-get install -y nodejs
+# Bun workspace install + SPA build (no Node.js)
+RUN curl -fsSL https://bun.sh/install | bash
+ENV PATH="/root/.bun/bin:${PATH}"
 
 WORKDIR /src
 
+# Bun workspaces — package.json stubs for lockfile resolution, then full Web sources
+COPY package.json bun.lock ./
+COPY src/Orchestra.Agent/package.json src/Orchestra.Agent/
+COPY src/Orchestra.Cli/package.json src/Orchestra.Cli/
+COPY src/Orchestra.Web/package.json src/Orchestra.Web/
+COPY src/Orchestra.Worker/package.json src/Orchestra.Worker/
+RUN bun install --frozen-lockfile
+
 # Copy project files for restore
-COPY Orchestra.ServiceDefaults/Orchestra.ServiceDefaults.csproj Orchestra.ServiceDefaults/
-COPY Orchestra.Shared/Orchestra.Shared.csproj Orchestra.Shared/
-COPY Orchestra.Api/Orchestra.Api.csproj Orchestra.Api/
-RUN dotnet restore Orchestra.Api/Orchestra.Api.csproj
+COPY src/Orchestra.ServiceDefaults/Orchestra.ServiceDefaults.csproj src/Orchestra.ServiceDefaults/
+COPY src/Orchestra.Shared/Orchestra.Shared.csproj src/Orchestra.Shared/
+COPY src/Orchestra.Api/Orchestra.Api.csproj src/Orchestra.Api/
+RUN dotnet restore src/Orchestra.Api/Orchestra.Api.csproj
 
 # Copy source and build SPA + API
-COPY Orchestra.ServiceDefaults/ Orchestra.ServiceDefaults/
-COPY Orchestra.Shared/ Orchestra.Shared/
-COPY Orchestra.Api/ Orchestra.Api/
-COPY Orchestra.Web/ Orchestra.Web/
+COPY src/Orchestra.ServiceDefaults/ src/Orchestra.ServiceDefaults/
+COPY src/Orchestra.Shared/ src/Orchestra.Shared/
+COPY src/Orchestra.Api/ src/Orchestra.Api/
+COPY src/Orchestra.Web/ src/Orchestra.Web/
 
-# SPA built here; Orchestra.Api.csproj skips duplicate npm build when DOTNET_RUNNING_IN_CONTAINER=true
+# SPA built here; Orchestra.Api.csproj skips duplicate bun build when DOTNET_RUNNING_IN_CONTAINER=true
 RUN echo "SPA build GIT_SHA=${GIT_SHA} BUILD_DATE=${BUILD_DATE}" \
-    && cd Orchestra.Web && npm ci --legacy-peer-deps --silent && npm run build
+    && bun run --cwd src/Orchestra.Web build
 
 ENV DOTNET_RUNNING_IN_CONTAINER=true
-RUN dotnet publish Orchestra.Api/Orchestra.Api.csproj -c Release -o /app/publish
+RUN dotnet publish src/Orchestra.Api/Orchestra.Api.csproj -c Release -o /app/publish
 
 # Runtime image with aca CLI
 FROM mcr.microsoft.com/dotnet/aspnet:10.0-noble AS final
@@ -38,6 +46,6 @@ RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certifi
 
 WORKDIR /app
 COPY --from=build /app/publish .
-COPY Orchestra.Api/entrypoint.sh /entrypoint.sh
+COPY src/Orchestra.Api/entrypoint.sh /entrypoint.sh
 RUN chmod +x /entrypoint.sh
 ENTRYPOINT ["/entrypoint.sh"]

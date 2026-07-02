@@ -48,7 +48,7 @@ public class JobPullRequestService
     {
         if (!ShouldAutoCreate(job, handoffData)) return null;
 
-        var prTitle = JobLifecycle.ParseHandoffPrTitle(handoffData);
+        var prTitle = await ResolvePrTitleAsync(job, tasks, handoffData, ct);
         return await TryCreateAsync(job, jobs, jobEvents, tasks, prTitle, descriptionOverride: null, automated: true, ct);
     }
 
@@ -75,6 +75,8 @@ public class JobPullRequestService
         job.WorkBranch ??= $"orchestra/{job.Id}";
         if (string.IsNullOrEmpty(job.GitCommitSha))
             return null;
+
+        titleOverride ??= await ResolvePrTitleAsync(job, tasks, handoffData: null, ct);
 
         var credential = await _creds.ResolveCredentialAsync(job.CredentialName, job.RepoUrl, ct);
         if (credential is null)
@@ -137,5 +139,21 @@ public class JobPullRequestService
             });
             throw;
         }
+    }
+
+    private static async Task<string> ResolvePrTitleAsync(
+        Job job,
+        TaskRepository? tasks,
+        string? handoffData,
+        CancellationToken ct)
+    {
+        string? taskTitle = null;
+        if (tasks is not null && !string.IsNullOrEmpty(job.TaskId))
+        {
+            var task = await tasks.GetByIdAsync(job.TaskId);
+            taskTitle = task?.Title;
+        }
+
+        return JobLifecycle.ResolvePrTitle(job, handoffData, taskTitle);
     }
 }

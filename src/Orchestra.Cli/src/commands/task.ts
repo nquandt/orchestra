@@ -319,10 +319,38 @@ const wait = defineCommand({
   },
 });
 
+const refreshPr = defineCommand({
+  name: "refresh-pr",
+  description:
+    "Enqueue PR status checks for tasks with open PRs — usage: orca task refresh-pr [--status InReview]",
+  options: {
+    status: option(z.string().optional(), { description: "Filter by task status (e.g. InReview)" }),
+    role: option(z.string().optional(), { description: "Filter by role" }),
+    "project-id": option(z.string().optional(), { description: "Project ID (default: $ORCA_PROJECT_ID)" }),
+    ...baseOptions,
+  },
+  handler: async ({ flags }) => {
+    const cfg = await resolveConfig(flags);
+    const query: Record<string, string> = {};
+    if (flags.status) query.status = flags.status;
+    if (flags.role) query.roleId = flags.role;
+    if (flags["project-id"] || cfg.projectId) query.projectId = flags["project-id"] || cfg.projectId || "";
+
+    const result = await request(cfg.apiUrl, "/api/tasks/refresh-pr", {
+      method: "POST",
+      token: cfg.token,
+      query,
+    });
+    const enqueued = result?.enqueued ?? 0;
+    success(enqueued > 0 ? `PR status check enqueued for ${enqueued} task(s)` : "No open PRs to check");
+    print(result);
+  },
+});
+
 export default defineGroup({
   name: "task",
   description: "Manage tasks (create, list, get, update, complete, fail, children, wait)",
-  commands: [create, list, get, update, run, approve, jobs, note, complete, fail, children, wait],
+  commands: [create, list, get, update, run, approve, jobs, note, complete, fail, children, wait, refreshPr],
 });
 
 /** Print tasks as an indented dependency tree. */

@@ -153,6 +153,61 @@ public class JobLifecycleTests
     }
 
     [Fact]
+    public void ParseTaskTitleFromPrompt_skips_role_line_and_reads_task_title()
+    {
+        var prompt = """
+            Role: engineer
+            Task abc123: Fix chapter heading slugs in Chapter Zero Strand B
+            Do the work.
+            """;
+        Assert.Equal(
+            "Fix chapter heading slugs in Chapter Zero Strand B",
+            JobLifecycle.ParseTaskTitleFromPrompt(prompt));
+    }
+
+    [Fact]
+    public void ParseTaskTitleFromPrompt_uses_first_non_role_line_for_ad_hoc_jobs()
+    {
+        Assert.Equal("Add health check endpoint", JobLifecycle.ParseTaskTitleFromPrompt("""
+            Add health check endpoint
+            Wire it into Program.cs
+            """));
+    }
+
+    [Fact]
+    public void ParseHandoffCommitSubject_strips_sha_and_orchestra_tag()
+    {
+        var handoff = """
+            {"handoff":{"commitLog":"16b784e [orchestra:3725100c9736] Fix chapter headings\nabc1234 Second commit"}}
+            """;
+        Assert.Equal("Fix chapter headings", JobLifecycle.ParseHandoffCommitSubject(handoff));
+    }
+
+    [Fact]
+    public void ResolvePrTitle_prefers_handoff_then_task_then_prompt_not_role()
+    {
+        var job = new Job
+        {
+            Id = "3725100c9736",
+            Prompt = """
+                Role: engineer
+                Task t1: Fix chapter heading slugs
+                """,
+        };
+
+        Assert.Equal("Agent title", JobLifecycle.ResolvePrTitle(job,
+            """{"handoff":{"prTitle":"Agent title"}}""", "Task board title"));
+
+        Assert.Equal("Task board title", JobLifecycle.ResolvePrTitle(job, handoffData: null, "Task board title"));
+
+        Assert.Equal("Fix chapter heading slugs", JobLifecycle.ResolvePrTitle(job));
+
+        Assert.Equal("From commit", JobLifecycle.ResolvePrTitle(
+            new Job { Id = "j2", Prompt = "Role: engineer" },
+            """{"handoff":{"commitLog":"abc1234 From commit"}}"""));
+    }
+
+    [Fact]
     public void HandoffHasMergeableChanges_requires_pushed_commits_ahead_of_trunk()
     {
         Assert.True(JobLifecycle.HandoffHasMergeableChanges("""

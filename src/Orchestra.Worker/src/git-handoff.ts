@@ -84,13 +84,23 @@ function firstMeaningfulLine(text: string): string | null {
   );
 }
 
+function extractTaskTitleFromPrompt(prompt: string): string | null {
+  for (const line of prompt.split("\n").map((l) => l.trim()).filter(Boolean)) {
+    const taskMatch = /^Task\s+\S+:\s+(.+)$/i.exec(line);
+    if (taskMatch) return taskMatch[1].trim();
+    if (/^Role:/i.test(line)) continue;
+    return line;
+  }
+  return null;
+}
+
 function buildCommitMessage(ctx: WorkerContext): string {
   const prDraft = readPrDraft(ctx);
   const summary = stripNeedsHumanToken(ctx.bestAssistantText || ctx.lastAssistantText);
   const subject =
     prDraft?.title ||
+    extractTaskTitleFromPrompt(ctx.cfg.prompt) ||
     firstMeaningfulLine(summary) ||
-    firstMeaningfulLine(ctx.cfg.prompt)?.slice(0, 100) ||
     "Agent session completed";
   const parts = [`[orchestra:${ctx.cfg.jobId}] ${subject.replace(/\s+/g, " ").slice(0, 120)}`];
   if (summary && summary !== subject) parts.push("", summary.slice(0, 3000));
@@ -142,7 +152,7 @@ export function buildHandoffObject(ctx: WorkerContext): HandoffObject {
     // origin/main ref is missing/stale at handoff even though the branch pushed.
     hasMergeableChanges: ctx.lastPushedCommitSha != null,
     summary: finalSummary,
-    prTitle: prDraft?.title ?? null,
+    prTitle: prDraft?.title ?? extractTaskTitleFromPrompt(ctx.cfg.prompt),
     prDescription: prDraft?.body || finalSummary || null,
     diffStat,
     commitLog,

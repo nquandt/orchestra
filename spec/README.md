@@ -17,6 +17,7 @@
 | [infra.md](infra.md) | Aspire AppHost, Azure resources, local vs cloud |
 | [tasks.md](tasks.md) | Self-orchestrating work queue, task graph, scheduler |
 | [task-job-lifecycle.md](task-job-lifecycle.md) | Tasks triggering jobs, retries, PR merge gate (`InReview` → events pipeline) |
+| [api-processor-boundary.md](api-processor-boundary.md) | API vs Processor responsibilities — CRUD/provision direct; lifecycle/PR via Processor (ADR-11) |
 | [task-notes.md](task-notes.md) | Agent notes on tasks (`orca task note`, `ResultSummary`, validation workflows) |
 | [limits-and-concurrency.md](limits-and-concurrency.md) | Human-steered concurrency: features, caps, spawn limits, auto-run vs propose |
 | [roles.md](roles.md) | Agent roles (PO, Architect, Engineer, Reviewer), team model, feedback loops |
@@ -25,6 +26,8 @@
 | [events-feed-ui.md](events-feed-ui.md) | Global events activity feed UI spec |
 | [ui-navigation.md](ui-navigation.md) | Web UI routing architecture, version display, navigation patterns |
 | [cli.md](cli.md) | `orca` CLI spec — agent-facing command interface for task management, git, and dogfooding |
+| [openspecs/experimental-ast-aware-edit-tool.md](openspecs/experimental-ast-aware-edit-tool.md) | OpenSpec for an experimental AST-aware edit tool for the agent runtime |
+| [openspecs/ripgrep-search-tool.md](openspecs/ripgrep-search-tool.md) | OpenSpec for evaluating ripgrep as a future replacement for grep |
 | [decisions.md](decisions.md) | Open questions, ADRs, trade-off log |
 
 ---

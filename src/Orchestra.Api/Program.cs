@@ -108,25 +108,11 @@ if (builder.Configuration["Sandbox:Provider"] == "aca" ||
 else
     builder.Services.AddSingleton<ISandboxService, DockerSandboxService>();
 
-// Service Bus client for sending job commands (steer, cancel, pr.status-check)
-builder.Services.AddSingleton(sp =>
-{
-    var cfg = sp.GetRequiredService<IConfiguration>();
-    var conn = cfg.GetConnectionString("messaging") ?? cfg["SERVICE_BUS_CONNECTION"] ?? "";
-    if (string.IsNullOrWhiteSpace(conn)
-        || !conn.Contains("Endpoint=", StringComparison.OrdinalIgnoreCase))
-        return null!;
-    try
-    {
-        return new ServiceBusClient(conn);
-    }
-    catch (Exception ex)
-    {
-        sp.GetRequiredService<ILogger<Program>>()
-            .LogWarning(ex, "Invalid Service Bus connection string — SB features disabled");
-        return null!;
-    }
-});
+// Service Bus — same Aspire client as Processor (supports connection string + MI formats).
+var sbConn = builder.Configuration.GetConnectionString("messaging")
+    ?? builder.Configuration["SERVICE_BUS_CONNECTION"];
+if (!string.IsNullOrWhiteSpace(sbConn))
+    builder.AddAzureServiceBusClient("messaging");
 
 builder.Services.AddSingleton<CredentialService>();
 builder.Services.AddHttpClient();
@@ -159,6 +145,10 @@ app.UseAuthorization();
 var startupLogger = app.Services.GetRequiredService<ILogger<Program>>();
 DatabaseMigrator.Migrate(connStr, startupLogger);
 startupLogger.LogInformation("Database migrations complete");
+var sbClient = app.Services.GetService<ServiceBusClient>();
+startupLogger.LogInformation(
+    "Service Bus publisher {Status} (lazy PR refresh, steer/cancel)",
+    sbClient is null ? "disabled" : "enabled");
 
 // --- Auth config (anonymous — consumed by the SPA and CLI to initialize MSAL) ---
 app.MapGet("/api/auth/config", (IConfiguration cfg) => new
@@ -621,11 +611,9 @@ app.MapPost("/api/tasks", async (CreateTaskRequest req, TaskRepository tasks, Pr
 app.MapGet("/api/tasks", async (
     TaskRepository tasks,
     JobRepository jobs,
-    JobEventPublisher eventPublisher,
     string? projectId, string? status, string? roleId, string? parentId) =>
 {
     var list = (await tasks.ListAsync(projectId, status, roleId, parentId)).ToList();
-    await TaskPrRefreshService.EnqueueStatusChecksAsync(list, jobs, eventPublisher);
 
     var jobIds = list
         .SelectMany(t => new[] { ParseAgentJobId(t.CreatedBy), t.AssignedJobId })
@@ -641,15 +629,27 @@ app.MapGet("/api/tasks", async (
     }));
 });
 
+app.MapPost("/api/tasks/refresh-pr", async (
+    TaskRepository tasks,
+    JobRepository jobs,
+    JobEventPublisher eventPublisher,
+    string? projectId, string? status, string? roleId, string? parentId) =>
+{
+    if (!eventPublisher.IsConfigured)
+        return Results.Problem("Service Bus not configured — cannot enqueue PR status checks.");
+
+    var list = (await tasks.ListAsync(projectId, status, roleId, parentId)).ToList();
+    var enqueued = await TaskPrRefreshService.EnqueueStatusChecksAsync(list, jobs, eventPublisher);
+    return Results.Accepted(value: new { enqueued });
+});
+
 app.MapGet("/api/tasks/{id}", async (
     string id,
     TaskRepository tasks,
-    JobRepository jobs,
-    JobEventPublisher eventPublisher) =>
+    JobRepository jobs) =>
 {
     var task = await tasks.GetByIdAsync(id);
     if (task is null) return Results.NotFound();
-    await TaskPrRefreshService.EnqueueStatusChecksAsync([task], jobs, eventPublisher);
 
     var childrenCount = await tasks.CountChildrenAsync(id);
     Job? sourceJob = null;
@@ -676,8 +676,11 @@ app.MapPost("/api/tasks/{id}/refresh-pr", async (
     if (!TaskPrRefreshService.ShouldCheckPrForTask(task, job))
         return Results.BadRequest(new { error = "Task has no completed job with an open PR to check." });
 
-    await TaskPrRefreshService.EnqueueStatusChecksAsync([task], jobs, eventPublisher);
-    return Results.Accepted();
+    if (!eventPublisher.IsConfigured)
+        return Results.Problem("Service Bus not configured — cannot enqueue PR status check.");
+
+    var enqueued = await TaskPrRefreshService.EnqueueStatusChecksAsync([task], jobs, eventPublisher);
+    return Results.Accepted(value: new { enqueued });
 });
 
 app.MapPost("/api/jobs/{id}/refresh-pr", async (
@@ -689,7 +692,11 @@ app.MapPost("/api/jobs/{id}/refresh-pr", async (
     if (job is null) return Results.NotFound();
 
     if (!await TaskPrRefreshService.EnqueueStatusCheckForJobAsync(job, jobs, eventPublisher))
+    {
+        if (!eventPublisher.IsConfigured)
+            return Results.Problem("Service Bus not configured — cannot enqueue PR status check.");
         return Results.BadRequest(new { error = "Job has no open PR to check." });
+    }
 
     return Results.Accepted();
 });

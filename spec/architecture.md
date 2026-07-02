@@ -62,6 +62,8 @@
 
 **Technology:** ASP.NET Core (C#) — native Aspire citizen.
 
+**Boundary:** CRUD, auth, interactive sandbox provision, and `job-commands` (steer/HITL) live in the API. Reactive job/task/PR lifecycle side effects are owned by the Processor — API publishes triggers to `job-events` only. See [api-processor-boundary.md](api-processor-boundary.md) (ADR-11).
+
 **Responsibilities:**
 - **Auth:** Validate Entra ID tokens (JWT), authorize operations
 - **ADO Integration:** Browse orgs, projects, repos, branches via Azure DevOps REST API (using delegated identity or system identity)

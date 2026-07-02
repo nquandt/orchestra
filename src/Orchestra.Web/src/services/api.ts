@@ -323,6 +323,25 @@ export async function fetchTasks(filters?: {
   return res.json();
 }
 
+/** Enqueue PR status checks for tasks with open PRs (In Review / Assigned + completed job). */
+export async function refreshTasksPrStatus(filters?: {
+  projectId?: string;
+  status?: string;
+  roleId?: string;
+}): Promise<{ enqueued: number }> {
+  const params = new URLSearchParams();
+  if (filters?.projectId) params.set('projectId', filters.projectId);
+  if (filters?.status) params.set('status', filters.status);
+  if (filters?.roleId) params.set('roleId', filters.roleId);
+  const qs = params.toString();
+  const res = await apiFetch(`/api/tasks/refresh-pr${qs ? `?${qs}` : ''}`, { method: 'POST' });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.detail || err.error || err.title || `PR refresh failed (${res.status})`);
+  }
+  return res.json();
+}
+
 export async function fetchTask(id: string): Promise<AgentTask> {
   const res = await apiFetch(`/api/tasks/${id}`);
   return res.json();

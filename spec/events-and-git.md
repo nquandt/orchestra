@@ -416,20 +416,23 @@ Migration: `007_jobevents_message_id.sql` (SQL Server) / `006_jobevents_message_
 
 ### PR status pipeline (implemented)
 
-All PR state transitions flow through **`job-events`** → Processor. Triggers are interchangeable; webhooks are optional acceleration.
+All PR state transitions flow through **`job-events`** → Processor. Triggers are interchangeable; webhooks are optional acceleration. The API must not poll GitHub/ADO for PR status directly — it publishes `pr.status-check` only ([api-processor-boundary.md](api-processor-boundary.md)).
 
 ```
 Trigger (any)                    Processor handler
 ─────────────────────────────────────────────────────────
-GET /api/tasks*  ──► pr.status-check ──► PullRequestService.GetStatus
+GET /api/tasks*  ──► (display only; no PR enqueue)
+POST /api/tasks/refresh-pr ──► pr.status-check ──► PullRequestService.GetStatus
 pr.created       ──► pr.status-check       ├─ merged  → pr.merged → task Completed
 (future) webhook ──► pr.merged / pr.closed ├─ closed  → pr.closed → task Failed
 (future) scheduler ──► pr.status-check     └─ open    → pr.status-checked (no-op)
 ```
 
-**Lazy refresh (v1):** `GET /api/tasks` and `GET /api/tasks/{id}` publish `pr.status-check` for each `InReview` task whose job has `PrId` and `PrStatusCheckedAt` older than TTL (default 5 min). API returns current DB state; Task Board polls every ~5s.
+**Manual refresh (v1):** `POST /api/tasks/refresh-pr` (Task Board **Refresh PRs** button, `orca task refresh-pr`) publishes `pr.status-check` for each eligible task (`InReview` or `Assigned` with a completed job and open PR). Respects the same query filters as `GET /api/tasks` (`projectId`, `status`, `roleId`). Task Board still polls `GET /api/tasks` every ~5s for display only — it does **not** enqueue PR checks on each poll.
 
-**Throttle:** Processor skips provider API call if checked recently unless event data has `force: true`.
+**Automatic follow-up:** Processor enqueues `pr.status-check` with `source: pr.created` immediately after auto-PR or manual PR create (one-shot).
+
+**Throttle:** Processor skips provider API call if checked recently unless event data has `force: true` (manual refresh always sets `force: true`).
 
 **Job columns:** `PrId`, `PrProvider`, `PrStatus` (`open` | `merged` | `closed`), `PrStatusCheckedAt`.
 

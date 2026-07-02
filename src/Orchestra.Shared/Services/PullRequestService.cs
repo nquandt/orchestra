@@ -57,11 +57,7 @@ public class PullRequestService
         var targetBranch = StripRefPrefix(job.Branch);
         var title = titleOverride?.Trim();
         if (string.IsNullOrEmpty(title))
-        {
-            var promptLine = job.Prompt.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-                .FirstOrDefault() ?? "Orchestra job";
-            title = $"[Orchestra] {Truncate(promptLine, 120)}";
-        }
+            title = JobLifecycle.ResolvePrTitle(job);
 
         var description = descriptionOverride?.Trim();
         if (string.IsNullOrEmpty(description))

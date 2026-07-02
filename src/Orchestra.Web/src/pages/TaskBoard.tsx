@@ -12,6 +12,7 @@ import {
   fetchTaskJobs,
   fetchProjects,
   fetchModels,
+  refreshTasksPrStatus,
   DEFAULT_MODEL,
   type AgentTask,
   type Job,
@@ -40,6 +41,8 @@ export function TaskBoard() {
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
   const [filterRole, setFilterRole] = useState('');
   const [filterStatus, setFilterStatus] = useState('');
+  const [refreshingPr, setRefreshingPr] = useState(false);
+  const [refreshMessage, setRefreshMessage] = useState<string | null>(null);
   const location = useLocation();
 
   const loadTasks = useCallback(async () => {
@@ -48,6 +51,29 @@ export function TaskBoard() {
     if (filterStatus) filters.status = filterStatus;
     setTasks(await fetchTasks(Object.keys(filters).length ? filters : undefined));
   }, [filterRole, filterStatus]);
+
+  const refreshPrStatus = useCallback(async () => {
+    setRefreshingPr(true);
+    setRefreshMessage(null);
+    try {
+      const filters: Record<string, string> = {};
+      if (filterRole) filters.roleId = filterRole;
+      if (filterStatus) filters.status = filterStatus;
+      const { enqueued } = await refreshTasksPrStatus(
+        Object.keys(filters).length ? filters : undefined,
+      );
+      setRefreshMessage(
+        enqueued > 0
+          ? `Checking ${enqueued} open PR${enqueued !== 1 ? 's' : ''}…`
+          : 'No open PRs to check for current filters.',
+      );
+      await loadTasks();
+    } catch (err) {
+      setRefreshMessage(err instanceof Error ? err.message : 'PR refresh failed');
+    } finally {
+      setRefreshingPr(false);
+    }
+  }, [filterRole, filterStatus, loadTasks]);
 
   // Load tasks on mount and periodically
   useEffect(() => {
@@ -71,9 +97,19 @@ export function TaskBoard() {
     <div>
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1rem' }}>
         <h2 style={{ margin: 0 }}>Task Board</h2>
-        <button onClick={() => setShowForm(!showForm)}>
-          {showForm ? 'Cancel' : '+ Create Task'}
-        </button>
+        <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center' }}>
+          <button
+            type="button"
+            onClick={() => void refreshPrStatus()}
+            disabled={refreshingPr}
+            title="Poll GitHub/ADO for merged or closed PRs and update In Review tasks"
+          >
+            {refreshingPr ? 'Refreshing…' : 'Refresh PRs'}
+          </button>
+          <button onClick={() => setShowForm(!showForm)}>
+            {showForm ? 'Cancel' : '+ Create Task'}
+          </button>
+        </div>
       </div>
 
       <div style={{ display: 'flex', gap: '0.75rem', marginBottom: '1rem', flexWrap: 'wrap' }}>
@@ -94,6 +130,11 @@ export function TaskBoard() {
         <span style={{ color: '#8b949e', fontSize: '0.85rem', alignSelf: 'center' }}>
           {tasks.length} task{tasks.length !== 1 ? 's' : ''}
         </span>
+        {refreshMessage && (
+          <span style={{ color: '#8b949e', fontSize: '0.85rem', alignSelf: 'center' }}>
+            {refreshMessage}
+          </span>
+        )}
       </div>
 
       {showForm && (

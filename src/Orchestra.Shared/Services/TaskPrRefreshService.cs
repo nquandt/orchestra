@@ -5,7 +5,7 @@ using Orchestra.Shared.Models;
 namespace Orchestra.Shared.Services;
 
 /// <summary>
-/// Publishes pr.status-check events for tasks waiting on a downstream PR (lazy refresh trigger).
+/// Publishes pr.status-check events for tasks waiting on a downstream PR (manual refresh trigger).
 /// </summary>
 public static class TaskPrRefreshService
 {
@@ -23,13 +23,15 @@ public static class TaskPrRefreshService
         && (!string.IsNullOrEmpty(job.PrUrl) || job.PrId is not null)
         && job.PrStatus is not ("merged" or "closed");
 
-    public static async Task EnqueueStatusChecksAsync(
+    public static async Task<int> EnqueueStatusChecksAsync(
         IEnumerable<AgentTask> tasks,
         JobRepository jobs,
-        JobEventPublisher publisher)
+        JobEventPublisher publisher,
+        string source = "manual-refresh")
     {
-        if (!publisher.IsConfigured) return;
+        if (!publisher.IsConfigured) return 0;
 
+        var enqueued = 0;
         foreach (var task in tasks)
         {
             if (string.IsNullOrEmpty(task.AssignedJobId))
@@ -41,11 +43,14 @@ public static class TaskPrRefreshService
 
             await publisher.PublishAsync(job!.Id, "pr.status-check", new
             {
-                source = "lazy-refresh",
+                source,
                 taskId = task.Id,
                 force = true,
             });
+            enqueued++;
         }
+
+        return enqueued;
     }
 
     public static async Task<bool> EnqueueStatusCheckForJobAsync(
