@@ -42,10 +42,13 @@ builder.Services.AddSingleton<IDbConnectionFactory>(new DbConnectionFactory(conn
 builder.Services.AddScoped<JobRepository>();
 builder.Services.AddScoped<JobEventRepository>();
 builder.Services.AddScoped<TaskRepository>();
+builder.Services.AddScoped<ProjectRepository>();
 builder.Services.AddScoped<JobSummarizer>();
 builder.Services.AddScoped<AiSummaryGenerator>();
 builder.Services.AddSingleton<CredentialService>();
 builder.Services.AddHttpClient();
+builder.Services.AddSingleton<RepoBranchResolver>();
+builder.Services.AddScoped<JobProjectService>();
 builder.Services.AddSingleton<PullRequestService>();
 builder.Services.AddSingleton(sp => new JobEventPublisher(sp.GetRequiredService<ServiceBusClient>()));
 builder.Services.AddSingleton<PrEventHandler>();
@@ -228,20 +231,20 @@ public class JobEventProcessor : BackgroundService
         {
             // Idempotent cancellation: set job Cancelled, sync linked task (if any),
             // and delete sandbox (if ContainerId present).
-            var job = await jobs.GetByIdAsync(evt.JobId);
-            if (job is null) return;
+            var cancelJob = await jobs.GetByIdAsync(evt.JobId);
+            if (cancelJob is null) return;
 
-            if (job.Status is not JobStatuses.Cancelled)
+            if (cancelJob.Status is not JobStatuses.Cancelled)
             {
-                job.Status = JobStatuses.Cancelled;
-                job.CompletedAt = DateTime.UtcNow;
-                await jobs.UpdateAsync(job);
+                cancelJob.Status = JobStatuses.Cancelled;
+                cancelJob.CompletedAt = DateTime.UtcNow;
+                await jobs.UpdateAsync(cancelJob);
             }
 
-            if (!string.IsNullOrEmpty(job.TaskId))
-                await TaskLifecycle.SyncFromJobAsync(scope.ServiceProvider.GetRequiredService<TaskRepository>(), job);
+            if (!string.IsNullOrEmpty(cancelJob.TaskId))
+                await TaskLifecycle.SyncFromJobAsync(scope.ServiceProvider.GetRequiredService<TaskRepository>(), cancelJob);
 
-            await TryDeleteSandboxAsync(scope, job, ct);
+            await TryDeleteSandboxAsync(scope, cancelJob, ct);
             return;
         }
 
@@ -303,6 +306,8 @@ public class JobEventProcessor : BackgroundService
             return;
         }
         if (job.Status is JobStatuses.Completed or JobStatuses.Failed or JobStatuses.Cancelled)
+        {
+            if (!appended)
             {
                 _logger.LogInformation(
                     "Redelivered {EventType} for job {JobId} (already {Status}) — running idempotent follow-ups",
