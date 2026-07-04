@@ -312,4 +312,12 @@ public class JobLifecycleTests
         Assert.Equal(JobStatuses.Failed, job.Status);
         Assert.Equal("worker hard timeout", job.ErrorMessage);
     }
+
+
+    [Fact]
+    public void StatusAfterJobTerminal_maps_cancelled_to_ready()
+    {
+        var job = new Job { Id = "j1", TaskId = "t1", GitCommitSha = null };
+        Assert.Equal(TaskStatuses.Ready, TaskLifecycle.StatusAfterJobTerminal(JobStatuses.Cancelled, "auto-continue", job));
+    }
 }

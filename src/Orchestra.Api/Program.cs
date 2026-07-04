@@ -311,19 +311,40 @@ app.MapPost("/api/jobs", async (
 app.MapDelete("/api/jobs/{id}", async (
     string id,
     JobRepository jobs,
-    TaskRepository tasks,
-    ISandboxService sandbox) =>
+    ISandboxService sandbox,
+    JobEventPublisher eventPublisher,
+    Azure.Messaging.ServiceBus.ServiceBusClient? sbClient) =>
 {
     var job = await jobs.GetByIdAsync(id);
     if (job is null) return Results.NotFound();
 
-    if (!string.IsNullOrEmpty(job.ContainerId))
-        try { await sandbox.DeleteAsync(job.ContainerId); } catch { }
+    // Route cancellation through Processor via job-events so DB task sync + sandbox cleanup
+    // happen in one place (consistent with worker-terminal paths).
 
-    job.Status = JobStatuses.Cancelled;
-    job.CompletedAt = DateTime.UtcNow;
-    await jobs.UpdateAsync(job);
-    await TaskLifecycle.SyncFromJobAsync(tasks, job);
+    // Best-effort fast worker stop: send cancel command when job is accepting input.
+    var shouldSendCancelCommand = job.Status is JobStatuses.Running or JobStatuses.Paused or JobStatuses.WaitingHuman;
+    if (shouldSendCancelCommand && sbClient is not null)
+    {
+        try
+        {
+            var sender = sbClient.CreateSender("job-commands");
+            await sender.SendMessagesAsync([
+                new ServiceBusMessage(JsonSerializer.Serialize(new { type: "cancel" }))
+                {
+                    ApplicationProperties = { ["jobId"] = id }
+                }
+            ]);
+            await sender.CloseAsync();
+        }
+        catch { /* best-effort only */ }
+    }
+
+    await eventPublisher.PublishAsync(
+        jobId: job.Id,
+        eventType: "job.cancelled",
+        data: new { jobId = job.Id },
+        ct: default);
+
     return Results.Ok(job);
 });
 
