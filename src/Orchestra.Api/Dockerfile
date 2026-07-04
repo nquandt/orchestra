@@ -5,7 +5,9 @@ ARG GIT_SHA=unknown
 ARG BUILD_DATE=unknown
 
 # Bun workspace install + SPA build (no Node.js)
-RUN curl -fsSL https://bun.sh/install | bash
+RUN apt-get update && apt-get install -y --no-install-recommends curl unzip \
+    && rm -rf /var/lib/apt/lists/* \
+    && curl -fsSL https://bun.sh/install | bash
 ENV PATH="/root/.bun/bin:${PATH}"
 
 WORKDIR /src

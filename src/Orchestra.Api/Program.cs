@@ -329,7 +329,7 @@ app.MapDelete("/api/jobs/{id}", async (
         {
             var sender = sbClient.CreateSender("job-commands");
             await sender.SendMessagesAsync([
-                new ServiceBusMessage(JsonSerializer.Serialize(new { type: "cancel" }))
+                new ServiceBusMessage(JsonSerializer.Serialize(new { type = "cancel" }))
                 {
                     ApplicationProperties = { ["jobId"] = id }
                 }

@@ -8,9 +8,27 @@ import { execFileSync } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, renameSync, rmSync } from "node:fs";
 import { dirname } from "node:path";
 import { stripGitCredentials } from "../logging.js";
+import { setupGitCredentials } from "./credentials.js";
 import { bootErr, bootLog } from "./log.js";
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+/** Prefer PAT-in-URL for clone when available — credential.helper can miss on cold sandbox boot. */
+function authenticatedCloneUrl(cleanUrl: string): string {
+  const pat = process.env.GITHUB_PAT?.trim();
+  if (!pat) return cleanUrl;
+  try {
+    const u = new URL(cleanUrl);
+    if (u.hostname === "github.com") {
+      u.username = "x-access-token";
+      u.password = pat;
+      return u.toString();
+    }
+  } catch {
+    /* fall through */
+  }
+  return cleanUrl;
+}
 
 /** Move a directory, falling back to copy+remove across filesystems. */
 function moveDir(from: string, to: string): void {
@@ -43,6 +61,9 @@ export async function prepareRepo(): Promise<boolean> {
   const clean = stripGitCredentials(repoUrl);
   process.env.ORCHESTRA_BRANCH = `orchestra/${jobId}`;
 
+  // Re-apply credentials immediately before clone (env may not have been visible at first boot).
+  setupGitCredentials();
+  const cloneUrl = authenticatedCloneUrl(clean);
   const maxAttempts = 3;
   let cloned = false;
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
@@ -53,7 +74,7 @@ export async function prepareRepo(): Promise<boolean> {
     try {
       execFileSync(
         "git",
-        ["clone", "--branch", trunk, "--single-branch", "--depth=1", clean, staging],
+        ["clone", "--branch", trunk, "--single-branch", "--depth=1", cloneUrl, staging],
         { stdio: ["ignore", "ignore", "pipe"] },
       );
       moveDir(staging, repoDir);

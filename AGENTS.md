@@ -132,6 +132,16 @@ Open http://localhost:5013 in your browser.
 | React frontend | `cd src/Orchestra.Web && bun run build` then restart AppHost |
 | Worker image | `docker build -t orchestra-worker src/Orchestra.Worker` (no restart needed) |
 
+### Tests
+
+**SQL integration tests** use [Testcontainers](https://dotnet.testcontainers.org/) (`Testcontainers.MsSql`) — requires Docker. Shared fixture: `tests/Orchestra.Shared.Tests/Infrastructure/SqlServerFixture.cs` spins up SQL Server, runs DbUp migrations from `Orchestra.Shared`, and exposes a connection string via `[Collection(SqlServerCollection.Name)]`.
+
+```bash
+dotnet test tests/Orchestra.Shared.Tests/Orchestra.Shared.Tests.csproj
+```
+
+**TODO:** Several repository tests still use hand-rolled **SQLite** schemas (e.g. `TaskRepositoryListTests`). Refactor these onto `SqlServerFixture` over time — one real schema via migrations is simpler to maintain than duplicating table DDL per test file.
+
 **Hot-reload frontend:** `cd src/Orchestra.Api && dotnet run --urls "http://localhost:5013"` + `cd src/Orchestra.Web && bun run dev -- --port 5173 --host` (Vite proxies `/api` to API)
 
 ### Configuration
