@@ -1,0 +1,41 @@
+name: Publish JSR (@orchestra/pipeline)
+
+on:
+  push:
+    tags:
+      - "pipeline-v*"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write # OIDC for JSR — link package to this repo on jsr.io first
+
+jobs:
+  publish:
+    name: jsr publish @orchestra/pipeline
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: src/Orchestra.Pipeline
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Read package version
+        id: version
+        run: |
+          VERSION=$(node -p "require('./jsr.json').version")
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "Publishing @orchestra/pipeline@$VERSION"
+
+      - name: Dry run (validate package)
+        run: npx jsr publish --dry-run
+
+      - name: Publish to JSR
+        run: npx jsr publish
+
+      - name: Summary
+        run: |
+          echo "Published @orchestra/pipeline@${{ steps.version.outputs.version }}"
+          echo "https://jsr.io/@orchestra/pipeline@${{ steps.version.outputs.version }}"

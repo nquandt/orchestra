@@ -223,7 +223,7 @@ orca whoami
   "role": "engineer",
   "branch": "orchestra/7d92b8d7e7c8",
   "repoUrl": "https://dev.azure.com/myorg/myproject/_git/myrepo",
-  "apiUrl": "https://api.whitesand-cfabba7d.centralus.azurecontainerapps.io"
+  "apiUrl": "https://api.example.azurecontainerapps.io"
 }
 ```
 

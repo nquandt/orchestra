@@ -120,7 +120,7 @@ The cloud deploy creates a **dedicated resource group** with everything Orchestr
 
 ## Cloud SQL (`orchestradb-v2`)
 
-Production database: **`orchestradb-v2`** on the Aspire-provisioned SQL server in `rg-orchestra-v2`.
+Production database: **`orchestradb-v2`** on the Aspire-provisioned SQL server in your resource group (`ORCHESTRA_AZURE_RESOURCE_GROUP`).
 
 | Setting | Value |
 |---------|--------|
@@ -147,7 +147,7 @@ sqlcmd -G -S sql-<hash>.database.windows.net -d orchestradb-v2 \
 Remove the firewall rule when done (name printed by `--db-access`):
 
 ```bash
-az sql server firewall-rule delete -g rg-orchestra-v2 -s <sql-server> -n <rule-name>
+az sql server firewall-rule delete -g "$ORCHESTRA_AZURE_RESOURCE_GROUP" -s <sql-server> -n <rule-name>
 ```
 
 **Do not** disable Entra-only auth or open `0.0.0.0/0` without an explicit security review — use per-IP rules via `--db-access` instead.
@@ -259,13 +259,25 @@ wss.on('connection', ws => {
 
 | Variable | Source | Description |
 |----------|--------|-------------|
-| `AZURE_SUBSCRIPTION_ID` | Aspire / ACA env | `32eb45e9-dda3-45f8-9574-c6f85cafee1a` |
+| `AZURE_SUBSCRIPTION_ID` | Aspire / ACA env | Your Azure subscription ID (`ORCHESTRA_AZURE_SUBSCRIPTION_ID`) |
 | `ACA_SANDBOX_GROUP` | Aspire / ACA env | Name of the sandbox group |
 | `ACA_RESOURCE_GROUP` | Aspire / ACA env | Resource group containing sandbox group |
 | `ADO_SP_CLIENT_ID` | Aspire / Key Vault ref | Service principal for ADO access |
 | `ADO_SP_SECRET` | Key Vault | SP secret for ADO PAT generation |
 | `ADO_ORGANIZATION_URL` | App config | Base URL for ADO REST API |
 | `WORKER_IMAGE` | Aspire / ACR | Full image reference for worker Docker image |
+
+### SPA build (optional — Azure sandbox portal link)
+
+Set at `bun run build` time to show the **Sandbox** link on job pages:
+
+| Variable | Description |
+|----------|-------------|
+| `VITE_ACA_SUBSCRIPTION_ID` | Azure subscription ID |
+| `VITE_ACA_RESOURCE_GROUP` | Resource group containing the sandbox group |
+| `VITE_ACA_SANDBOX_GROUP` | ACA sandbox group name |
+
+If unset, the link is hidden (local dev default).
 
 ---
 

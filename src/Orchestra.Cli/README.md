@@ -6,12 +6,12 @@ dogfooding. Written in TypeScript with [bunli](https://bunli.dev) and run by Bun
 ## Requirements
 
 - [Bun](https://bun.sh) (the worker image is Bun-based; install locally for dev)
-- Auth: `ORCA_API_URL` set, plus either `az login` (local) or `ORCA_TOKEN` (sandboxes).
-  See [../../LOCAL_AUTH.md](../../LOCAL_AUTH.md).
+- Auth: `ORCA_API_URL` set (defaults to `http://localhost:5013` via `./orca`), plus either `az login` (local) or `ORCA_TOKEN` (sandboxes).
+  See [`spec/security.md`](../../spec/security.md) and [`deploy.env.example`](../../deploy.env.example).
 
 ```bash
 bun install                 # once, from this directory
-export ORCA_API_URL=https://api.whitesand-cfabba7d.centralus.azurecontainerapps.io
+export ORCA_API_URL=http://localhost:5013   # optional — ./orca sets this by default
 ```
 
 ## Run (development)

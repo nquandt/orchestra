@@ -88,7 +88,7 @@ Options considered:
 
 **Status:** ✅ Decided
 
-**Decision:** ACA for both Orchestrator and Frontend. Subscription: `32eb45e9-dda3-45f8-9574-c6f85cafee1a`. Sandbox group already exists.
+**Decision:** ACA for both Orchestrator and Frontend. Subscription and resource group are configured per deployment (`deploy.local.env` — see `deploy.env.example`).
 
 ### ADR-06: Data Access — Dapper + DbUp over EF Core
 

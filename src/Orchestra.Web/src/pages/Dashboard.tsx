@@ -137,7 +137,7 @@ function StatusBadge({ status, archived }: { status: string; archived?: boolean 
 }
 
 function NewJobForm({ onCreated }: { onCreated: () => void }) {
-  const [repoUrl, setRepoUrl] = useState('https://github.com/nquandt/orchestra');
+  const [repoUrl, setRepoUrl] = useState('https://github.com/example-org/example-repo');
   const [prompt, setPrompt] = useState('');
   const [branch, setBranch] = useState('');
   const [detectedBranch, setDetectedBranch] = useState<string | null>(null);

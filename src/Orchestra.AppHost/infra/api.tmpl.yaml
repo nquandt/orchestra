@@ -71,11 +71,11 @@ properties:
           - name: Sandbox__Region
             value: centralus
           - name: Sandbox__ResourceGroup
-            value: rg-orchestra-v2
+            value: '{{ .Env.AZURE_RESOURCE_GROUP }}'
           - name: Sandbox__SubscriptionId
-            value: 32eb45e9-dda3-45f8-9574-c6f85cafee1a
+            value: '{{ .Env.AZURE_SUBSCRIPTION_ID }}'
           - name: Sandbox__WorkerImage
-            value: acrmaylu52wmwjps.azurecr.io/orchestra-worker:latest
+            value: '{{ .Env.AZURE_CONTAINER_REGISTRY_ENDPOINT }}/orchestra-worker:latest'
           - name: ConnectionStrings__keyvault
             secretRef: connectionstrings--keyvault
           - name: ConnectionStrings__messaging

@@ -1,0 +1,128 @@
+name: Deploy (Azure)
+
+on:
+  workflow_dispatch:
+    inputs:
+      target:
+        description: What to deploy
+        required: true
+        default: api-processor
+        type: choice
+        options:
+          - api
+          - processor
+          - worker
+          - api-processor
+          - all-images
+          - infra
+          - entra
+      api_cache:
+        description: Allow Docker layer cache for API (faster; SPA may be stale)
+        required: false
+        default: false
+        type: boolean
+
+  push:
+    branches: [main]
+    paths:
+      - 'src/**'
+      - 'infra/**'
+      - 'deploy.sh'
+      - '.github/workflows/deploy-azure.yml'
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: deploy-azure-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: Deploy to Azure
+    runs-on: ubuntu-latest
+    environment: production
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Resolve deploy target
+        id: target
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "value=${{ inputs.target }}" >> "$GITHUB_OUTPUT"
+            echo "api_cache=${{ inputs.api_cache }}" >> "$GITHUB_OUTPUT"
+          else
+            echo "value=api-processor" >> "$GITHUB_OUTPUT"
+            echo "api_cache=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Azure login (OIDC)
+        uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.ORCHESTRA_AZURE_SUBSCRIPTION_ID }}
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+
+      - name: Install Azure Developer CLI
+        run: curl -fsSL https://aka.ms/install-azd.sh | bash
+
+      - name: Install aca CLI
+        run: curl -fsSL https://aka.ms/aca-cli-install | sh
+
+      - name: Add tools to PATH
+        run: |
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          aca --version
+
+      - name: Write deploy.local.env
+        env:
+          ORCHESTRA_AZURE_SUBSCRIPTION_ID: ${{ secrets.ORCHESTRA_AZURE_SUBSCRIPTION_ID }}
+          ORCHESTRA_AZURE_RESOURCE_GROUP: ${{ secrets.ORCHESTRA_AZURE_RESOURCE_GROUP }}
+          ORCHESTRA_AZD_ENV: ${{ secrets.ORCHESTRA_AZD_ENV }}
+          ORCHESTRA_AZURE_LOCATION: ${{ secrets.ORCHESTRA_AZURE_LOCATION }}
+          ORCHESTRA_SANDBOX_GROUP: ${{ secrets.ORCHESTRA_SANDBOX_GROUP }}
+          ORCHESTRA_FOUNDRY_RESOURCE: ${{ secrets.ORCHESTRA_FOUNDRY_RESOURCE }}
+          ORCHESTRA_FOUNDRY_PROJECT: ${{ secrets.ORCHESTRA_FOUNDRY_PROJECT }}
+          ORCHESTRA_ENTRA_APP_CLIENT_ID: ${{ secrets.ORCHESTRA_ENTRA_APP_CLIENT_ID }}
+          ORCHESTRA_ENTRA_TENANT_ID: ${{ secrets.ORCHESTRA_ENTRA_TENANT_ID }}
+          ORCHESTRA_SANDBOX_WORKER_MI_CLIENT_ID: ${{ secrets.ORCHESTRA_SANDBOX_WORKER_MI_CLIENT_ID }}
+          ORCHESTRA_API_URL: ${{ secrets.ORCHESTRA_API_URL }}
+        run: bash .github/scripts/write-deploy-env.sh
+
+      - name: Deploy
+        run: |
+          set -euo pipefail
+          TARGET="${{ steps.target.outputs.value }}"
+          CACHE="${{ steps.target.outputs.api_cache }}"
+          FLAGS=()
+
+          case "$TARGET" in
+            api)              FLAGS=(--api) ;;
+            processor)        FLAGS=(--processor) ;;
+            worker)           FLAGS=(--worker) ;;
+            api-processor)    FLAGS=(--api --processor) ;;
+            all-images)       FLAGS=(--api --processor --worker) ;;
+            infra)            FLAGS=(--infra) ;;
+            entra)            FLAGS=(--entra) ;;
+            *) echo "Unknown target: $TARGET"; exit 1 ;;
+          esac
+
+          if [ "$CACHE" = "true" ]; then
+            FLAGS+=(--cache)
+          fi
+
+          echo "Running: ./deploy.sh ${FLAGS[*]}"
+          ./deploy.sh "${FLAGS[@]}"

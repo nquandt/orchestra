@@ -1,12 +1,12 @@
 # Agent Context — Orchestra
 
-> Canonical agent instructions. See also `HANDOFF.md` for current state and `spec/` for architecture.
+> Canonical agent instructions. See `spec/` for architecture and [`README.md`](README.md) for orientation.
 
 ## What is this project?
 
 Orchestra is a cloud-hosted agent orchestration platform. It runs a custom-built coding agent (`@orchestra/agent`, see `src/Orchestra.Agent/`) in Azure Container Apps Sandboxes, uses Azure AI Foundry for models, and exposes a React SPA (served from the API) for launching and observing coding agents.
 
-**Live dashboard:** https://api.whitesand-cfabba7d.centralus.azurecontainerapps.io
+**Local dashboard:** http://localhost:5013 (after `dotnet run --project src/Orchestra.AppHost`)
 
 ## Project structure
 
@@ -31,7 +31,8 @@ spec/                        → Architecture specs
 ### Prerequisites
 
 ```bash
-az account set --subscription 32eb45e9-dda3-45f8-9574-c6f85cafee1a
+cp deploy.env.example deploy.local.env   # fill in your Azure subscription / RG / azd env
+az account set --subscription "$ORCHESTRA_AZURE_SUBSCRIPTION_ID"
 # Requires: az, azd, docker, aca CLI, dotnet
 ```
 
@@ -86,7 +87,7 @@ Set by `deploy.sh --api` on the `api` container app:
 - `Orchestra__ApiUrl` — public API/dashboard base URL
 - `Orchestra__PublicUrl` — same; used in PR descriptions to link back to `/jobs/{id}`
 
-Aspire local/cloud defaults live in `src/Orchestra.AppHost/AppHost.cs` (`.WithEnvironment(...)`). **All Container App env/connection-string updates go through `deploy.sh`** — do not run ad-hoc `az containerapp update`. After DB migration changes, run `./deploy.sh --db` then `./deploy.sh --api`.
+Aspire local/cloud defaults read from environment variables (see `deploy.env.example`, `.env.example`, and `src/Orchestra.AppHost/AppHost.cs`). **All Container App env/connection-string updates go through `deploy.sh`** — do not run ad-hoc `az containerapp update`. After DB migration changes, run `./deploy.sh --db` then `./deploy.sh --api`.
 
 ### When to deploy what
 
@@ -140,6 +141,8 @@ Open http://localhost:5013 in your browser.
 dotnet test tests/Orchestra.Shared.Tests/Orchestra.Shared.Tests.csproj
 ```
 
+**Pre-push / CI validation (in progress):** Contract in `.orchestra/pipeline.yaml`; entry point `./scripts/validate.sh` or `orca pipeline run validate`. Runner is scaffold-only until Phase 1 — see `spec/spikes/s07-agent-pre-push-validation.md`.
+
 **TODO:** Several repository tests still use hand-rolled **SQLite** schemas (e.g. `TaskRepositoryListTests`). Refactor these onto `SqlServerFixture` over time — one real schema via migrations is simpler to maintain than duplicating table DDL per test file.
 
 **Hot-reload frontend:** `cd src/Orchestra.Api && dotnet run --urls "http://localhost:5013"` + `cd src/Orchestra.Web && bun run dev -- --port 5173 --host` (Vite proxies `/api` to API)
@@ -149,8 +152,8 @@ dotnet test tests/Orchestra.Shared.Tests/Orchestra.Shared.Tests.csproj
 `.env` at repo root (gitignored) for local Azure AI Foundry credentials:
 
 ```env
-FOUNDRY_RESOURCE_ID=alwaysonaiiirla6dym62tk
-FOUNDRY_PROJECT_ID=alwaysonproj
+FOUNDRY_RESOURCE_ID=your-foundry-resource-name
+FOUNDRY_PROJECT_ID=your-foundry-project-id
 FOUNDRY_AUTH_TYPE=api-key
 FOUNDRY_API_KEY=<your-foundry-api-key>
 ```
@@ -180,7 +183,7 @@ The CLI is a Bun + TypeScript (bunli) project — see [src/Orchestra.Cli/README.
 **Locally, from the repo root, use `./orca`** (bash/git-bash) or **`./orca.cmd`** (cmd/PowerShell) — thin launchers that run the TypeScript source under Bun with no build step. In sandboxes, `orca` is already on PATH.
 
 ```bash
-# From repo root (defaults ORCA_API_URL to the cloud API; override with export if needed)
+# From repo root (defaults ORCA_API_URL to http://localhost:5013; override for cloud)
 ./orca job list
 ./orca job status <id>
 ./orca job events <id>
@@ -193,8 +196,8 @@ The CLI is a Bun + TypeScript (bunli) project — see [src/Orchestra.Cli/README.
 **After the CLI**, check service logs if behavior still does not match persisted state (e.g. processor did not transition a job, auto-PR skipped):
 
 ```bash
-az containerapp logs show -n processor -g rg-orchestra-v2 --tail 100
-az containerapp logs show -n api -g rg-orchestra-v2 --tail 100
+az containerapp logs show -n processor -g "$ORCHESTRA_AZURE_RESOURCE_GROUP" --tail 100
+az containerapp logs show -n api -g "$ORCHESTRA_AZURE_RESOURCE_GROUP" --tail 100
 ```
 
 **If you need data the CLI cannot surface**, add an API endpoint and an `orca` subcommand (keep them in sync). Prefer extending `orca job` / `orca task` over ad-hoc scripts — see `spec/cli.md`.
@@ -328,4 +331,4 @@ IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'UX_JobEvents_ServiceBusId
 - `spec/README.md` — document map
 - `spec/events-and-git.md` — events, git branches, PR flow
 - `spec/infra.md` — Aspire, Dockerfiles, cloud topology
-- `HANDOFF.md` — current state, live URLs, active issues
+- `spec/TODO-public-ification.md` — public repo + JSR publish checklist

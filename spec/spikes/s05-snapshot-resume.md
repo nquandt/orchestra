@@ -4,7 +4,7 @@
 **Status:** Complete  
 **CLI:** `aca 1.0.0-preview.1`  
 **Region:** centralus  
-**Subscription:** 32eb45e9-dda3-45f8-9574-c6f85cafee1a
+**Subscription:** `<your-subscription-id>` (see `deploy.env.example`)
 
 ---
 

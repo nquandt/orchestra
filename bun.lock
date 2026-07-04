@@ -29,12 +29,25 @@
         "@azure/msal-node": "^2",
         "@bunli/core": "^0.9.1",
         "@orchestra/agent": "file:../Orchestra.Agent",
+        "@orchestra/pipeline": "workspace:*",
         "zod": "^4",
       },
       "devDependencies": {
         "@types/bun": "latest",
         "@types/node": "^22",
         "bunli": "^0.9.1",
+        "typescript": "^5",
+      },
+    },
+    "src/Orchestra.Pipeline": {
+      "name": "@orchestra/pipeline",
+      "version": "0.1.0",
+      "bin": {
+        "orchestra-pipeline": "src/cli.ts",
+      },
+      "devDependencies": {
+        "@types/bun": "latest",
+        "@types/node": "^22",
         "typescript": "^5",
       },
     },
@@ -278,6 +291,8 @@
     "@orchestra/agent": ["@orchestra/agent@workspace:src/Orchestra.Agent"],
 
     "@orchestra/cli": ["@orchestra/cli@workspace:src/Orchestra.Cli"],
+
+    "@orchestra/pipeline": ["@orchestra/pipeline@workspace:src/Orchestra.Pipeline"],
 
     "@oven/bun-darwin-aarch64": ["@oven/bun-darwin-aarch64@1.3.14", "", { "os": "darwin", "cpu": "arm64" }, "sha512-Omj20SuiHBOUjUBIyqtkNjSUIjOtEOJwmbix/ZyFH4BaQ6OZTaaRWIR4TjHVz0yadHgli6lLTiAh1uarnvD49A=="],
 

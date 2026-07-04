@@ -17,6 +17,14 @@ interface ChatMessage {
   logLevel?: 'info' | 'error';
 }
 
+function sandboxPortalUrl(containerId: string): string | null {
+  const sub = import.meta.env.VITE_ACA_SUBSCRIPTION_ID;
+  const rg = import.meta.env.VITE_ACA_RESOURCE_GROUP;
+  const group = import.meta.env.VITE_ACA_SANDBOX_GROUP;
+  if (!sub || !rg || !group) return null;
+  return `https://sandboxes.azure.com/sandbox-groups/${sub}/${rg}/${group}/sandboxes/${containerId}`;
+}
+
 // Raw pi SDK event — we only care about the shape we use
 type RpcEvent = Record<string, any>;
 
@@ -616,9 +624,9 @@ export function JobView({ jobId, onBack }: { jobId: string; onBack: () => void }
             />
             Worker logs
           </label>
-          {job?.containerId && (
+          {job?.containerId && sandboxPortalUrl(job.containerId) && (
             <a
-              href={`https://sandboxes.azure.com/sandbox-groups/32eb45e9-dda3-45f8-9574-c6f85cafee1a/rg-orchestra-v2/orchestra-sandbox-group/sandboxes/${job.containerId}`}
+              href={sandboxPortalUrl(job.containerId)!}
               target="_blank" rel="noreferrer"
               style={{ fontSize: '0.85rem', padding: '6px 14px', border: '1px solid #444', borderRadius: '4px', backgroundColor: '#21262d', color: '#c9d1d9', textDecoration: 'none' }}
             >🖥 Sandbox</a>

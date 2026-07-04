@@ -1,5 +1,19 @@
 var builder = DistributedApplication.CreateBuilder(args);
 
+static string Env(string key, string defaultValue = "") =>
+    Environment.GetEnvironmentVariable(key) ?? defaultValue;
+
+var sandboxGroup = Env("ORCHESTRA_SANDBOX_GROUP", "orchestra-sandbox-group");
+var sandboxRg = Env("ORCHESTRA_AZURE_RESOURCE_GROUP");
+var sandboxSub = Env("ORCHESTRA_AZURE_SUBSCRIPTION_ID");
+var sandboxRegion = Env("ORCHESTRA_AZURE_LOCATION", "centralus");
+var apiUrl = Env("ORCHESTRA_API_URL", "http://localhost:5013");
+var foundryResource = Env("ORCHESTRA_FOUNDRY_RESOURCE", "orchestra-project");
+var foundryProject = Env("ORCHESTRA_FOUNDRY_PROJECT", foundryResource);
+var entraTenant = Env("ORCHESTRA_ENTRA_TENANT_ID");
+var entraClient = Env("ORCHESTRA_ENTRA_APP_CLIENT_ID");
+var workerMiClientId = Env("ORCHESTRA_SANDBOX_WORKER_MI_CLIENT_ID");
+
 // --- Infrastructure ---
 
 // Database: SQL Server locally, Azure SQL in cloud
@@ -32,25 +46,25 @@ var api = builder.AddProject<Projects.Orchestra_Api>("api")
     .WithReference(keyVault)
     .WaitFor(sql)
     .WithEnvironment("Sandbox__Provider", "aca")
-    .WithEnvironment("Sandbox__Group", "orchestra-sandbox-group")
-    .WithEnvironment("Sandbox__ResourceGroup", "rg-orchestra-v2")
-    .WithEnvironment("Sandbox__SubscriptionId", "32eb45e9-dda3-45f8-9574-c6f85cafee1a")
-    .WithEnvironment("Sandbox__Region", "centralus")
+    .WithEnvironment("Sandbox__Group", sandboxGroup)
+    .WithEnvironment("Sandbox__ResourceGroup", sandboxRg)
+    .WithEnvironment("Sandbox__SubscriptionId", sandboxSub)
+    .WithEnvironment("Sandbox__Region", sandboxRegion)
     // ACA CLI env vars — picked up automatically by every aca command
-    .WithEnvironment("ACA_SUBSCRIPTION", "32eb45e9-dda3-45f8-9574-c6f85cafee1a")
-    .WithEnvironment("ACA_RESOURCE_GROUP", "rg-orchestra-v2")
-    .WithEnvironment("ACA_SANDBOX_GROUP", "orchestra-sandbox-group")
-    .WithEnvironment("ACA_REGION", "centralus")
+    .WithEnvironment("ACA_SUBSCRIPTION", sandboxSub)
+    .WithEnvironment("ACA_RESOURCE_GROUP", sandboxRg)
+    .WithEnvironment("ACA_SANDBOX_GROUP", sandboxGroup)
+    .WithEnvironment("ACA_REGION", sandboxRegion)
     // ACA_SANDBOX_MANAGED_IDENTITY set to AZURE_CLIENT_ID at runtime via entrypoint.sh
-    .WithEnvironment("Sandbox__WorkerMiClientId", "5c7707a3-b0ad-4afc-b035-e8d1acd9eb82")
+    .WithEnvironment("Sandbox__WorkerMiClientId", workerMiClientId)
     // Entra ID auth — values also stored in Key Vault (AzureAd--TenantId, AzureAd--ClientId)
-    .WithEnvironment("AzureAd__TenantId", "324f02a1-b901-46ec-867e-a62e49604dbb")
-    .WithEnvironment("AzureAd__ClientId", "74c31f09-333d-408c-b53e-fc0cb2f4efca")
+    .WithEnvironment("AzureAd__TenantId", entraTenant)
+    .WithEnvironment("AzureAd__ClientId", entraClient)
     // WorkerDiskId is auto-discovered from sandbox group disk images (label: name=orchestra-worker)
-    .WithEnvironment("Foundry__ResourceId", "orchestra-project")
-    .WithEnvironment("Foundry__ProjectId", "orchestra-project")
-    .WithEnvironment("Orchestra__ApiUrl", "https://api.whitesand-cfabba7d.centralus.azurecontainerapps.io")
-    .WithEnvironment("Orchestra__PublicUrl", "https://api.whitesand-cfabba7d.centralus.azurecontainerapps.io")
+    .WithEnvironment("Foundry__ResourceId", foundryResource)
+    .WithEnvironment("Foundry__ProjectId", foundryProject)
+    .WithEnvironment("Orchestra__ApiUrl", apiUrl)
+    .WithEnvironment("Orchestra__PublicUrl", apiUrl)
     .WithEnvironment("Orchestra__WorkerTimeoutMs", "3600000")
     .WithEnvironment("Orchestra__PromptTimeoutMs", "2700000")
     .WithExternalHttpEndpoints();
@@ -61,15 +75,15 @@ var processor = builder.AddProject<Projects.Orchestra_Processor>("processor")
     .WithReference(keyVault)
     .WaitFor(sql)
     .WithEnvironment("Sandbox__Provider", "aca")
-    .WithEnvironment("Sandbox__Group", "orchestra-sandbox-group")
-    .WithEnvironment("Sandbox__ResourceGroup", "rg-orchestra-v2")
-    .WithEnvironment("Sandbox__SubscriptionId", "32eb45e9-dda3-45f8-9574-c6f85cafee1a")
-    .WithEnvironment("Sandbox__Region", "centralus")
-    .WithEnvironment("ACA_SUBSCRIPTION", "32eb45e9-dda3-45f8-9574-c6f85cafee1a")
-    .WithEnvironment("ACA_RESOURCE_GROUP", "rg-orchestra-v2")
-    .WithEnvironment("ACA_SANDBOX_GROUP", "orchestra-sandbox-group")
-    .WithEnvironment("ACA_REGION", "centralus")
-    .WithEnvironment("Orchestra__ApiUrl", "https://api.whitesand-cfabba7d.centralus.azurecontainerapps.io")
-    .WithEnvironment("Orchestra__PublicUrl", "https://api.whitesand-cfabba7d.centralus.azurecontainerapps.io");
+    .WithEnvironment("Sandbox__Group", sandboxGroup)
+    .WithEnvironment("Sandbox__ResourceGroup", sandboxRg)
+    .WithEnvironment("Sandbox__SubscriptionId", sandboxSub)
+    .WithEnvironment("Sandbox__Region", sandboxRegion)
+    .WithEnvironment("ACA_SUBSCRIPTION", sandboxSub)
+    .WithEnvironment("ACA_RESOURCE_GROUP", sandboxRg)
+    .WithEnvironment("ACA_SANDBOX_GROUP", sandboxGroup)
+    .WithEnvironment("ACA_REGION", sandboxRegion)
+    .WithEnvironment("Orchestra__ApiUrl", apiUrl)
+    .WithEnvironment("Orchestra__PublicUrl", apiUrl);
 
 builder.Build().Run();

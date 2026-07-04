@@ -6,8 +6,10 @@ obj/
 
 # Environment
 .env
+deploy.local.env
 .deploy-outputs.json
 *.db
+*.pem
 
 # IDE
 .vs/

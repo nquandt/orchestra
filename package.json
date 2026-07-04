@@ -3,6 +3,7 @@
   "workspaces": [
     "src/Orchestra.Agent",
     "src/Orchestra.Cli",
+    "src/Orchestra.Pipeline",
     "src/Orchestra.Web",
     "src/Orchestra.Worker"
   ]

@@ -1,0 +1,13 @@
+{
+  "name": "@orchestra/pipeline",
+  "version": "0.1.0",
+  "license": "MIT",
+  "exports": {
+    ".": "./src/mod.ts",
+    "./types": "./src/types.ts",
+    "./cli": "./src/cli.ts"
+  },
+  "publish": {
+    "include": ["jsr.json", "package.json", "README.md", "LICENSE", "src/**/*.ts"]
+  }
+}

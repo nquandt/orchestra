@@ -145,17 +145,17 @@ Step 7 in `deploy.sh` (`step_entra_auth`) is idempotent and does two things:
 1. **Worker path (unchanged):** Ensures app role `Orchestra.Worker` exists and assigns it to the API container app's managed identity.
 2. **Developer path (new):** Adds Azure CLI to `api.preAuthorizedApplications` for the `user_impersonation` scope.
 
-Constants at the top of `deploy.sh`:
+Constants at the top of `deploy.sh` (loaded from `deploy.local.env` — see `deploy.env.example`):
 
 ```bash
-ENTRA_APP_CLIENT_ID="74c31f09-333d-408c-b53e-fc0cb2f4efca"
-ENTRA_AZCLI_CLIENT_ID="04b07795-8ddb-461a-bbee-02f9e1bf7b46"
+ENTRA_APP_CLIENT_ID="${ORCHESTRA_ENTRA_APP_CLIENT_ID}"
+ENTRA_AZCLI_CLIENT_ID="04b07795-8ddb-461a-bbee-02f9e1bf7b46"  # Microsoft Azure CLI (public)
 ```
 
 Apply:
 
 ```bash
-az account set --subscription 32eb45e9-dda3-45f8-9574-c6f85cafee1a
+az account set --subscription "$ORCHESTRA_AZURE_SUBSCRIPTION_ID"
 ./deploy.sh --entra
 ```
 
@@ -190,17 +190,17 @@ If you prefer the portal:
 
 ```bash
 # 1. Confirm pre-auth is on the app registration
-az ad app show --id 74c31f09-333d-408c-b53e-fc0cb2f4efca \
+az ad app show --id "$ORCHESTRA_ENTRA_APP_CLIENT_ID" \
   --query api.preAuthorizedApplications -o json
 
 # 2. Mint a token (requires az login first)
 TOKEN=$(az account get-access-token \
-  --resource api://74c31f09-333d-408c-b53e-fc0cb2f4efca \
+  --resource "api://$ORCHESTRA_ENTRA_APP_CLIENT_ID" \
   --query accessToken -o tsv)
 
 # 3. Call the API
 curl -s -H "Authorization: Bearer $TOKEN" \
-  https://api.whitesand-cfabba7d.centralus.azurecontainerapps.io/api/jobs | head
+  "$ORCA_API_URL/api/jobs" | head
 ```
 
 Expected: pre-auth JSON lists Azure CLI + scope ID; token acquisition succeeds; `/api/jobs` returns HTTP 200.

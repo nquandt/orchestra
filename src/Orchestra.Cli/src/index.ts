@@ -8,10 +8,11 @@ import whoami from "./commands/whoami.ts";
 import login from "./commands/login.ts";
 import logout from "./commands/logout.ts";
 import agent from "./commands/agent.ts";
+import pipeline from "./commands/pipeline.ts";
 import { applyAgentArgvDefaults } from "./lib/agent-argv.ts";
 import { assertKnownFlags } from "./lib/strict-args.ts";
 
-const commandTree = [task, job, git, whoami, login, logout, agent];
+const commandTree = [task, job, git, whoami, login, logout, agent, pipeline];
 
 // `orca agent --prompt` → `orca agent run --prompt` (backward compat).
 applyAgentArgvDefaults();
@@ -34,5 +35,6 @@ cli.command(whoami);
 cli.command(login);
 cli.command(logout);
 cli.command(agent);
+cli.command(pipeline);
 
 await cli.run();

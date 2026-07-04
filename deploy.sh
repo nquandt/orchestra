@@ -4,10 +4,9 @@ set -euo pipefail
 #
 # Orchestra — Deploy to Azure
 #
-# Current infrastructure:
-#   - Aspire RG:      rg-orchestra-v2
-#   - azd env:        orchestra-v2
-#   - ACR:            acrmaylu52wmwjps.azurecr.io  (managed by azd)
+# Current infrastructure (your values in deploy.local.env):
+#   - Aspire RG / azd env — ORCHESTRA_AZURE_RESOURCE_GROUP, ORCHESTRA_AZD_ENV
+#   - ACR — managed by azd (discovered at deploy time)
 #   - Sandbox Group:  orchestra-sandbox-group       (managed by Bicep)
 #   - Foundry:        orchestra-project             (created manually, has orchestra-project/project)
 #   - SQL/SB/KV:      Aspire-managed
@@ -43,17 +42,25 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$SCRIPT_DIR"
 
-# --- Config ---
-SUBSCRIPTION="32eb45e9-dda3-45f8-9574-c6f85cafee1a"
-RG="rg-orchestra-v2"
-AZD_ENV="orchestra-v2"
-LOCATION="centralus"
-SANDBOX_GROUP="orchestra-sandbox-group"
-FOUNDRY_RESOURCE="orchestra-project"
-FOUNDRY_PROJECT="orchestra-project"
+# Local deploy config (gitignored). Copy deploy.env.example → deploy.local.env
+if [ -f "$SCRIPT_DIR/deploy.local.env" ]; then
+  set -a
+  # shellcheck disable=SC1091
+  source "$SCRIPT_DIR/deploy.local.env"
+  set +a
+fi
+
+# --- Config (set in deploy.local.env — see deploy.env.example) ---
+SUBSCRIPTION="${ORCHESTRA_AZURE_SUBSCRIPTION_ID:-}"
+RG="${ORCHESTRA_AZURE_RESOURCE_GROUP:-}"
+AZD_ENV="${ORCHESTRA_AZD_ENV:-}"
+LOCATION="${ORCHESTRA_AZURE_LOCATION:-centralus}"
+SANDBOX_GROUP="${ORCHESTRA_SANDBOX_GROUP:-orchestra-sandbox-group}"
+FOUNDRY_RESOURCE="${ORCHESTRA_FOUNDRY_RESOURCE:-orchestra-project}"
+FOUNDRY_PROJECT="${ORCHESTRA_FOUNDRY_PROJECT:-$FOUNDRY_RESOURCE}"
 ACA_SANDBOX_MANAGED_IDENTITY=""  # set after azd discovers the MI
-ENTRA_APP_CLIENT_ID="74c31f09-333d-408c-b53e-fc0cb2f4efca"
-ENTRA_TENANT_ID="324f02a1-b901-46ec-867e-a62e49604dbb"
+ENTRA_APP_CLIENT_ID="${ORCHESTRA_ENTRA_APP_CLIENT_ID:-}"
+ENTRA_TENANT_ID="${ORCHESTRA_ENTRA_TENANT_ID:-}"
 ENTRA_APP_ROLE="Orchestra.Worker"
 # Microsoft first-party app — lets `az account get-access-token --resource api://<clientId>` work
 # (Display name: "Microsoft Azure CLI"; NOT 04b07795-8ddb-461a-bbee-02f9e1bbf23b)
@@ -64,6 +71,12 @@ RED='\033[0;31m'; GREEN='\033[0;32m'; YELLOW='\033[1;33m'; NC='\033[0m'
 log()  { echo -e "${GREEN}[orchestra]${NC} $1" >&2; }
 warn() { echo -e "${YELLOW}[orchestra]${NC} $1" >&2; }
 die()  { echo -e "${RED}[orchestra][ERROR]${NC} $1" >&2; exit 1; }
+
+require_deploy_config() {
+  if [ -z "$SUBSCRIPTION" ] || [ -z "$RG" ] || [ -z "$AZD_ENV" ]; then
+    die "Missing deploy config. Copy deploy.env.example to deploy.local.env and set ORCHESTRA_AZURE_SUBSCRIPTION_ID, ORCHESTRA_AZURE_RESOURCE_GROUP, and ORCHESTRA_AZD_ENV."
+  fi
+}
 
 # Legacy orchestradb v1 env var — az errors if --remove-env-vars names a var that is not set.
 remove_legacy_db_env_if_set() {
@@ -280,6 +293,7 @@ sync_db_connection() {
 }
 
 step_db() {
+  require_deploy_config
   log "=== DB: orchestradb-v2 connection + MI access ==="
   ensure_sql_v2_access
   sync_db_connection
@@ -287,6 +301,7 @@ step_db() {
 
 # Allow developer machine to reach Azure SQL (Entra auth — az login, not SQL password)
 step_db_access() {
+  require_deploy_config
   discover_db_env
   local MYIP RULE_NAME
   MYIP=$(curl -sf https://api.ipify.org 2>/dev/null || curl -sf https://ifconfig.me/ip 2>/dev/null || true)
@@ -331,6 +346,7 @@ EOF
 
 # --- Step 1: Aspire app ---
 step_app() {
+  require_deploy_config
   log "=== Step 1: Aspire app (azd up) ==="
   azd env select "$AZD_ENV" --no-prompt 2>/dev/null || true
   azd up --no-prompt
@@ -339,6 +355,7 @@ step_app() {
 
 # --- Step 2: Bicep infra ---
 step_infra() {
+  require_deploy_config
   log "=== Step 2: Bicep infra (user MI, sandbox group, RBAC) ==="
   discover_mi
 
@@ -388,6 +405,7 @@ step_infra() {
 
 # --- Step 3: Sandbox group roles for API MI ---
 step_roles() {
+  require_deploy_config
   log "=== Step 3: Sandbox group roles ==="
   discover_mi
 
@@ -411,6 +429,7 @@ step_roles() {
 
 # --- Step 4: Worker image ---
 step_worker() {
+  require_deploy_config
   log "=== Step 4: Worker image ==="
   discover_acr
   az acr login --name "$ACR_NAME"
@@ -459,6 +478,7 @@ except: pass
 
 # --- Step 5: API image ---
 step_api() {
+  require_deploy_config
   log "=== Step 5: API image (with aca CLI) ==="
   discover_acr
   discover_mi
@@ -480,7 +500,8 @@ step_api() {
   local API_URL REV_SUFFIX
   API_URL=$(az containerapp show -n api -g "$RG" --query 'properties.configuration.ingress.fqdn' -o tsv 2>/dev/null || true)
   [ -n "$API_URL" ] && API_URL="https://$API_URL"
-  API_URL="${API_URL:-https://api.whitesand-cfabba7d.centralus.azurecontainerapps.io}"
+  API_URL="${API_URL:-${ORCHESTRA_API_URL:-}}"
+  [ -n "$API_URL" ] || die "Could not resolve API URL. Set ORCHESTRA_API_URL in deploy.local.env or ensure the api container app exists."
   REV_SUFFIX=$(revision_suffix api)
 
   az containerapp update -n api -g "$RG" \
@@ -516,6 +537,7 @@ step_api() {
 
 # --- Step 6: Processor image ---
 step_processor() {
+  require_deploy_config
   log "=== Step 6: Processor image (with aca CLI) ==="
   discover_acr
   discover_mi
@@ -549,7 +571,8 @@ step_processor() {
   local API_URL KV_URI REV_SUFFIX
   API_URL=$(az containerapp show -n api -g "$RG" --query 'properties.configuration.ingress.fqdn' -o tsv 2>/dev/null || true)
   [ -n "$API_URL" ] && API_URL="https://$API_URL"
-  API_URL="${API_URL:-https://api.whitesand-cfabba7d.centralus.azurecontainerapps.io}"
+  API_URL="${API_URL:-${ORCHESTRA_API_URL:-}}"
+  [ -n "$API_URL" ] || die "Could not resolve API URL. Set ORCHESTRA_API_URL in deploy.local.env or ensure the api container app exists."
   KV_URI=$(az keyvault list -g "$RG" --query '[0].properties.vaultUri' -o tsv 2>/dev/null || true)
   discover_db_env
   REV_SUFFIX=$(revision_suffix processor)
@@ -588,6 +611,7 @@ step_processor() {
 #   1. App role assignment — lets API MI acquire api://<clientId>/.default tokens (client credentials)
 #   2. preAuthorizedApplications — Expose API "Authorized client applications" (admin-consent bypass)
 step_entra_auth() {
+  require_deploy_config
   log "=== Step 7: Entra auth (ORCA_TOKEN for API MI) ==="
   discover_mi
 

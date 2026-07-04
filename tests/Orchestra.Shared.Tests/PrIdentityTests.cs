@@ -11,8 +11,8 @@ public class PrIdentityTests
     {
         var job = new Job
         {
-            PrUrl = "https://github.com/nquandt/orchestra/pull/8",
-            RepoUrl = "https://github.com/nquandt/orchestra",
+            PrUrl = "https://github.com/example-org/example-repo/pull/8",
+            RepoUrl = "https://github.com/example-org/example-repo",
         };
 
         Assert.True(PrIdentity.HydrateFromUrl(job));
@@ -28,7 +28,7 @@ public class PrIdentityTests
         {
             Id = "j1",
             Status = JobStatuses.Completed,
-            PrUrl = "https://github.com/nquandt/orchestra/pull/8",
+            PrUrl = "https://github.com/example-org/example-repo/pull/8",
         };
 
         Assert.True(TaskPrRefreshService.ShouldCheckPrForTask(task, job));

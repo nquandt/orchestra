@@ -1,0 +1,24 @@
+{
+  "name": "@orchestra/pipeline",
+  "version": "0.1.0",
+  "description": "Portable pipeline runner for Orchestra — executes .orchestra/pipeline.yaml in sandbox, CI, and local dev",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "module": "src/mod.ts",
+  "main": "src/mod.ts",
+  "types": "src/mod.ts",
+  "bin": {
+    "orchestra-pipeline": "src/cli.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "publish:jsr": "jsr publish",
+    "publish:jsr:dry-run": "jsr publish --dry-run"
+  },
+  "devDependencies": {
+    "@types/bun": "latest",
+    "@types/node": "^22",
+    "typescript": "^5"
+  }
+}

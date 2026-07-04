@@ -18,7 +18,7 @@ The spike intended to verify that `pi-azure-foundry` (an npm extension) can auth
 
 ## Step-by-Step Findings
 
-### 1. Foundry Resources (`foundry-rg-nq`)
+### 1. Foundry Resources (`<your-foundry-rg>`)
 
 One resource found:
 
@@ -32,7 +32,7 @@ One resource found:
 | Deployments | **None** |
 
 ```bash
-az cognitiveservices account deployment list -g foundry-rg-nq -n foundryproj2
+az cognitiveservices account deployment list -g <your-foundry-rg> -n <your-foundry-account>
 # → []
 ```
 
@@ -47,7 +47,7 @@ The sandbox group **does** have a system-assigned MI:
 ```json
 {
   "principalId": "74cf6140-03a8-405d-bf53-0a2eaa4c6334",
-  "tenantId": "324f02a1-b901-46ec-867e-a62e49604dbb",
+  "tenantId": "<your-entra-tenant-id>",
   "type": "SystemAssigned"
 }
 ```
@@ -118,7 +118,7 @@ There is currently **no built-in managed identity / `azure-identity` auth path**
 
 ```bash
 az cognitiveservices account deployment create \
-  -g foundry-rg-nq -n foundryproj2 \
+  -g <your-foundry-rg> -n <your-foundry-account> \
   --deployment-name gpt-4o \
   --model-name gpt-4o \
   --model-version 2024-11-20 \
@@ -133,7 +133,7 @@ az cognitiveservices account deployment create \
 az role assignment create \
   --assignee 74cf6140-03a8-405d-bf53-0a2eaa4c6334 \
   --role "Cognitive Services OpenAI User" \
-  --scope /subscriptions/32eb45e9-dda3-45f8-9574-c6f85cafee1a/resourceGroups/foundry-rg-nq/providers/Microsoft.CognitiveServices/accounts/foundryproj2
+  --scope /subscriptions/<your-subscription-id>/resourceGroups/<your-foundry-rg>/providers/Microsoft.CognitiveServices/accounts/<your-foundry-account>
 ```
 
 ### C. Verify Token Acquisition (after B)
@@ -178,10 +178,10 @@ This requires blockers A and B to be resolved first.
 
 | Item | Value |
 |------|-------|
-| Subscription | `32eb45e9-dda3-45f8-9574-c6f85cafee1a` |
+| Subscription | `<your-subscription-id>` |
 | Resource group | `rg-c240` |
 | Sandbox group | `sandbox-group-c240` |
 | Region | `centralus` |
-| Foundry resource | `foundryproj2` in `foundry-rg-nq` |
+| Foundry resource | `<your-foundry-account>` in `<your-foundry-rg>` |
 | Sandbox group MI principal | `74cf6140-03a8-405d-bf53-0a2eaa4c6334` |
 | pi version tested | `@earendil-works/pi-coding-agent` (latest as of 2026-06-04) |

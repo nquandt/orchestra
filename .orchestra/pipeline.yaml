@@ -1,0 +1,50 @@
+# Orchestra dogfood pipeline contract — same steps for agents, GHA, and JSR runner.
+# See spec/spikes/s07-agent-pre-push-validation.md
+
+version: 1
+
+capabilities:
+  bun: {}
+  dotnet: { version: "10" }
+  docker: {}
+
+contexts:
+  sandbox:
+    provides: [bun, dotnet]
+    env:
+      ORCHESTRA_SKIP_DOCKER: "1"
+  ci:
+    provides: [bun, dotnet, docker]
+    env:
+      ORCHESTRA_SKIP_DOCKER: "0"
+
+workflows:
+  validate:
+    description: Build + test (Orchestra monorepo)
+    context: auto
+
+    triggers:
+      pre-push:
+        mode: strict
+        paths:
+          include: ["**/*"]
+          exclude: ["docs/**", "*.md", "spec/**", "DELETE/**", "AGENTS.md"]
+
+      pull_request: {}
+
+    steps:
+      - id: install-js
+        run: bun install
+        needs: [bun]
+
+      - id: restore
+        run: dotnet restore src/Orchestra.AppHost/Orchestra.AppHost.csproj
+        needs: [dotnet]
+
+      - id: build
+        run: dotnet build src/Orchestra.AppHost/Orchestra.AppHost.csproj -c Debug --no-restore
+        needs: [dotnet]
+
+      - id: test
+        run: dotnet test tests/Orchestra.Shared.Tests/Orchestra.Shared.Tests.csproj -c Debug --no-build --verbosity minimal
+        needs: [dotnet]
