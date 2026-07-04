@@ -119,6 +119,7 @@ public class JobRepository
         await conn.ExecuteAsync("""
             UPDATE Jobs SET
                 ProjectId = @ProjectId,
+                Branch = @Branch,
                 Status = @Status,
                 Model = @Model,
                 ContainerId = @ContainerId,

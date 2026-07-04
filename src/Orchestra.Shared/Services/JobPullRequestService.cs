@@ -13,6 +13,7 @@ namespace Orchestra.Shared.Services;
 public class JobPullRequestService
 {
     private readonly PullRequestService _prService;
+    private readonly JobProjectService _jobProjects;
     private readonly CredentialService _creds;
     private readonly PrEventHandler _prEvents;
     private readonly IConfiguration _config;
@@ -20,12 +21,14 @@ public class JobPullRequestService
 
     public JobPullRequestService(
         PullRequestService prService,
+        JobProjectService jobProjects,
         CredentialService creds,
         PrEventHandler prEvents,
         IConfiguration config,
         ILogger<JobPullRequestService> logger)
     {
         _prService = prService;
+        _jobProjects = jobProjects;
         _creds = creds;
         _prEvents = prEvents;
         _config = config;
@@ -77,6 +80,9 @@ public class JobPullRequestService
             return null;
 
         titleOverride ??= await ResolvePrTitleAsync(job, tasks, handoffData: null, ct);
+
+        if (RepoBranchResolver.IsDefaultBranch(job.Branch))
+            await _jobProjects.ResolveJobBranchAsync(job, job.Branch, ct);
 
         var credential = await _creds.ResolveCredentialAsync(job.CredentialName, job.RepoUrl, ct);
         if (credential is null)

@@ -92,12 +92,15 @@ const pr = defineCommand({
       }
     }
 
-    try {
-      const statusOut = exec("git status --porcelain");
-      if (statusOut.trim()) {
-        error("You have uncommitted changes. Run 'orca git push' first.", 2);
-      }
-    } catch {}
+  // Local git state only matters when inferring branch from the sandbox checkout.
+    if (!flags["job-id"]) {
+      try {
+        const statusOut = exec("git status --porcelain");
+        if (statusOut.trim()) {
+          error("You have uncommitted changes. Run 'orca git push' first.", 2);
+        }
+      } catch {}
+    }
 
     const body = { title, description: flags.description };
     const result = await request(cfg.apiUrl, `/api/jobs/${jobId}/pr`, { method: "POST", body, token: cfg.token });
