@@ -11,5 +11,5 @@ public static class OrchestraDefaults
     public const int PromptTimeoutMs = 2_700_000; // 45 min
 
     /// <summary>Sentinel: resolve trunk branch from project metadata or the remote repo.</summary>
-    public const string DefaultBranch = "default";
+    public const string DefaultBranch = "__default__";
 }

@@ -106,7 +106,7 @@ const create = defineCommand({
   options: {
     repo: option(z.string(), { description: "Repository URL" }),
     prompt: option(z.string(), { description: "Task prompt for the agent" }),
-    branch: option(z.string().default("default"), { description: "Branch (default: auto-detect from remote)" }),
+    branch: option(z.string().default("__default__"), { description: "Branch (__default__: auto-detect from remote)" }),
     model: option(z.string().default(DEFAULT_MODEL), { description: "Model to use" }),
     credential: option(z.string().optional(), { description: "Git credential name" }),
     ...baseOptions,

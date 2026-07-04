@@ -36,8 +36,8 @@ export async function prepareRepo(): Promise<boolean> {
   const jobId = process.env.JOB_ID;
 
   const trunk = process.env.REPO_BRANCH;
-  if (!trunk || trunk === "default") {
-    bootErr("REPO_BRANCH is unset — API must resolve default branch before provisioning");
+  if (!trunk || trunk === "__default__") {
+    bootErr("REPO_BRANCH is unset or unresolved — API must resolve default branch before provisioning");
     return false;
   }
   const clean = stripGitCredentials(repoUrl);

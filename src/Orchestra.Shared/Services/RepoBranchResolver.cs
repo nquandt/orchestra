@@ -23,9 +23,13 @@ public class RepoBranchResolver
         _logger = logger;
     }
 
+    /// <summary>
+    /// True when the caller wants the repo's default trunk branch resolved at runtime.
+    /// A branch literally named "default" is not treated as this sentinel.
+    /// </summary>
     public static bool IsDefaultBranch(string? branch) =>
         string.IsNullOrWhiteSpace(branch)
-        || branch.Equals(OrchestraDefaults.DefaultBranch, StringComparison.OrdinalIgnoreCase);
+        || branch.Equals(OrchestraDefaults.DefaultBranch, StringComparison.Ordinal);
 
     public async Task<BranchDiscoveryResult?> DiscoverAsync(
         string repoUrl,
