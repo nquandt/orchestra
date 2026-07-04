@@ -24,4 +24,7 @@
     <UserSecretsId>9f2235d1-bcea-40f2-bcb9-276450b9c64f</UserSecretsId>
   </PropertyGroup>
 
+  <ItemGroup>
+    <PackageReference Include="MessagePack" Version="2.5.200" />
+  </ItemGroup>
 </Project>
