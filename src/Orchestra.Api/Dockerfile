@@ -16,6 +16,7 @@ WORKDIR /src
 COPY package.json bun.lock ./
 COPY src/Orchestra.Agent/package.json src/Orchestra.Agent/
 COPY src/Orchestra.Cli/package.json src/Orchestra.Cli/
+COPY src/Orchestra.Pipeline/package.json src/Orchestra.Pipeline/
 COPY src/Orchestra.Web/package.json src/Orchestra.Web/
 COPY src/Orchestra.Worker/package.json src/Orchestra.Worker/
 RUN bun install --frozen-lockfile

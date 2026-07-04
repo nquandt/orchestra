@@ -16,6 +16,7 @@ on:
           - all-images
           - infra
           - entra
+          - full
       api_cache:
         description: Allow Docker layer cache for API (faster; SPA may be stale)
         required: false
@@ -56,10 +57,33 @@ jobs:
           if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
             echo "value=${{ inputs.target }}" >> "$GITHUB_OUTPUT"
             echo "api_cache=${{ inputs.api_cache }}" >> "$GITHUB_OUTPUT"
-          else
-            echo "value=api-processor" >> "$GITHUB_OUTPUT"
-            echo "api_cache=false" >> "$GITHUB_OUTPUT"
+            exit 0
           fi
+          echo "value=api-processor" >> "$GITHUB_OUTPUT"
+          echo "api_cache=false" >> "$GITHUB_OUTPUT"
+
+      - name: Detect changed paths
+        if: github.event_name == 'push'
+        id: paths
+        uses: dorny/paths-filter@v3
+        with:
+          filters: |
+            infra:
+              - 'infra/**'
+            worker:
+              - 'src/Orchestra.Worker/**'
+
+      - name: Apply path-based deploy target
+        if: github.event_name == 'push'
+        run: |
+          if [ "${{ steps.paths.outputs.infra }}" = "true" ]; then
+            echo "value=infra" >> "$GITHUB_OUTPUT"
+          elif [ "${{ steps.paths.outputs.worker }}" = "true" ]; then
+            echo "value=worker" >> "$GITHUB_OUTPUT"
+          else
+            echo "value=${{ steps.target.outputs.value }}" >> "$GITHUB_OUTPUT"
+          fi
+        id: final_target
 
       - name: Azure login (OIDC)
         uses: azure/login@v2
@@ -76,22 +100,16 @@ jobs:
       - name: Setup Bun
         uses: oven-sh/setup-bun@v2
 
-      - name: Install Azure Developer CLI
-        run: curl -fsSL https://aka.ms/install-azd.sh | bash
-
       - name: Install aca CLI
         run: curl -fsSL https://aka.ms/aca-cli-install | sh
 
       - name: Add tools to PATH
-        run: |
-          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
-          aca --version
+        run: echo "$HOME/.local/bin" >> "$GITHUB_PATH"
 
       - name: Write deploy.local.env
         env:
           ORCHESTRA_AZURE_SUBSCRIPTION_ID: ${{ secrets.ORCHESTRA_AZURE_SUBSCRIPTION_ID }}
           ORCHESTRA_AZURE_RESOURCE_GROUP: ${{ secrets.ORCHESTRA_AZURE_RESOURCE_GROUP }}
-          ORCHESTRA_AZD_ENV: ${{ secrets.ORCHESTRA_AZD_ENV }}
           ORCHESTRA_AZURE_LOCATION: ${{ secrets.ORCHESTRA_AZURE_LOCATION }}
           ORCHESTRA_SANDBOX_GROUP: ${{ secrets.ORCHESTRA_SANDBOX_GROUP }}
           ORCHESTRA_FOUNDRY_RESOURCE: ${{ secrets.ORCHESTRA_FOUNDRY_RESOURCE }}
@@ -105,7 +123,7 @@ jobs:
       - name: Deploy
         run: |
           set -euo pipefail
-          TARGET="${{ steps.target.outputs.value }}"
+          TARGET="${{ steps.final_target.outputs.value || steps.target.outputs.value }}"
           CACHE="${{ steps.target.outputs.api_cache }}"
           FLAGS=()
 
@@ -117,6 +135,7 @@ jobs:
             all-images)       FLAGS=(--api --processor --worker) ;;
             infra)            FLAGS=(--infra) ;;
             entra)            FLAGS=(--entra) ;;
+            full)             FLAGS=() ;;
             *) echo "Unknown target: $TARGET"; exit 1 ;;
           esac
 
@@ -124,5 +143,10 @@ jobs:
             FLAGS+=(--cache)
           fi
 
-          echo "Running: ./deploy.sh ${FLAGS[*]}"
-          ./deploy.sh "${FLAGS[@]}"
+          if [ "$TARGET" = "full" ]; then
+            echo "Running: ./deploy.sh (full)"
+            ./deploy.sh
+          else
+            echo "Running: ./deploy.sh ${FLAGS[*]}"
+            ./deploy.sh "${FLAGS[@]}"
+          fi

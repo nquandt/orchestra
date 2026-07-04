@@ -1,0 +1,1841 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+  "contentVersion": "1.0.0.0",
+  "metadata": {
+    "_generator": {
+      "name": "bicep",
+      "version": "0.44.1.10279",
+      "templateHash": "17603027043815732634"
+    }
+  },
+  "parameters": {
+    "location": {
+      "type": "string",
+      "defaultValue": "[resourceGroup().location]",
+      "metadata": {
+        "description": "Azure region"
+      }
+    },
+    "subscriptionId": {
+      "type": "string",
+      "metadata": {
+        "description": "Azure subscription ID"
+      }
+    },
+    "sandboxGroupName": {
+      "type": "string",
+      "defaultValue": "orchestra-sandbox-group",
+      "metadata": {
+        "description": "ACA sandbox group name"
+      }
+    },
+    "foundryResource": {
+      "type": "string",
+      "defaultValue": "orchestra-project",
+      "metadata": {
+        "description": "Foundry / Cognitive Services account name"
+      }
+    },
+    "foundryProject": {
+      "type": "string",
+      "defaultValue": "[parameters('foundryResource')]",
+      "metadata": {
+        "description": "Foundry project ID"
+      }
+    },
+    "entraTenantId": {
+      "type": "string",
+      "defaultValue": "",
+      "metadata": {
+        "description": "Entra tenant ID"
+      }
+    },
+    "entraClientId": {
+      "type": "string",
+      "defaultValue": "",
+      "metadata": {
+        "description": "Entra app client ID"
+      }
+    },
+    "apiUrl": {
+      "type": "string",
+      "defaultValue": "",
+      "metadata": {
+        "description": "Public API URL (optional — resolved after first deploy if empty)"
+      }
+    },
+    "apiImage": {
+      "type": "string",
+      "defaultValue": "mcr.microsoft.com/k8se/quickstart:latest",
+      "metadata": {
+        "description": "API container image"
+      }
+    },
+    "processorImage": {
+      "type": "string",
+      "defaultValue": "mcr.microsoft.com/k8se/quickstart:latest",
+      "metadata": {
+        "description": "Processor container image"
+      }
+    },
+    "workerMiClientId": {
+      "type": "string",
+      "defaultValue": "",
+      "metadata": {
+        "description": "Worker MI client ID (optional — output from sandbox module if empty)"
+      }
+    },
+    "useExistingSandboxGroup": {
+      "type": "bool",
+      "defaultValue": true,
+      "metadata": {
+        "description": "When true, reference existing sandbox group + worker MI (no PUT). Use for brownfield / preview sandbox groups."
+      }
+    },
+    "tags": {
+      "type": "object",
+      "defaultValue": {
+        "project": "orchestra",
+        "managedBy": "bicep"
+      }
+    }
+  },
+  "resources": [
+    {
+      "condition": "[not(parameters('useExistingSandboxGroup'))]",
+      "type": "Microsoft.ManagedIdentity/userAssignedIdentities",
+      "apiVersion": "2023-01-31",
+      "name": "orchestra-sandbox-worker-mi",
+      "location": "[parameters('location')]",
+      "tags": "[parameters('tags')]"
+    },
+    {
+      "type": "Microsoft.Resources/deployments",
+      "apiVersion": "2025-04-01",
+      "name": "resources",
+      "properties": {
+        "expressionEvaluationOptions": {
+          "scope": "inner"
+        },
+        "mode": "Incremental",
+        "parameters": {
+          "location": {
+            "value": "[parameters('location')]"
+          },
+          "tags": {
+            "value": "[parameters('tags')]"
+          }
+        },
+        "template": {
+          "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+          "contentVersion": "1.0.0.0",
+          "metadata": {
+            "_generator": {
+              "name": "bicep",
+              "version": "0.44.1.10279",
+              "templateHash": "10791485482418190294"
+            }
+          },
+          "parameters": {
+            "location": {
+              "type": "string",
+              "defaultValue": "[resourceGroup().location]",
+              "metadata": {
+                "description": "The location used for all deployed resources"
+              }
+            },
+            "tags": {
+              "type": "object",
+              "defaultValue": {
+                "project": "orchestra",
+                "managedBy": "bicep"
+              },
+              "metadata": {
+                "description": "Tags that will be applied to all resources"
+              }
+            }
+          },
+          "variables": {
+            "resourceToken": "[uniqueString(resourceGroup().id)]"
+          },
+          "resources": [
+            {
+              "type": "Microsoft.ManagedIdentity/userAssignedIdentities",
+              "apiVersion": "2023-01-31",
+              "name": "[format('mi-{0}', variables('resourceToken'))]",
+              "location": "[parameters('location')]",
+              "tags": "[parameters('tags')]"
+            },
+            {
+              "type": "Microsoft.ContainerRegistry/registries",
+              "apiVersion": "2023-07-01",
+              "name": "[replace(format('acr-{0}', variables('resourceToken')), '-', '')]",
+              "location": "[parameters('location')]",
+              "sku": {
+                "name": "Basic"
+              },
+              "tags": "[parameters('tags')]"
+            },
+            {
+              "type": "Microsoft.Authorization/roleAssignments",
+              "apiVersion": "2022-04-01",
+              "scope": "[resourceId('Microsoft.ContainerRegistry/registries', replace(format('acr-{0}', variables('resourceToken')), '-', ''))]",
+              "name": "[guid(resourceId('Microsoft.ContainerRegistry/registries', replace(format('acr-{0}', variables('resourceToken')), '-', '')), resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', format('mi-{0}', variables('resourceToken'))), subscriptionResourceId('Microsoft.Authorization/roleDefinitions', '7f951dda-4ed3-4680-a7ca-43fe172d538d'))]",
+              "properties": {
+                "principalId": "[reference(resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', format('mi-{0}', variables('resourceToken'))), '2023-01-31').principalId]",
+                "principalType": "ServicePrincipal",
+                "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', '7f951dda-4ed3-4680-a7ca-43fe172d538d')]"
+              },
+              "dependsOn": [
+                "[resourceId('Microsoft.ContainerRegistry/registries', replace(format('acr-{0}', variables('resourceToken')), '-', ''))]",
+                "[resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', format('mi-{0}', variables('resourceToken')))]"
+              ]
+            },
+            {
+              "type": "Microsoft.OperationalInsights/workspaces",
+              "apiVersion": "2022-10-01",
+              "name": "[format('law-{0}', variables('resourceToken'))]",
+              "location": "[parameters('location')]",
+              "properties": {
+                "sku": {
+                  "name": "PerGB2018"
+                }
+              },
+              "tags": "[parameters('tags')]"
+            },
+            {
+              "type": "Microsoft.App/managedEnvironments",
+              "apiVersion": "2024-02-02-preview",
+              "name": "[format('cae-{0}', variables('resourceToken'))]",
+              "location": "[parameters('location')]",
+              "properties": {
+                "workloadProfiles": [
+                  {
+                    "workloadProfileType": "Consumption",
+                    "name": "consumption"
+                  }
+                ],
+                "appLogsConfiguration": {
+                  "destination": "log-analytics",
+                  "logAnalyticsConfiguration": {
+                    "customerId": "[reference(resourceId('Microsoft.OperationalInsights/workspaces', format('law-{0}', variables('resourceToken'))), '2022-10-01').customerId]",
+                    "sharedKey": "[listKeys(resourceId('Microsoft.OperationalInsights/workspaces', format('law-{0}', variables('resourceToken'))), '2022-10-01').primarySharedKey]"
+                  }
+                }
+              },
+              "tags": "[parameters('tags')]",
+              "dependsOn": [
+                "[resourceId('Microsoft.OperationalInsights/workspaces', format('law-{0}', variables('resourceToken')))]"
+              ]
+            }
+          ],
+          "outputs": {
+            "MANAGED_IDENTITY_CLIENT_ID": {
+              "type": "string",
+              "value": "[reference(resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', format('mi-{0}', variables('resourceToken'))), '2023-01-31').clientId]"
+            },
+            "MANAGED_IDENTITY_NAME": {
+              "type": "string",
+              "value": "[format('mi-{0}', variables('resourceToken'))]"
+            },
+            "MANAGED_IDENTITY_PRINCIPAL_ID": {
+              "type": "string",
+              "value": "[reference(resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', format('mi-{0}', variables('resourceToken'))), '2023-01-31').principalId]"
+            },
+            "AZURE_LOG_ANALYTICS_WORKSPACE_NAME": {
+              "type": "string",
+              "value": "[format('law-{0}', variables('resourceToken'))]"
+            },
+            "AZURE_LOG_ANALYTICS_WORKSPACE_ID": {
+              "type": "string",
+              "value": "[resourceId('Microsoft.OperationalInsights/workspaces', format('law-{0}', variables('resourceToken')))]"
+            },
+            "AZURE_CONTAINER_REGISTRY_ENDPOINT": {
+              "type": "string",
+              "value": "[reference(resourceId('Microsoft.ContainerRegistry/registries', replace(format('acr-{0}', variables('resourceToken')), '-', '')), '2023-07-01').loginServer]"
+            },
+            "AZURE_CONTAINER_REGISTRY_MANAGED_IDENTITY_ID": {
+              "type": "string",
+              "value": "[resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', format('mi-{0}', variables('resourceToken')))]"
+            },
+            "AZURE_CONTAINER_REGISTRY_NAME": {
+              "type": "string",
+              "value": "[replace(format('acr-{0}', variables('resourceToken')), '-', '')]"
+            },
+            "AZURE_CONTAINER_APPS_ENVIRONMENT_NAME": {
+              "type": "string",
+              "value": "[format('cae-{0}', variables('resourceToken'))]"
+            },
+            "AZURE_CONTAINER_APPS_ENVIRONMENT_ID": {
+              "type": "string",
+              "value": "[resourceId('Microsoft.App/managedEnvironments', format('cae-{0}', variables('resourceToken')))]"
+            },
+            "AZURE_CONTAINER_APPS_ENVIRONMENT_DEFAULT_DOMAIN": {
+              "type": "string",
+              "value": "[reference(resourceId('Microsoft.App/managedEnvironments', format('cae-{0}', variables('resourceToken'))), '2024-02-02-preview').defaultDomain]"
+            }
+          }
+        }
+      }
+    },
+    {
+      "type": "Microsoft.Resources/deployments",
+      "apiVersion": "2025-04-01",
+      "name": "keyvault",
+      "properties": {
+        "expressionEvaluationOptions": {
+          "scope": "inner"
+        },
+        "mode": "Incremental",
+        "parameters": {
+          "location": {
+            "value": "[parameters('location')]"
+          }
+        },
+        "template": {
+          "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+          "contentVersion": "1.0.0.0",
+          "metadata": {
+            "_generator": {
+              "name": "bicep",
+              "version": "0.44.1.10279",
+              "templateHash": "9783857011775105016"
+            }
+          },
+          "parameters": {
+            "location": {
+              "type": "string",
+              "defaultValue": "[resourceGroup().location]",
+              "metadata": {
+                "description": "The location for the resource(s) to be deployed."
+              }
+            }
+          },
+          "resources": [
+            {
+              "type": "Microsoft.KeyVault/vaults",
+              "apiVersion": "2024-11-01",
+              "name": "[take(format('keyvault-{0}', uniqueString(resourceGroup().id)), 24)]",
+              "location": "[parameters('location')]",
+              "properties": {
+                "tenantId": "[tenant().tenantId]",
+                "sku": {
+                  "family": "A",
+                  "name": "standard"
+                },
+                "enableRbacAuthorization": true
+              },
+              "tags": {
+                "aspire-resource-name": "keyvault"
+              }
+            }
+          ],
+          "outputs": {
+            "vaultUri": {
+              "type": "string",
+              "value": "[reference(resourceId('Microsoft.KeyVault/vaults', take(format('keyvault-{0}', uniqueString(resourceGroup().id)), 24)), '2024-11-01').vaultUri]"
+            },
+            "name": {
+              "type": "string",
+              "value": "[take(format('keyvault-{0}', uniqueString(resourceGroup().id)), 24)]"
+            },
+            "id": {
+              "type": "string",
+              "value": "[resourceId('Microsoft.KeyVault/vaults', take(format('keyvault-{0}', uniqueString(resourceGroup().id)), 24))]"
+            }
+          }
+        }
+      }
+    },
+    {
+      "type": "Microsoft.Resources/deployments",
+      "apiVersion": "2025-04-01",
+      "name": "keyvault-roles",
+      "properties": {
+        "expressionEvaluationOptions": {
+          "scope": "inner"
+        },
+        "mode": "Incremental",
+        "parameters": {
+          "keyvault_outputs_name": {
+            "value": "[reference(resourceId('Microsoft.Resources/deployments', 'keyvault'), '2025-04-01').outputs.name.value]"
+          },
+          "location": {
+            "value": "[parameters('location')]"
+          },
+          "principalId": {
+            "value": "[reference(resourceId('Microsoft.Resources/deployments', 'resources'), '2025-04-01').outputs.MANAGED_IDENTITY_PRINCIPAL_ID.value]"
+          },
+          "principalType": {
+            "value": "ServicePrincipal"
+          }
+        },
+        "template": {
+          "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+          "contentVersion": "1.0.0.0",
+          "metadata": {
+            "_generator": {
+              "name": "bicep",
+              "version": "0.44.1.10279",
+              "templateHash": "16875165546744029570"
+            }
+          },
+          "parameters": {
+            "location": {
+              "type": "string",
+              "defaultValue": "[resourceGroup().location]",
+              "metadata": {
+                "description": "The location for the resource(s) to be deployed."
+              }
+            },
+            "keyvault_outputs_name": {
+              "type": "string"
+            },
+            "principalType": {
+              "type": "string"
+            },
+            "principalId": {
+              "type": "string"
+            }
+          },
+          "resources": [
+            {
+              "type": "Microsoft.Authorization/roleAssignments",
+              "apiVersion": "2022-04-01",
+              "scope": "[resourceId('Microsoft.KeyVault/vaults', parameters('keyvault_outputs_name'))]",
+              "name": "[guid(resourceId('Microsoft.KeyVault/vaults', parameters('keyvault_outputs_name')), parameters('principalId'), subscriptionResourceId('Microsoft.Authorization/roleDefinitions', '4633458b-17de-408a-b874-0445c86b69e6'))]",
+              "properties": {
+                "principalId": "[parameters('principalId')]",
+                "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', '4633458b-17de-408a-b874-0445c86b69e6')]",
+                "principalType": "[parameters('principalType')]"
+              }
+            }
+          ]
+        }
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.Resources/deployments', 'keyvault')]",
+        "[resourceId('Microsoft.Resources/deployments', 'resources')]"
+      ]
+    },
+    {
+      "type": "Microsoft.Resources/deployments",
+      "apiVersion": "2025-04-01",
+      "name": "messaging",
+      "properties": {
+        "expressionEvaluationOptions": {
+          "scope": "inner"
+        },
+        "mode": "Incremental",
+        "parameters": {
+          "location": {
+            "value": "[parameters('location')]"
+          }
+        },
+        "template": {
+          "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+          "contentVersion": "1.0.0.0",
+          "metadata": {
+            "_generator": {
+              "name": "bicep",
+              "version": "0.44.1.10279",
+              "templateHash": "1249193773192744053"
+            }
+          },
+          "parameters": {
+            "location": {
+              "type": "string",
+              "defaultValue": "[resourceGroup().location]",
+              "metadata": {
+                "description": "The location for the resource(s) to be deployed."
+              }
+            },
+            "sku": {
+              "type": "string",
+              "defaultValue": "Standard"
+            }
+          },
+          "resources": [
+            {
+              "type": "Microsoft.ServiceBus/namespaces",
+              "apiVersion": "2024-01-01",
+              "name": "[take(format('messaging-{0}', uniqueString(resourceGroup().id)), 50)]",
+              "location": "[parameters('location')]",
+              "properties": {
+                "disableLocalAuth": false,
+                "publicNetworkAccess": "Enabled"
+              },
+              "sku": {
+                "name": "[parameters('sku')]"
+              },
+              "tags": {
+                "aspire-resource-name": "messaging"
+              }
+            },
+            {
+              "type": "Microsoft.ServiceBus/namespaces/queues",
+              "apiVersion": "2024-01-01",
+              "name": "[format('{0}/{1}', take(format('messaging-{0}', uniqueString(resourceGroup().id)), 50), 'job-events')]",
+              "dependsOn": [
+                "[resourceId('Microsoft.ServiceBus/namespaces', take(format('messaging-{0}', uniqueString(resourceGroup().id)), 50))]"
+              ]
+            },
+            {
+              "type": "Microsoft.ServiceBus/namespaces/queues",
+              "apiVersion": "2024-01-01",
+              "name": "[format('{0}/{1}', take(format('messaging-{0}', uniqueString(resourceGroup().id)), 50), 'task-events')]",
+              "dependsOn": [
+                "[resourceId('Microsoft.ServiceBus/namespaces', take(format('messaging-{0}', uniqueString(resourceGroup().id)), 50))]"
+              ]
+            },
+            {
+              "type": "Microsoft.ServiceBus/namespaces/queues",
+              "apiVersion": "2024-01-01",
+              "name": "[format('{0}/{1}', take(format('messaging-{0}', uniqueString(resourceGroup().id)), 50), 'job-commands')]",
+              "dependsOn": [
+                "[resourceId('Microsoft.ServiceBus/namespaces', take(format('messaging-{0}', uniqueString(resourceGroup().id)), 50))]"
+              ]
+            }
+          ],
+          "outputs": {
+            "serviceBusEndpoint": {
+              "type": "string",
+              "value": "[reference(resourceId('Microsoft.ServiceBus/namespaces', take(format('messaging-{0}', uniqueString(resourceGroup().id)), 50)), '2024-01-01').serviceBusEndpoint]"
+            },
+            "serviceBusHostName": {
+              "type": "string",
+              "value": "[split(replace(reference(resourceId('Microsoft.ServiceBus/namespaces', take(format('messaging-{0}', uniqueString(resourceGroup().id)), 50)), '2024-01-01').serviceBusEndpoint, 'https://', ''), ':')[0]]"
+            },
+            "name": {
+              "type": "string",
+              "value": "[take(format('messaging-{0}', uniqueString(resourceGroup().id)), 50)]"
+            },
+            "id": {
+              "type": "string",
+              "value": "[resourceId('Microsoft.ServiceBus/namespaces', take(format('messaging-{0}', uniqueString(resourceGroup().id)), 50))]"
+            }
+          }
+        }
+      }
+    },
+    {
+      "type": "Microsoft.Resources/deployments",
+      "apiVersion": "2025-04-01",
+      "name": "messaging-roles",
+      "properties": {
+        "expressionEvaluationOptions": {
+          "scope": "inner"
+        },
+        "mode": "Incremental",
+        "parameters": {
+          "location": {
+            "value": "[parameters('location')]"
+          },
+          "messaging_outputs_name": {
+            "value": "[reference(resourceId('Microsoft.Resources/deployments', 'messaging'), '2025-04-01').outputs.name.value]"
+          },
+          "principalId": {
+            "value": "[reference(resourceId('Microsoft.Resources/deployments', 'resources'), '2025-04-01').outputs.MANAGED_IDENTITY_PRINCIPAL_ID.value]"
+          },
+          "principalType": {
+            "value": "ServicePrincipal"
+          }
+        },
+        "template": {
+          "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+          "contentVersion": "1.0.0.0",
+          "metadata": {
+            "_generator": {
+              "name": "bicep",
+              "version": "0.44.1.10279",
+              "templateHash": "268278200451325824"
+            }
+          },
+          "parameters": {
+            "location": {
+              "type": "string",
+              "defaultValue": "[resourceGroup().location]",
+              "metadata": {
+                "description": "The location for the resource(s) to be deployed."
+              }
+            },
+            "messaging_outputs_name": {
+              "type": "string"
+            },
+            "principalType": {
+              "type": "string"
+            },
+            "principalId": {
+              "type": "string"
+            }
+          },
+          "resources": [
+            {
+              "type": "Microsoft.Authorization/roleAssignments",
+              "apiVersion": "2022-04-01",
+              "scope": "[resourceId('Microsoft.ServiceBus/namespaces', parameters('messaging_outputs_name'))]",
+              "name": "[guid(resourceId('Microsoft.ServiceBus/namespaces', parameters('messaging_outputs_name')), parameters('principalId'), subscriptionResourceId('Microsoft.Authorization/roleDefinitions', '090c5cfd-751d-490a-894a-3ce6f1109419'))]",
+              "properties": {
+                "principalId": "[parameters('principalId')]",
+                "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', '090c5cfd-751d-490a-894a-3ce6f1109419')]",
+                "principalType": "[parameters('principalType')]"
+              }
+            }
+          ]
+        }
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.Resources/deployments', 'messaging')]",
+        "[resourceId('Microsoft.Resources/deployments', 'resources')]"
+      ]
+    },
+    {
+      "type": "Microsoft.Resources/deployments",
+      "apiVersion": "2025-04-01",
+      "name": "sql",
+      "properties": {
+        "expressionEvaluationOptions": {
+          "scope": "inner"
+        },
+        "mode": "Incremental",
+        "parameters": {
+          "location": {
+            "value": "[parameters('location')]"
+          }
+        },
+        "template": {
+          "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+          "contentVersion": "1.0.0.0",
+          "metadata": {
+            "_generator": {
+              "name": "bicep",
+              "version": "0.44.1.10279",
+              "templateHash": "15477389233122418965"
+            }
+          },
+          "parameters": {
+            "location": {
+              "type": "string",
+              "defaultValue": "[resourceGroup().location]",
+              "metadata": {
+                "description": "The location for the resource(s) to be deployed."
+              }
+            }
+          },
+          "resources": [
+            {
+              "type": "Microsoft.ManagedIdentity/userAssignedIdentities",
+              "apiVersion": "2024-11-30",
+              "name": "[take(format('sql-admin-{0}', uniqueString(resourceGroup().id)), 63)]",
+              "location": "[parameters('location')]"
+            },
+            {
+              "type": "Microsoft.Sql/servers",
+              "apiVersion": "2023-08-01",
+              "name": "[take(format('sql-{0}', uniqueString(resourceGroup().id)), 63)]",
+              "location": "[parameters('location')]",
+              "properties": {
+                "administrators": {
+                  "administratorType": "ActiveDirectory",
+                  "login": "[take(format('sql-admin-{0}', uniqueString(resourceGroup().id)), 63)]",
+                  "sid": "[reference(resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', take(format('sql-admin-{0}', uniqueString(resourceGroup().id)), 63)), '2024-11-30').principalId]",
+                  "tenantId": "[subscription().tenantId]",
+                  "azureADOnlyAuthentication": true
+                },
+                "minimalTlsVersion": "1.2",
+                "publicNetworkAccess": "Enabled",
+                "version": "12.0"
+              },
+              "tags": {
+                "aspire-resource-name": "sql"
+              },
+              "dependsOn": [
+                "[resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', take(format('sql-admin-{0}', uniqueString(resourceGroup().id)), 63))]"
+              ]
+            },
+            {
+              "type": "Microsoft.Sql/servers/firewallRules",
+              "apiVersion": "2023-08-01",
+              "name": "[format('{0}/{1}', take(format('sql-{0}', uniqueString(resourceGroup().id)), 63), 'AllowAllAzureIps')]",
+              "properties": {
+                "endIpAddress": "0.0.0.0",
+                "startIpAddress": "0.0.0.0"
+              },
+              "dependsOn": [
+                "[resourceId('Microsoft.Sql/servers', take(format('sql-{0}', uniqueString(resourceGroup().id)), 63))]"
+              ]
+            },
+            {
+              "type": "Microsoft.Sql/servers/databases",
+              "apiVersion": "2023-08-01",
+              "name": "[format('{0}/{1}', take(format('sql-{0}', uniqueString(resourceGroup().id)), 63), 'orchestradb-v2')]",
+              "location": "[parameters('location')]",
+              "sku": {
+                "name": "GP_Gen5",
+                "tier": "GeneralPurpose",
+                "family": "Gen5"
+              },
+              "dependsOn": [
+                "[resourceId('Microsoft.Sql/servers', take(format('sql-{0}', uniqueString(resourceGroup().id)), 63))]"
+              ]
+            }
+          ],
+          "outputs": {
+            "sqlServerFqdn": {
+              "type": "string",
+              "value": "[reference(resourceId('Microsoft.Sql/servers', take(format('sql-{0}', uniqueString(resourceGroup().id)), 63)), '2023-08-01').fullyQualifiedDomainName]"
+            },
+            "name": {
+              "type": "string",
+              "value": "[take(format('sql-{0}', uniqueString(resourceGroup().id)), 63)]"
+            },
+            "id": {
+              "type": "string",
+              "value": "[resourceId('Microsoft.Sql/servers', take(format('sql-{0}', uniqueString(resourceGroup().id)), 63))]"
+            },
+            "sqlServerAdminName": {
+              "type": "string",
+              "value": "[reference(resourceId('Microsoft.Sql/servers', take(format('sql-{0}', uniqueString(resourceGroup().id)), 63)), '2023-08-01').administrators.login]"
+            }
+          }
+        }
+      }
+    },
+    {
+      "type": "Microsoft.Resources/deployments",
+      "apiVersion": "2025-04-01",
+      "name": "sql-roles",
+      "properties": {
+        "expressionEvaluationOptions": {
+          "scope": "inner"
+        },
+        "mode": "Incremental",
+        "parameters": {
+          "location": {
+            "value": "[parameters('location')]"
+          },
+          "principalId": {
+            "value": "[reference(resourceId('Microsoft.Resources/deployments', 'resources'), '2025-04-01').outputs.MANAGED_IDENTITY_PRINCIPAL_ID.value]"
+          },
+          "principalName": {
+            "value": "[reference(resourceId('Microsoft.Resources/deployments', 'resources'), '2025-04-01').outputs.MANAGED_IDENTITY_NAME.value]"
+          },
+          "principalType": {
+            "value": "ServicePrincipal"
+          },
+          "sql_outputs_name": {
+            "value": "[reference(resourceId('Microsoft.Resources/deployments', 'sql'), '2025-04-01').outputs.name.value]"
+          },
+          "sql_outputs_sqlserveradminname": {
+            "value": "[reference(resourceId('Microsoft.Resources/deployments', 'sql'), '2025-04-01').outputs.sqlServerAdminName.value]"
+          }
+        },
+        "template": {
+          "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+          "contentVersion": "1.0.0.0",
+          "metadata": {
+            "_generator": {
+              "name": "bicep",
+              "version": "0.44.1.10279",
+              "templateHash": "7778652562759896728"
+            }
+          },
+          "parameters": {
+            "location": {
+              "type": "string",
+              "defaultValue": "[resourceGroup().location]",
+              "metadata": {
+                "description": "The location for the resource(s) to be deployed."
+              }
+            },
+            "sql_outputs_name": {
+              "type": "string"
+            },
+            "sql_outputs_sqlserveradminname": {
+              "type": "string"
+            },
+            "principalId": {
+              "type": "string"
+            },
+            "principalName": {
+              "type": "string"
+            },
+            "principalType": {
+              "type": "string"
+            }
+          },
+          "resources": [
+            {
+              "type": "Microsoft.Resources/deploymentScripts",
+              "apiVersion": "2023-08-01",
+              "name": "[take(format('script-{0}', uniqueString('sql', parameters('principalName'), 'orchestradb-v2', resourceGroup().id)), 24)]",
+              "location": "[parameters('location')]",
+              "identity": {
+                "type": "UserAssigned",
+                "userAssignedIdentities": {
+                  "[format('{0}', resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', parameters('sql_outputs_sqlserveradminname')))]": {}
+                }
+              },
+              "kind": "AzurePowerShell",
+              "properties": {
+                "azPowerShellVersion": "14.0",
+                "retentionInterval": "PT1H",
+                "environmentVariables": [
+                  {
+                    "name": "DBNAME",
+                    "value": "orchestradb-v2"
+                  },
+                  {
+                    "name": "DBSERVER",
+                    "value": "[reference(resourceId('Microsoft.Sql/servers', parameters('sql_outputs_name')), '2023-08-01').fullyQualifiedDomainName]"
+                  },
+                  {
+                    "name": "PRINCIPALTYPE",
+                    "value": "[parameters('principalType')]"
+                  },
+                  {
+                    "name": "PRINCIPALNAME",
+                    "value": "[parameters('principalName')]"
+                  },
+                  {
+                    "name": "ID",
+                    "value": "[reference(resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', parameters('principalName')), '2024-11-30').clientId]"
+                  }
+                ],
+                "scriptContent": "$sqlServerFqdn = \"$env:DBSERVER\"\r\n$sqlDatabaseName = \"$env:DBNAME\"\r\n$principalName = \"$env:PRINCIPALNAME\"\r\n$id = \"$env:ID\"\r\n\r\n# Install SqlServer module - using specific version to avoid breaking changes in 22.4.5.1 (see https://github.com/microsoft/aspire/issues/9926)\r\nInstall-Module -Name SqlServer -RequiredVersion 22.3.0 -Force -AllowClobber -Scope CurrentUser\r\nImport-Module SqlServer\r\n\r\n$sqlCmd = @\"\r\nDECLARE @name SYSNAME = '$principalName';\r\nDECLARE @id UNIQUEIDENTIFIER = '$id';\r\n\r\n-- Convert the guid to the right type\r\nDECLARE @castId NVARCHAR(MAX) = CONVERT(VARCHAR(MAX), CONVERT (VARBINARY(16), @id), 1);\r\n\r\n-- Construct command: CREATE USER [@name] WITH SID = @castId, TYPE = E;\r\nDECLARE @cmd NVARCHAR(MAX) = N'CREATE USER [' + @name + '] WITH SID = ' + @castId + ', TYPE = E;'\r\nEXEC (@cmd);\r\n\r\n-- Assign roles to the new user\r\nDECLARE @role1 NVARCHAR(MAX) = N'ALTER ROLE db_owner ADD MEMBER [' + @name + ']';\r\nEXEC (@role1);\r\n\r\n\"@\r\n# Note: the string terminator must not have whitespace before it, therefore it is not indented.\r\n\r\nWrite-Host $sqlCmd\r\n\r\n$connectionString = \"Server=tcp:${sqlServerFqdn},1433;Initial Catalog=${sqlDatabaseName};Authentication=Active Directory Default;\"\r\n\r\n$maxRetries = 5\r\n$retryDelay = 60\r\n$attempt = 0\r\n$success = $false\r\n\r\nwhile (-not $success -and $attempt -lt $maxRetries) {\r\n    $attempt++\r\n    Write-Host \"Attempt $attempt of $maxRetries...\"\r\n    try {\r\n        Invoke-Sqlcmd -ConnectionString $connectionString -Query $sqlCmd\r\n        $success = $true\r\n        Write-Host \"SQL command succeeded on attempt $attempt.\"\r\n    } catch {\r\n        Write-Host \"Attempt $attempt failed: $_\"\r\n        if ($attempt -lt $maxRetries) {\r\n            Write-Host \"Retrying in $retryDelay seconds...\"\r\n            Start-Sleep -Seconds $retryDelay\r\n        } else {\r\n            throw\r\n        }\r\n    }\r\n}"
+              }
+            }
+          ]
+        }
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.Resources/deployments', 'resources')]",
+        "[resourceId('Microsoft.Resources/deployments', 'sql')]"
+      ]
+    },
+    {
+      "type": "Microsoft.Resources/deployments",
+      "apiVersion": "2025-04-01",
+      "name": "storage",
+      "properties": {
+        "expressionEvaluationOptions": {
+          "scope": "inner"
+        },
+        "mode": "Incremental",
+        "parameters": {
+          "location": {
+            "value": "[parameters('location')]"
+          }
+        },
+        "template": {
+          "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+          "contentVersion": "1.0.0.0",
+          "metadata": {
+            "_generator": {
+              "name": "bicep",
+              "version": "0.44.1.10279",
+              "templateHash": "4278593332297823852"
+            }
+          },
+          "parameters": {
+            "location": {
+              "type": "string",
+              "defaultValue": "[resourceGroup().location]",
+              "metadata": {
+                "description": "The location for the resource(s) to be deployed."
+              }
+            }
+          },
+          "resources": [
+            {
+              "type": "Microsoft.Storage/storageAccounts",
+              "apiVersion": "2024-01-01",
+              "name": "[take(format('storage{0}', uniqueString(resourceGroup().id)), 24)]",
+              "kind": "StorageV2",
+              "location": "[parameters('location')]",
+              "sku": {
+                "name": "Standard_GRS"
+              },
+              "properties": {
+                "accessTier": "Hot",
+                "allowSharedKeyAccess": false,
+                "isHnsEnabled": false,
+                "minimumTlsVersion": "TLS1_2",
+                "networkAcls": {
+                  "defaultAction": "Allow"
+                }
+              },
+              "tags": {
+                "aspire-resource-name": "storage"
+              }
+            }
+          ],
+          "outputs": {
+            "blobEndpoint": {
+              "type": "string",
+              "value": "[reference(resourceId('Microsoft.Storage/storageAccounts', take(format('storage{0}', uniqueString(resourceGroup().id)), 24)), '2024-01-01').primaryEndpoints.blob]"
+            },
+            "dataLakeEndpoint": {
+              "type": "string",
+              "value": "[reference(resourceId('Microsoft.Storage/storageAccounts', take(format('storage{0}', uniqueString(resourceGroup().id)), 24)), '2024-01-01').primaryEndpoints.dfs]"
+            },
+            "queueEndpoint": {
+              "type": "string",
+              "value": "[reference(resourceId('Microsoft.Storage/storageAccounts', take(format('storage{0}', uniqueString(resourceGroup().id)), 24)), '2024-01-01').primaryEndpoints.queue]"
+            },
+            "tableEndpoint": {
+              "type": "string",
+              "value": "[reference(resourceId('Microsoft.Storage/storageAccounts', take(format('storage{0}', uniqueString(resourceGroup().id)), 24)), '2024-01-01').primaryEndpoints.table]"
+            },
+            "name": {
+              "type": "string",
+              "value": "[take(format('storage{0}', uniqueString(resourceGroup().id)), 24)]"
+            },
+            "id": {
+              "type": "string",
+              "value": "[resourceId('Microsoft.Storage/storageAccounts', take(format('storage{0}', uniqueString(resourceGroup().id)), 24))]"
+            }
+          }
+        }
+      }
+    },
+    {
+      "type": "Microsoft.Resources/deployments",
+      "apiVersion": "2025-04-01",
+      "name": "storage-roles",
+      "properties": {
+        "expressionEvaluationOptions": {
+          "scope": "inner"
+        },
+        "mode": "Incremental",
+        "parameters": {
+          "location": {
+            "value": "[parameters('location')]"
+          },
+          "principalId": {
+            "value": "[reference(resourceId('Microsoft.Resources/deployments', 'resources'), '2025-04-01').outputs.MANAGED_IDENTITY_PRINCIPAL_ID.value]"
+          },
+          "principalType": {
+            "value": "ServicePrincipal"
+          },
+          "storage_outputs_name": {
+            "value": "[reference(resourceId('Microsoft.Resources/deployments', 'storage'), '2025-04-01').outputs.name.value]"
+          }
+        },
+        "template": {
+          "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+          "contentVersion": "1.0.0.0",
+          "metadata": {
+            "_generator": {
+              "name": "bicep",
+              "version": "0.44.1.10279",
+              "templateHash": "4341224442133631063"
+            }
+          },
+          "parameters": {
+            "location": {
+              "type": "string",
+              "defaultValue": "[resourceGroup().location]",
+              "metadata": {
+                "description": "The location for the resource(s) to be deployed."
+              }
+            },
+            "storage_outputs_name": {
+              "type": "string"
+            },
+            "principalType": {
+              "type": "string"
+            },
+            "principalId": {
+              "type": "string"
+            }
+          },
+          "resources": [
+            {
+              "type": "Microsoft.Authorization/roleAssignments",
+              "apiVersion": "2022-04-01",
+              "scope": "[resourceId('Microsoft.Storage/storageAccounts', parameters('storage_outputs_name'))]",
+              "name": "[guid(resourceId('Microsoft.Storage/storageAccounts', parameters('storage_outputs_name')), parameters('principalId'), subscriptionResourceId('Microsoft.Authorization/roleDefinitions', 'ba92f5b4-2d11-453d-a403-e96b0029c9fe'))]",
+              "properties": {
+                "principalId": "[parameters('principalId')]",
+                "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', 'ba92f5b4-2d11-453d-a403-e96b0029c9fe')]",
+                "principalType": "[parameters('principalType')]"
+              }
+            },
+            {
+              "type": "Microsoft.Authorization/roleAssignments",
+              "apiVersion": "2022-04-01",
+              "scope": "[resourceId('Microsoft.Storage/storageAccounts', parameters('storage_outputs_name'))]",
+              "name": "[guid(resourceId('Microsoft.Storage/storageAccounts', parameters('storage_outputs_name')), parameters('principalId'), subscriptionResourceId('Microsoft.Authorization/roleDefinitions', '0a9a7e1f-b9d0-4cc4-a60d-0319b160aaa3'))]",
+              "properties": {
+                "principalId": "[parameters('principalId')]",
+                "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', '0a9a7e1f-b9d0-4cc4-a60d-0319b160aaa3')]",
+                "principalType": "[parameters('principalType')]"
+              }
+            },
+            {
+              "type": "Microsoft.Authorization/roleAssignments",
+              "apiVersion": "2022-04-01",
+              "scope": "[resourceId('Microsoft.Storage/storageAccounts', parameters('storage_outputs_name'))]",
+              "name": "[guid(resourceId('Microsoft.Storage/storageAccounts', parameters('storage_outputs_name')), parameters('principalId'), subscriptionResourceId('Microsoft.Authorization/roleDefinitions', '974c5e8b-45b9-4653-ba55-5f855dd0fb88'))]",
+              "properties": {
+                "principalId": "[parameters('principalId')]",
+                "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', '974c5e8b-45b9-4653-ba55-5f855dd0fb88')]",
+                "principalType": "[parameters('principalType')]"
+              }
+            }
+          ]
+        }
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.Resources/deployments', 'resources')]",
+        "[resourceId('Microsoft.Resources/deployments', 'storage')]"
+      ]
+    },
+    {
+      "condition": "[not(parameters('useExistingSandboxGroup'))]",
+      "type": "Microsoft.Resources/deployments",
+      "apiVersion": "2025-04-01",
+      "name": "sandbox-group",
+      "properties": {
+        "expressionEvaluationOptions": {
+          "scope": "inner"
+        },
+        "mode": "Incremental",
+        "parameters": {
+          "name": {
+            "value": "[parameters('sandboxGroupName')]"
+          },
+          "location": {
+            "value": "[parameters('location')]"
+          },
+          "tags": {
+            "value": "[parameters('tags')]"
+          },
+          "workerMiResourceId": {
+            "value": "[resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', 'orchestra-sandbox-worker-mi')]"
+          }
+        },
+        "template": {
+          "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+          "contentVersion": "1.0.0.0",
+          "metadata": {
+            "_generator": {
+              "name": "bicep",
+              "version": "0.44.1.10279",
+              "templateHash": "17146026336044080204"
+            }
+          },
+          "parameters": {
+            "name": {
+              "type": "string",
+              "metadata": {
+                "description": "Name of the sandbox group"
+              }
+            },
+            "location": {
+              "type": "string",
+              "metadata": {
+                "description": "Location for the resource"
+              }
+            },
+            "tags": {
+              "type": "object",
+              "defaultValue": {},
+              "metadata": {
+                "description": "Tags to apply"
+              }
+            },
+            "workerMiResourceId": {
+              "type": "string",
+              "defaultValue": "",
+              "metadata": {
+                "description": "Resource ID of the user-assigned MI to attach to sandboxes"
+              }
+            }
+          },
+          "resources": [
+            {
+              "type": "Microsoft.App/sandboxGroups",
+              "apiVersion": "2026-02-01-preview",
+              "name": "[parameters('name')]",
+              "location": "[parameters('location')]",
+              "tags": "[parameters('tags')]",
+              "identity": "[if(empty(parameters('workerMiResourceId')), createObject('type', 'None'), createObject('type', 'UserAssigned', 'userAssignedIdentities', createObject(format('{0}', parameters('workerMiResourceId')), createObject())))]",
+              "properties": {}
+            }
+          ],
+          "outputs": {
+            "id": {
+              "type": "string",
+              "metadata": {
+                "description": "The resource ID of the sandbox group"
+              },
+              "value": "[resourceId('Microsoft.App/sandboxGroups', parameters('name'))]"
+            },
+            "sandboxGroupName": {
+              "type": "string",
+              "metadata": {
+                "description": "The name of the sandbox group"
+              },
+              "value": "[parameters('name')]"
+            },
+            "principalId": {
+              "type": "string",
+              "value": ""
+            }
+          }
+        }
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', 'orchestra-sandbox-worker-mi')]"
+      ]
+    },
+    {
+      "type": "Microsoft.Resources/deployments",
+      "apiVersion": "2025-04-01",
+      "name": "worker-roles",
+      "properties": {
+        "expressionEvaluationOptions": {
+          "scope": "inner"
+        },
+        "mode": "Incremental",
+        "parameters": {
+          "workerMiPrincipalId": "[if(parameters('useExistingSandboxGroup'), createObject('value', reference(resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', 'orchestra-sandbox-worker-mi'), '2023-01-31').principalId), createObject('value', reference(resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', 'orchestra-sandbox-worker-mi'), '2023-01-31').principalId))]",
+          "keyVaultName": {
+            "value": "[reference(resourceId('Microsoft.Resources/deployments', 'keyvault'), '2025-04-01').outputs.name.value]"
+          },
+          "foundryAccountName": {
+            "value": "[parameters('foundryResource')]"
+          }
+        },
+        "template": {
+          "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+          "contentVersion": "1.0.0.0",
+          "metadata": {
+            "_generator": {
+              "name": "bicep",
+              "version": "0.44.1.10279",
+              "templateHash": "3312782677903913441"
+            }
+          },
+          "parameters": {
+            "workerMiPrincipalId": {
+              "type": "string",
+              "metadata": {
+                "description": "Principal ID of the sandbox worker managed identity"
+              }
+            },
+            "keyVaultName": {
+              "type": "string",
+              "metadata": {
+                "description": "Key Vault resource name in the resource group"
+              }
+            },
+            "foundryAccountName": {
+              "type": "string",
+              "metadata": {
+                "description": "Azure AI Foundry / Cognitive Services account name"
+              }
+            }
+          },
+          "variables": {
+            "kvSecretsUserRoleId": "4633458b-17de-408a-b874-044757c12d93",
+            "openAiUserRoleId": "5e0bd9bd-7b93-4f28-af87-19fc36ad3bd1"
+          },
+          "resources": [
+            {
+              "type": "Microsoft.Authorization/roleAssignments",
+              "apiVersion": "2022-04-01",
+              "scope": "[resourceId('Microsoft.KeyVault/vaults', parameters('keyVaultName'))]",
+              "name": "[guid(resourceGroup().id, parameters('workerMiPrincipalId'), variables('kvSecretsUserRoleId'), parameters('keyVaultName'))]",
+              "properties": {
+                "principalId": "[parameters('workerMiPrincipalId')]",
+                "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', variables('kvSecretsUserRoleId'))]",
+                "principalType": "ServicePrincipal"
+              }
+            },
+            {
+              "type": "Microsoft.Authorization/roleAssignments",
+              "apiVersion": "2022-04-01",
+              "scope": "[resourceId('Microsoft.CognitiveServices/accounts', parameters('foundryAccountName'))]",
+              "name": "[guid(resourceGroup().id, parameters('workerMiPrincipalId'), variables('openAiUserRoleId'), parameters('foundryAccountName'))]",
+              "properties": {
+                "principalId": "[parameters('workerMiPrincipalId')]",
+                "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', variables('openAiUserRoleId'))]",
+                "principalType": "ServicePrincipal"
+              }
+            }
+          ]
+        }
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.Resources/deployments', 'keyvault')]",
+        "[resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', 'orchestra-sandbox-worker-mi')]"
+      ]
+    },
+    {
+      "type": "Microsoft.Resources/deployments",
+      "apiVersion": "2025-04-01",
+      "name": "orchestra-rbac",
+      "properties": {
+        "expressionEvaluationOptions": {
+          "scope": "inner"
+        },
+        "mode": "Incremental",
+        "parameters": {
+          "appManagedIdentityPrincipalId": {
+            "value": "[reference(resourceId('Microsoft.Resources/deployments', 'resources'), '2025-04-01').outputs.MANAGED_IDENTITY_PRINCIPAL_ID.value]"
+          }
+        },
+        "template": {
+          "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+          "contentVersion": "1.0.0.0",
+          "metadata": {
+            "_generator": {
+              "name": "bicep",
+              "version": "0.44.1.10279",
+              "templateHash": "7882342236851808829"
+            }
+          },
+          "parameters": {
+            "appManagedIdentityPrincipalId": {
+              "type": "string",
+              "metadata": {
+                "description": "Principal ID of the app managed identity (API / Processor)"
+              }
+            }
+          },
+          "variables": {
+            "contributorRoleId": "b24988ac-6180-42a0-ab88-20f7382dd24c"
+          },
+          "resources": [
+            {
+              "type": "Microsoft.Authorization/roleAssignments",
+              "apiVersion": "2022-04-01",
+              "name": "[guid(resourceGroup().id, parameters('appManagedIdentityPrincipalId'), variables('contributorRoleId'), 'api-contributor')]",
+              "properties": {
+                "principalId": "[parameters('appManagedIdentityPrincipalId')]",
+                "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', variables('contributorRoleId'))]",
+                "principalType": "ServicePrincipal"
+              }
+            }
+          ]
+        }
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.Resources/deployments', 'resources')]"
+      ]
+    },
+    {
+      "type": "Microsoft.Resources/deployments",
+      "apiVersion": "2025-04-01",
+      "name": "container-apps",
+      "properties": {
+        "expressionEvaluationOptions": {
+          "scope": "inner"
+        },
+        "mode": "Incremental",
+        "parameters": {
+          "location": {
+            "value": "[parameters('location')]"
+          },
+          "subscriptionId": {
+            "value": "[parameters('subscriptionId')]"
+          },
+          "managedIdentityClientId": {
+            "value": "[reference(resourceId('Microsoft.Resources/deployments', 'resources'), '2025-04-01').outputs.MANAGED_IDENTITY_CLIENT_ID.value]"
+          },
+          "managedIdentityId": {
+            "value": "[reference(resourceId('Microsoft.Resources/deployments', 'resources'), '2025-04-01').outputs.AZURE_CONTAINER_REGISTRY_MANAGED_IDENTITY_ID.value]"
+          },
+          "containerAppsEnvironmentId": {
+            "value": "[reference(resourceId('Microsoft.Resources/deployments', 'resources'), '2025-04-01').outputs.AZURE_CONTAINER_APPS_ENVIRONMENT_ID.value]"
+          },
+          "acrServer": {
+            "value": "[reference(resourceId('Microsoft.Resources/deployments', 'resources'), '2025-04-01').outputs.AZURE_CONTAINER_REGISTRY_ENDPOINT.value]"
+          },
+          "sqlServerFqdn": {
+            "value": "[reference(resourceId('Microsoft.Resources/deployments', 'sql'), '2025-04-01').outputs.sqlServerFqdn.value]"
+          },
+          "keyVaultUri": {
+            "value": "[reference(resourceId('Microsoft.Resources/deployments', 'keyvault'), '2025-04-01').outputs.vaultUri.value]"
+          },
+          "serviceBusEndpoint": {
+            "value": "[reference(resourceId('Microsoft.Resources/deployments', 'messaging'), '2025-04-01').outputs.serviceBusEndpoint.value]"
+          },
+          "serviceBusHostName": {
+            "value": "[reference(resourceId('Microsoft.Resources/deployments', 'messaging'), '2025-04-01').outputs.serviceBusHostName.value]"
+          },
+          "blobEndpoint": {
+            "value": "[reference(resourceId('Microsoft.Resources/deployments', 'storage'), '2025-04-01').outputs.blobEndpoint.value]"
+          },
+          "sandboxGroupName": {
+            "value": "[parameters('sandboxGroupName')]"
+          },
+          "foundryResource": {
+            "value": "[parameters('foundryResource')]"
+          },
+          "foundryProject": {
+            "value": "[parameters('foundryProject')]"
+          },
+          "entraTenantId": {
+            "value": "[parameters('entraTenantId')]"
+          },
+          "entraClientId": {
+            "value": "[parameters('entraClientId')]"
+          },
+          "apiUrl": {
+            "value": "[parameters('apiUrl')]"
+          },
+          "apiImage": {
+            "value": "[parameters('apiImage')]"
+          },
+          "processorImage": {
+            "value": "[parameters('processorImage')]"
+          },
+          "workerMiClientId": "[if(empty(parameters('workerMiClientId')), if(parameters('useExistingSandboxGroup'), createObject('value', reference(resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', 'orchestra-sandbox-worker-mi'), '2023-01-31').clientId), createObject('value', reference(resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', 'orchestra-sandbox-worker-mi'), '2023-01-31').clientId)), createObject('value', parameters('workerMiClientId')))]"
+        },
+        "template": {
+          "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+          "contentVersion": "1.0.0.0",
+          "metadata": {
+            "_generator": {
+              "name": "bicep",
+              "version": "0.44.1.10279",
+              "templateHash": "13299920987437315933"
+            }
+          },
+          "parameters": {
+            "location": {
+              "type": "string",
+              "defaultValue": "[resourceGroup().location]",
+              "metadata": {
+                "description": "Location for resources"
+              }
+            },
+            "subscriptionId": {
+              "type": "string",
+              "metadata": {
+                "description": "Azure subscription ID (for sandbox env vars)"
+              }
+            },
+            "managedIdentityClientId": {
+              "type": "string",
+              "metadata": {
+                "description": "Managed identity client ID for Container Apps"
+              }
+            },
+            "managedIdentityId": {
+              "type": "string",
+              "metadata": {
+                "description": "Managed identity resource ID"
+              }
+            },
+            "containerAppsEnvironmentId": {
+              "type": "string",
+              "metadata": {
+                "description": "Container Apps environment resource ID"
+              }
+            },
+            "acrServer": {
+              "type": "string",
+              "metadata": {
+                "description": "ACR login server"
+              }
+            },
+            "sqlServerFqdn": {
+              "type": "string",
+              "metadata": {
+                "description": "SQL server FQDN"
+              }
+            },
+            "keyVaultUri": {
+              "type": "string",
+              "metadata": {
+                "description": "Key Vault URI"
+              }
+            },
+            "serviceBusEndpoint": {
+              "type": "string",
+              "metadata": {
+                "description": "Service Bus endpoint URI"
+              }
+            },
+            "serviceBusHostName": {
+              "type": "string",
+              "metadata": {
+                "description": "Service Bus hostname"
+              }
+            },
+            "blobEndpoint": {
+              "type": "string",
+              "metadata": {
+                "description": "Blob storage endpoint"
+              }
+            },
+            "sandboxGroupName": {
+              "type": "string",
+              "metadata": {
+                "description": "ACA sandbox group name"
+              }
+            },
+            "foundryResource": {
+              "type": "string",
+              "metadata": {
+                "description": "Foundry resource name"
+              }
+            },
+            "foundryProject": {
+              "type": "string",
+              "metadata": {
+                "description": "Foundry project ID"
+              }
+            },
+            "apiUrl": {
+              "type": "string",
+              "defaultValue": "",
+              "metadata": {
+                "description": "Public API URL (https://...)"
+              }
+            },
+            "entraTenantId": {
+              "type": "string",
+              "defaultValue": "",
+              "metadata": {
+                "description": "Entra tenant ID for API auth"
+              }
+            },
+            "entraClientId": {
+              "type": "string",
+              "defaultValue": "",
+              "metadata": {
+                "description": "Entra app client ID for API auth"
+              }
+            },
+            "apiImage": {
+              "type": "string",
+              "metadata": {
+                "description": "Container image for API"
+              }
+            },
+            "processorImage": {
+              "type": "string",
+              "metadata": {
+                "description": "Container image for Processor"
+              }
+            },
+            "workerMiClientId": {
+              "type": "string",
+              "defaultValue": "",
+              "metadata": {
+                "description": "Worker MI client ID for sandboxes"
+              }
+            }
+          },
+          "variables": {
+            "dbConnSecret": "[format('Server=tcp:{0},1433;Encrypt=True;Authentication=\"Active Directory Default\";Database=orchestradb-v2', parameters('sqlServerFqdn'))]",
+            "jdbcConn": "[format('jdbc:sqlserver://{0}:1433;database=orchestradb-v2;encrypt=true;trustServerCertificate=false', parameters('sqlServerFqdn'))]",
+            "dbUri": "[format('mssql://{0}:1433/orchestradb-v2', parameters('sqlServerFqdn'))]",
+            "workerImage": "[format('{0}/orchestra-worker:latest', parameters('acrServer'))]",
+            "apiEnv": [
+              {
+                "name": "AZURE_CLIENT_ID",
+                "value": "[parameters('managedIdentityClientId')]"
+              },
+              {
+                "name": "ASPNETCORE_FORWARDEDHEADERS_ENABLED",
+                "value": "true"
+              },
+              {
+                "name": "HTTP_PORTS",
+                "value": "8080"
+              },
+              {
+                "name": "OTEL_DOTNET_EXPERIMENTAL_OTLP_RETRY",
+                "value": "in_memory"
+              },
+              {
+                "name": "ORCHESTRADB_DATABASENAME",
+                "value": "orchestradb-v2"
+              },
+              {
+                "name": "ORCHESTRADB_HOST",
+                "value": "[parameters('sqlServerFqdn')]"
+              },
+              {
+                "name": "ORCHESTRADB_PORT",
+                "value": "1433"
+              },
+              {
+                "name": "ORCHESTRADB_JDBCCONNECTIONSTRING",
+                "value": "[variables('jdbcConn')]"
+              },
+              {
+                "name": "ORCHESTRADB_URI",
+                "value": "[variables('dbUri')]"
+              },
+              {
+                "name": "MESSAGING_HOST",
+                "value": "[parameters('serviceBusHostName')]"
+              },
+              {
+                "name": "MESSAGING_URI",
+                "value": "[parameters('serviceBusEndpoint')]"
+              },
+              {
+                "name": "SESSIONS_URI",
+                "value": "[parameters('blobEndpoint')]"
+              },
+              {
+                "name": "KEYVAULT_URI",
+                "value": "[parameters('keyVaultUri')]"
+              },
+              {
+                "name": "Foundry__ResourceId",
+                "value": "[parameters('foundryResource')]"
+              },
+              {
+                "name": "Foundry__ProjectId",
+                "value": "[parameters('foundryProject')]"
+              },
+              {
+                "name": "Sandbox__Provider",
+                "value": "aca"
+              },
+              {
+                "name": "Sandbox__Group",
+                "value": "[parameters('sandboxGroupName')]"
+              },
+              {
+                "name": "Sandbox__Region",
+                "value": "[parameters('location')]"
+              },
+              {
+                "name": "Sandbox__ResourceGroup",
+                "value": "[resourceGroup().name]"
+              },
+              {
+                "name": "Sandbox__SubscriptionId",
+                "value": "[parameters('subscriptionId')]"
+              },
+              {
+                "name": "Sandbox__WorkerImage",
+                "value": "[variables('workerImage')]"
+              },
+              {
+                "name": "ACA_SUBSCRIPTION",
+                "value": "[parameters('subscriptionId')]"
+              },
+              {
+                "name": "ACA_RESOURCE_GROUP",
+                "value": "[resourceGroup().name]"
+              },
+              {
+                "name": "ACA_SANDBOX_GROUP",
+                "value": "[parameters('sandboxGroupName')]"
+              },
+              {
+                "name": "ACA_REGION",
+                "value": "[parameters('location')]"
+              },
+              {
+                "name": "ACA_SANDBOX_MANAGED_IDENTITY",
+                "value": "[parameters('managedIdentityClientId')]"
+              },
+              {
+                "name": "Orchestra__WorkerTimeoutMs",
+                "value": "3600000"
+              },
+              {
+                "name": "Orchestra__PromptTimeoutMs",
+                "value": "2700000"
+              },
+              {
+                "name": "ConnectionStrings__keyvault",
+                "secretRef": "connectionstrings--keyvault"
+              },
+              {
+                "name": "ConnectionStrings__messaging",
+                "secretRef": "connectionstrings--messaging"
+              },
+              {
+                "name": "ConnectionStrings__orchestradb-v2",
+                "secretRef": "connectionstrings--orchestradb-v2"
+              },
+              {
+                "name": "ConnectionStrings__sessions",
+                "secretRef": "connectionstrings--sessions"
+              }
+            ],
+            "apiEnvWithUrl": "[if(empty(parameters('apiUrl')), variables('apiEnv'), concat(variables('apiEnv'), createArray(createObject('name', 'Orchestra__ApiUrl', 'value', parameters('apiUrl')), createObject('name', 'Orchestra__PublicUrl', 'value', parameters('apiUrl')))))]",
+            "apiEnvWithEntra": "[if(empty(parameters('entraTenantId')), variables('apiEnvWithUrl'), concat(variables('apiEnvWithUrl'), createArray(createObject('name', 'AzureAd__TenantId', 'value', parameters('entraTenantId')), createObject('name', 'AzureAd__ClientId', 'value', parameters('entraClientId')))))]",
+            "apiEnvFinal": "[if(empty(parameters('workerMiClientId')), variables('apiEnvWithEntra'), concat(variables('apiEnvWithEntra'), createArray(createObject('name', 'Sandbox__WorkerMiClientId', 'value', parameters('workerMiClientId')))))]",
+            "processorEnv": [
+              {
+                "name": "AZURE_CLIENT_ID",
+                "value": "[parameters('managedIdentityClientId')]"
+              },
+              {
+                "name": "OTEL_DOTNET_EXPERIMENTAL_OTLP_RETRY",
+                "value": "in_memory"
+              },
+              {
+                "name": "ORCHESTRADB_DATABASENAME",
+                "value": "orchestradb-v2"
+              },
+              {
+                "name": "ORCHESTRADB_HOST",
+                "value": "[parameters('sqlServerFqdn')]"
+              },
+              {
+                "name": "ORCHESTRADB_PORT",
+                "value": "1433"
+              },
+              {
+                "name": "ORCHESTRADB_JDBCCONNECTIONSTRING",
+                "value": "[variables('jdbcConn')]"
+              },
+              {
+                "name": "ORCHESTRADB_URI",
+                "value": "[variables('dbUri')]"
+              },
+              {
+                "name": "MESSAGING_HOST",
+                "value": "[parameters('serviceBusHostName')]"
+              },
+              {
+                "name": "MESSAGING_URI",
+                "value": "[parameters('serviceBusEndpoint')]"
+              },
+              {
+                "name": "KEYVAULT_URI",
+                "value": "[parameters('keyVaultUri')]"
+              },
+              {
+                "name": "Sandbox__Provider",
+                "value": "aca"
+              },
+              {
+                "name": "Sandbox__Group",
+                "value": "[parameters('sandboxGroupName')]"
+              },
+              {
+                "name": "Sandbox__Region",
+                "value": "[parameters('location')]"
+              },
+              {
+                "name": "Sandbox__ResourceGroup",
+                "value": "[resourceGroup().name]"
+              },
+              {
+                "name": "Sandbox__SubscriptionId",
+                "value": "[parameters('subscriptionId')]"
+              },
+              {
+                "name": "ACA_SUBSCRIPTION",
+                "value": "[parameters('subscriptionId')]"
+              },
+              {
+                "name": "ACA_RESOURCE_GROUP",
+                "value": "[resourceGroup().name]"
+              },
+              {
+                "name": "ACA_SANDBOX_GROUP",
+                "value": "[parameters('sandboxGroupName')]"
+              },
+              {
+                "name": "ACA_REGION",
+                "value": "[parameters('location')]"
+              },
+              {
+                "name": "ACA_SANDBOX_MANAGED_IDENTITY",
+                "value": "[parameters('managedIdentityClientId')]"
+              },
+              {
+                "name": "ConnectionStrings__messaging",
+                "secretRef": "connectionstrings--messaging"
+              },
+              {
+                "name": "ConnectionStrings__orchestradb-v2",
+                "secretRef": "connectionstrings--orchestradb-v2"
+              }
+            ],
+            "processorEnvFinal": "[if(empty(parameters('apiUrl')), variables('processorEnv'), concat(variables('processorEnv'), createArray(createObject('name', 'Orchestra__ApiUrl', 'value', parameters('apiUrl')), createObject('name', 'Orchestra__PublicUrl', 'value', parameters('apiUrl')))))]",
+            "sharedSecrets": [
+              {
+                "name": "connectionstrings--keyvault",
+                "value": "[parameters('keyVaultUri')]"
+              },
+              {
+                "name": "connectionstrings--messaging",
+                "value": "[parameters('serviceBusEndpoint')]"
+              },
+              {
+                "name": "connectionstrings--orchestradb-v2",
+                "value": "[variables('dbConnSecret')]"
+              },
+              {
+                "name": "connectionstrings--sessions",
+                "value": "[parameters('blobEndpoint')]"
+              }
+            ]
+          },
+          "resources": [
+            {
+              "type": "Microsoft.App/containerApps",
+              "apiVersion": "2024-02-02-preview",
+              "name": "api",
+              "location": "[parameters('location')]",
+              "identity": {
+                "type": "UserAssigned",
+                "userAssignedIdentities": {
+                  "[format('{0}', parameters('managedIdentityId'))]": {}
+                }
+              },
+              "properties": {
+                "environmentId": "[parameters('containerAppsEnvironmentId')]",
+                "configuration": {
+                  "activeRevisionsMode": "Single",
+                  "ingress": {
+                    "external": true,
+                    "targetPort": 8080,
+                    "transport": "http",
+                    "allowInsecure": false
+                  },
+                  "registries": [
+                    {
+                      "server": "[parameters('acrServer')]",
+                      "identity": "[parameters('managedIdentityId')]"
+                    }
+                  ],
+                  "secrets": "[variables('sharedSecrets')]"
+                },
+                "template": {
+                  "containers": [
+                    {
+                      "name": "api",
+                      "image": "[parameters('apiImage')]",
+                      "env": "[variables('apiEnvFinal')]"
+                    }
+                  ],
+                  "scale": {
+                    "minReplicas": 1,
+                    "maxReplicas": 1
+                  }
+                }
+              },
+              "tags": {
+                "project": "orchestra",
+                "managedBy": "bicep"
+              }
+            },
+            {
+              "type": "Microsoft.App/containerApps",
+              "apiVersion": "2024-02-02-preview",
+              "name": "processor",
+              "location": "[parameters('location')]",
+              "identity": {
+                "type": "UserAssigned",
+                "userAssignedIdentities": {
+                  "[format('{0}', parameters('managedIdentityId'))]": {}
+                }
+              },
+              "properties": {
+                "environmentId": "[parameters('containerAppsEnvironmentId')]",
+                "configuration": {
+                  "activeRevisionsMode": "Single",
+                  "registries": [
+                    {
+                      "server": "[parameters('acrServer')]",
+                      "identity": "[parameters('managedIdentityId')]"
+                    }
+                  ],
+                  "secrets": [
+                    {
+                      "name": "connectionstrings--messaging",
+                      "value": "[parameters('serviceBusEndpoint')]"
+                    },
+                    {
+                      "name": "connectionstrings--orchestradb-v2",
+                      "value": "[variables('dbConnSecret')]"
+                    }
+                  ]
+                },
+                "template": {
+                  "containers": [
+                    {
+                      "name": "processor",
+                      "image": "[parameters('processorImage')]",
+                      "env": "[variables('processorEnvFinal')]"
+                    }
+                  ],
+                  "scale": {
+                    "minReplicas": 1,
+                    "maxReplicas": 1
+                  }
+                }
+              },
+              "tags": {
+                "project": "orchestra",
+                "managedBy": "bicep"
+              }
+            }
+          ],
+          "outputs": {
+            "apiFqdn": {
+              "type": "string",
+              "value": "[reference(resourceId('Microsoft.App/containerApps', 'api'), '2024-02-02-preview').configuration.ingress.fqdn]"
+            }
+          }
+        }
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.Resources/deployments', 'keyvault')]",
+        "[resourceId('Microsoft.Resources/deployments', 'keyvault-roles')]",
+        "[resourceId('Microsoft.Resources/deployments', 'messaging')]",
+        "[resourceId('Microsoft.Resources/deployments', 'messaging-roles')]",
+        "[resourceId('Microsoft.Resources/deployments', 'resources')]",
+        "[resourceId('Microsoft.Resources/deployments', 'sql')]",
+        "[resourceId('Microsoft.Resources/deployments', 'sql-roles')]",
+        "[resourceId('Microsoft.Resources/deployments', 'storage')]",
+        "[resourceId('Microsoft.Resources/deployments', 'storage-roles')]",
+        "[resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', 'orchestra-sandbox-worker-mi')]"
+      ]
+    }
+  ],
+  "outputs": {
+    "managedIdentityClientId": {
+      "type": "string",
+      "value": "[reference(resourceId('Microsoft.Resources/deployments', 'resources'), '2025-04-01').outputs.MANAGED_IDENTITY_CLIENT_ID.value]"
+    },
+    "managedIdentityPrincipalId": {
+      "type": "string",
+      "value": "[reference(resourceId('Microsoft.Resources/deployments', 'resources'), '2025-04-01').outputs.MANAGED_IDENTITY_PRINCIPAL_ID.value]"
+    },
+    "acrName": {
+      "type": "string",
+      "value": "[reference(resourceId('Microsoft.Resources/deployments', 'resources'), '2025-04-01').outputs.AZURE_CONTAINER_REGISTRY_NAME.value]"
+    },
+    "acrServer": {
+      "type": "string",
+      "value": "[reference(resourceId('Microsoft.Resources/deployments', 'resources'), '2025-04-01').outputs.AZURE_CONTAINER_REGISTRY_ENDPOINT.value]"
+    },
+    "workerMiClientId": {
+      "type": "string",
+      "value": "[if(parameters('useExistingSandboxGroup'), reference(resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', 'orchestra-sandbox-worker-mi'), '2023-01-31').clientId, reference(resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', 'orchestra-sandbox-worker-mi'), '2023-01-31').clientId)]"
+    },
+    "workerMiPrincipalId": {
+      "type": "string",
+      "value": "[if(parameters('useExistingSandboxGroup'), reference(resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', 'orchestra-sandbox-worker-mi'), '2023-01-31').principalId, reference(resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', 'orchestra-sandbox-worker-mi'), '2023-01-31').principalId)]"
+    },
+    "apiFqdn": {
+      "type": "string",
+      "value": "[reference(resourceId('Microsoft.Resources/deployments', 'container-apps'), '2025-04-01').outputs.apiFqdn.value]"
+    },
+    "sqlServerFqdn": {
+      "type": "string",
+      "value": "[reference(resourceId('Microsoft.Resources/deployments', 'sql'), '2025-04-01').outputs.sqlServerFqdn.value]"
+    }
+  }
+}

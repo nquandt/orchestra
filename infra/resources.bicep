@@ -1,11 +1,10 @@
 @description('The location used for all deployed resources')
 param location string = resourceGroup().location
-@description('Id of the user or app to assign application roles')
-param principalId string = ''
-
-
 @description('Tags that will be applied to all resources')
-param tags object = {}
+param tags object = {
+  project: 'orchestra'
+  managedBy: 'bicep'
+}
 
 var resourceToken = uniqueString(resourceGroup().id)
 
@@ -62,14 +61,6 @@ resource containerAppEnvironment 'Microsoft.App/managedEnvironments@2024-02-02-p
     }
   }
   tags: tags
-
-  resource aspireDashboard 'dotNetComponents' = {
-    name: 'aspire-dashboard'
-    properties: {
-      componentType: 'AspireDashboard'
-    }
-  }
-
 }
 
 output MANAGED_IDENTITY_CLIENT_ID string = managedIdentity.properties.clientId

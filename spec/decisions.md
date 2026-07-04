@@ -238,3 +238,22 @@ These are small, time-boxed experiments to resolve blocking questions.
 4. **Agents create tasks, not jobs** — scheduler + human **Run** provision jobs; prevents cap bypass.
 
 **Next implementation step:** P1 — `POST /api/tasks/{id}/run` + Processor `TaskLifecycle.OnJobTerminal`.
+
+---
+
+### ADR-12: Bicep-first deploy + docker-compose local dev
+
+**Status:** ✅ Decided (2026-03)
+
+**Context:** Cloud deploy split across Aspire/azd, hand-maintained `custom.bicep`, and `deploy.sh` env patching. Local dev depended on AppHost. CI could not bootstrap infra (`azd up` required gitignored `.azure/` state).
+
+**Decision:**
+
+1. **Cloud:** single RG-scoped Bicep stack ([`infra/main.bicep`](../infra/main.bicep)) — SQL, Service Bus, KV, Storage, ACR, ACA apps, sandbox group, RBAC. Deploy via `./deploy.sh --infra`.
+2. **Images / ops outside Bicep:** `deploy.sh --api|--processor|--worker` (Docker + ACR), sandbox disk (`aca` CLI), Entra Graph (`--entra`).
+3. **Local:** [`docker-compose.yaml`](../docker-compose.yaml) + [`dev.sh`](../dev.sh) — no AppHost / azd for dev or deploy.
+4. **CI:** full bootstrap from Actions; PRs touching `infra/**` must pass `az deployment group what-if`.
+
+**Rejected:** Terraform rewrite (existing Bicep modules); keeping Aspire for cloud provision (blocked CI bootstrap).
+
+**Implementation:** [`infra/README.md`](../infra/README.md), [`spec/infra.md`](infra.md), [`spec/deploy-ci.md`](deploy-ci.md).

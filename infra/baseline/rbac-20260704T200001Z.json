@@ -1,0 +1,22 @@
+[
+  {
+    "condition": null,
+    "conditionVersion": null,
+    "createdBy": "559dbc93-7438-4bf6-986f-4815931b5e20",
+    "createdOn": "2026-06-05T16:46:58.729474+00:00",
+    "delegatedManagedIdentityResourceId": null,
+    "description": null,
+    "id": "/subscriptions/32eb45e9-dda3-45f8-9574-c6f85cafee1a/resourcegroups/rg-orchestra-v2/providers/Microsoft.Authorization/roleAssignments/c450e0e2-f8ff-5ebb-a751-12f4e46274fe",
+    "name": "c450e0e2-f8ff-5ebb-a751-12f4e46274fe",
+    "principalId": "3f338437-0346-4eb0-b360-7a4a6e6f96e7",
+    "principalName": "5e41983d-a72a-43f0-84d9-d8bf1cbc337c",
+    "principalType": "ServicePrincipal",
+    "resourceGroup": "rg-orchestra-v2",
+    "roleDefinitionId": "/subscriptions/32eb45e9-dda3-45f8-9574-c6f85cafee1a/providers/Microsoft.Authorization/roleDefinitions/b24988ac-6180-42a0-ab88-20f7382dd24c",
+    "roleDefinitionName": "Contributor",
+    "scope": "/subscriptions/32eb45e9-dda3-45f8-9574-c6f85cafee1a/resourcegroups/rg-orchestra-v2",
+    "type": "Microsoft.Authorization/roleAssignments",
+    "updatedBy": "559dbc93-7438-4bf6-986f-4815931b5e20",
+    "updatedOn": "2026-06-29T14:55:54.539936+00:00"
+  }
+]

@@ -1,0 +1,126 @@
+name: orchestra-local
+
+services:
+  sqlserver:
+    image: mcr.microsoft.com/mssql/server:2022-latest
+    environment:
+      ACCEPT_EULA: "Y"
+      MSSQL_SA_PASSWORD: ${MSSQL_SA_PASSWORD:-Orchestra_Local_Dev1!}
+    ports:
+      - "1433:1433"
+    healthcheck:
+      test: /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P "$${MSSQL_SA_PASSWORD}" -C -Q "SELECT 1" || exit 1
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+
+  sql-init:
+    image: mcr.microsoft.com/mssql/server:2022-latest
+    depends_on:
+      sqlserver:
+        condition: service_healthy
+    environment:
+      MSSQL_SA_PASSWORD: ${MSSQL_SA_PASSWORD:-Orchestra_Local_Dev1!}
+    entrypoint: ["/bin/bash", "-c"]
+    command:
+      - |
+        /opt/mssql-tools18/bin/sqlcmd -S sqlserver -U sa -P "$$MSSQL_SA_PASSWORD" -C -Q "IF NOT EXISTS (SELECT name FROM sys.databases WHERE name = N'orchestradb-v2') CREATE DATABASE [orchestradb-v2]"
+    restart: "no"
+
+  sqledge:
+    image: mcr.microsoft.com/azure-sql-edge:latest
+    environment:
+      ACCEPT_EULA: ${ACCEPT_EULA:-Y}
+      MSSQL_SA_PASSWORD: ${MSSQL_SA_PASSWORD:-Orchestra_Local_Dev1!}
+    networks:
+      sb-emulator:
+
+  servicebus-emulator:
+    image: mcr.microsoft.com/azure-messaging/servicebus-emulator:latest
+    hostname: servicebus-emulator
+    ports:
+      - "5672:5672"
+      - "5300:5300"
+    environment:
+      SQL_SERVER: sqledge
+      MSSQL_SA_PASSWORD: ${MSSQL_SA_PASSWORD:-Orchestra_Local_Dev1!}
+      ACCEPT_EULA: ${ACCEPT_EULA:-Y}
+      EMULATOR_HTTP_PORT: "5300"
+    volumes:
+      - ./docker/servicebus/Config.json:/ServiceBus_Emulator/ConfigFiles/Config.json:ro
+    depends_on:
+      - sqledge
+    networks:
+      sb-emulator:
+        aliases:
+          - servicebus-emulator
+
+  azurite:
+    image: mcr.microsoft.com/azure-storage/azurite:latest
+    command: azurite-blob --blobHost 0.0.0.0 --blobPort 10000
+    ports:
+      - "10000:10000"
+
+  api:
+    build:
+      context: .
+      dockerfile: src/Orchestra.Api/Dockerfile
+    ports:
+      - "5013:8080"
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      ASPNETCORE_ENVIRONMENT: Development
+      ASPNETCORE_URLS: http://+:8080
+      ConnectionStrings__orchestradb-v2: "Server=sqlserver,1433;User Id=sa;Password=${MSSQL_SA_PASSWORD:-Orchestra_Local_Dev1!};TrustServerCertificate=True;Database=orchestradb-v2"
+      ConnectionStrings__messaging: "${SB_EMULATOR_CONN:-Endpoint=sb://servicebus-emulator;SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=SAS_KEY_VALUE;UseDevelopmentEmulator=true;}"
+      ConnectionStrings__sessions: "DefaultEndpointsProtocol=http;AccountName=devstoreaccount1;AccountKey=Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw==;BlobEndpoint=http://azurite:10000/devstoreaccount1;"
+      Sandbox__Provider: docker
+      Worker__Image: orchestra-worker
+      Orchestra__ApiUrl: http://host.docker.internal:5013
+      Orchestra__PublicUrl: http://host.docker.internal:5013
+      AzureAd__TenantId: ${ORCHESTRA_ENTRA_TENANT_ID:-}
+      AzureAd__ClientId: ${ORCHESTRA_ENTRA_APP_CLIENT_ID:-}
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+    depends_on:
+      sql-init:
+        condition: service_completed_successfully
+      servicebus-emulator:
+        condition: service_started
+    networks:
+      - default
+      - sb-emulator
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+
+  processor:
+    build:
+      context: src
+      dockerfile: Orchestra.Processor/Dockerfile
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      ASPNETCORE_ENVIRONMENT: Development
+      ConnectionStrings__orchestradb-v2: "Server=sqlserver,1433;User Id=sa;Password=${MSSQL_SA_PASSWORD:-Orchestra_Local_Dev1!};TrustServerCertificate=True;Database=orchestradb-v2"
+      ConnectionStrings__messaging: "${SB_EMULATOR_CONN:-Endpoint=sb://servicebus-emulator;SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=SAS_KEY_VALUE;UseDevelopmentEmulator=true;}"
+      Sandbox__Provider: docker
+      Orchestra__ApiUrl: http://api:8080
+      Orchestra__PublicUrl: http://host.docker.internal:5013
+    depends_on:
+      sql-init:
+        condition: service_completed_successfully
+      servicebus-emulator:
+        condition: service_started
+      api:
+        condition: service_started
+    networks:
+      - default
+      - sb-emulator
+
+networks:
+  sb-emulator:
+    name: orchestra-sb-emulator

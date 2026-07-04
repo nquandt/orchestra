@@ -6,6 +6,7 @@ on:
 
 permissions:
   contents: read
+  id-token: write
 
 jobs:
   validate:
@@ -18,13 +19,11 @@ jobs:
         with:
           fetch-depth: 0
 
-      # Setup .NET 10 (repo targets net10.0)
       - name: Setup .NET
         uses: actions/setup-dotnet@v4
         with:
           dotnet-version: '10.0.x'
 
-      # Setup Bun for JS workspace dependencies (workspaces in repo root)
       - name: Setup Bun
         uses: oven-sh/setup-bun@v2
         with:
@@ -34,10 +33,97 @@ jobs:
         run: bun install
 
       - name: Restore .NET
-        run: dotnet restore src/Orchestra.AppHost/Orchestra.AppHost.csproj
+        run: dotnet restore src/Orchestra.Api/Orchestra.Api.csproj
 
       - name: Build
-        run: dotnet build src/Orchestra.AppHost/Orchestra.AppHost.csproj -c Debug --no-restore
+        run: dotnet build src/Orchestra.Api/Orchestra.Api.csproj -c Debug --no-restore
 
       - name: Test
-        run: dotnet test tests/Orchestra.Shared.Tests/Orchestra.Shared.Tests.csproj -c Debug --no-build --verbosity minimal
+        run: dotnet test tests/Orchestra.Shared.Tests/Orchestra.Shared.Tests.csproj -c Debug --verbosity minimal
+
+  infra-what-if:
+    name: Bicep what-if
+    runs-on: ubuntu-latest
+    if: github.event.pull_request.draft == false
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Detect infra changes
+        id: changes
+        uses: dorny/paths-filter@v3
+        with:
+          filters: |
+            infra:
+              - 'infra/**'
+
+      - name: Skip (no infra changes)
+        if: steps.changes.outputs.infra != 'true'
+        run: echo "No infra/** changes — skipping what-if"
+
+      - name: Azure login (OIDC)
+        if: steps.changes.outputs.infra == 'true'
+        uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.ORCHESTRA_AZURE_SUBSCRIPTION_ID }}
+
+      - name: Write deploy.local.env
+        if: steps.changes.outputs.infra == 'true'
+        env:
+          ORCHESTRA_AZURE_SUBSCRIPTION_ID: ${{ secrets.ORCHESTRA_AZURE_SUBSCRIPTION_ID }}
+          ORCHESTRA_AZURE_RESOURCE_GROUP: ${{ secrets.ORCHESTRA_AZURE_RESOURCE_GROUP }}
+          ORCHESTRA_AZURE_LOCATION: ${{ secrets.ORCHESTRA_AZURE_LOCATION }}
+          ORCHESTRA_SANDBOX_GROUP: ${{ secrets.ORCHESTRA_SANDBOX_GROUP }}
+          ORCHESTRA_FOUNDRY_RESOURCE: ${{ secrets.ORCHESTRA_FOUNDRY_RESOURCE }}
+          ORCHESTRA_FOUNDRY_PROJECT: ${{ secrets.ORCHESTRA_FOUNDRY_PROJECT }}
+          ORCHESTRA_ENTRA_APP_CLIENT_ID: ${{ secrets.ORCHESTRA_ENTRA_APP_CLIENT_ID }}
+          ORCHESTRA_ENTRA_TENANT_ID: ${{ secrets.ORCHESTRA_ENTRA_TENANT_ID }}
+          ORCHESTRA_API_URL: ${{ secrets.ORCHESTRA_API_URL }}
+        run: bash .github/scripts/write-deploy-env.sh
+
+      - name: Bicep what-if
+        if: steps.changes.outputs.infra == 'true'
+        env:
+          ORCHESTRA_AZURE_SUBSCRIPTION_ID: ${{ secrets.ORCHESTRA_AZURE_SUBSCRIPTION_ID }}
+          ORCHESTRA_AZURE_RESOURCE_GROUP: ${{ secrets.ORCHESTRA_AZURE_RESOURCE_GROUP }}
+          ORCHESTRA_AZURE_LOCATION: ${{ secrets.ORCHESTRA_AZURE_LOCATION }}
+          ORCHESTRA_SANDBOX_GROUP: ${{ secrets.ORCHESTRA_SANDBOX_GROUP }}
+          ORCHESTRA_FOUNDRY_RESOURCE: ${{ secrets.ORCHESTRA_FOUNDRY_RESOURCE }}
+          ORCHESTRA_FOUNDRY_PROJECT: ${{ secrets.ORCHESTRA_FOUNDRY_PROJECT }}
+          ORCHESTRA_ENTRA_APP_CLIENT_ID: ${{ secrets.ORCHESTRA_ENTRA_APP_CLIENT_ID }}
+          ORCHESTRA_ENTRA_TENANT_ID: ${{ secrets.ORCHESTRA_ENTRA_TENANT_ID }}
+          ORCHESTRA_API_URL: ${{ secrets.ORCHESTRA_API_URL }}
+        run: |
+          set -euo pipefail
+          USE_EXISTING_SANDBOX=true
+          if [[ "${ORCHESTRA_USE_EXISTING_SANDBOX_GROUP:-auto}" == "auto" ]]; then
+            if az resource show \
+              --resource-group "$ORCHESTRA_AZURE_RESOURCE_GROUP" \
+              --resource-type "Microsoft.App/sandboxGroups" \
+              --name "${ORCHESTRA_SANDBOX_GROUP:-orchestra-sandbox-group}" \
+              -o none 2>/dev/null; then
+              USE_EXISTING_SANDBOX=true
+            else
+              USE_EXISTING_SANDBOX=false
+            fi
+          elif [[ "${ORCHESTRA_USE_EXISTING_SANDBOX_GROUP}" == "true" ]]; then
+            USE_EXISTING_SANDBOX=true
+          else
+            USE_EXISTING_SANDBOX=false
+          fi
+          az deployment group what-if \
+            --resource-group "$ORCHESTRA_AZURE_RESOURCE_GROUP" \
+            --template-file infra/main.bicep \
+            --parameters \
+              location="${ORCHESTRA_AZURE_LOCATION:-centralus}" \
+              subscriptionId="$ORCHESTRA_AZURE_SUBSCRIPTION_ID" \
+              sandboxGroupName="${ORCHESTRA_SANDBOX_GROUP:-orchestra-sandbox-group}" \
+              foundryResource="${ORCHESTRA_FOUNDRY_RESOURCE:-orchestra-project}" \
+              foundryProject="${ORCHESTRA_FOUNDRY_PROJECT:-${ORCHESTRA_FOUNDRY_RESOURCE:-orchestra-project}}" \
+              entraTenantId="$ORCHESTRA_ENTRA_TENANT_ID" \
+              entraClientId="$ORCHESTRA_ENTRA_APP_CLIENT_ID" \
+              apiUrl="${ORCHESTRA_API_URL:-}" \
+              useExistingSandboxGroup="$USE_EXISTING_SANDBOX"

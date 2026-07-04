@@ -1,47 +1,72 @@
-targetScope = 'subscription'
+// Orchestra — unified Azure infrastructure (resource group scope)
+// Deploy: ./deploy.sh --infra
 
-@minLength(1)
-@maxLength(64)
-@description('Name of the environment that can be used as part of naming resource convention, the name of the resource group for your application will use this name, prefixed with rg-')
-param environmentName string
+targetScope = 'resourceGroup'
 
-@minLength(1)
-@description('The location used for all deployed resources')
-param location string
+@description('Azure region')
+param location string = resourceGroup().location
 
-@description('Id of the user or app to assign application roles')
-param principalId string = ''
+@description('Azure subscription ID')
+param subscriptionId string
 
+@description('ACA sandbox group name')
+param sandboxGroupName string = 'orchestra-sandbox-group'
 
-var tags = {
-  'azd-env-name': environmentName
+@description('Foundry / Cognitive Services account name')
+param foundryResource string = 'orchestra-project'
+
+@description('Foundry project ID')
+param foundryProject string = foundryResource
+
+@description('Entra tenant ID')
+param entraTenantId string = ''
+
+@description('Entra app client ID')
+param entraClientId string = ''
+
+@description('Public API URL (optional — resolved after first deploy if empty)')
+param apiUrl string = ''
+
+@description('API container image')
+param apiImage string = 'mcr.microsoft.com/k8se/quickstart:latest'
+
+@description('Processor container image')
+param processorImage string = 'mcr.microsoft.com/k8se/quickstart:latest'
+
+@description('Worker MI client ID (optional — output from sandbox module if empty)')
+param workerMiClientId string = ''
+
+@description('When true, reference existing sandbox group + worker MI (no PUT). Use for brownfield / preview sandbox groups.')
+param useExistingSandboxGroup bool = true
+
+@description('When true, reference existing SQL server (no PUT on server/admin). Auto-detected in deploy.sh for brownfield.')
+param useExistingSqlServer bool = false
+
+@description('When true, deploy worker + app RBAC role assignments. Set false when assignments already exist (brownfield).')
+param manageRbacAssignments bool = true
+
+param tags object = {
+  project: 'orchestra'
+  managedBy: 'bicep'
 }
 
-resource rg 'Microsoft.Resources/resourceGroups@2022-09-01' = {
-  name: 'rg-${environmentName}'
-  location: location
-  tags: tags
-}
 module resources 'resources.bicep' = {
-  scope: rg
   name: 'resources'
   params: {
     location: location
     tags: tags
-    principalId: principalId
   }
 }
 
 module keyvault 'keyvault/keyvault.module.bicep' = {
   name: 'keyvault'
-  scope: rg
   params: {
     location: location
   }
 }
+
 module keyvault_roles 'keyvault-roles/keyvault-roles.module.bicep' = {
   name: 'keyvault-roles'
-  scope: rg
   params: {
     keyvault_outputs_name: keyvault.outputs.name
     location: location
@@ -49,16 +74,16 @@ module keyvault_roles 'keyvault-roles/keyvault-roles.module.bicep' = {
     principalType: 'ServicePrincipal'
   }
 }
+
 module messaging 'messaging/messaging.module.bicep' = {
   name: 'messaging'
-  scope: rg
   params: {
     location: location
   }
 }
+
 module messaging_roles 'messaging-roles/messaging-roles.module.bicep' = {
   name: 'messaging-roles'
-  scope: rg
   params: {
     location: location
     messaging_outputs_name: messaging.outputs.name
@@ -66,16 +91,17 @@ module messaging_roles 'messaging-roles/messaging-roles.module.bicep' = {
     principalType: 'ServicePrincipal'
   }
 }
+
 module sql 'sql/sql.module.bicep' = {
   name: 'sql'
-  scope: rg
   params: {
     location: location
+    useExistingSqlServer: useExistingSqlServer
   }
 }
+
 module sql_roles 'sql-roles/sql-roles.module.bicep' = {
   name: 'sql-roles'
-  scope: rg
   params: {
     location: location
     principalId: resources.outputs.MANAGED_IDENTITY_PRINCIPAL_ID
@@ -85,16 +111,16 @@ module sql_roles 'sql-roles/sql-roles.module.bicep' = {
     sql_outputs_sqlserveradminname: sql.outputs.sqlServerAdminName
   }
 }
+
 module storage 'storage/storage.module.bicep' = {
   name: 'storage'
-  scope: rg
   params: {
     location: location
   }
 }
+
 module storage_roles 'storage-roles/storage-roles.module.bicep' = {
   name: 'storage-roles'
-  scope: rg
   params: {
     location: location
     principalId: resources.outputs.MANAGED_IDENTITY_PRINCIPAL_ID
@@ -103,17 +129,89 @@ module storage_roles 'storage-roles/storage-roles.module.bicep' = {
   }
 }
 
-output MANAGED_IDENTITY_CLIENT_ID string = resources.outputs.MANAGED_IDENTITY_CLIENT_ID
-output MANAGED_IDENTITY_NAME string = resources.outputs.MANAGED_IDENTITY_NAME
-output AZURE_LOG_ANALYTICS_WORKSPACE_NAME string = resources.outputs.AZURE_LOG_ANALYTICS_WORKSPACE_NAME
-output AZURE_CONTAINER_REGISTRY_ENDPOINT string = resources.outputs.AZURE_CONTAINER_REGISTRY_ENDPOINT
-output AZURE_CONTAINER_REGISTRY_MANAGED_IDENTITY_ID string = resources.outputs.AZURE_CONTAINER_REGISTRY_MANAGED_IDENTITY_ID
-output AZURE_CONTAINER_REGISTRY_NAME string = resources.outputs.AZURE_CONTAINER_REGISTRY_NAME
-output AZURE_CONTAINER_APPS_ENVIRONMENT_NAME string = resources.outputs.AZURE_CONTAINER_APPS_ENVIRONMENT_NAME
-output AZURE_CONTAINER_APPS_ENVIRONMENT_ID string = resources.outputs.AZURE_CONTAINER_APPS_ENVIRONMENT_ID
-output AZURE_CONTAINER_APPS_ENVIRONMENT_DEFAULT_DOMAIN string = resources.outputs.AZURE_CONTAINER_APPS_ENVIRONMENT_DEFAULT_DOMAIN
-output KEYVAULT_VAULTURI string = keyvault.outputs.vaultUri
-output MESSAGING_SERVICEBUSENDPOINT string = messaging.outputs.serviceBusEndpoint
-output MESSAGING_SERVICEBUSHOSTNAME string = messaging.outputs.serviceBusHostName
-output SQL_SQLSERVERFQDN string = sql.outputs.sqlServerFqdn
-output STORAGE_BLOBENDPOINT string = storage.outputs.blobEndpoint
+// Sandbox group + worker MI (create on greenfield; reference existing on brownfield)
+resource workerMiExisting 'Microsoft.ManagedIdentity/userAssignedIdentities@2023-01-31' existing = if (useExistingSandboxGroup) {
+  name: 'orchestra-sandbox-worker-mi'
+}
+
+resource workerMi 'Microsoft.ManagedIdentity/userAssignedIdentities@2023-01-31' = if (!useExistingSandboxGroup) {
+  name: 'orchestra-sandbox-worker-mi'
+  location: location
+  tags: tags
+}
+
+module sandboxGroup 'modules/sandbox-group.bicep' = if (!useExistingSandboxGroup) {
+  name: 'sandbox-group'
+  params: {
+    name: sandboxGroupName
+    location: location
+    tags: tags
+    workerMiResourceId: workerMi.id
+  }
+}
+
+var resolvedWorkerMiClientId = useExistingSandboxGroup
+  ? workerMiExisting.properties.clientId
+  : workerMi.properties.clientId
+
+var resolvedWorkerMiPrincipalId = useExistingSandboxGroup
+  ? workerMiExisting.properties.principalId
+  : workerMi.properties.principalId
+
+module worker_roles 'worker-roles/worker-roles.module.bicep' = if (manageRbacAssignments) {
+  name: 'worker-roles'
+  params: {
+    workerMiPrincipalId: resolvedWorkerMiPrincipalId
+    keyVaultName: keyvault.outputs.name
+    foundryAccountName: foundryResource
+  }
+}
+
+module orchestra_rbac 'orchestra-rbac/orchestra-rbac.module.bicep' = if (manageRbacAssignments) {
+  name: 'orchestra-rbac'
+  params: {
+    appManagedIdentityPrincipalId: resources.outputs.MANAGED_IDENTITY_PRINCIPAL_ID
+  }
+  dependsOn: [resources]
+}
+
+module container_apps 'container-apps/container-apps.module.bicep' = {
+  name: 'container-apps'
+  params: {
+    location: location
+    subscriptionId: subscriptionId
+    managedIdentityClientId: resources.outputs.MANAGED_IDENTITY_CLIENT_ID
+    managedIdentityId: resources.outputs.AZURE_CONTAINER_REGISTRY_MANAGED_IDENTITY_ID
+    containerAppsEnvironmentId: resources.outputs.AZURE_CONTAINER_APPS_ENVIRONMENT_ID
+    acrServer: resources.outputs.AZURE_CONTAINER_REGISTRY_ENDPOINT
+    sqlServerFqdn: sql.outputs.sqlServerFqdn
+    keyVaultUri: keyvault.outputs.vaultUri
+    serviceBusEndpoint: messaging.outputs.serviceBusEndpoint
+    serviceBusHostName: messaging.outputs.serviceBusHostName
+    blobEndpoint: storage.outputs.blobEndpoint
+    sandboxGroupName: sandboxGroupName
+    foundryResource: foundryResource
+    foundryProject: foundryProject
+    entraTenantId: entraTenantId
+    entraClientId: entraClientId
+    apiUrl: apiUrl
+    apiImage: apiImage
+    processorImage: processorImage
+    workerMiClientId: empty(workerMiClientId) ? resolvedWorkerMiClientId : workerMiClientId
+  }
+  dependsOn: [
+    sql_roles
+    keyvault_roles
+    messaging_roles
+    storage_roles
+  ]
+}
+
+output managedIdentityClientId string = resources.outputs.MANAGED_IDENTITY_CLIENT_ID
+output managedIdentityPrincipalId string = resources.outputs.MANAGED_IDENTITY_PRINCIPAL_ID
+output acrName string = resources.outputs.AZURE_CONTAINER_REGISTRY_NAME
+output acrServer string = resources.outputs.AZURE_CONTAINER_REGISTRY_ENDPOINT
+output workerMiClientId string = resolvedWorkerMiClientId
+output workerMiPrincipalId string = resolvedWorkerMiPrincipalId
+output apiFqdn string = container_apps.outputs.apiFqdn
+output sqlServerFqdn string = sql.outputs.sqlServerFqdn

@@ -1,20 +1,19 @@
 using System.Diagnostics;
-using Azure.Core;
-using Azure.Identity;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.Logging;
 using Orchestra.Shared.Models;
 using Orchestra.Shared.Services;
 
-namespace Orchestra.Api.Services;
+namespace Orchestra.Shared.Services;
 
 /// <summary>
 /// Local dev sandbox service — runs worker containers via Docker CLI.
-/// In production, this would be replaced with AcaSandboxService.
 /// </summary>
 public class DockerSandboxService : ISandboxService
 {
     private readonly ILogger<DockerSandboxService> _logger;
     private readonly IConfiguration _config;
-    private int _nextPort = 18765; // Start port for local workers
+    private int _nextPort = 18765;
 
     public DockerSandboxService(ILogger<DockerSandboxService> logger, IConfiguration config)
     {
@@ -32,14 +31,18 @@ public class DockerSandboxService : ISandboxService
         var envArgs = new List<string>
         {
             "-e", $"SHIM_SECRET={secret}",
-            "-e", $"SHIM_PORT=8765",
+            "-e", "SHIM_PORT=8765",
             "-e", $"JOB_ID={job.Id}",
             "-e", $"JOB_MODEL={job.Model}",
         };
 
         await OrcaSandboxEnv.InjectAsync(_config, job, (k, v) => envArgs.AddRange(["-e", $"{k}={v}"]), _logger, ct);
 
-        // Pass Foundry config if available
+        var sbConn = _config["SERVICE_BUS_CONNECTION"]
+            ?? _config.GetConnectionString("messaging");
+        if (!string.IsNullOrEmpty(sbConn))
+            envArgs.AddRange(["-e", $"SERVICE_BUS_CONNECTION={sbConn}"]);
+
         var foundryResource = _config["Foundry:ResourceId"];
         var foundryProject = _config["Foundry:ProjectId"];
         var foundryAuthType = _config["Foundry:AuthType"];
@@ -53,14 +56,12 @@ public class DockerSandboxService : ISandboxService
                 envArgs.AddRange(["-e", $"FOUNDRY_API_KEY={foundryApiKey}"]);
         }
 
-        // Pass repo info
         if (!string.IsNullOrEmpty(job.RepoUrl))
         {
             envArgs.AddRange(["-e", $"REPO_URL={job.RepoUrl}"]);
             envArgs.AddRange(["-e", $"REPO_BRANCH={job.Branch}"]);
         }
 
-        // Pass git credentials (explicit credential or fallback to config)
         if (credential != null)
         {
             envArgs.AddRange(["-e", $"GIT_CREDENTIAL_NAME={credential.Name}"]);
@@ -69,8 +70,6 @@ public class DockerSandboxService : ISandboxService
                 envArgs.AddRange(["-e", $"ADO_PAT={credential.Pat}"]);
             else if (credential.Type == "github")
                 envArgs.AddRange(["-e", $"GITHUB_PAT={credential.Pat}"]);
-            _logger.LogInformation("Job {JobId}: injected {Type} git credential {Name}",
-                job.Id, credential.Type, credential.Name);
         }
         else
         {
@@ -103,9 +102,7 @@ public class DockerSandboxService : ISandboxService
 
         var result = await RunDockerAsync(args, ct);
         if (result.ExitCode != 0)
-        {
             throw new InvalidOperationException($"Docker run failed: {result.StdErr}");
-        }
 
         var containerId = result.StdOut.Trim();
         _logger.LogInformation("Worker container started: {Id}", containerId[..12]);

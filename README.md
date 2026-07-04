@@ -21,8 +21,8 @@ Cloud-hosted orchestration platform for agentic coding workloads. Orchestra runs
 ```bash
 bun install
 cp .env.example .env          # Foundry credentials for local agent runs
-cd src/Orchestra.Worker && docker build -t orchestra-worker .
-dotnet run --project src/Orchestra.AppHost
+./setup.sh
+./dev.sh                      # docker compose — API on :5013
 ```
 
 Open http://localhost:5013
@@ -40,7 +40,7 @@ Cloud deployment targets **your** Azure subscription — not a shared hosted ins
 ```bash
 cp deploy.env.example deploy.local.env   # gitignored — fill in your values
 az login
-./deploy.sh --app                        # first-time: Aspire / azd provision
+./deploy.sh --infra                      # first-time: unified Bicep
 ./deploy.sh --api                        # typical iteration after API/Web changes
 ```
 

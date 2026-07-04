@@ -73,9 +73,7 @@ if (builder.Configuration["Sandbox:Provider"] == "aca" ||
      builder.Configuration["Sandbox:Provider"] != "docker"))
     builder.Services.AddSingleton<ISandboxService, AcaSandboxService>();
 else
-{
-    logger.LogWarning("Processor: No Service Bus connection string — disabled");
-}
+    builder.Services.AddSingleton<ISandboxService, DockerSandboxService>();
 
 var host = builder.Build();
 host.Run();

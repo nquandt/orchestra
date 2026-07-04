@@ -1,13 +1,27 @@
 @description('The location for the resource(s) to be deployed.')
 param location string = resourceGroup().location
 
-resource sqlServerAdminManagedIdentity 'Microsoft.ManagedIdentity/userAssignedIdentities@2024-11-30' = {
-  name: take('sql-admin-${uniqueString(resourceGroup().id)}', 63)
+@description('When true, reference existing SQL server (no PUT on server/admin). Use for brownfield.')
+param useExistingSqlServer bool = false
+
+var sqlServerName = take('sql-${uniqueString(resourceGroup().id)}', 63)
+var sqlAdminMiName = take('sql-admin-${uniqueString(resourceGroup().id)}', 63)
+
+resource sqlExisting 'Microsoft.Sql/servers@2023-08-01' existing = if (useExistingSqlServer) {
+  name: sqlServerName
+}
+
+resource sqlServerAdminMiExisting 'Microsoft.ManagedIdentity/userAssignedIdentities@2024-11-30' existing = if (useExistingSqlServer) {
+  name: sqlAdminMiName
+}
+
+resource sqlServerAdminManagedIdentity 'Microsoft.ManagedIdentity/userAssignedIdentities@2024-11-30' = if (!useExistingSqlServer) {
+  name: sqlAdminMiName
   location: location
 }
 
-resource sql 'Microsoft.Sql/servers@2023-08-01' = {
-  name: take('sql-${uniqueString(resourceGroup().id)}', 63)
+resource sql 'Microsoft.Sql/servers@2023-08-01' = if (!useExistingSqlServer) {
+  name: sqlServerName
   location: location
   properties: {
     administrators: {
@@ -26,7 +40,7 @@ resource sql 'Microsoft.Sql/servers@2023-08-01' = {
   }
 }
 
-resource sqlFirewallRule_AllowAllAzureIps 'Microsoft.Sql/servers/firewallRules@2023-08-01' = {
+resource sqlFirewallRule_AllowAllAzureIps 'Microsoft.Sql/servers/firewallRules@2023-08-01' = if (!useExistingSqlServer) {
   name: 'AllowAllAzureIps'
   properties: {
     endIpAddress: '0.0.0.0'
@@ -35,23 +49,27 @@ resource sqlFirewallRule_AllowAllAzureIps 'Microsoft.Sql/servers/firewallRules@2
   parent: sql
 }
 
-resource orchestradb 'Microsoft.Sql/servers/databases@2023-08-01' = {
+resource orchestradbExisting 'Microsoft.Sql/servers/databases@2023-08-01' existing = if (useExistingSqlServer) {
+  name: 'orchestradb-v2'
+  parent: sqlExisting
+}
+
+resource orchestradb 'Microsoft.Sql/servers/databases@2023-08-01' = if (!useExistingSqlServer) {
   name: 'orchestradb-v2'
   location: location
-  properties: {
-    freeLimitExhaustionBehavior: 'AutoPause'
-    useFreeLimit: true
-  }
   sku: {
-    name: 'GP_S_Gen5_2'
+    name: 'GP_Gen5'
+    tier: 'GeneralPurpose'
+    family: 'Gen5'
+    capacity: 2
   }
   parent: sql
 }
 
-output sqlServerFqdn string = sql.properties.fullyQualifiedDomainName
+output sqlServerFqdn string = useExistingSqlServer ? sqlExisting.properties.fullyQualifiedDomainName : sql.properties.fullyQualifiedDomainName
 
-output name string = sql.name
+output name string = sqlServerName
 
-output id string = sql.id
+output id string = useExistingSqlServer ? sqlExisting.id : sql.id
 
-output sqlServerAdminName string = sql.properties.administrators.login
+output sqlServerAdminName string = sqlAdminMiName

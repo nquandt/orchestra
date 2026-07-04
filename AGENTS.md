@@ -6,19 +6,21 @@
 
 Orchestra is a cloud-hosted agent orchestration platform. It runs a custom-built coding agent (`@orchestra/agent`, see `src/Orchestra.Agent/`) in Azure Container Apps Sandboxes, uses Azure AI Foundry for models, and exposes a React SPA (served from the API) for launching and observing coding agents.
 
-**Local dashboard:** http://localhost:5013 (after `dotnet run --project src/Orchestra.AppHost`)
+**Local dashboard:** http://localhost:5013 (after `./dev.sh`)
 
 ## Project structure
 
 ```
-src/Orchestra.AppHost/       → Aspire entry point (local dev)
 src/Orchestra.Api/           → REST API + SPA host + PullRequestService
 src/Orchestra.Processor/     → Service Bus consumer (events, job lifecycle, sandbox cleanup)
 src/Orchestra.Shared/        → Models, Dapper repos, migrations, JobLifecycle
 src/Orchestra.Web/           → React frontend (bundled into API container)
 src/Orchestra.Worker/        → Sandbox worker image (@orchestra/agent + worker.ts)
 src/Orchestra.Agent/         → Coding agent SDK/CLI (Azure Foundry provider, tool loop)
-deploy.sh                    → **Primary cloud deploy script — use this, not ad-hoc docker/az commands**
+src/Orchestra.ServiceDefaults/ → OTEL, health checks (used by Api + Processor)
+infra/main.bicep             → Unified Azure infrastructure (Bicep)
+deploy.sh                    → Cloud deploy script (Bicep + images + Entra)
+docker-compose.yaml + dev.sh → Local dev stack
 spec/                        → Architecture specs
 ```
 
@@ -31,25 +33,23 @@ spec/                        → Architecture specs
 ### Prerequisites
 
 ```bash
-cp deploy.env.example deploy.local.env   # fill in your Azure subscription / RG / azd env
+cp deploy.env.example deploy.local.env   # fill in your Azure subscription / RG
 az account set --subscription "$ORCHESTRA_AZURE_SUBSCRIPTION_ID"
-# Requires: az, azd, docker, aca CLI, dotnet
+# Requires: az, docker, aca CLI, dotnet
 ```
 
 ### Common commands
 
 | Command | What it deploys |
 |---------|-----------------|
-| `./deploy.sh --api` | API container (includes React SPA + aca CLI). Also runs Entra auth step. |
+| `./deploy.sh --infra` | Unified Bicep (SQL, SB, KV, ACR, Container Apps, sandbox group, RBAC) |
+| `./deploy.sh --api` | API image (+ entra). SPA bundled in API image. |
 | `./deploy.sh --web` | Alias for `--api` |
-| `./deploy.sh --processor` | Processor container (event persistence, git metadata, sandbox cleanup) |
-| `./deploy.sh --worker` | Worker image → ACR → ACA sandbox disk image |
-| `./deploy.sh --infra` | Bicep (sandbox group, RBAC) + sandbox roles |
+| `./deploy.sh --processor` | Processor image |
+| `./deploy.sh --worker` | Worker image → ACR → ACA sandbox disk |
 | `./deploy.sh --entra` | Entra app role for API MI (ORCA_TOKEN) |
-| `./deploy.sh --db` | `orchestradb-v2` MI grant + connection strings on api/processor (no image build) |
-| `./deploy.sh --db-access` | Add your public IP to SQL firewall + print AAD connection string (local debugging) |
-| `./deploy.sh --app` | `azd up` (Aspire provision: SQL, SB, KV, ACR, baseline ACA apps) |
-| `./deploy.sh` | Full deploy (all steps) |
+| `./deploy.sh --db-access` | Add your public IP to SQL firewall (local debugging) |
+| `./deploy.sh` | Full deploy (infra + worker + api + processor + entra) |
 
 ### Docker build flags
 
@@ -82,23 +82,18 @@ The React SPA is **not** deployed separately — it is built inside `src/Orchest
 
 ### Environment variables (API)
 
-Set by `deploy.sh --api` on the `api` container app:
-
-- `Orchestra__ApiUrl` — public API/dashboard base URL
-- `Orchestra__PublicUrl` — same; used in PR descriptions to link back to `/jobs/{id}`
-
-Aspire local/cloud defaults read from environment variables (see `deploy.env.example`, `.env.example`, and `src/Orchestra.AppHost/AppHost.cs`). **All Container App env/connection-string updates go through `deploy.sh`** — do not run ad-hoc `az containerapp update`. After DB migration changes, run `./deploy.sh --db` then `./deploy.sh --api`.
+Container App env vars are defined in [`infra/main.bicep`](infra/main.bicep) / [`infra/container-apps/`](infra/container-apps/). Image deploys update the revision only — do not patch env via ad-hoc `az containerapp update`.
 
 ### When to deploy what
 
 | You changed… | Deploy |
 |--------------|--------|
 | `Orchestra.Web/**` | `./deploy.sh --api` |
-| `Orchestra.Api/**` (endpoints, PullRequestService, sandbox) | `./deploy.sh --api` |
+| `Orchestra.Api/**` | `./deploy.sh --api` |
 | `Orchestra.Processor/**`, `JobLifecycle.cs` | `./deploy.sh --processor` |
 | `Orchestra.Worker/**` | `./deploy.sh --worker` |
 | `Orchestra.Shared/Migrations/**` | `./deploy.sh --api` (migrations run on API startup) |
-| `infra/custom.bicep` | `./deploy.sh --infra` |
+| `infra/**` | `./deploy.sh --infra` |
 
 ---
 
@@ -113,25 +108,20 @@ Aspire local/cloud defaults read from environment variables (see `deploy.env.exa
 ### Quick start
 
 ```bash
-# One-time: build worker Docker image
-cd src/Orchestra.Worker && docker build -t orchestra-worker .
-
-# Start everything (API on :5013, Processor, Aspire Dashboard on :17096)
-dotnet run --project src/Orchestra.AppHost
-
-# (Optional) Expose publicly
-cloudflared tunnel --no-autoupdate --url http://127.0.0.1:5013
+./setup.sh                   # bun install, dotnet build, worker image
+cp .env.example .env         # Foundry credentials
+./dev.sh                     # docker compose up (API :5013)
 ```
 
-Open http://localhost:5013 in your browser.
+Open http://localhost:5013
 
 ### Development workflow
 
 | Change | Steps |
 |--------|-------|
-| API/Processor code | Restart `dotnet run --project src/Orchestra.AppHost` |
-| React frontend | `cd src/Orchestra.Web && bun run build` then restart AppHost |
-| Worker image | `docker build -t orchestra-worker src/Orchestra.Worker` (no restart needed) |
+| API/Processor code | `docker compose up -d --build api processor` |
+| React frontend | Rebuild API container or use Vite hot-reload (see below) |
+| Worker image | `docker build -t orchestra-worker -f src/Orchestra.Worker/Dockerfile src` |
 
 ### Tests
 
@@ -167,7 +157,7 @@ Get the key: `az cognitiveservices account keys list -n <resource-name> -g <reso
 | "No API key found" | `.env` missing or worker image needs rebuild |
 | Worker exits immediately | `docker logs orchestra-worker-<jobid>` |
 | Job stuck "Provisioning" | Docker running? Worker image built? |
-| Aspire times out | Use `dotnet run --project src/Orchestra.AppHost` directly |
+| Aspire times out | Use `./dev.sh` and check `docker compose logs api` |
 | Agent says no completed tasks but Task Board shows many | Task Board loads all tasks client-side; `orca task list --status completed` uses SQL `WHERE Status = 'Completed'`. If DB rows store enum ordinals (`'5'` not `'Completed'`), the filter returns `[]`. Migration `009_status_strings.sql` fixes this; status fields are plain strings (`TaskStatuses`/`JobStatuses`), not C# enums. Deploy API after Shared changes. See ADR-10 in `spec/decisions.md`. |
 | Cannot connect to cloud SQL from laptop | SQL is Entra-only + firewall blocks non-Azure IPs. Run `./deploy.sh --db-access` (requires `az login`), then use printed connection string. See `spec/infra.md`. |
 

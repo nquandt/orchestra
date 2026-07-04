@@ -14,7 +14,7 @@
 | [architecture.md](architecture.md) | System components, data flows, deployment topology |
 | [mvp.md](mvp.md) | Scoped MVP, user stories, acceptance criteria |
 | [security.md](security.md) | Identity, managed identity, egress, secrets |
-| [infra.md](infra.md) | Aspire AppHost, Azure resources, local vs cloud |
+| [infra.md](infra.md) | Bicep cloud topology, docker-compose local dev |
 | [tasks.md](tasks.md) | Self-orchestrating work queue, task graph, scheduler |
 | [task-job-lifecycle.md](task-job-lifecycle.md) | Tasks triggering jobs, retries, PR merge gate (`InReview` → events pipeline) |
 | [api-processor-boundary.md](api-processor-boundary.md) | API vs Processor responsibilities — CRUD/provision direct; lifecycle/PR via Processor (ADR-11) |
