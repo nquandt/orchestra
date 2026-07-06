@@ -36,3 +36,5 @@ Thumbs.db
 /tmp/
 *.log
 .azure
+infra/baseline/what-if-*.txt
+infra/baseline/*-20*.json
