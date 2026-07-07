@@ -2,7 +2,7 @@
 
 > **Orchestra** is an always-on, cloud-hosted orchestration platform for agentic workloads. It runs a custom coding agent (`@orchestra/agent`, see `src/Orchestra.Agent/`) in Azure Container Apps Sandboxes, uses Azure AI Foundry for model access, and exposes a web UI so developers can launch, observe, and collaborate with coding agents without leaving a laptop running.
 
-> **Note:** This directory was written pre-build ("Status: Pre-build — spec phase" below) and has not been kept in sync with implementation since. In particular, docs here describing "pi" / "pi-azure-foundry" as the sandbox agent harness are stale — the worker now runs `@orchestra/agent`, a purpose-built replacement (see `src/Orchestra.Agent/README.md`). There is no OpenSpec change proposal for that rewrite; OpenSpec itself is not an adopted process in this repo (see `docs/references/openspec.md` — status: future exploration).
+> **Note:** Triaged 2026-07-07 — docs in this directory are kept true to the implementation. Superseded pre-build designs (pi/RPC/WebSocket-shim era) live in [`archive/`](archive/); superseded ADRs are marked ⚫ in [decisions.md](decisions.md). Standing rule ([roadmap.md](roadmap.md)): a spec that no longer matches reality is either fixed or moved to `archive/`.
 
 ---
 
@@ -11,6 +11,7 @@
 | Doc | What it covers |
 |-----|----------------|
 | [vision.md](vision.md) | Why we're building this, inspiration, north-star goals |
+| [roadmap.md](roadmap.md) | Horizon outlook — now / next / later sequencing and standing rules |
 | [architecture.md](architecture.md) | System components, data flows, deployment topology |
 | [mvp.md](mvp.md) | Scoped MVP, user stories, acceptance criteria |
 | [security.md](security.md) | Identity, managed identity, egress, secrets |
@@ -44,7 +45,7 @@
 
 ```
 User (browser)
-  └─ Web Frontend (React / Blazor)
+  └─ Web Frontend (React SPA, served by API)
        └─ Orchestrator API (ASP.NET Core)
             ├─ Azure DevOps API  ← repo browsing
             ├─ ACA Sandbox Service  ← provisions worker VMs
@@ -56,4 +57,4 @@ User (browser)
 
 ## Status
 
-🟡 **Pre-build — spec phase.** No code yet. Refine these docs before writing a line.
+🟢 **Built and iterating.** The platform, agent stack, and CLI are implemented and deployed. Docs in this directory are kept true to the implementation; anything describing a superseded design lives in [`archive/`](archive/) (see the standing rule in [roadmap.md](roadmap.md)).

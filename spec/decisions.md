@@ -26,7 +26,7 @@ These must be resolved before or during Phase 1 (MVP build).
 | OQ-07 | Can a sandbox be resumed after snapshot without re-running the entrypoint? (i.e., does snapshot preserve the pi RPC process?) | Core to pause/resume UX | Test in spike |
 | OQ-08 | What is the sandbox cold-start time from `aca sandbox create` to RPC-ready? | Job start UX | Spike |
 
-### pi / RPC
+### pi / RPC (⚫ superseded — pi was replaced by `@orchestra/agent`; these questions are moot)
 
 | # | Question | Impact | Owner |
 |---|---------|--------|-------|
@@ -55,7 +55,9 @@ These must be resolved before or during Phase 1 (MVP build).
 
 ### ADR-02: RPC Bridge Pattern
 
-**Status:** ✅ Decided — **B. WebSocket shim**
+**Status:** ⚫ Superseded (2026) — pi/RPC was replaced by `@orchestra/agent` running in-process under `@orchestra/harness`; there is no shim or RPC bridge. Kept for history. See [archive/architecture-prebuild.md](archive/architecture-prebuild.md).
+
+Original decision — **B. WebSocket shim**
 
 **Decision:** WebSocket shim in worker image. Shared secret handshake for auth.
 
@@ -259,3 +261,33 @@ These are small, time-boxed experiments to resolve blocking questions.
 **Rejected:** Terraform rewrite (existing Bicep modules); keeping Aspire for cloud provision (blocked CI bootstrap).
 
 **Implementation:** [`infra/README.md`](../infra/README.md), [`spec/infra.md`](infra.md), [`spec/deploy-ci.md`](deploy-ci.md).
+
+---
+
+### ADR-13: Split `Orchestra.Shared` into Domain / Data / Orchestration (planned)
+
+**Status:** 🟡 Accepted, not yet implemented (2026-07)
+
+**Context:** `Orchestra.Shared` holds three distinct concerns: domain models + status constants, data access (Dapper repos, DbUp migrations), and ~15 orchestration services (`JobLifecycle`, `TaskLifecycle`, `AcaSandboxService`, `PullRequestService`, `JobReconcileService`, …). "Shared" as a name invites everything in; both hosts (`Api`, `Processor`) are thin `Program.cs` shells (1,100 / 540 lines) over it. The upcoming scheduler / roles / limits work lands exactly in the orchestration layer, so the grab-bag will only grow.
+
+**Decision:** Split along change-frequency lines:
+
+1. **`Orchestra.Domain`** — models, status constant classes, event type names. Stable; no Azure or SQL dependencies.
+2. **`Orchestra.Data`** — Dapper repositories, `DbConnectionFactory`, migrations. Depends on Domain only.
+3. **`Orchestra.Orchestration`** — lifecycles, sandbox services, PR services, reconcile/summarizer services. Depends on Domain + Data.
+
+Also modularize the host entrypoints: extract API endpoint groups into per-resource modules (`Jobs`, `Tasks`, `Projects`, `Events`, `Pr`) and Processor message handlers into per-event handler classes, so `Program.cs` is registration + wiring only.
+
+**Rules once split:** Domain never references Azure SDKs; Data never references Service Bus; new services default to Orchestration, not a new "shared" bucket. Do the mechanical move in one PR with no behavior changes.
+
+---
+
+### ADR-14: Generated TypeScript API contract (planned)
+
+**Status:** 🟡 Accepted, not yet implemented (2026-07)
+
+**Context:** Job/Task/Event/Project shapes are hand-duplicated between the C# API and its TypeScript consumers (`Orchestra.Cli/src/types.ts`, `Orchestra.Web/src/services/api.ts`, parts of `Orchestra.Worker`). With agents writing code against the API, silent contract drift is the largest cross-stack scaling risk (see ADR-10 for a drift bug this already caused once at the SQL layer).
+
+**Decision:** The API exposes an OpenAPI document (ASP.NET Core built-in OpenAPI support); a generation step emits a single TypeScript types package (e.g. `src/Orchestra.ApiContract/` or a generated file checked into each consumer) that `Cli`, `Web`, and `Worker` import instead of hand-written types. Regeneration is wired into the pipeline contract (`.orchestra/pipeline.yaml`) so a stale generated file fails validation — same enforcement path as the pre-push gate.
+
+**Non-goals:** generating clients/fetch wrappers (types only, keep `lib/api.ts` hand-written); versioned API compatibility guarantees (single-deployment system).

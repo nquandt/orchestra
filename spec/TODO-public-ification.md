@@ -28,7 +28,7 @@
 
 ### Secrets & credentials (zero tolerance)
 
-- [ ] Audit git history for committed secrets (`.env`, PATs, API keys) — rotate anything found
+- [x] Audit git history for committed secrets (`.env`, PATs, API keys) — rotate anything found. **Done 2026-07-07:** no rotatable secrets in history or tree. Infra identifiers remain in history (subscription ID, `rg-orchestra-v2` resource names, SP/MI principal IDs — commit `4d20ed8` `infra/baseline/` + `DELETE/`); these are not credentials and are acceptable for a public repo, or rewrite history before flipping public if you want them gone. `DELETE/` removed from the tree 2026-07-07.
 - [x] Verify `.gitignore` covers `.env`, `deploy.local.env`, `*.pem`, local credential files
 - [x] Remove or redact **Foundry resource names / API key paths** from docs where not needed for self-hosters
 - [x] Ensure `deploy.sh`, AppHost, and docs use **placeholders** or env vars — not hardcoded subscription IDs as the only path
@@ -61,7 +61,7 @@ The published tarball is only `src/Orchestra.Pipeline/**` (see `jsr.json` `publi
 ## Phase C — Monorepo docs & agent context (public repo hygiene)
 
 - [x] **AGENTS.md** — stripped deploy subscription, live URLs, personal Foundry IDs
-- [x] **HANDOFF.md**, **LOCAL_AUTH.md** — moved to [`DELETE/`](../DELETE/) for owner review (do not commit long-term)
+- [x] **HANDOFF.md**, **LOCAL_AUTH.md** — reviewed and deleted with `DELETE/` (2026-07-07; recoverable from git history)
 - [x] **spec/decisions.md** — subscription IDs redacted
 - [x] **spec/spikes/** — personal subscription / RG names redacted in s02, s05
 - [x] Internal scratch file moved to `DELETE/`

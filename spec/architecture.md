@@ -1,227 +1,79 @@
 # Architecture
 
-## System Overview
+> As-built architecture, written 2026-07. The original pre-build design (pi/RPC/WebSocket-shim era) is preserved in [archive/architecture-prebuild.md](archive/architecture-prebuild.md). Per-area detail lives in the docs linked throughout; this document is the top-level map.
+
+## Two stacks, one seam
+
+Orchestra is two stacks that meet at the sandbox boundary:
+
+- **Platform (.NET / C#)** — the work-graph service: REST API, event processor, SQL state, sandbox provisioning, PR automation.
+- **Agent stack (TypeScript / Bun)** — the coding agent and its runtime, layered so the same session runs locally (TUI) or in a cloud sandbox (Worker).
+
+They communicate only through: (1) env/config injected at sandbox provisioning, (2) job events on Azure Service Bus, and (3) the `orca` CLI calling the REST API.
 
 ```
-┌─────────────────────────────────────────────────────────────┐
-│  Browser (Entra-authenticated user)                         │
-│  Web Frontend  ──── REST / WebSocket ────►  Orchestrator    │
-└─────────────────────────────────────────────────────────────┘
-                                                  │
-                          ┌───────────────────────┼────────────────────────┐
-                          │                       │                        │
-                    Azure DevOps              Azure SQL               Service Bus
-                    (repo browser)           (job state)            (event stream)
-                                                  │
-                              ┌───────────────────┘
-                              │
-                     ACA Sandbox Service (aca CLI / SDK)
-                              │
-                    ┌─────────▼──────────┐
-                    │  Worker Sandbox     │  (hardware-isolated microVM)
-                    │  ┌──────────────┐  │
-                    │  │ pi (RPC mode)│  │ ◄── task prompt from Orchestrator
-                    │  │ + pi-azure-  │  │
-                    │  │   foundry    │  │ ──► events → Service Bus → Frontend
-                    │  └──────┬───────┘  │
-                    │         │           │
-                    │  Azure AI Foundry   │  (managed identity — no keys)
-                    │  ADO clone (HTTPS)  │  (managed identity — no keys)
-                    └─────────────────────┘
+Browser ── React SPA (served by API)
+               │ REST /api/*
+               ▼
+        Orchestra.Api ───────────────► Azure SQL (Dapper + DbUp)
+          │        ▲                       ▲
+          │ provision                      │ persist events / status
+          ▼        │ PR create             │
+   ISandboxService │              Orchestra.Processor
+   (Docker local / │                       ▲
+    ACA Sandbox    │                       │ job events
+    cloud)         │                       │
+          ▼        │              Azure Service Bus
+   ┌─ Worker sandbox ─────────────────────┸─────────┐
+   │  Orchestra.Worker (thin adapter)               │
+   │    └─ @orchestra/harness (session runtime)     │
+   │         └─ @orchestra/agent (tool loop)        │
+   │              └─ Azure AI Foundry (models)      │
+   │  git clone / branch / push → provider PR       │
+   │  orca CLI on PATH (tasks, notes, pipeline)     │
+   └────────────────────────────────────────────────┘
 ```
-
----
 
 ## Components
 
-### 1. Web Frontend
+| Component | Project | Role |
+|-----------|---------|------|
+| API | `src/Orchestra.Api` | REST endpoints, SPA host, sandbox provisioning trigger, PR creation. Runs migrations on startup. |
+| Processor | `src/Orchestra.Processor` | Service Bus consumer: job events → SQL, job/task lifecycle transitions, sandbox cleanup. Boundary vs API: [api-processor-boundary.md](api-processor-boundary.md) (ADR-11). |
+| Shared | `src/Orchestra.Shared` | Domain models, Dapper repos, migrations, lifecycle/orchestration services. Split planned — ADR-13. |
+| Web | `src/Orchestra.Web` | React SPA (Vite, TanStack Router), bundled into the API image. [ui-navigation.md](ui-navigation.md) |
+| Worker | `src/Orchestra.Worker` | Sandbox image; thin adapter wiring harness events to Service Bus, plus repo bootstrap, git handoff, pipeline pre-push gate. |
+| Agent | `src/Orchestra.Agent` | `@orchestra/agent` — model provider abstraction (Foundry + ScriptedProvider), tool loop (read/write/edit/bash/grep/glob), context compression. [agent-context.md](agent-context.md) |
+| Harness | `src/Orchestra.Harness` | `@orchestra/harness` — session runtime shared by Worker and local CLI: system prompt, turn outcomes, follow-up queue, validation directives. [agent-harness.md](agent-harness.md) |
+| AgentClient | `src/Orchestra.AgentClient` | `@orchestra/agent-client` — UI-agnostic local/remote session API, transcript store, resume. [agent-clients.md](agent-clients.md) |
+| CLI | `src/Orchestra.Cli` | `orca` — the single tool surface for humans, agents, and CI: jobs/tasks/git/pipeline commands + interactive agent TUI. [cli.md](cli.md), [agent-tui.md](agent-tui.md) |
+| Pipeline | `src/Orchestra.Pipeline` | `@orchestra/pipeline` (public, JSR) — portable `.orchestra/pipeline.yaml` validation runner shared by agents, pre-push gate, and CI. |
 
-**Purpose:** The user-facing shell. Login, repo picker, job launcher, session viewer, HITL panel.
-
-**Technology choices (decide in ADR):**
-- Option A: **Blazor Server / WASM** — natural fit for Aspire, C# full-stack
-- Option B: **Next.js / React** — richer ecosystem, better streaming UX primitives
-
-**Key screens:**
-| Screen | Description |
-|--------|-------------|
-| Login | Entra ID (MSAL) — redirect flow |
-| Dashboard | List of my jobs (running / paused / completed) |
-| New Job | Pick ADO org → project → repo → branch + task description + model selector |
-| Job View | Live streaming output (RPC event feed), tool execution panel, file diff preview |
-| HITL Panel | Surfaced `confirm` / `select` / `input` dialogs from pi RPC UI protocol |
-| Session History | Browse past sessions, fork/resume/branch |
-
-**Realtime:** WebSocket or SSE from Orchestrator. Events map directly to pi's RPC event types (`turn_start`, `message_update`, `tool_execution_start`, etc.).
-
----
-
-### 2. Orchestrator API
-
-**Purpose:** The backend brain. Manages job lifecycle, provisions sandboxes, proxies RPC, stores state.
-
-**Technology:** ASP.NET Core (C#) — native Aspire citizen.
-
-**Boundary:** CRUD, auth, interactive sandbox provision, and `job-commands` (steer/HITL) live in the API. Reactive job/task/PR lifecycle side effects are owned by the Processor — API publishes triggers to `job-events` only. See [api-processor-boundary.md](api-processor-boundary.md) (ADR-11).
-
-**Responsibilities:**
-- **Auth:** Validate Entra ID tokens (JWT), authorize operations
-- **ADO Integration:** Browse orgs, projects, repos, branches via Azure DevOps REST API (using delegated identity or system identity)
-- **Job Management:** CRUD for jobs, persisted in Azure SQL
-- **Sandbox Lifecycle:** Call ACA Sandbox REST API (or shell out to `aca` CLI) to create / snapshot / resume / delete sandboxes
-- **RPC Bridge:** Open a persistent connection to the pi RPC process inside each sandbox (via `aca sandbox exec` pipe or sandbox-exposed port), proxy commands in and events out to Service Bus
-- **HITL Relay:** Receive Extension UI requests from pi (`confirm`, `select`, `input`, `notify`) and push to frontend; receive user responses and forward back to pi RPC stdin
-- **Session Persistence:** On pause/snapshot, download the pi session JSONL from the sandbox filesystem and store in Azure Blob
-
-**Key API surface:**
-```
-POST   /jobs                     → create and queue a job
-GET    /jobs/{id}                → get job + status
-POST   /jobs/{id}/pause          → snapshot sandbox + suspend
-POST   /jobs/{id}/resume         → resume sandbox + reconnect
-DELETE /jobs/{id}                → cancel + delete sandbox
-GET    /jobs/{id}/events          → SSE stream of RPC events
-POST   /jobs/{id}/hitl/respond   → send HITL response back to agent
-GET    /repos                    → list ADO orgs/projects/repos
-GET    /models                   → list available Foundry deployments
-```
-
----
-
-### 3. Worker Sandbox (ACA Sandbox)
-
-**Purpose:** The isolated execution environment where pi runs.
-
-**Base image:** `node:24-bookworm-slim` with:
-- `pi` (`@earendil-works/pi-coding-agent`) installed globally
-- `pi-azure-foundry` extension installed and configured
-- `git`, `ripgrep`, `curl`, standard dev tools
-- Startup script: clone ADO repo → configure pi → exec `pi --mode rpc`
-
-**Security posture:**
-- **Egress: Deny default**, allow-list:
-  - `*.visualstudio.com`, `dev.azure.com` (ADO HTTPS clone + API)
-  - `*.services.ai.azure.com` (Foundry endpoint)
-  - `*.blob.core.windows.net` (optional: session artifact storage)
-  - Any additional deps declared in job spec
-- **Identity:** System-assigned managed identity on the sandbox group, used for:
-  - Foundry model access (pi-azure-foundry `azure-identity` auth)
-  - ADO read access (via system service principal, see Security)
-- **No secrets on disk.** Managed identity tokens are fetched at runtime from IMDS.
-
-**Startup sequence:**
-```bash
-# 1. Configure pi-azure-foundry (reads from env, no file-based secrets needed)
-# 2. Clone repo via ADO HTTPS (credential via managed identity + git credential helper)
-# 3. exec: pi --mode rpc --session-dir /sessions --cwd /workspace
-# 4. Orchestrator connects via aca sandbox exec / port
-```
-
-**Session artifacts:**
-- Pi session JSONL stored at `/sessions/` inside the sandbox
-- On pause: `aca sandbox snapshot` + Orchestrator downloads JSONL to Blob Storage
-- On resume: restore from snapshot OR upload JSONL + `aca sandbox create --snapshot <name>`
-
----
-
-### 4. Azure AI Foundry
-
-**Purpose:** Model and completions provider. Replaces direct Anthropic/OpenAI API keys.
-
-**Integration:** `pi-azure-foundry` extension auto-discovers all chat deployments in the configured Foundry project and registers them as models in pi. Auth uses `DefaultAzureCredential` → resolves to managed identity automatically when running inside a sandbox.
-
-**Config (no secrets):**
-```json
-{
-  "resourceId": "<foundry-resource-name>",
-  "projectId": "<foundry-project-name>",
-  "auth": { "type": "azure-identity" }
-}
-```
-
-This config file is baked into the worker image (non-secret — just identifiers, no keys).
-
----
-
-### 5. Azure DevOps
-
-**Purpose:** Source repo provider.
-
-**Access pattern:**
-- **Frontend browsing:** Orchestrator calls ADO REST API on behalf of user (delegated access via user's Entra token, if ADO is in the same tenant) OR via system identity with read-only PAT-equivalent
-- **Agent clone:** Worker sandbox uses managed identity + [Git credential manager with AAD](https://github.com/git-ecosystem/git-credential-manager) to clone without a PAT on disk
-
-**Identity needed:** Service principal (or managed identity) with at minimum:
-- `vso.code` (Code Read) scope across the relevant ADO organizations
-
-> 🔑 **Action required:** Request system identity/service principal from Entra team with ADO read access. See [security.md](security.md).
-
----
-
-### 6. Infrastructure (Aspire)
-
-See [infra.md](infra.md) for full detail.
-
-**Local:** Aspire AppHost starts Frontend, Orchestrator, SQL (container), Service Bus emulator, and a local Docker-based worker sandbox for testing.
-
-**Cloud:** Aspire publish targets Azure Container Apps (Frontend + Orchestrator) + ACA Sandboxes (workers, provisioned at runtime, not at deploy time).
-
----
-
-## Data Flow: Job Lifecycle
+## Agent-stack layering (protected invariant)
 
 ```
-User submits job
-  → Orchestrator creates Job record (SQL, status=Queued)
-  → Orchestrator provisions ACA Sandbox (aca sandbox create ...)
-  → Sandbox starts, pi RPC process boots
-  → Orchestrator sends initial prompt via RPC: { type: "prompt", text: "<task>" }
-  → pi begins working; RPC events flow:
-       agent_start → turn_start → message_update (streaming) → tool_execution_* → turn_end
-  → Orchestrator publishes events to Service Bus
-  → Frontend subscribes to Service Bus / SSE endpoint, renders live output
-
-  [HITL pause point]
-  → pi emits Extension UI Request: { type: "confirm", message: "Apply these changes?" }
-  → Orchestrator pushes HITL widget to frontend
-  → User responds in browser
-  → Orchestrator sends RPC stdin response: { type: "confirm_response", value: true }
-  → pi continues
-
-  [User pauses session]
-  → Orchestrator sends RPC: abort current turn
-  → Orchestrator calls: aca sandbox snapshot --id <id> --name <job-id>-pause-1
-  → Orchestrator downloads session JSONL to Blob Storage
-  → Job record: status=Paused, snapshotName=<job-id>-pause-1
-
-  [User resumes session]
-  → Orchestrator calls: aca sandbox create --snapshot <job-id>-pause-1
-  → Reconnects RPC
-  → Session resumes from exact state
+@orchestra/agent  →  @orchestra/harness  →  @orchestra/agent-client  →  TUI / Worker / (future Tauri)
 ```
 
----
+- **Agent** knows nothing about Orchestra (no API, no Service Bus).
+- **Harness** knows nothing about UIs or transport.
+- **AgentClient** makes local and remote sessions interchangeable.
+- Consumers (TUI, Worker) never reach past their layer — the TUI's only door to the agent stack is AgentClient; the Worker adapts harness events to Service Bus and nothing else.
 
-## RPC Bridge Detail
+This layering is why one session runtime serves both the laptop and the cloud sandbox. Do not shortcut it.
 
-Pi's RPC mode communicates over **stdin/stdout** with newline-delimited JSON.
+## Data & events
 
-**Options for bridging from Orchestrator to sandbox:**
+- **State:** Azure SQL (SQL Server; SQLite for some local paths), accessed via Dapper repositories; schema via DbUp migrations (append-only — see AGENTS.md). Status fields are plain strings, never C# enums (ADR-10).
+- **Events:** Worker emits structured job events (`turn_end`, `tool_execution_end`, `git.branch-pushed`, …) → Service Bus → Processor persists to `JobEvents` and drives job/task status. Consumers query structured records, never parse prompt/log text. [events-and-git.md](events-and-git.md)
+- **Tasks:** DAG via `dependencies`/`dependencyRule`; tasks trigger jobs; PR merge gates completion (`in-review` → provider webhook/refresh). [tasks.md](tasks.md), [task-job-lifecycle.md](task-job-lifecycle.md)
 
-| Option | Mechanism | Notes |
-|--------|-----------|-------|
-| **A. `aca sandbox exec` pipe** | `aca sandbox exec --id <id> -c "pi --mode rpc"` — stdout/stdin piped through aca CLI | Simplest. Limited to aca CLI availability in Orchestrator. No persistent connection. |
-| **B. Exposed port** | pi wrapped in a thin HTTP/WebSocket server; port exposed via `aca sandbox port expose` | More robust. Enables reconnection. Preferred for production. |
-| **C. Azure Relay / Service Bus** | Agent process has a Service Bus sender; Orchestrator sends commands via queue | Fully decoupled. Adds latency. Best for long-running async jobs. |
+## Deployment topology
 
-**MVP recommendation:** Option B — thin WebSocket shim around pi RPC inside the worker image. Orchestrator connects over the exposed sandbox port.
+- **Cloud:** single Bicep stack (`infra/main.bicep`) — SQL, Service Bus, Key Vault, ACR, Container Apps (api, processor), ACA sandbox group, RBAC. Deploys via `./deploy.sh` flags. [infra.md](infra.md), ADR-12.
+- **Local:** `docker-compose.yaml` + `./dev.sh` — API on :5013, Docker-provisioned worker sandboxes (`DockerSandboxService` implements the same `ISandboxService` as ACA).
+- **Auth:** Entra ID for users (MSAL SPA), `ORCA_TOKEN` injected into sandboxes for agent → API calls, Foundry via KV api-key (MI blocked by sandbox limitation — ADR-07). [security.md](security.md)
 
----
+## Validation loop (dogfood)
 
-## Key Constraints & Assumptions
-
-1. **ACA Sandboxes are in private preview** — check quota and region availability before committing.
-2. **ADO system identity** — needs to be provisioned by Entra team before agent ADO access works.
-3. **pi RPC mode** is the control surface — all agent interaction goes through the documented JSON protocol.
-4. **Session JSONL** is the source of truth for conversation history — always persisted before snapshot.
-5. **Aspire** manages local-to-cloud parity — no Kubernetes, no manual ARM/Bicep (Aspire generates it).
+`.orchestra/pipeline.yaml` is the single validation contract: `orca pipeline validate` locally, worker pre-push gate in sandboxes, and GitHub Actions in CI all run the same steps. Behavior expectations for the agent stack live in [behaviors/README.md](behaviors/README.md) with deterministic `ScriptedProvider` tests.

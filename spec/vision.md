@@ -8,18 +8,18 @@ Running a coding agent today means:
 - No easy way to hand off a running session to a teammate
 - No human-in-the-loop unless you're watching the terminal
 
-Pi is an excellent local harness. But it's *local*. Every session is tied to one machine.
+Local harnesses are excellent. But they're *local*. Every session is tied to one machine.
 
 ---
 
 ## The Vision
 
-**Orchestra** makes pi a cloud-native service.
+**Orchestra** makes the coding agent a cloud-native service. (Originally framed around hosting pi; the system as built runs our own `@orchestra/agent` under `@orchestra/harness` — same vision, our own runtime.)
 
-You open a browser, log in with your Entra ID, point it at an Azure DevOps repo, describe a task, and hit **Run**. Orchestra:
+You open a browser, log in with your Entra ID, point it at a repo, describe a task, and hit **Run**. Orchestra:
 
 1. Provisions a hardware-isolated microVM (ACA Sandbox) in seconds
-2. Boots pi inside it in RPC mode, connected to Azure AI Foundry via managed identity — no credentials ever touch the filesystem
+2. Boots `@orchestra/agent` inside it, connected to Azure AI Foundry — no credentials in agent code
 3. Streams the agent's output live to your browser
 4. Surfaces human-in-the-loop prompts (confirmations, clarifications, approvals) as web UI widgets
 5. Snapshots the sandbox at any pause point so you can close the tab and come back later
@@ -35,7 +35,7 @@ The laptop can be closed. The agent keeps going.
 |---------|----------------|
 | [jayminwest/warren](https://github.com/jayminwest/warren) | Cloud-hosted agent harness, always-on session model |
 | [Squad](https://www.trysquad.ai/) | Web-first agent UI, human-in-the-loop flow, team collaboration |
-| Pi's own RPC mode | External control of pi over stdin/stdout — the core integration primitive |
+| Pi's own RPC mode | Original integration primitive (superseded — we built `@orchestra/agent` + harness instead) |
 | ACA Sandboxes | Snapshot/resume, deny-default egress, managed identity, swarm patterns |
 
 ---
@@ -44,9 +44,9 @@ The laptop can be closed. The agent keeps going.
 
 1. **Model a real team, not a task queue.** Agents have roles (PO, Architect, Engineer, Reviewer) with distinct responsibilities, constraints, and handoff protocols — the same structure that makes human teams effective.
 2. **Never store credentials in agent code.** Managed identity everywhere.
-3. **Every session is resumable.** Snapshot the sandbox. Persist the pi session JSONL.
+3. **Every session is resumable.** Snapshot the sandbox. Persist the session events/transcript.
 4. **Human-in-the-loop is a first-class citizen**, not an afterthought. Configurable per task, per project, or globally.
-5. **Aspire-first.** Local dev with Docker, cloud deploy with Container Apps — same AppHost, different target.
+5. **Same system everywhere.** Local dev with docker-compose (`./dev.sh`), cloud with unified Bicep + Container Apps (ADR-12) — one worker runtime for both.
 6. **Agent isolation by default.** Deny-default egress. The agent only reaches what you explicitly allow.
 7. **Dogfood everything.** Orchestra is the first project managed by Orchestra.
 8. **Start small.** MVP is one user, one repo, one task chain. Parallel swarms are a V2 problem.
