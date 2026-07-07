@@ -35,7 +35,10 @@ const create = defineCommand({
       projectId: flags["project-id"] || cfg.projectId || null,
       roleId: flags.role || null,
       mode: flags.mode,
-      dependencyIds: flags["depends-on"] || null,
+      // API expects string[]; --depends-on stays comma-separated on the command line
+      dependencyIds: flags["depends-on"]
+        ? flags["depends-on"].split(",").map((s) => s.trim()).filter(Boolean)
+        : null,
       dependencyRule: flags["dependency-rule"],
       priority: flags.priority,
       labels: Object.keys(labels).length > 0 ? JSON.stringify(labels) : null,

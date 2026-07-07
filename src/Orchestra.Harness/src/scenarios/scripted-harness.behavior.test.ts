@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { AgentHarness, InProcessHarnessSink, QueueFollowUpSource } from "../index.js";
 import { ScriptedProvider, TEST_MODEL } from "@orchestra/agent";
-import type { HarnessConfig } from "../src/types.js";
+import type { HarnessConfig } from "../types.js";
 
 function baseHarnessConfig(cwd: string): HarnessConfig {
   return {

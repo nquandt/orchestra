@@ -20,6 +20,8 @@
     "@bunli/core": "^0.9.1",
     "@bunli/runtime": "^0.3.2",
     "@bunli/tui": "^0.6.0",
+    "@opentui/core": "^0.1.97",
+    "@opentui/react": "^0.1.97",
     "@orchestra/agent": "file:../Orchestra.Agent",
     "@orchestra/agent-client": "file:../Orchestra.AgentClient",
     "@orchestra/pipeline": "file:../Orchestra.Pipeline",

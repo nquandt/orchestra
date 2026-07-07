@@ -222,16 +222,10 @@ export type TaskAssignedJob = Omit<Schemas['TaskAssignedJobDto'], 'prId'> & { pr
 
 export type TaskSourceJob = Schemas['TaskSourceJobDto'];
 
-export interface CreateTaskRequest {
-  title: string;
-  description: string;
-  projectId?: string;
-  parentId?: string;
-  roleId?: string;
-  mode?: string;
-  priority?: number;
-  dependencyIds?: string;
-}
+// Server accepts dependencyIds as string[] (joined server-side for storage).
+// Partial: the C# record marks every property required in the schema, but all
+// except title are nullable and optional on the wire.
+export type CreateTaskRequest = Partial<Schemas['CreateTaskRequest']> & { title: string };
 
 export interface UpdateTaskRequest {
   title?: string;

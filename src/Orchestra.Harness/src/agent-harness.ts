@@ -7,6 +7,7 @@ import {
   buildTools,
   type AgentSession,
   type AgentEvent,
+  type ModelInfo,
   type ModelProvider,
 } from "@orchestra/agent";
 import {
