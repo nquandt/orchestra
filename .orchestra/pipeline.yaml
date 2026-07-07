@@ -45,6 +45,12 @@ workflows:
         run: dotnet build src/Orchestra.Api/Orchestra.Api.csproj -c Debug --no-restore
         needs: [dotnet]
 
+      # ADR-14: regenerate the TypeScript API contract and fail on drift (stale openapi.json
+      # or api-types.ts checked in vs. what the current API actually produces).
+      - id: openapi-contract
+        run: ./scripts/generate-api-types.sh && git diff --exit-code -- src/Orchestra.ApiContract src/Orchestra.Api/openapi
+        needs: [dotnet, bun]
+
       - id: test-ts
         run: ./scripts/test-ts.sh
         needs: [bun]

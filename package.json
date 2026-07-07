@@ -2,6 +2,7 @@
   "private": true,
   "workspaces": [
     "src/Orchestra.Agent",
+    "src/Orchestra.ApiContract",
     "src/Orchestra.Cli",
     "src/Orchestra.Pipeline",
     "src/Orchestra.Web",

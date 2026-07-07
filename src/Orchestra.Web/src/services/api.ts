@@ -1,4 +1,9 @@
 import { getAccessToken } from '../auth/msalConfig';
+import type { components } from '@orchestra/api-contract';
+
+// ADR-14: types generated from the Orchestra.Api OpenAPI document. Regenerate with
+// ./scripts/generate-api-types.sh — do not hand-edit src/Orchestra.ApiContract/api-types.ts.
+type Schemas = components['schemas'];
 
 // Vite injects base URL at build time for SPA assets.
 // Our API routes are served by the same origin, so keep it empty.
@@ -39,33 +44,20 @@ async function apiFetch(path: string, init?: RequestInit): Promise<Response> {
 // Types
 // ---------------------------------------------------------------------------
 
-export interface Job {
+// Generated from Orchestra.Domain.Models.Job (ADR-14). The generated schema marks every
+// property optional (nullable-reference inference from System.Text.Json), which is looser
+// than the API actually guarantees — Job responses always include id/projectId/etc. Re-widen
+// the fields callers rely on being present so existing call sites don't need `!` everywhere.
+export type Job = Schemas['Job'] & {
   id: string;
   projectId: string;
-  taskId?: string | null;
   repoUrl: string;
   branch: string;
   prompt: string;
   model: string;
   status: string;
-  containerId?: string;
-  credentialName?: string;
   createdAt: string;
-  startedAt?: string;
-  completedAt?: string;
-  errorMessage?: string;
-  resultSummary?: string;
-
-  // Git metadata
-  workBranch?: string;
-  gitCommitSha?: string;
-
-  // PR metadata
-  prUrl?: string;
-  prDescription?: string;
-
-  isArchived?: boolean;
-}
+};
 
 export interface Model {
   id: string;
@@ -214,47 +206,21 @@ export async function fetchCredentials(): Promise<GitCredentialInfo[]> {
 
 export type TaskStatus = 'Pending' | 'Ready' | 'Assigned' | 'WaitingHuman' | 'InReview' | 'Completed' | 'Failed' | 'Cancelled';
 
-export interface AgentTask {
-  id: string;
-  projectId?: string | null;
-  parentId?: string | null;
-  title: string;
-  description: string;
+// Generated from the /api/tasks TaskDto response shape (ADR-14). `status` is generated as
+// `string` (the API serializes the TaskStatuses constant, not a real enum) and `priority` is
+// generated as `number | string` (a known quirk of the current preview .NET 10 OpenApi
+// generator's int32 schema emission) — both narrowed back here to what the API actually sends.
+export type AgentTask = Omit<Schemas['TaskDto'], 'status' | 'priority' | 'childrenCount' | 'sourceJob' | 'assignedJob'> & {
   status: TaskStatus;
   priority: number;
-  assignedJobId?: string | null;
-  roleId?: string | null;
-  mode: string;
-  dependencyIds?: string | null;
-  dependencyRule: string;
-  resultSummary?: string | null;
-  resultArtifacts?: string | null;
-  sessionId?: string | null;
-  gitBranch?: string | null;
-  createdBy: string;
-  createdAt: string;
-  startedAt?: string | null;
-  completedAt?: string | null;
-  childrenCount?: number;
+  childrenCount?: number | null;
   sourceJob?: TaskSourceJob | null;
   assignedJob?: TaskAssignedJob | null;
-}
+};
 
-export interface TaskAssignedJob {
-  id: string;
-  status: string;
-  prUrl?: string | null;
-  prId?: number | null;
-  prStatus?: string | null;
-  prProvider?: string | null;
-}
+export type TaskAssignedJob = Omit<Schemas['TaskAssignedJobDto'], 'prId'> & { prId?: number | null };
 
-export interface TaskSourceJob {
-  id: string;
-  model: string;
-  status: string;
-  promptPreview: string;
-}
+export type TaskSourceJob = Schemas['TaskSourceJobDto'];
 
 export interface CreateTaskRequest {
   title: string;
@@ -277,7 +243,7 @@ export interface UpdateTaskRequest {
   assignedJobId?: string;
 }
 
-export interface Project {
+export type Project = Schemas['Project'] & {
   id: string;
   name: string;
   repoUrl: string;
@@ -285,7 +251,7 @@ export interface Project {
   defaultModel: string;
   defaultMode: string;
   createdAt: string;
-}
+};
 
 export async function fetchProjects(): Promise<Project[]> {
   const res = await apiFetch('/api/projects');
@@ -465,12 +431,7 @@ export async function followUpJob(jobId: string, text: string): Promise<void> {
   }
 }
 
-export interface CreatePrResult {
-  url: string;
-  prId?: number;
-  provider?: string;
-  existing?: boolean;
-}
+export type CreatePrResult = Omit<Schemas['CreatePrResponse'], 'prId'> & { prId?: number | null };
 
 export async function createJobPr(
   jobId: string,

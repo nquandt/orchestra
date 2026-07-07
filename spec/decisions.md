@@ -282,9 +282,9 @@ Also modularize the host entrypoints: extract API endpoint groups into per-resou
 
 ---
 
-### ADR-14: Generated TypeScript API contract (planned)
+### ADR-14: Generated TypeScript API contract
 
-**Status:** 🟡 Accepted, not yet implemented (2026-07)
+**Status:** 🟢 Implemented (2026-07). `Orchestra.Api` exposes a build-time OpenAPI document; `scripts/generate-api-types.sh` turns it into `src/Orchestra.ApiContract/api-types.ts` (`@orchestra/api-contract`), adopted by `Orchestra.Web/src/services/api.ts`; `.orchestra/pipeline.yaml`'s `validate` workflow fails on drift. `Cli`/`Worker` adoption not yet done — only `Web` consumes the contract so far.
 
 **Context:** Job/Task/Event/Project shapes are hand-duplicated between the C# API and its TypeScript consumers (`Orchestra.Cli/src/types.ts`, `Orchestra.Web/src/services/api.ts`, parts of `Orchestra.Worker`). With agents writing code against the API, silent contract drift is the largest cross-stack scaling risk (see ADR-10 for a drift bug this already caused once at the SQL layer).
 

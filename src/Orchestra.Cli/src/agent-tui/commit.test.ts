@@ -95,6 +95,8 @@ describe("commitWithQuickMessage", () => {
     execSync("git init -q --template=", { cwd: dir });
     execSync('git config user.email "test@example.com"', { cwd: dir });
     execSync('git config user.name "Test User"', { cwd: dir });
+    // Contributors with global commit signing would otherwise hang on a pinentry prompt.
+    execSync("git config commit.gpgsign false", { cwd: dir });
     writeFileSync(join(dir, "README.md"), "hello\n");
     execSync("git add README.md", { cwd: dir });
     execSync('git commit -m "init"', { cwd: dir });

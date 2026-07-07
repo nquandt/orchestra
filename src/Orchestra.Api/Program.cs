@@ -3,6 +3,7 @@ using Azure.Identity;
 using Azure.Messaging.ServiceBus;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Mvc;
 using Microsoft.Identity.Web;
 using Orchestra.Api.Services;
 using Orchestra.Data;
@@ -88,8 +89,16 @@ builder.Services.AddAuthorizationBuilder()
         .RequireAuthenticatedUser()
         .Build());
 
-// Database: SQL Server required (Aspire Docker container locally, connection string in Azure)
-var connStr = DatabaseConnection.RequireConnectionString(builder.Configuration);
+// Database: SQL Server required (Aspire Docker container locally, connection string in Azure).
+// Exception: the ADR-14 build-time OpenAPI document generator (Microsoft.Extensions.ApiDescription.Server)
+// loads this assembly and constructs the host in-process to inspect endpoint metadata, but never calls
+// app.Run() — so no real DB connection is ever opened. Detect that tool (it loads GetDocument.Insider
+// into our AppDomain) and use a placeholder connection string instead of failing fast.
+var isOpenApiDesignTimeBuild = AppDomain.CurrentDomain.GetAssemblies()
+    .Any(a => a.GetName().Name == "GetDocument.Insider");
+var connStr = isOpenApiDesignTimeBuild
+    ? "Server=.;Database=OrchestraDesignTime;Trusted_Connection=True;Encrypt=False;"
+    : DatabaseConnection.RequireConnectionString(builder.Configuration);
 
 DataServiceExtensions.RegisterDapperTypeHandlers();
 builder.Services.AddSingleton<IDbConnectionFactory>(new DbConnectionFactory(connStr));
@@ -130,7 +139,14 @@ builder.Services.AddCors(o => o.AddDefaultPolicy(p =>
 builder.Services.ConfigureHttpJsonOptions(o =>
     o.SerializerOptions.Converters.Add(new System.Text.Json.Serialization.JsonStringEnumConverter()));
 
+// ADR-14: OpenAPI document (build-time generation via Microsoft.Extensions.ApiDescription.Server;
+// this also exposes /openapi/v1.json at runtime in dev for interactive exploration).
+builder.Services.AddOpenApi();
+
 var app = builder.Build();
+
+if (app.Environment.IsDevelopment())
+    app.MapOpenApi();
 
 app.MapDefaultEndpoints();
 app.UseCors();
@@ -141,10 +157,13 @@ app.UseStaticFiles();
 app.UseAuthentication();
 app.UseAuthorization();
 
-// Run DbUp migrations
+// Run DbUp migrations (skipped for the ADR-14 OpenAPI design-time build — see isOpenApiDesignTimeBuild above)
 var startupLogger = app.Services.GetRequiredService<ILogger<Program>>();
-DatabaseMigrator.Migrate(connStr, startupLogger);
-startupLogger.LogInformation("Database migrations complete");
+if (!isOpenApiDesignTimeBuild)
+{
+    DatabaseMigrator.Migrate(connStr, startupLogger);
+    startupLogger.LogInformation("Database migrations complete");
+}
 var sbClient = app.Services.GetService<ServiceBusClient>();
 startupLogger.LogInformation(
     "Service Bus publisher {Status} (lazy PR refresh, steer/cancel)",
@@ -163,7 +182,8 @@ app.MapGet("/api/health", () => new { service = "Orchestra.Api", status = "runni
 
 // --- Jobs ---
 app.MapGet("/api/jobs", async (JobRepository jobs, bool includeArchived = false) =>
-    await jobs.ListOrderedAsync(includeArchived: includeArchived));
+    await jobs.ListOrderedAsync(includeArchived: includeArchived))
+    .Produces<IEnumerable<Job>>();
 
 app.MapGet("/api/jobs/{id}", async (
     string id,
@@ -176,7 +196,9 @@ app.MapGet("/api/jobs/{id}", async (
 
     await reconcile.TryReconcileAsync(job, await jobEvents.GetByJobIdAsync(id), jobs);
     return Results.Ok(job);
-});
+})
+    .Produces<Job>()
+    .Produces(StatusCodes.Status404NotFound);
 
 app.MapPost("/api/jobs/{id}/reconcile", async (
     string id,
@@ -193,27 +215,23 @@ app.MapPost("/api/jobs/{id}/reconcile", async (
     var result = await reconcile.TryReconcileWithAutoPrAsync(
         job, events, jobs, jobEvents, prService, tasks);
 
-    return Results.Ok(new
-    {
-        reconciled = result.Reconciled,
-        job = result.Job,
-        prUrl = result.PullRequest?.Url ?? result.Job.PrUrl,
-    });
-});
+    return Results.Ok(new ReconcileResponse(
+        result.Reconciled,
+        result.Job,
+        result.PullRequest?.Url ?? result.Job.PrUrl));
+})
+    .Produces<ReconcileResponse>()
+    .Produces(StatusCodes.Status404NotFound);
 
 app.MapGet("/api/jobs/{id}/event-log", async (string id, JobRepository jobs, JobEventRepository jobEvents) =>
 {
     if (await jobs.GetByIdAsync(id) is null) return Results.NotFound();
     var events = await jobEvents.GetByJobIdAsync(id);
-    return Results.Ok(events.Select(e => new
-    {
-        e.Id,
-        e.JobId,
-        e.EventType,
-        e.Data,
-        e.CreatedAt,
-    }));
-});
+    return Results.Ok(events.Select(e => new JobEventLogEntryDto(
+        e.Id, e.JobId, e.EventType, e.Data, e.CreatedAt)));
+})
+    .Produces<IEnumerable<JobEventLogEntryDto>>()
+    .Produces(StatusCodes.Status404NotFound);
 
 app.MapGet("/api/jobs/{id}/diagnostics", async (
     string id,
@@ -305,15 +323,17 @@ app.MapPost("/api/jobs", async (
 
     provisioner.StartProvisioning(job.Id);
 
-    return Results.Created($"/api/jobs/{job.Id}", new { job, task = syntheticTask });
-});
+    return Results.Created($"/api/jobs/{job.Id}", new CreatedJobResponse(job, syntheticTask));
+})
+    .Produces<CreatedJobResponse>(StatusCodes.Status201Created)
+    .Produces<ErrorResponse>(StatusCodes.Status400BadRequest);
 
 app.MapDelete("/api/jobs/{id}", async (
     string id,
     JobRepository jobs,
     ISandboxService sandbox,
     JobEventPublisher eventPublisher,
-    Azure.Messaging.ServiceBus.ServiceBusClient? sbClient) =>
+    [FromServices] Azure.Messaging.ServiceBus.ServiceBusClient? sbClient) =>
 {
     var job = await jobs.GetByIdAsync(id);
     if (job is null) return Results.NotFound();
@@ -480,14 +500,14 @@ app.MapGet("/api/jobs/{id}/events", async (
 app.MapPost("/api/jobs/{id}/hitl/respond", async (
     string id,
     HitlResponse req,
-    ServiceBusClient? sbClient,
+    [FromServices] ServiceBusClient? sbClient,
     JobRepository jobs) =>
     await SendJobCommandAsync(id, new { type = "hitl_response", payload = req.Payload }, sbClient, jobs, "hitl_response"));
 
 app.MapPost("/api/jobs/{id}/follow-up", async (
     string id,
     SteerRequest req,
-    ServiceBusClient? sbClient,
+    [FromServices] ServiceBusClient? sbClient,
     JobRepository jobs) =>
     await SendJobCommandAsync(id, new { type = "follow_up", text = req.Text }, sbClient, jobs, "follow_up"));
 
@@ -505,14 +525,14 @@ app.MapPost("/api/jobs/{id}/pr", async (
     if (job is null) return Results.NotFound();
 
     if (!string.IsNullOrEmpty(job.PrUrl))
-        return Results.Ok(new { url = job.PrUrl, existing = true });
+        return Results.Ok(new CreatePrResponse(job.PrUrl, null, null, true));
 
     if (job.Status is JobStatuses.Queued or JobStatuses.Provisioning or JobStatuses.Running)
     {
         var events = await jobEvents.GetByJobIdAsync(id);
         var healed = await reconcile.TryReconcileAsync(job, events, jobs);
         if (!healed.Reconciled && job.Status is JobStatuses.Queued or JobStatuses.Provisioning or JobStatuses.Running)
-            return Results.BadRequest(new { error = $"Job is still running (status={job.Status})" });
+            return Results.BadRequest(new ErrorResponse($"Job is still running (status={job.Status})"));
     }
 
     try
@@ -520,26 +540,30 @@ app.MapPost("/api/jobs/{id}/pr", async (
         var result = await prService.TryCreateAsync(
             job, jobs, jobEvents, tasks, req?.Title, req?.Description);
         if (result is null)
-            return Results.BadRequest(new { error = "No commits were pushed for this job — nothing to open a PR from. Check worker git push logs." });
+            return Results.BadRequest(new ErrorResponse("No commits were pushed for this job — nothing to open a PR from. Check worker git push logs."));
 
-        return Results.Ok(new { url = result.Url, prId = result.PrId, provider = result.Provider });
+        return Results.Ok(new CreatePrResponse(result.Url, result.PrId, result.Provider, false));
     }
     catch (Exception ex)
     {
         logger.LogError(ex, "Failed to create PR for job {JobId}", id);
         return Results.Problem(detail: ex.Message, title: "Pull request creation failed");
     }
-});
+})
+    .Produces<CreatePrResponse>()
+    .Produces<ErrorResponse>(StatusCodes.Status400BadRequest)
+    .Produces(StatusCodes.Status404NotFound);
 
 // --- Steer running job (publishes to job-commands Service Bus queue) ---
 app.MapPost("/api/jobs/{id}/steer", async (
     string id,
     SteerRequest req,
-    ServiceBusClient? sbClient,
+    [FromServices] ServiceBusClient? sbClient,
     JobRepository jobs) =>
     await SendJobCommandAsync(id, new { type = "steer", text = req.Text }, sbClient, jobs, "steer"));
 app.MapGet("/api/projects", async (ProjectRepository projects) =>
-    await projects.ListAsync());
+    await projects.ListAsync())
+    .Produces<IEnumerable<Project>>();
 
 app.MapGet("/api/repos/default-branch", async (
     string repoUrl,
@@ -548,18 +572,20 @@ app.MapGet("/api/repos/default-branch", async (
     string? credentialName = null) =>
 {
     if (string.IsNullOrWhiteSpace(repoUrl))
-        return Results.BadRequest(new { error = "repoUrl is required" });
+        return Results.BadRequest(new ErrorResponse("repoUrl is required"));
 
     try
     {
         var result = await jobProjects.ResolveDefaultBranchAsync(repoUrl, projectId, credentialName);
-        return Results.Ok(new { branch = result.Branch, source = result.Source });
+        return Results.Ok(new DefaultBranchResponse(result.Branch, result.Source));
     }
     catch (InvalidOperationException ex)
     {
-        return Results.BadRequest(new { error = ex.Message });
+        return Results.BadRequest(new ErrorResponse(ex.Message));
     }
-});
+})
+    .Produces<DefaultBranchResponse>()
+    .Produces<ErrorResponse>(StatusCodes.Status400BadRequest);
 
 app.MapPost("/api/projects", async (CreateProjectRequest req, ProjectRepository projects) =>
 {
@@ -572,7 +598,8 @@ app.MapPost("/api/projects", async (CreateProjectRequest req, ProjectRepository 
     };
     await projects.CreateAsync(project);
     return Results.Created($"/api/projects/{project.Id}", project);
-});
+})
+    .Produces<Project>(StatusCodes.Status201Created);
 
 // --- Models ---
 // --- Models (dynamic from Foundry) ---
@@ -625,7 +652,7 @@ app.MapPost("/api/tasks", async (CreateTaskRequest req, TaskRepository tasks, Pr
     {
         var project = await projects.GetByIdAsync(projectId);
         if (project is null)
-            return Results.BadRequest(new { error = $"Project not found: {projectId}" });
+            return Results.BadRequest(new ErrorResponse($"Project not found: {projectId}"));
     }
 
     var task = new AgentTask
@@ -650,7 +677,9 @@ app.MapPost("/api/tasks", async (CreateTaskRequest req, TaskRepository tasks, Pr
     if (createdByJobId is not null)
         sourceJob = await jobs.GetByIdAsync(createdByJobId);
     return Results.Created($"/api/tasks/{task.Id}", ToTaskDto(task, sourceJob));
-});
+})
+    .Produces<TaskDto>(StatusCodes.Status201Created)
+    .Produces<ErrorResponse>(StatusCodes.Status400BadRequest);
 
 app.MapGet("/api/tasks", async (
     TaskRepository tasks,
@@ -671,7 +700,8 @@ app.MapGet("/api/tasks", async (
         jobMap.TryGetValue(t.AssignedJobId ?? "", out var assignedJob);
         return ToTaskDto(t, sourceJob, assignedJob: assignedJob);
     }));
-});
+})
+    .Produces<IEnumerable<TaskDto>>();
 
 app.MapPost("/api/tasks/refresh-pr", async (
     TaskRepository tasks,
@@ -704,7 +734,9 @@ app.MapGet("/api/tasks/{id}", async (
     if (!string.IsNullOrEmpty(task.AssignedJobId))
         assignedJob = await jobs.GetByIdAsync(task.AssignedJobId);
     return Results.Ok(ToTaskDto(task, sourceJob, childrenCount, assignedJob));
-});
+})
+    .Produces<TaskDto>()
+    .Produces(StatusCodes.Status404NotFound);
 
 app.MapPost("/api/tasks/{id}/refresh-pr", async (
     string id,
@@ -745,7 +777,7 @@ app.MapPost("/api/jobs/{id}/refresh-pr", async (
     return Results.Accepted();
 });
 
-app.MapMethods("/api/tasks/{id}", new[] { "PATCH" }, async (string id, UpdateTaskRequest req, TaskRepository tasks) =>
+app.MapMethods("/api/tasks/{id}", new[] { "PATCH" }, async (string id, [FromBody] UpdateTaskRequest req, TaskRepository tasks) =>
 {
     var task = await tasks.GetByIdAsync(id);
     if (task is null) return Results.NotFound();
@@ -938,7 +970,8 @@ app.MapGet("/api/events", async (
 {
     var result = await events.GetRecentAsync(jobId, eventType, since, Math.Min(limit, 500));
     return Results.Ok(result);
-});
+})
+    .Produces<IEnumerable<JobEvent>>();
 
 app.MapGet("/api/events/stream", async (JobEventRepository events, HttpContext ctx) =>
 {
@@ -982,7 +1015,7 @@ app.Run();
 static async Task<IResult> SendJobCommandAsync(
     string id,
     object body,
-    ServiceBusClient? sbClient,
+    [FromServices] ServiceBusClient? sbClient,
     JobRepository jobs,
     string commandName)
 {
@@ -1021,12 +1054,11 @@ static string? ParseAgentJobId(string? createdBy)
     return string.IsNullOrEmpty(id) ? null : id;
 }
 
-static object ToTaskDto(
+static TaskDto ToTaskDto(
     AgentTask task,
     Job? sourceJob = null,
     int? childrenCount = null,
-    Job? assignedJob = null) => new
-    {
+    Job? assignedJob = null) => new(
         task.Id,
         task.ProjectId,
         task.ParentId,
@@ -1047,24 +1079,19 @@ static object ToTaskDto(
         task.CreatedAt,
         task.StartedAt,
         task.CompletedAt,
-        ChildrenCount = childrenCount,
-        SourceJob = sourceJob is null ? null : new
-        {
+        childrenCount,
+        sourceJob is null ? null : new TaskSourceJobDto(
             sourceJob.Id,
             sourceJob.Model,
-            Status = sourceJob.Status.ToString(),
-            PromptPreview = sourceJob.Prompt.Length <= 80 ? sourceJob.Prompt : sourceJob.Prompt[..80] + "…",
-        },
-        AssignedJob = assignedJob is null ? null : new
-        {
+            sourceJob.Status.ToString(),
+            sourceJob.Prompt.Length <= 80 ? sourceJob.Prompt : sourceJob.Prompt[..80] + "…"),
+        assignedJob is null ? null : new TaskAssignedJobDto(
             assignedJob.Id,
-            Status = assignedJob.Status.ToString(),
+            assignedJob.Status.ToString(),
             assignedJob.PrUrl,
             assignedJob.PrId,
             assignedJob.PrStatus,
-            assignedJob.PrProvider,
-        },
-    };
+            assignedJob.PrProvider));
 
 static string MergeTaskArtifacts(string? existing, string[] incoming)
 {
@@ -1105,3 +1132,20 @@ record RunTaskRequest(string? Model);
 record CreateCredentialRequest(string Name, string Type, string Pat);
 record SteerRequest(string Text);
 record CreatePrRequest(string? Title, string? Description);
+
+// --- OpenAPI response DTOs (ADR-14) ---
+record TaskSourceJobDto(string Id, string Model, string Status, string PromptPreview);
+record TaskAssignedJobDto(string Id, string Status, string? PrUrl, int? PrId, string? PrStatus, string? PrProvider);
+record TaskDto(
+    string Id, string? ProjectId, string? ParentId, string Title, string Description,
+    string Status, int Priority, string? AssignedJobId, string? RoleId, string Mode,
+    string? DependencyIds, string DependencyRule, string? ResultSummary, string? ResultArtifacts,
+    string? SessionId, string? GitBranch, string CreatedBy, DateTime CreatedAt,
+    DateTime? StartedAt, DateTime? CompletedAt, int? ChildrenCount,
+    TaskSourceJobDto? SourceJob, TaskAssignedJobDto? AssignedJob);
+record JobEventLogEntryDto(string Id, string JobId, string EventType, string Data, DateTime CreatedAt);
+record ReconcileResponse(bool Reconciled, Job Job, string? PrUrl);
+record CreatePrResponse(string Url, int? PrId, string? Provider, bool Existing);
+record CreatedJobResponse(Job Job, AgentTask Task);
+record DefaultBranchResponse(string Branch, string Source);
+record ErrorResponse(string Error);

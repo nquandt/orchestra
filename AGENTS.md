@@ -16,6 +16,7 @@ src/Orchestra.Processor/     → Service Bus consumer (events, job lifecycle, sa
 src/Orchestra.Domain/        → Models, status constants (no Azure/SQL deps)
 src/Orchestra.Data/          → Dapper repos, migrations, DbConnectionFactory
 src/Orchestra.Orchestration/ → JobLifecycle, sandbox/PR/reconcile services, messaging
+src/Orchestra.ApiContract/   → Generated TypeScript API types (@orchestra/api-contract, ADR-14) — do not hand-edit
 src/Orchestra.Web/           → React frontend (bundled into API container)
 src/Orchestra.Worker/        → Sandbox worker image (thin adapter over @orchestra/harness)
 src/Orchestra.Agent/         → Coding agent SDK/CLI (Azure Foundry provider, tool loop)
@@ -94,9 +95,10 @@ Container App env vars are defined in [`infra/main.bicep`](infra/main.bicep) / [
 |--------------|--------|
 | `Orchestra.Web/**` | `./deploy.sh --api` |
 | `Orchestra.Api/**` | `./deploy.sh --api` |
-| `Orchestra.Processor/**`, `JobLifecycle.cs` | `./deploy.sh --processor` |
+| `Orchestra.Processor/**` | `./deploy.sh --processor` |
+| `Orchestra.Domain/**`, `Orchestra.Data/**`, `Orchestra.Orchestration/**` | `./deploy.sh --api --processor` (both hosts link all three — never half-deploy shared-library changes) |
 | `Orchestra.Worker/**` | `./deploy.sh --worker` |
-| `Orchestra.Data/Migrations/**` | `./deploy.sh --api` (migrations run on API startup) |
+| `Orchestra.Data/Migrations/**` | `./deploy.sh --api --processor`, API first (migrations run on API startup; the processor's new code needs the schema) |
 | `infra/**` | `./deploy.sh --infra` |
 
 ---
