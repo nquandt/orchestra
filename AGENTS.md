@@ -15,8 +15,10 @@ src/Orchestra.Api/           → REST API + SPA host + PullRequestService
 src/Orchestra.Processor/     → Service Bus consumer (events, job lifecycle, sandbox cleanup)
 src/Orchestra.Shared/        → Models, Dapper repos, migrations, JobLifecycle
 src/Orchestra.Web/           → React frontend (bundled into API container)
-src/Orchestra.Worker/        → Sandbox worker image (@orchestra/agent + worker.ts)
+src/Orchestra.Worker/        → Sandbox worker image (thin adapter over @orchestra/harness)
 src/Orchestra.Agent/         → Coding agent SDK/CLI (Azure Foundry provider, tool loop)
+src/Orchestra.Harness/       → Session runtime (@orchestra/harness) — shared by Worker + local CLI
+src/Orchestra.AgentClient/   → UI-agnostic client (@orchestra/agent-client) — TUI, Tauri, --remote
 src/Orchestra.ServiceDefaults/ → OTEL, health checks (used by Api + Processor)
 infra/main.bicep             → Unified Azure infrastructure (Bicep)
 deploy.sh                    → Cloud deploy script (Bicep + images + Entra)
@@ -115,6 +117,21 @@ cp .env.example .env         # Foundry credentials
 
 Open http://localhost:5013
 
+### Local coding agent
+
+Run the same harness loop as cloud sandboxes on your machine:
+
+```bash
+orca agent login                              # once: ~/.orca/azure-foundry.config.json
+orca agent                                    # TTY → interactive TUI
+orca agent run --prompt "list files in src"   # headless one-shot
+orca agent run --autonomous --max-turns 5 --prompt-file task.md
+```
+
+See `spec/agent-tui.md`, `spec/agent-harness.md`, and `spec/agent-clients.md`.
+
+Local agent sessions are logged under `~/.orca/sessions/<id>/` (`session.log`, `events.jsonl`, `transcript.json`).
+
 ### Development workflow
 
 | Change | Steps |
@@ -122,6 +139,7 @@ Open http://localhost:5013
 | API/Processor code | `docker compose up -d --build api processor` |
 | React frontend | Rebuild API container or use Vite hot-reload (see below) |
 | Worker image | `docker build -t orchestra-worker -f src/Orchestra.Worker/Dockerfile src` |
+| Harness / AgentClient / CLI TUI | `cd src/Orchestra.Cli && bun run typecheck`; `bun test` in Harness + AgentClient |
 
 ### Tests
 

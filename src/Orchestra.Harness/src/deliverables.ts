@@ -1,14 +1,13 @@
-/**
- * Deliverable tracking + auto-continue heuristics. Counts files written and
- * orca task creations from tool activity, and decides whether the agent should
- * be nudged to continue when it stops before completing the request.
- */
+import type { HarnessConfig, SessionStats } from "./types.js";
 
-import type { Config } from "./config.js";
-import type { WorkerContext } from "./context.js";
-import type { SessionStats } from "./types.js";
+export interface DeliverableContext {
+  cfg: HarnessConfig;
+  stats: SessionStats;
+  lastAssistantText: string;
+  lastTurnNeedsHuman: boolean;
+}
 
-export function isScratchPath(cfg: Config, filePath: string | undefined): boolean {
+export function isScratchPath(cfg: HarnessConfig, filePath: string | undefined): boolean {
   if (!filePath) return false;
   const norm = String(filePath).replace(/\\/g, "/");
   const scratchNorm = cfg.scratchDir.replace(/\\/g, "/");
@@ -20,9 +19,8 @@ export function countOrcaTaskCreatesInOutput(resultText: string): number {
   return (resultText.match(/"id"\s*:\s*"[a-f0-9]{12}"/g) || []).length;
 }
 
-/** Update session stats based on a completed tool execution. */
 export function recordToolDeliverable(
-  ctx: WorkerContext,
+  ctx: DeliverableContext,
   toolName: string,
   args: Record<string, unknown>,
   resultText = "",
@@ -48,10 +46,9 @@ export function isOrchestrationOnlyPrompt(userPrompt: string): boolean {
   );
 }
 
-/** Decide whether to auto-continue: deliverables requested but not produced. */
-export function shouldAutoContinuePrompt(ctx: WorkerContext, userPrompt: string): boolean {
-  if (!ctx.cfg.autonomousMode || ctx.lastTurnNeedsHuman) return false;
-  const stats: SessionStats = ctx.stats;
+export function shouldAutoContinuePrompt(ctx: DeliverableContext, userPrompt: string): boolean {
+  if (ctx.cfg.mode !== "autonomous" || ctx.lastTurnNeedsHuman) return false;
+  const stats = ctx.stats;
   const wantsOrcaTasks =
     /\borca\s+task|create.*(task|orca)|task per|per chapter|fan.?out|batch.*task/i.test(userPrompt);
   const wantsScript = /\bscript\b/i.test(userPrompt);
@@ -59,17 +56,11 @@ export function shouldAutoContinuePrompt(ctx: WorkerContext, userPrompt: string)
     stats.filesWritten > 0 || stats.scratchFilesWritten > 0 || stats.orcaTaskCreates > 0;
   const scriptDelivered = stats.scratchFilesWritten > 0 || stats.filesWritten > 0;
 
-  // Retry if orca tasks were requested but not created
   if (wantsOrcaTasks && stats.orcaTaskCreates === 0) return true;
-  // Retry if scripts were requested but not delivered
   if (wantsScript && !scriptDelivered && stats.orcaTaskCreates === 0) return true;
-  // Retry if agent went silent while requesting tasks/scripts
   if (!ctx.lastAssistantText?.trim() && stats.turnCount >= 3 && (wantsOrcaTasks || wantsScript))
     return true;
 
-  // For general work (edits, expansions, refactoring), if the agent has explored
-  // (multiple turns) but produced NO deliverables yet, retry once more. Catches
-  // cases where the agent plans/reads but hasn't executed the actual work.
   const hasExplored = stats.turnCount >= 3;
   const noDeliverables = !hasDeliverables;
   const hasRelevantText = (ctx.lastAssistantText?.trim()?.length ?? 0) > 20;
@@ -78,26 +69,16 @@ export function shouldAutoContinuePrompt(ctx: WorkerContext, userPrompt: string)
   return false;
 }
 
-/**
- * Detect when the agent's last message announced more work it was about to do
- * ("Let me also check…", "Now I'll…", "Next, I'll…") — the signature of a model
- * (esp. smaller ones) that emitted preamble text then ended the turn WITHOUT
- * actually calling the tool it described. When this fires and the last turn made
- * no tool calls, a light "continue" nudge respects the agent's own plan instead
- * of slamming it with the heavy "do not stop at exploration" block.
- */
 export function announcedMoreWork(text: string | null | undefined): boolean {
   const t = (text ?? "").trim();
   if (!t) return false;
-  // Look at the tail — the announcement is typically the final sentence.
   const tail = t.slice(-200);
   return /\b(let me|let's|now i('|i\s+w)?ll|now i will|next,?\s+i('|i\s+w)?ll|i('|i\s+w)?ll (also|now|next)|i will (now|also)|going to (check|read|look|review|verify|examine))\b/i.test(
     tail,
   );
 }
 
-/** Build the auto-continue nudge prompt, tailored to the kind of work requested. */
-export function buildAutoContinueMessage(cfg: Config, userPrompt: string): string {
+export function buildAutoContinueMessage(cfg: HarnessConfig, userPrompt: string): string {
   const isEditWork =
     /expand|rewrite|refactor|fix|update|edit|change|modify|add|improve|enhance/i.test(userPrompt);
   const isScriptWork = /script/i.test(userPrompt);
@@ -112,7 +93,7 @@ export function buildAutoContinueMessage(cfg: Config, userPrompt: string): strin
     parts.push(
       "You explored the codebase/content but have NOT made the actual changes yet.",
       "Now execute the edits, writes, or modifications needed to complete the request.",
-      `Use edit, write, or patch tools to make changes to repo files (${cfg.repoDir}).`,
+      `Use edit, write, or patch tools to make changes to repo files (${cfg.cwd}).`,
       "Verify your changes are correct before ending.",
     );
   } else if (isScriptWork) {

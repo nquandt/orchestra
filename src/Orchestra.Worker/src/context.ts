@@ -8,6 +8,7 @@
 
 import { existsSync, readFileSync } from "node:fs";
 import type { ServiceBusClient, ServiceBusSender, ServiceBusReceiver } from "@azure/service-bus";
+import type { AgentHarness } from "@orchestra/harness";
 import type { Config } from "./config.js";
 import { formatLine, redactSecrets } from "./logging.js";
 import type { AgentSession, SessionStats } from "./types.js";
@@ -28,56 +29,23 @@ export class WorkerContext {
   logSenderReady = false;
   pendingLogs: Array<Record<string, unknown>> = [];
 
-  // ── Agent session ──
-  session?: AgentSession;
+  // ── Harness ──
+  harness?: AgentHarness;
 
-  // ── Session event state ──
-  currentTurnId = 0;
-  assistantModel = "";
-  currentToolName = "";
-  currentToolArgs: Record<string, unknown> = {};
-  currentToolCallId = "";
-  eventCount = 0;
-  agentEnded = false;
-  /**
-   * Tool calls observed in the current turn. Reset on each turn_start, so at
-   * agent_end it reflects the FINAL turn's tool count. Zero here when the agent
-   * ended a turn without doing any work — the premature-stop / no-op signature.
-   */
-  toolCallsThisTurn = 0;
-
-  // ── Turn outcome state ──
-  lastAssistantText = "";
-  /**
-   * Last *non-empty* assistant text across all turns. Never reset by the
-   * follow-up / auto-continue loops, so a later empty/no-op turn cannot wipe an
-   * earlier meaningful result out of the handoff summary.
-   */
-  bestAssistantText = "";
-  lastTurnNeedsHuman = false;
-  timedOut = false;
-  shuttingDown = false;
-  shutdownReason: string | null = null;
-  shutdownSuccess = true;
-
-  // ── Follow-up queue / HITL ──
+  // ── Follow-up queue ──
   followUpQueue: string[] = [];
-  pendingHitl = new Map<string, unknown>();
   idleWake: (() => void) | null = null;
-
-  // ── Stream throttling ──
-  pendingTextDelta = "";
-  textFlushTimer: NodeJS.Timeout | null = null;
-  pendingToolOutput = "";
-  toolFlushTimer: NodeJS.Timeout | null = null;
 
   // ── Git ──
   lastPushedCommitSha: string | null = null;
 
-  /** Rate-limit wait time accumulated during the current runTurn (ms). */
-  turnRateLimitWaitMs = 0;
+  // ── Shutdown ──
+  shuttingDown = false;
+  shutdownReason: string | null = null;
+  shutdownSuccess = true;
 
-  // ── Deliverable counters ──
+  // ── Handoff summary (populated from harness events via git-handoff) ──
+  bestAssistantText = "";
   stats: SessionStats = {
     orcaTaskCreates: 0,
     orcaRuns: 0,

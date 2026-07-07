@@ -1,0 +1,218 @@
+import { stripNeedsHumanToken, extractAssistantText } from "@orchestra/harness";
+import type { HarnessEvent } from "@orchestra/harness";
+import type { HarnessStatus, TranscriptMessage, TranscriptState } from "./transcript-types.js";
+
+export function createEmptyTranscript(): TranscriptState {
+  return { messages: [], status: "idle", currentTurnId: 0 };
+}
+
+export function reduceHarnessEvent(state: TranscriptState, event: HarnessEvent): TranscriptState {
+  const next: TranscriptState = {
+    ...state,
+    messages: [...state.messages],
+  };
+  let msgId = next.messages.length;
+  const push = (msg: Omit<TranscriptMessage, "id">): void => {
+    next.messages.push({ ...msg, id: `msg-${msgId++}` });
+  };
+
+  let assistantBuf = "";
+  let assistantId: string | null = null;
+  let assistantModel = "";
+  const toolsByCallId = new Map<string, string>();
+
+  const flushAssistant = (streaming = false) => {
+    if (!assistantBuf && !assistantId) return;
+    if (assistantId) {
+      const existing = next.messages.find((m) => m.id === assistantId);
+      if (existing) {
+        existing.content = stripNeedsHumanToken(assistantBuf);
+        existing.model = assistantModel;
+        existing.isStreaming = streaming;
+      }
+    } else if (assistantBuf) {
+      assistantId = `msg-${msgId++}`;
+      next.messages.push({
+        id: assistantId,
+        role: "assistant",
+        content: stripNeedsHumanToken(assistantBuf),
+        model: assistantModel,
+        timestamp: Date.now(),
+        isStreaming: streaming,
+      });
+    }
+    if (!streaming) {
+      assistantBuf = "";
+      assistantModel = "";
+      assistantId = null;
+    }
+  };
+
+  // Rebuild from scratch for incremental single-event reduce
+  const lastAssistant = [...next.messages].reverse().find((m) => m.role === "assistant" && m.isStreaming);
+  if (lastAssistant) {
+    assistantId = lastAssistant.id;
+    assistantBuf = lastAssistant.content;
+    assistantModel = lastAssistant.model ?? "";
+  }
+
+  switch (event.type) {
+    case "harness.started":
+      next.status = "idle";
+      next.model = event.model;
+      push({ role: "log", content: `Session started · model ${event.model}`, timestamp: event.timestamp });
+      break;
+
+    case "harness.model_changed":
+      next.model = event.model;
+      push({ role: "system", content: `Model switched to ${event.model}`, timestamp: event.timestamp });
+      break;
+
+    case "harness.stopped":
+      next.status = "stopped";
+      push({
+        role: "log",
+        content: `Session ${event.success ? "completed" : "stopped"} (${event.reason})`,
+        timestamp: event.timestamp,
+      });
+      break;
+
+    case "harness.error":
+      next.status = "error";
+      push({ role: "log", content: `Error: ${event.error}`, timestamp: event.timestamp, logLevel: "error" });
+      break;
+
+    case "harness.auto_continue":
+      push({
+        role: "system",
+        content: `↻ Auto-continue ${event.attempt} (${event.reason})`,
+        timestamp: event.timestamp,
+      });
+      break;
+
+    case "harness.rate_limited":
+      push({
+        role: "log",
+        content: `Rate limited — waiting ${Math.round(event.delayMs / 1000)}s (retry ${event.attempt})`,
+        timestamp: event.timestamp,
+      });
+      break;
+
+    case "user.message":
+      flushAssistant(false);
+      push({ role: "user", content: event.content, timestamp: event.timestamp });
+      break;
+
+    case "turn_start":
+      flushAssistant(false);
+      next.currentTurnId = event.turnId;
+      next.status = "running";
+      push({
+        role: "system",
+        content: `▶ Turn ${event.turnId} started`,
+        timestamp: event.timestamp,
+      });
+      break;
+
+    case "turn_end":
+      flushAssistant(false);
+      push({
+        role: "system",
+        content: `■ Turn ${event.turnId} completed`,
+        timestamp: event.timestamp,
+      });
+      break;
+
+    case "message_update": {
+      const delta = event.assistantMessageEvent?.delta ?? "";
+      if (delta) {
+        assistantBuf += delta;
+        if (event.message?.model) assistantModel = event.message.model;
+        flushAssistant(true);
+      }
+      break;
+    }
+
+    case "message_end":
+      if (event.message?.role === "assistant") {
+        const text = extractAssistantText(event.message);
+        if (text && !assistantBuf) assistantBuf = text;
+        if (event.message.model) assistantModel = event.message.model;
+      }
+      flushAssistant(false);
+      break;
+
+    case "tool_execution_start": {
+      flushAssistant(false);
+      const id = `msg-${msgId++}`;
+      toolsByCallId.set(event.toolCallId, id);
+      next.messages.push({
+        id,
+        role: "tool",
+        content: "",
+        toolName: event.toolName,
+        toolArgs: JSON.stringify(event.args).slice(0, 500),
+        timestamp: event.timestamp,
+        isStreaming: true,
+      });
+      break;
+    }
+
+    case "tool_execution_update": {
+      const toolId = toolsByCallId.get(event.toolCallId);
+      const tool = toolId ? next.messages.find((m) => m.id === toolId) : undefined;
+      if (tool) tool.content += event.partialResult;
+      break;
+    }
+
+    case "tool_execution_end": {
+      let toolId = toolsByCallId.get(event.toolCallId);
+      if (!toolId) {
+        toolId = `msg-${msgId++}`;
+        next.messages.push({
+          id: toolId,
+          role: "tool",
+          content: event.result.slice(0, 4000),
+          toolName: event.toolName,
+          timestamp: event.timestamp,
+          isError: event.isError,
+          isStreaming: false,
+        });
+      } else {
+        const tool = next.messages.find((m) => m.id === toolId);
+        if (tool) {
+          tool.content = event.result.slice(0, 4000);
+          tool.isStreaming = false;
+          tool.isError = event.isError;
+        }
+      }
+      break;
+    }
+
+    case "agent_end":
+      flushAssistant(false);
+      next.status = event.needsHuman ? "needs_human" : "idle";
+      if (event.hasError) {
+        push({
+          role: "log",
+          content: `Agent error: ${event.error ?? "unknown"}`,
+          timestamp: Date.now(),
+          logLevel: "error",
+        });
+      }
+      break;
+
+    default:
+      break;
+  }
+
+  return next;
+}
+
+export function applyHarnessEvents(events: HarnessEvent[]): TranscriptState {
+  let state = createEmptyTranscript();
+  for (const event of events) {
+    state = reduceHarnessEvent(state, event);
+  }
+  return state;
+}

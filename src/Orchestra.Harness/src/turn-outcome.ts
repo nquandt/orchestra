@@ -1,8 +1,3 @@
-/**
- * Turn-outcome classification: extracting assistant text and detecting the
- * NEEDS_HUMAN signal (token or pending HITL dialog).
- */
-
 import type { AssistantMessage, TurnOutcome } from "./types.js";
 
 const NEEDS_HUMAN_RE = /\[\[\[ORCHESTRA:NEEDS_HUMAN(?::([^\]]*))?\]\]\]/g;
@@ -55,7 +50,6 @@ export function classifyTurnOutcome(params: {
   return { needsHuman: false, reason: null, source: "none" };
 }
 
-/** Serialize pi tool stream chunks (avoids "[object Object]" in logs/context). */
 export function formatToolChunk(value: unknown): string {
   if (value == null) return "";
   if (typeof value === "string") return value;

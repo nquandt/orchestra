@@ -26,6 +26,11 @@ const cli = await createCLI({
   name: "orca",
   version: "0.1.0",
   description: "Orchestra CLI — agent-facing command interface for task management, git, and dogfooding",
+  tui: {
+    renderer: {
+      bufferMode: "alternate",
+    },
+  },
 });
 
 cli.command(task);

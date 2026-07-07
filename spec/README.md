@@ -23,6 +23,9 @@
 | [roles.md](roles.md) | Agent roles (PO, Architect, Engineer, Reviewer), team model, feedback loops |
 | [events-and-git.md](events-and-git.md) | EDA, sandbox layout, worker git/handoff, API-driven PR creation (GitHub/ADO) |
 | [worker-sdk.md](worker-sdk.md) | TypeScript SDK worker architecture (replaces shim) — bidirectional messaging |
+| [agent-harness.md](agent-harness.md) | `@orchestra/harness` — shared session runtime (Worker + local CLI) |
+| [agent-clients.md](agent-clients.md) | `@orchestra/agent-client` — local/remote session API for TUI and Tauri |
+| [agent-tui.md](agent-tui.md) | `orca agent` interactive TUI — commands, layout, keyboard |
 | [events-feed-ui.md](events-feed-ui.md) | Global events activity feed UI spec |
 | [ui-navigation.md](ui-navigation.md) | Web UI routing architecture, version display, navigation patterns |
 | [cli.md](cli.md) | `orca` CLI spec — agent-facing command interface for task management, git, and dogfooding |

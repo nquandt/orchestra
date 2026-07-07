@@ -38,6 +38,7 @@ orca — Orchestra CLI for agent workloads
 COMMANDS:
   task          Manage tasks (create, list, update, complete, fail)
   job           Manage jobs (list, status, events, inspect, cancel)
+  agent         Local coding agent (TUI in TTY, run for scripts)
   project       Manage projects
   git           Git helpers (branch, push, pr)
   whoami        Show current agent identity and context
@@ -375,6 +376,53 @@ GET    /api/jobs                     → list jobs
 GET    /api/jobs/{id}                → get job
 DELETE /api/jobs/{id}                → cancel job
 ```
+
+---
+
+## `orca agent` — Local Coding Agent
+
+Foundry-backed agent on the developer machine. Uses `@orchestra/agent-client` (`LocalSession`) over `@orchestra/harness` — same loop as the cloud Worker, with `interactive` vs `autonomous` mode.
+
+```
+orca agent              # TTY → interactive TUI; non-TTY → agent run help
+orca agent tui          # Explicit TUI alias
+orca agent run          # Headless one-shot or multi-turn
+orca agent login        # Configure ~/.orca/azure-foundry.config.json
+```
+
+### `orca agent tui`
+
+Interactive multi-turn session. Default mode is `interactive` (wait for user follow-ups). `--autonomous` matches cloud Worker auto-continue behavior.
+
+| Flag | Description |
+|------|-------------|
+| `--prompt` | Optional initial message |
+| `--model` | Foundry deployment id |
+| `--cwd` | Working directory |
+| `--autonomous` | Auto-continue when deliverables incomplete |
+| `--scratch-dir` | Scratch directory (default `.orchestra`) |
+| `--remote` | **Not implemented** — future cloud SSE relay |
+
+Requires a TTY. See [agent-tui.md](agent-tui.md).
+
+### `orca agent run`
+
+Headless agent for scripts and CI. Requires `--prompt` or `--prompt-file`.
+
+| Flag | Description |
+|------|-------------|
+| `--prompt` / `--prompt-file` | Initial prompt (required) |
+| `--model` | Foundry deployment id |
+| `--cwd` | Working directory |
+| `--autonomous` | Cloud-like auto-continue |
+| `--json-events` | Emit harness events as JSON lines |
+| `--max-turns` | Max follow-up turns (`0` = one-shot) |
+
+Exit codes: `0` clean, `2` needs-human / validation, `3` rate-limit, `1` error.
+
+### `orca agent login`
+
+Interactive Foundry credential setup. Writes `~/.orca/azure-foundry.config.json` (same shape as `@orchestra/agent` config).
 
 ---
 

@@ -63,7 +63,7 @@ export async function handleJobCommand(ctx: WorkerContext, cmd: JobCommand): Pro
     // a blocking extension-UI request — nothing to respond to on this path.
     ctx.log(`Ignoring legacy HITL command: ${cmd.type}`);
   } else if (cmd.type === "cancel") {
-    await ctx.session?.abort();
+    await ctx.harness?.abort();
   }
 }
 

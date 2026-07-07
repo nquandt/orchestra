@@ -5,6 +5,7 @@ export { extractAssistantText } from "./events.js";
 export type { Message, ModelInfo, ToolDefinition, ContentBlock, StopReason } from "./types.js";
 export { RateLimitError, ProviderHttpError, computeRateLimitDelayMs } from "./provider/errors.js";
 export { FoundryClient } from "./provider/foundry.js";
-export { loadFoundryConfig } from "./config/foundry-config.js";
+export { loadFoundryConfig, resolveFoundryConfig, isSandboxFoundryEnv } from "./config/foundry-config.js";
+export type { FoundryConfigSource, ResolvedFoundryConfig } from "./config/foundry-config.js";
 export type { FoundryConfig, FoundryAuth, FoundryRateLimitConfig } from "./config/foundry-config.js";
 export { buildTools } from "./tools/index.js";

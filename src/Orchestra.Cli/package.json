@@ -17,8 +17,13 @@
     "@azure/identity": "^4",
     "@azure/msal-node": "^2",
     "@bunli/core": "^0.9.1",
+    "@bunli/runtime": "^0.3.2",
+    "@bunli/tui": "^0.6.0",
     "@orchestra/agent": "file:../Orchestra.Agent",
+    "@orchestra/agent-client": "file:../Orchestra.AgentClient",
     "@orchestra/pipeline": "file:../Orchestra.Pipeline",
+    "@types/react": "^19.2.17",
+    "react": "^19.2.7",
     "zod": "^4"
   },
   "devDependencies": {

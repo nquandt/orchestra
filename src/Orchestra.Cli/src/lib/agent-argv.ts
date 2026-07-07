@@ -1,11 +1,15 @@
-/** Subcommands on `orca agent`; anything else defaults to `run` for backward compat. */
-const AGENT_SUBCOMMANDS = new Set(["run", "login"]);
+/** Subcommands on `orca agent`; anything else routes by TTY. */
+const AGENT_SUBCOMMANDS = new Set(["run", "login", "tui"]);
+
+function isTty(): boolean {
+  return Boolean(process.stdin.isTTY && process.stdout.isTTY);
+}
 
 /**
- * Rewrite `agent --prompt …` → `agent run --prompt …` so the old one-shot
- * syntax still works after agent became a command group.
- *
- * Leaves `agent login`, `agent run`, and `agent --help` unchanged.
+ * Rewrite argv for agent group:
+ * - `agent` in TTY → `agent tui`
+ * - `agent` non-TTY → `agent run` (shows help if no prompt)
+ * - `agent --prompt …` → `agent run --prompt …` (backward compat)
  */
 export function normalizeAgentArgv(argv: string[]): string[] {
   if (argv[0] !== "agent") return argv;
@@ -19,9 +23,9 @@ export function normalizeAgentArgv(argv: string[]): string[] {
     return argv;
   }
 
-  // `agent`, `agent --prompt …`, `agent --model …`, etc.
   if (!second || second.startsWith("-")) {
-    return ["agent", "run", ...argv.slice(1)];
+    const target = isTty() ? "tui" : "run";
+    return ["agent", target, ...argv.slice(1)];
   }
 
   return argv;

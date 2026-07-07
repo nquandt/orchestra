@@ -8,7 +8,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 # sibling directory before Worker/Cli's own `bun install`, since both depend
 # on it via a relative file: specifier.
 COPY Orchestra.Agent/ /opt/Orchestra.Agent/
+COPY Orchestra.Harness/ /opt/Orchestra.Harness/
 RUN cd /opt/Orchestra.Agent && bun install --production \
+    && cd /opt/Orchestra.Harness && bun install --production \
     && printf '#!/bin/bash\nexec bun /opt/Orchestra.Agent/src/cli.ts "$@"\n' > /usr/local/bin/orchestra-agent \
     && chmod +x /usr/local/bin/orchestra-agent
 

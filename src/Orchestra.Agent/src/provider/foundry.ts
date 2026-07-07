@@ -65,7 +65,14 @@ export class FoundryClient {
   async listModels(): Promise<ModelInfo[]> {
     const url = `${this.endpoint}/deployments?api-version=v1`;
     const token = await this.getToken();
-    const response = await fetch(url, { headers: { Authorization: `Bearer ${token}` } });
+    let response: Response;
+    try {
+      response = await fetch(url, { headers: { Authorization: `Bearer ${token}` } });
+    } catch (err) {
+      throw new Error(
+        `Cannot reach Azure Foundry (${this.endpoint}). Check network/VPN and orca agent login. ${(err as Error).message}`,
+      );
+    }
     if (!response.ok) {
       const body = await response.text().catch(() => "");
       throw new ProviderHttpError(response.status, `Azure Foundry API ${response.status}: ${body.slice(0, 200)}`);

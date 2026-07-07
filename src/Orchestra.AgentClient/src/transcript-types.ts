@@ -1,0 +1,57 @@
+import type { HarnessEvent } from "@orchestra/harness";
+
+export type HarnessStatus = "idle" | "running" | "needs_human" | "stopped" | "error";
+
+export interface TranscriptMessage {
+  id: string;
+  role: "user" | "assistant" | "tool" | "system" | "log";
+  content: string;
+  timestamp: number;
+  model?: string;
+  toolName?: string;
+  toolArgs?: string;
+  isStreaming?: boolean;
+  isError?: boolean;
+  logLevel?: "info" | "error";
+}
+
+export interface TranscriptState {
+  messages: TranscriptMessage[];
+  status: HarnessStatus;
+  currentTurnId: number;
+  model?: string;
+}
+
+export interface AgentSessionClient {
+  readonly mode: "local" | "remote";
+  readonly status: HarnessStatus;
+  subscribe(handler: (event: HarnessEvent) => void): () => void;
+  getTranscript(): TranscriptState;
+  submitFollowUp(text: string): Promise<void>;
+  abort(): Promise<void>;
+  dispose(): void;
+}
+
+export interface LocalSessionOptions {
+  cwd?: string;
+  scratchDir?: string;
+  prompt: string;
+  model?: string;
+  mode?: "interactive" | "autonomous";
+  maxFollowUps?: number;
+  jsonEvents?: boolean;
+  /** Persist events + logs under ~/.orca/sessions/<id>/ (default: true). */
+  persistSession?: boolean;
+  /** Override sessions root (default ~/.orca/sessions). */
+  sessionsRoot?: string;
+  onEvent?: (event: HarnessEvent) => void;
+}
+
+export interface RemoteSessionOptions {
+  apiUrl: string;
+  token: string;
+  jobId?: string;
+  taskId?: string;
+  repoUrl?: string;
+  prompt?: string;
+}

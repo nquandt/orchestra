@@ -1,10 +1,18 @@
 # @orchestra/agent
 
-A minimal coding-agent SDK + CLI built directly on Azure AI Foundry, replacing
-`@earendil-works/pi-coding-agent` + `@nquandt/pi-azure-foundry` for orchestra's
+A minimal coding-agent SDK built directly on Azure AI Foundry. This package is the
+**inner loop only** — `createSession`, tools, and the Foundry provider. Multi-turn session
+policy lives in `@orchestra/harness`; UI-agnostic clients use `@orchestra/agent-client`.
+
+| Package | Role |
+|---------|------|
+| `@orchestra/agent` | Core SDK (this package) |
+| `@orchestra/harness` | `AgentHarness`, modes, deliverables — see `spec/agent-harness.md` |
+| `@orchestra/agent-client` | `createLocalSession` / `createRemoteSession` — see `spec/agent-clients.md` |
+
+Replaces `@earendil-works/pi-coding-agent` + `@nquandt/pi-azure-foundry` for orchestra's
 worker and CLI. Built to detect real HTTP 429s (with `Retry-After`) instead of
-string-matching error messages, and to keep the tool-calling loop small and
-purpose-built for orca's usage (bash + file tools, headless/autonomous jobs).
+string-matching error messages.
 
 ## Configuration
 
@@ -33,10 +41,19 @@ or with an API key:
 ```
 
 Environment variables (`FOUNDRY_RESOURCE_ID`, `FOUNDRY_PROJECT_ID`,
-`FOUNDRY_AUTH_TYPE`, `FOUNDRY_API_KEY`) override the file when present — used
-by the worker container, which runs without a config file on disk.
+`FOUNDRY_AUTH_TYPE`, `FOUNDRY_API_KEY`) are used in worker sandboxes (when `JOB_ID` is set).
+For local `orca agent`, `~/.orca/azure-foundry.config.json` from `orca agent login` wins over
+repo `.env` values.
 
 ## CLI usage
+
+For interactive local sessions, use **`orca agent`** (TUI) from the repo root. For headless runs:
+
+```bash
+orca agent run --prompt "list the files in this repo" [--json-events]
+```
+
+The standalone agent CLI (`bun run src/cli.ts`) remains for SDK development:
 
 ```bash
 bun run src/cli.ts run --prompt "list the files in this repo" [--json-events]

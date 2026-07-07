@@ -8,8 +8,8 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { WorkerContext } from "./context.js";
 import { redactSecrets, stripGitCredentials } from "./logging.js";
-import { isOrchestrationOnlyPrompt } from "./deliverables.js";
-import { stripNeedsHumanToken } from "./turn-outcome.js";
+import { isOrchestrationOnlyPrompt } from "@orchestra/harness";
+import { stripNeedsHumanToken } from "@orchestra/harness";
 import type { HandoffObject, PrDraft } from "./types.js";
 
 /** Run git in the repo dir, redacting secrets from any thrown error. */
@@ -96,7 +96,7 @@ function extractTaskTitleFromPrompt(prompt: string): string | null {
 
 function buildCommitMessage(ctx: WorkerContext): string {
   const prDraft = readPrDraft(ctx);
-  const summary = stripNeedsHumanToken(ctx.bestAssistantText || ctx.lastAssistantText);
+  const summary = stripNeedsHumanToken(ctx.bestAssistantText);
   const subject =
     prDraft?.title ||
     extractTaskTitleFromPrompt(ctx.cfg.prompt) ||
@@ -140,7 +140,7 @@ export function buildHandoffObject(ctx: WorkerContext): HandoffObject {
   const finalSummary =
     summaryParts.length > 0
       ? summaryParts.join("; ")
-      : stripNeedsHumanToken(ctx.bestAssistantText || ctx.lastAssistantText) || "";
+      : stripNeedsHumanToken(ctx.bestAssistantText) || "";
 
   return {
     jobId: ctx.cfg.jobId,
