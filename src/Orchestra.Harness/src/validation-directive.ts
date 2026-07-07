@@ -1,0 +1,37 @@
+import {
+  agentValidateCommand,
+  agentValidateDryRunCommand,
+  orcaCliSelf,
+} from "./orca-cli-self.js";
+
+export type ValidationProfile = "worker" | "local-tui";
+
+/** @deprecated Use `agentValidateCommand()` — resolves `ORCA_CLI_SELF` at runtime. */
+export const AGENT_VALIDATE_COMMAND = "orca pipeline validate --context sandbox";
+
+/**
+ * Platform validation guidance — injected for every session, regardless of AGENTS.md.
+ * Customer repos only need `.orchestra/pipeline.yaml`; no AGENTS.md required.
+ */
+export function validationDirective(profile: ValidationProfile): string {
+  const validateCmd = agentValidateCommand();
+  const dryRunCmd = agentValidateDryRunCommand();
+  const self = orcaCliSelf();
+  const invokeNote =
+    self === "orca"
+      ? "Uses `orca` on PATH (sandboxes, global install)."
+      : `Uses \`${self}\` from the repo launcher (ORCA_CLI_SELF).`;
+
+  const tuiNote =
+    profile === "local-tui"
+      ? "In the local TUI, the user may run `/validate` — you cannot invoke slash commands; use the orca command below."
+      : "Pre-push validation also runs automatically before git push (strict mode blocks push on failure).";
+
+  return `WORKSPACE VALIDATION (run before finishing code turns with repo edits):
+- Discover contract at \`.orchestra/pipeline.yaml\` in the working repo (workflow: \`validate\`)
+- Run: \`${validateCmd}\` (${invokeNote})
+- Dry-run: \`${dryRunCmd}\`
+- \`./scripts/validate.sh\` is an optional CI wrapper only — prefer \`orca pipeline\`
+- After substantive edits, run validation and fix failures before declaring work complete
+- ${tuiNote}`;
+}

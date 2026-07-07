@@ -16,9 +16,11 @@ RUN cd /opt/Orchestra.Agent && bun install --production \
     && printf '#!/bin/bash\nexec bun /opt/Orchestra.Agent/src/cli.ts "$@"\n' > /usr/local/bin/orchestra-agent \
     && chmod +x /usr/local/bin/orchestra-agent
 
-# Install worker dependencies (Service Bus + orchestra agent + orca deps)
+# Install worker dependencies (Service Bus + harness + pipeline)
+COPY Orchestra.Pipeline/ /opt/Orchestra.Pipeline/
 COPY Orchestra.Worker/package.json /opt/orchestra/package.json
-RUN cd /opt/orchestra && bun install
+RUN cd /opt/Orchestra.Pipeline && bun install --production \
+    && cd /opt/orchestra && bun install --production
 
 ENV NODE_PATH=/opt/orchestra/node_modules
 
@@ -29,10 +31,8 @@ COPY Orchestra.Worker/src/ /opt/orchestra/src/
 # Install orca CLI (TypeScript, run under Bun). The agent invokes `orca` directly,
 # so expose a small wrapper that runs the Bun entry point. Copied as a sibling of
 # /opt/Orchestra.Agent (not nested under /opt/orchestra) so file: dependencies resolve.
-COPY Orchestra.Pipeline/ /opt/Orchestra.Pipeline/
 COPY Orchestra.Cli/ /opt/Orchestra.Cli/
-RUN cd /opt/Orchestra.Pipeline && bun install --production \
-    && cd /opt/Orchestra.Cli && bun install --production \
+RUN cd /opt/Orchestra.Cli && bun install --production \
     && printf '#!/bin/bash\nexec bun /opt/Orchestra.Cli/src/index.ts "$@"\n' > /usr/local/bin/orca \
     && chmod +x /usr/local/bin/orca
 

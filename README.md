@@ -30,7 +30,7 @@ Open http://localhost:5013
 ```bash
 ./orca task list              # CLI defaults to http://localhost:5013
 dotnet test tests/Orchestra.Shared.Tests/Orchestra.Shared.Tests.csproj
-./scripts/validate.sh         # pipeline contract (dry-run until runner Phase 1)
+./scripts/validate.sh         # build + test via .orchestra/pipeline.yaml
 ```
 
 ## Self-hosted cloud deploy

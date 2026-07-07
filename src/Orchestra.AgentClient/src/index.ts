@@ -6,6 +6,8 @@ export { applyHarnessEvents, reduceHarnessEvent, createEmptyTranscript } from ".
 export { formatContextUsage, formatCompactionMessage } from "./context-format.js";
 export { rehydrateHistoryFromEvents } from "./resume.js";
 export { buildContinuePrompt, extractContinuationHint, isVagueFollowUp } from "@orchestra/harness";
+export { buildValidateResolvePrompt } from "@orchestra/harness";
+export type { ValidateRunReport, ValidateStepReport } from "@orchestra/harness";
 export type {
   AgentSessionClient,
   LocalSessionOptions,

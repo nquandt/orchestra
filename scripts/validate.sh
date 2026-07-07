@@ -1,6 +1,5 @@
 #!/usr/bin/env bash
 # Single entry point for build+test — used by agents, local dev, and CI (via orca or JSR runner).
-# Implements workflows.validate from .orchestra/pipeline.yaml once the runner is complete.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -34,6 +33,5 @@ elif run_bunx "$@"; then
   :
 else
   echo "validate.sh: need ./orca, orca on PATH, or bun + @jsr/orchestra__pipeline" >&2
-  echo "Runner not fully implemented — see spec/spikes/s07-agent-pre-push-validation.md Phase 1" >&2
   exit 1
 fi

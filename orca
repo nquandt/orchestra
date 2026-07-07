@@ -7,4 +7,7 @@ here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # Default API URL for local AppHost (override by exporting ORCA_API_URL).
 : "${ORCA_API_URL:=http://localhost:5013}"
 export ORCA_API_URL
+# How agents should re-invoke this launcher (harness prompts, validation retries).
+: "${ORCA_CLI_SELF:=./orca}"
+export ORCA_CLI_SELF
 exec bun run "$here/src/Orchestra.Cli/src/index.ts" "$@"

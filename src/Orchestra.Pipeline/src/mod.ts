@@ -3,5 +3,10 @@
  * @module
  */
 
-export { runPipeline } from "./runner.ts";
-export type { PipelineContext, RunPipelineOptions, RunPipelineResult } from "./types.ts";
+export { buildDryRunPlan, runPipeline } from "./runner.ts";
+export { loadPipelineSpec, tryLoadPipelineSpec, discoverPipelineFile, discoverValidateScript } from "./load.ts";
+export type { PipelineContext, PipelineTrigger, PrePushMode, RunPipelineOptions, RunPipelineResult } from "./types.ts";
+export type { PipelineSpec, WorkflowDef, StepDef, ResolvedStep } from "./schema.ts";
+export type { DryRunPlan, DryRunStepPlan } from "./runner.ts";
+export type { PipelineEvent, PipelineEventHandler, PipelineEventType } from "./events.ts";
+export { pathMatches, resolveWorkflowForPaths } from "./paths.ts";

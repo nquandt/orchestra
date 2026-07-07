@@ -1,5 +1,7 @@
 import { join } from "node:path";
 import type { HarnessConfig } from "./types.js";
+import { orcaCliCommand, orcaCliSelf } from "./orca-cli-self.js";
+import { validationDirective } from "./validation-directive.js";
 
 function pathsDirective(cfg: HarnessConfig): string {
   return `SANDBOX PATHS (critical — do not mix repo and scratch):
@@ -25,14 +27,15 @@ function autonomousDirective(cfg: HarnessConfig): string {
 }
 
 function orcaCliDirective(cfg: HarnessConfig): string {
-  return `ORCHESTRA CLI (orca):
-- The \`orca\` command is available with ORCA_TOKEN, ORCA_API_URL${cfg.jobId ? `, ORCA_JOB_ID=${cfg.jobId}` : ""}${cfg.taskId ? `, ORCA_TASK_ID=${cfg.taskId}` : ""} injected.
-- Use \`orca\` for task management and platform dogfooding — do NOT install, build, or run src/Orchestra.Cli from the cloned repo.
-- When the user asks to create tasks (fan-out, per-chapter, per-file, batch review, etc.), you MUST run \`orca task create\` for each item OR write and execute a script in ${cfg.scriptScratchDir} that calls it. Help/exploration alone does not satisfy the request.
-- For chapter/file batch work: write a script under ${cfg.scriptScratchDir}/, loop paths, call \`orca task create --title "Review ch-NN ..." --description "<prompt with chapter path>" --mode auto-continue --role engineer\` (adjust role/mode as appropriate), then run it with bash.
-- Include repo context in task descriptions: repo URL from \`orca whoami\`, primary branch as the user specified (e.g. master/main).
-- Examples: \`orca whoami\`, \`orca task create --title "..." --description "..."\`, \`orca task list --status completed\`, \`orca task update <id> --status ready\`, \`orca task note --summary "..."\`, \`orca task complete --summary "..."\`.
-- Run \`orca task --help\` for flags; prefer executing creates over reading help repeatedly.`;
+  const cli = orcaCliSelf();
+  return `ORCHESTRA CLI (${cli}):
+- The \`${cli}\` command is available with ORCA_TOKEN, ORCA_API_URL${cfg.jobId ? `, ORCA_JOB_ID=${cfg.jobId}` : ""}${cfg.taskId ? `, ORCA_TASK_ID=${cfg.taskId}` : ""} injected.
+- Use \`${cli}\` for task management and platform dogfooding — do NOT install, build, or run src/Orchestra.Cli from the cloned repo.
+- When the user asks to create tasks (fan-out, per-chapter, per-file, batch review, etc.), you MUST run \`${orcaCliCommand("task create")}\` for each item OR write and execute a script in ${cfg.scriptScratchDir} that calls it. Help/exploration alone does not satisfy the request.
+- For chapter/file batch work: write a script under ${cfg.scriptScratchDir}/, loop paths, call \`${orcaCliCommand('task create --title "Review ch-NN ..." --description "<prompt with chapter path>" --mode auto-continue --role engineer')}\` (adjust role/mode as appropriate), then run it with bash.
+- Include repo context in task descriptions: repo URL from \`${orcaCliCommand("whoami")}\`, primary branch as the user specified (e.g. master/main).
+- Examples: \`${orcaCliCommand("whoami")}\`, \`${orcaCliCommand('task create --title "..." --description "..."')}\`, \`${orcaCliCommand("task list --status completed")}\`, \`${orcaCliCommand("task update <id> --status ready")}\`, \`${orcaCliCommand('task note --summary "..."')}\`, \`${orcaCliCommand('task complete --summary "..."')}\`.
+- Run \`${orcaCliCommand("task --help")}\` for flags; prefer executing creates over reading help repeatedly.`;
 }
 
 function taskNotesDirective(taskId: string | undefined): string {
@@ -47,7 +50,7 @@ function taskNotesDirective(taskId: string | undefined): string {
 
 /** Build the full prompt: directives joined with the user's prompt. */
 export function buildPrompt(cfg: HarnessConfig, userPrompt: string): string {
-  const parts = [pathsDirective(cfg)];
+  const parts = [pathsDirective(cfg), validationDirective("worker")];
   if (cfg.mode === "autonomous") parts.push(autonomousDirective(cfg));
   const taskNotes = taskNotesDirective(cfg.taskId);
   if (taskNotes) parts.push(taskNotes);

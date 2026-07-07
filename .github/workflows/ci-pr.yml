@@ -29,17 +29,8 @@ jobs:
         with:
           bun-version: 'latest'
 
-      - name: Restore JS dependencies (Bun)
-        run: bun install
-
-      - name: Restore .NET
-        run: dotnet restore src/Orchestra.Api/Orchestra.Api.csproj
-
-      - name: Build
-        run: dotnet build src/Orchestra.Api/Orchestra.Api.csproj -c Debug --no-restore
-
-      - name: Test
-        run: dotnet test tests/Orchestra.Shared.Tests/Orchestra.Shared.Tests.csproj -c Debug --verbosity minimal
+      - name: Validate (pipeline contract)
+        run: ./scripts/validate.sh
 
   infra-what-if:
     name: Bicep what-if

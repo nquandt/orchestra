@@ -9,15 +9,24 @@ import {
 } from "./system-prompt.js";
 
 describe("resolveWorkerSystemPrompt", () => {
-  test("does not include TUI slash-command directives", () => {
+  test("includes worker validation directive without TUI slash list", () => {
     const dir = mkdtempSync(join(tmpdir(), "orca-prompt-"));
     const prompt = resolveWorkerSystemPrompt(dir, "autonomous");
     expect(prompt).toContain("CLOUD WORKER SESSION");
+    expect(prompt).toContain("WORKSPACE VALIDATION");
+    expect(prompt).toContain("orca pipeline validate --context sandbox");
     expect(prompt).not.toContain("INTERACTIVE TUI");
     expect(prompt).not.toContain("/copy");
   });
 
-  test("includes AGENTS.md when present", () => {
+  test("includes validation directive even without AGENTS.md", () => {
+    const dir = mkdtempSync(join(tmpdir(), "orca-prompt-"));
+    const prompt = resolveWorkerSystemPrompt(dir, "autonomous");
+    expect(prompt).toContain("orca pipeline validate --context sandbox");
+    expect(prompt).not.toContain("PROJECT CONTEXT (AGENTS.md)");
+  });
+
+  test("includes AGENTS.md when present as optional repo overlay", () => {
     const dir = mkdtempSync(join(tmpdir(), "orca-prompt-"));
     writeFileSync(join(dir, "AGENTS.md"), "# Worker project\nUse dotnet.");
     const prompt = resolveWorkerSystemPrompt(dir, "interactive");
@@ -33,6 +42,9 @@ describe("resolveLocalTuiSystemPrompt", () => {
     expect(prompt).toContain("Test project");
     expect(prompt).toContain("INTERACTIVE TUI");
     expect(prompt).toContain("/continue");
+    expect(prompt).toContain("/validate");
+    expect(prompt).toContain("WORKSPACE VALIDATION");
+    expect(prompt).toContain("orca pipeline validate --context sandbox");
   });
 });
 

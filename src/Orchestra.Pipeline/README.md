@@ -2,7 +2,7 @@
 
 Portable runner for [`.orchestra/pipeline.yaml`](../../spec/spikes/s07-agent-pre-push-validation.md) — same contract for agent sandboxes, GitHub Actions (`bunx`), and future Orchestra Pipelines.
 
-**Status:** Scaffold (`0.1.0`). `run` exits with code 2 until Phase 1 implements step execution. `dry-run` resolves workflow/context and succeeds.
+**Status:** `0.1.0` — executes `.orchestra/pipeline.yaml` workflows locally, in CI, and from `orca pipeline run`.
 
 ## Development
 

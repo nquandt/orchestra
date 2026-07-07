@@ -11,6 +11,7 @@
     "@azure/service-bus": "^7",
     "@orchestra/agent": "file:../Orchestra.Agent",
     "@orchestra/harness": "file:../Orchestra.Harness",
+    "@orchestra/pipeline": "file:../Orchestra.Pipeline",
     "ws": "^8.0.0"
   },
   "devDependencies": {

@@ -441,7 +441,7 @@ app.MapGet("/api/jobs/{id}/events", async (
                 {
                     var typeJson = $"\"type\":\"{evt.EventType}\"";
                     data = evt.Data.Length > 1 && evt.Data.StartsWith("{")
-                        ? $"{{{typeJson},{evt.Data[1..]}" 
+                        ? $"{{{typeJson},{evt.Data[1..]}"
                         : $"{{{typeJson}}}";
                 }
                 await ctx.Response.WriteAsync($"data: {data}", ct);
@@ -1026,45 +1026,45 @@ static object ToTaskDto(
     Job? sourceJob = null,
     int? childrenCount = null,
     Job? assignedJob = null) => new
-{
-    task.Id,
-    task.ProjectId,
-    task.ParentId,
-    task.Title,
-    task.Description,
-    task.Status,
-    task.Priority,
-    task.AssignedJobId,
-    task.RoleId,
-    task.Mode,
-    task.DependencyIds,
-    task.DependencyRule,
-    task.ResultSummary,
-    task.ResultArtifacts,
-    task.SessionId,
-    task.GitBranch,
-    task.CreatedBy,
-    task.CreatedAt,
-    task.StartedAt,
-    task.CompletedAt,
-    ChildrenCount = childrenCount,
-    SourceJob = sourceJob is null ? null : new
     {
-        sourceJob.Id,
-        sourceJob.Model,
-        Status = sourceJob.Status.ToString(),
-        PromptPreview = sourceJob.Prompt.Length <= 80 ? sourceJob.Prompt : sourceJob.Prompt[..80] + "…",
-    },
-    AssignedJob = assignedJob is null ? null : new
-    {
-        assignedJob.Id,
-        Status = assignedJob.Status.ToString(),
-        assignedJob.PrUrl,
-        assignedJob.PrId,
-        assignedJob.PrStatus,
-        assignedJob.PrProvider,
-    },
-};
+        task.Id,
+        task.ProjectId,
+        task.ParentId,
+        task.Title,
+        task.Description,
+        task.Status,
+        task.Priority,
+        task.AssignedJobId,
+        task.RoleId,
+        task.Mode,
+        task.DependencyIds,
+        task.DependencyRule,
+        task.ResultSummary,
+        task.ResultArtifacts,
+        task.SessionId,
+        task.GitBranch,
+        task.CreatedBy,
+        task.CreatedAt,
+        task.StartedAt,
+        task.CompletedAt,
+        ChildrenCount = childrenCount,
+        SourceJob = sourceJob is null ? null : new
+        {
+            sourceJob.Id,
+            sourceJob.Model,
+            Status = sourceJob.Status.ToString(),
+            PromptPreview = sourceJob.Prompt.Length <= 80 ? sourceJob.Prompt : sourceJob.Prompt[..80] + "…",
+        },
+        AssignedJob = assignedJob is null ? null : new
+        {
+            assignedJob.Id,
+            Status = assignedJob.Status.ToString(),
+            assignedJob.PrUrl,
+            assignedJob.PrId,
+            assignedJob.PrStatus,
+            assignedJob.PrProvider,
+        },
+    };
 
 static string MergeTaskArtifacts(string? existing, string[] incoming)
 {

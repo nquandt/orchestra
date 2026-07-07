@@ -6,7 +6,7 @@
   "type": "module",
   "module": "src/index.ts",
   "bin": {
-    "orca": "src/index.ts"
+    "orca": "bin/orca.js"
   },
   "scripts": {
     "dev": "bun run src/index.ts",

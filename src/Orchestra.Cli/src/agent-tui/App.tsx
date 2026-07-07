@@ -228,8 +228,8 @@ export function AgentTuiApp({ prompt, cwd, model, autonomous, scratchDir }: Agen
                     : msg.role === "tool"
                       ? `⚙ ${msg.toolName}: ${msg.content.slice(0, 500)}`
                       : msg.role === "log"
-                        ? msg.content
-                        : msg.content
+                      ? `${msg.logLevel === "error" ? "✗ " : ""}${msg.content}`
+                      : msg.content
               }
             />
           </box>

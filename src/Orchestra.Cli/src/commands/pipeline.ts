@@ -51,8 +51,31 @@ const dryRun = defineCommand({
   },
 });
 
+const validate = defineCommand({
+  name: "validate",
+  description: "Run the validate workflow from .orchestra/pipeline.yaml — usage: orca pipeline validate",
+  options: {
+    context: contextOption,
+    "repo-dir": option(z.string().optional(), { description: "Repo root (default: cwd)" }),
+    ...({ "dry-run": option(z.boolean().optional(), { description: "Resolve only; do not execute steps" }) } as const),
+  },
+  handler: async ({ flags }) => {
+    const result = await runPipeline({
+      workflow: "validate",
+      context: flags.context as PipelineContext | undefined,
+      repoDir: flags["repo-dir"],
+      dryRun: flags["dry-run"],
+    });
+    if (result.message) {
+      if (result.success) console.log(result.message);
+      else console.error(result.message);
+    }
+    process.exit(result.exitCode);
+  },
+});
+
 export default defineGroup({
   name: "pipeline",
   description: "Run .orchestra/pipeline.yaml workflows (validate, deploy, …)",
-  commands: [run, dryRun],
+  commands: [run, dryRun, validate],
 });

@@ -14,6 +14,7 @@ import {
   postTaskNoteIfNeeded,
   writeHandoffFile,
 } from "./git-handoff.js";
+import { runPrePushValidation } from "./pipeline-pre-push.js";
 import { SbFollowUpSource, SbHarnessSink } from "./harness-adapter.js";
 import { toHarnessConfig } from "./harness-config.js";
 
@@ -27,9 +28,14 @@ async function gracefulShutdown(ctx: WorkerContext, reason: string, exitCode: nu
     await ctx.harness?.abort();
   } catch {}
   try {
-    await pushBranchIfChanged(ctx, reason);
+    const validation = await runPrePushValidation(ctx);
+    if (validation.blocked) {
+      ctx.shutdownSuccess = false;
+    } else {
+      await pushBranchIfChanged(ctx, reason);
+    }
   } catch (e) {
-    ctx.logError(`shutdown push failed (${reason})`, e);
+    ctx.logError(`shutdown validation/push failed (${reason})`, e);
   }
   try {
     const handoff = buildHandoffObject(ctx);

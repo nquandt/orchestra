@@ -1,0 +1,166 @@
+/**
+ * L1 pre-push validation gate — runs the repo pipeline contract before git push.
+ */
+
+import { runPipeline, type PipelineEvent } from "@orchestra/pipeline";
+import { isOrchestrationOnlyPrompt } from "@orchestra/harness";
+import { existsSync } from "node:fs";
+import { join } from "node:path";
+import type { WorkerContext } from "./context.js";
+import { gitTry } from "./git-handoff.js";
+
+export interface PrePushValidationResult {
+  ran: boolean;
+  blocked: boolean;
+  success: boolean;
+  message?: string;
+}
+
+function parsePorcelainPaths(porcelain: string): string[] {
+  return porcelain
+    .split("\n")
+    .filter(Boolean)
+    .map((line) => {
+      const rest = line.slice(3).trim();
+      const arrow = rest.indexOf(" -> ");
+      return arrow >= 0 ? rest.slice(arrow + 4) : rest;
+    });
+}
+
+function areEphemeralRepoChanges(paths: string[]): boolean {
+  if (paths.length === 0) return false;
+  return paths.every((p) => /^scripts\/[^/]+\.(sh|bash|py|js|mjs)$/i.test(p));
+}
+
+export function collectChangedPaths(ctx: WorkerContext): string[] {
+  if (!existsSync(`${ctx.cfg.repoDir}/.git`)) return [];
+
+  const paths = new Set<string>();
+  const porcelain = gitTry(ctx, ["status", "--porcelain"]);
+  if (porcelain) {
+    for (const path of parsePorcelainPaths(porcelain)) paths.add(path);
+  }
+
+  const trunk = ctx.cfg.trunkBranch;
+  const trunkRef = gitTry(ctx, ["rev-parse", "--verify", `origin/${trunk}`]);
+  if (trunkRef) {
+    const diffNames = gitTry(ctx, ["diff", "--name-only", `${trunkRef}..HEAD`]);
+    if (diffNames) {
+      for (const path of diffNames.split("\n").filter(Boolean)) paths.add(path);
+    }
+  }
+
+  return [...paths];
+}
+
+function hasPushableChanges(ctx: WorkerContext): boolean {
+  if (!existsSync(`${ctx.cfg.repoDir}/.git`)) return false;
+  const porcelain = gitTry(ctx, ["status", "--porcelain"]);
+  if (porcelain) return true;
+
+  const localHead = gitTry(ctx, ["rev-parse", "HEAD"]);
+  const remoteRef = gitTry(ctx, ["rev-parse", "--verify", `origin/${ctx.cfg.workBranch}`]);
+  if (!localHead) return false;
+  if (!remoteRef) {
+    const trunkRef = gitTry(ctx, ["rev-parse", "--verify", `origin/${ctx.cfg.trunkBranch}`]);
+    if (!trunkRef) return true;
+    return (gitTry(ctx, ["rev-list", "--count", `${trunkRef}..HEAD`]) ?? "0") !== "0";
+  }
+  return localHead !== remoteRef;
+}
+
+async function emitPipelineEvent(ctx: WorkerContext, event: PipelineEvent): Promise<void> {
+  await ctx.emit(event.type, {
+    type: event.type,
+    jobId: ctx.cfg.jobId,
+    workflow: event.workflow,
+    context: event.context,
+    trigger: event.trigger,
+    executor: event.executor,
+    stepId: event.stepId,
+    run: event.run,
+    success: event.success,
+    exitCode: event.exitCode,
+    durationMs: event.durationMs,
+    skippedReason: event.skippedReason,
+    reason: event.reason,
+    failedStep: event.failedStep,
+    stream: event.stream,
+    output: event.output,
+  });
+}
+
+/**
+ * Run pre-push validation from `.orchestra/pipeline.yaml` (sandbox context).
+ * Returns whether push should be blocked (strict mode failure).
+ */
+export async function runPrePushValidation(ctx: WorkerContext): Promise<PrePushValidationResult> {
+  if (process.env.ORCHESTRA_SKIP_VALIDATION === "1") {
+    const message = "Pre-push validation skipped (ORCHESTRA_SKIP_VALIDATION=1)";
+    ctx.log(message);
+    await ctx.emit("pipeline.skipped", {
+      type: "pipeline.skipped",
+      jobId: ctx.cfg.jobId,
+      reason: "ORCHESTRA_SKIP_VALIDATION=1",
+    });
+    return { ran: false, blocked: false, success: true, message };
+  }
+
+  if (!hasPushableChanges(ctx)) {
+    const message = "Pre-push validation skipped (no pushable changes)";
+    ctx.log(message);
+    await ctx.emit("pipeline.skipped", {
+      type: "pipeline.skipped",
+      jobId: ctx.cfg.jobId,
+      reason: "no pushable changes",
+    });
+    return { ran: false, blocked: false, success: true, message };
+  }
+
+  const changedPaths = collectChangedPaths(ctx);
+  if (isOrchestrationOnlyPrompt(ctx.cfg.prompt) && areEphemeralRepoChanges(changedPaths)) {
+    const message = "Pre-push validation skipped (orchestration-only ephemeral script changes)";
+    ctx.log(message);
+    await ctx.emit("pipeline.skipped", {
+      type: "pipeline.skipped",
+      jobId: ctx.cfg.jobId,
+      reason: "orchestration-only ephemeral changes",
+    });
+    return { ran: false, blocked: false, success: true, message };
+  }
+
+  const workflow = process.env.ORCHESTRA_PIPELINE_WORKFLOW ?? "validate";
+  ctx.log(`Running pre-push validation (${workflow})...`);
+
+  const result = await runPipeline({
+    workflow,
+    context: "sandbox",
+    repoDir: ctx.cfg.repoDir,
+    trigger: "pre-push",
+    changedPaths,
+    toolsDir: join(ctx.cfg.scratchDir, "tools"),
+    onEvent: (event) => {
+      void emitPipelineEvent(ctx, event);
+    },
+  });
+
+  if (result.skipped) {
+    ctx.log(result.message ?? "Pre-push validation skipped");
+    return { ran: false, blocked: false, success: true, message: result.message };
+  }
+
+  if (result.success) {
+    ctx.log(result.message ?? "Pre-push validation passed");
+    return { ran: true, blocked: false, success: true, message: result.message };
+  }
+
+  const mode = result.mode ?? "strict";
+  const message = result.message ?? `Pre-push validation failed (exit ${result.exitCode})`;
+  if (mode === "warn") {
+    ctx.logError(`${message} — warn mode, push allowed`);
+    return { ran: true, blocked: false, success: false, message };
+  }
+
+  ctx.logError(`${message} — strict mode, push blocked`);
+  return { ran: true, blocked: true, success: false, message };
+}

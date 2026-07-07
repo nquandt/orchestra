@@ -270,6 +270,7 @@ orca whoami
 | `ORCA_TASK_ID` | Current task ID (if task-driven) |
 | `ORCA_PROJECT_ID` | Current project ID |
 | `ORCA_ROLE` | Agent's role (engineer, architect, etc.) |
+| `ORCA_CLI_SELF` | How agents should invoke the CLI in shell commands (e.g. `./orca` from repo launchers; defaults to `orca` on PATH) |
 
 ---
 

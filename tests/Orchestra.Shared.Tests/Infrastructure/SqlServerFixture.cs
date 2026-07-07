@@ -16,6 +16,12 @@ public sealed class SqlServerFixture : IAsyncLifetime
 
     public async Task InitializeAsync()
     {
+        if (string.Equals(Environment.GetEnvironmentVariable("ORCHESTRA_SKIP_DOCKER"), "1", StringComparison.Ordinal))
+        {
+            ConnectionString = string.Empty;
+            return;
+        }
+
         await _container.StartAsync();
         ConnectionString = _container.GetConnectionString();
         DataServiceExtensions.RegisterDapperTypeHandlers();

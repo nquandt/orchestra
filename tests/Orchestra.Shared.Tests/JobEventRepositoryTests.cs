@@ -15,7 +15,7 @@ public class JobEventRepositoryTests
         _repo = new JobEventRepository(new DbConnectionFactory(sql.ConnectionString));
     }
 
-    [Fact]
+    [RequiresDockerFact]
     public async Task TryAppendAsync_Dedupes_ServiceBusMessageId()
     {
         var jobId = Guid.NewGuid().ToString("N")[..12];
@@ -32,7 +32,7 @@ public class JobEventRepositoryTests
         Assert.Single(rows);
     }
 
-    [Fact]
+    [RequiresDockerFact]
     public async Task TryAppendAsync_Allows_Null_MessageId()
     {
         var jobId = Guid.NewGuid().ToString("N")[..12];

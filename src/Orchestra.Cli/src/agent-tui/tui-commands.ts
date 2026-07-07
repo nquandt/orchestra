@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { buildContinuePrompt } from "@orchestra/agent-client";
+import { buildContinuePrompt, buildValidateResolvePrompt } from "@orchestra/agent-client";
 import { createLocalSession, type RunnableSession, type TranscriptState } from "@orchestra/agent-client";
 import type { HarnessEvent } from "@orchestra/agent-client";
 import { runPipeline } from "@orchestra/pipeline";
@@ -7,9 +7,10 @@ import { SlashCommandRegistry } from "../lib/command-pattern.ts";
 import { copyToClipboard } from "./clipboard.js";
 import { commitFromTui } from "./commit.js";
 import { latestAssistantText, rawTranscript, simplifiedTranscript } from "./transcript-export.js";
+import { ValidateTuiLogger } from "./validate-tui.js";
 
 export const TUI_HELP_TEXT =
-  "/model <id> switch model · /models list deployments · /continue resume task · /new start fresh session · /reload reload active session · /copy last assistant reply · /copys simplified chat · /copya full transcript · /commit AI message · /commit q quick · /commitf force · /validate run workspace validation · /help commands · /exit quit";
+  "/model <id> switch model · /models list deployments · /continue resume task · /new start fresh session · /reload reload active session · /copy last assistant reply · /copys simplified chat · /copya full transcript · /commit AI message · /commit q quick · /commitf force · /validate run workspace validation (auto-fix on failure) · /help commands · /exit quit";
 
 /** Alias names that inject argv flags before dispatch. */
 const TUI_ALIAS_ARGV: Record<string, { name: string; argv: string[] }> = {
@@ -246,17 +247,38 @@ export function createTuiCommandRegistry(): SlashCommandRegistry<TuiCommandDeps>
       deps.setInput("");
       deps.setError(null);
       deps.setNotice("Running validation…");
+      const logger = new ValidateTuiLogger(deps.setTranscript);
+      logger.begin();
+
       const result = await runPipeline({
         workflow: "validate",
         repoDir: deps.cwd ?? process.cwd(),
+        context: "sandbox",
+        onEvent: (event) => logger.handleEvent(event),
       });
+
       if (result.success) {
         deps.setNotice(result.message ?? `Validation passed (${result.workflow}, ${result.context})`);
         deps.setError(null);
-      } else {
-        deps.setError(result.message ?? `Validation failed (exit ${result.exitCode})`);
-        deps.setNotice(null);
+        return;
       }
+
+      const report = logger.buildReport(result);
+      deps.setError(result.message ?? `Validation failed (exit ${result.exitCode})`);
+
+      const session = deps.sessionRef.current;
+      if (!session) {
+        deps.setNotice("Validation failed — no active session to auto-resolve");
+        return;
+      }
+
+      const resolvePrompt = buildValidateResolvePrompt({
+        report,
+        sessionGoal: deps.prompt?.trim() ?? "",
+      });
+      await session.submitFollowUp(resolvePrompt);
+      deps.refreshTranscript();
+      deps.setNotice("Validation failed — sent resolve prompt to agent");
     },
   });
 

@@ -1,0 +1,112 @@
+import { afterEach, describe, expect, test } from "bun:test";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
+import { buildDryRunPlan } from "./runner.ts";
+import { orderSteps, stepCapabilityNeeds, stepDependencyIds } from "./dag.ts";
+import { normalizeWorkflowSteps } from "./schema.ts";
+import { runPipeline } from "./runner.ts";
+
+describe("orderSteps", () => {
+  test("orders steps by step-id needs", () => {
+    const steps = normalizeWorkflowSteps([
+      { id: "build", run: "echo build", needs: ["install"] },
+      { id: "install", run: "echo install" },
+    ]);
+    expect(orderSteps(steps).map((step) => step.id)).toEqual(["install", "build"]);
+  });
+
+  test("throws on cyclic dependencies", () => {
+    const steps = normalizeWorkflowSteps([
+      { id: "a", run: "echo a", needs: ["b"] },
+      { id: "b", run: "echo b", needs: ["a"] },
+    ]);
+    expect(() => orderSteps(steps)).toThrow(/cycle/i);
+  });
+});
+
+describe("step needs", () => {
+  test("separates capability and step dependencies", () => {
+    const steps = normalizeWorkflowSteps([
+      { id: "build", run: "dotnet build", needs: ["restore", "dotnet"] },
+      { id: "restore", run: "dotnet restore" },
+    ]);
+    const stepIds = new Set(steps.map((step) => step.id));
+    const build = steps[0]!;
+    expect(stepDependencyIds(build, stepIds)).toEqual(["restore"]);
+    expect(stepCapabilityNeeds(build, stepIds)).toEqual(["dotnet"]);
+  });
+});
+
+describe("buildDryRunPlan", () => {
+  test("skips steps that need unavailable capabilities", () => {
+    const steps = normalizeWorkflowSteps([
+      { id: "docker-step", run: "docker ps", needs: ["docker"] },
+      { id: "local-step", run: "echo ok", needs: ["bun"] },
+    ]);
+    const plan = buildDryRunPlan(steps, new Set(["bun"]));
+    expect(plan).toEqual([
+      { stepId: "docker-step", run: "docker ps", action: "skip", reason: "missing capabilities: docker" },
+      { stepId: "local-step", run: "echo ok", action: "run" },
+    ]);
+  });
+});
+
+describe("runPipeline", () => {
+  let repoDir = "";
+
+  afterEach(async () => {
+    if (repoDir) {
+      await rm(repoDir, { recursive: true, force: true });
+      repoDir = "";
+    }
+  });
+
+  async function writeContract(stepsYaml: string): Promise<string> {
+    repoDir = await mkdtemp(join(tmpdir(), "orca-pipeline-"));
+    const orchestraDir = join(repoDir, ".orchestra");
+    await mkdir(orchestraDir, { recursive: true });
+    await writeFile(
+      join(orchestraDir, "pipeline.yaml"),
+      `version: 1
+contexts:
+  sandbox:
+    provides: [bun]
+workflows:
+  validate:
+    steps:
+${stepsYaml}
+`,
+    );
+    return repoDir;
+  }
+
+  test("dry-run reports planned steps", async () => {
+    const dir = await writeContract('      - id: hello\n        run: echo hello\n        needs: [bun]\n');
+    const result = await runPipeline({ workflow: "validate", repoDir: dir, dryRun: true, context: "sandbox" });
+    expect(result.success).toBe(true);
+    expect(result.message).toContain("[run] hello: echo hello");
+  });
+
+  test("executes shell steps in order", async () => {
+    const dir = await writeContract(
+      [
+        "      - id: one",
+        "        run: echo one",
+        "      - id: two",
+        "        run: echo two",
+        "        needs: [one]",
+      ].join("\n"),
+    );
+    const result = await runPipeline({ workflow: "validate", repoDir: dir, context: "sandbox" });
+    expect(result.success).toBe(true);
+  });
+
+  test("fails when a step exits non-zero", async () => {
+    const dir = await writeContract('      - id: fail\n        run: exit 7\n');
+    const result = await runPipeline({ workflow: "validate", repoDir: dir, context: "sandbox" });
+    expect(result.success).toBe(false);
+    expect(result.exitCode).toBe(1);
+    expect(result.message).toContain('failed at step "fail"');
+  });
+});

@@ -38,13 +38,13 @@ workflows:
         needs: [bun]
 
       - id: restore
-        run: dotnet restore src/Orchestra.AppHost/Orchestra.AppHost.csproj
+        run: dotnet restore src/Orchestra.Api/Orchestra.Api.csproj
         needs: [dotnet]
 
       - id: build
-        run: dotnet build src/Orchestra.AppHost/Orchestra.AppHost.csproj -c Debug --no-restore
+        run: dotnet build src/Orchestra.Api/Orchestra.Api.csproj -c Debug --no-restore
         needs: [dotnet]
 
       - id: test
-        run: dotnet test tests/Orchestra.Shared.Tests/Orchestra.Shared.Tests.csproj -c Debug --no-build --verbosity minimal
+        run: dotnet test tests/Orchestra.Shared.Tests/Orchestra.Shared.Tests.csproj -c Debug --verbosity minimal
         needs: [dotnet]

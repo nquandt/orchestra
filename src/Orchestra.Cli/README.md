@@ -49,8 +49,11 @@ The repo root ships thin `orca` launchers that run this CLI from source under Bu
 ```
 
 They exec `bun run src/Orchestra.Cli/src/index.ts "$@"` and default `ORCA_API_URL`
-to the Azure Container App (export your own to override). Run `bun install` in
-this directory once first; auth still comes from `az login` (or `ORCA_TOKEN`).
+to the Azure Container App (export your own to override). They also set
+`ORCA_CLI_SELF` (`./orca` or `.\orca.cmd`) so harness prompts tell agents to
+re-invoke the same launcher — no global install required for dogfooding. Run
+`bun install` in this directory once first; auth still comes from `az login`
+(or `ORCA_TOKEN`).
 
 ## Other ways to install
 

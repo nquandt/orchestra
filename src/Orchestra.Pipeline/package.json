@@ -13,6 +13,7 @@
   },
   "scripts": {
     "typecheck": "tsc --noEmit",
+    "test": "bun test",
     "publish:jsr": "jsr publish",
     "publish:jsr:dry-run": "jsr publish --dry-run"
   },
