@@ -19,7 +19,9 @@
   </ItemGroup>
 
   <ItemGroup>
-    <ProjectReference Include="..\..\src\Orchestra.Shared\Orchestra.Shared.csproj" />
+    <ProjectReference Include="..\..\src\Orchestra.Domain\Orchestra.Domain.csproj" />
+    <ProjectReference Include="..\..\src\Orchestra.Data\Orchestra.Data.csproj" />
+    <ProjectReference Include="..\..\src\Orchestra.Orchestration\Orchestra.Orchestration.csproj" />
   </ItemGroup>
 
 </Project>

@@ -1,8 +1,8 @@
 using System.Data;
 using Dapper;
 using Microsoft.Data.Sqlite;
-using Orchestra.Shared.Data;
-using Orchestra.Shared.Models;
+using Orchestra.Data;
+using Orchestra.Domain.Models;
 using Xunit;
 
 namespace Orchestra.Shared.Tests;

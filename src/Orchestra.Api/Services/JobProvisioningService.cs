@@ -1,6 +1,6 @@
-using Orchestra.Shared.Data;
-using Orchestra.Shared.Models;
-using Orchestra.Shared.Services;
+using Orchestra.Data;
+using Orchestra.Domain.Models;
+using Orchestra.Orchestration.Services;
 
 namespace Orchestra.Api.Services;
 

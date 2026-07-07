@@ -13,7 +13,9 @@ Orchestra is a cloud-hosted agent orchestration platform. It runs a custom-built
 ```
 src/Orchestra.Api/           → REST API + SPA host + PullRequestService
 src/Orchestra.Processor/     → Service Bus consumer (events, job lifecycle, sandbox cleanup)
-src/Orchestra.Shared/        → Models, Dapper repos, migrations, JobLifecycle
+src/Orchestra.Domain/        → Models, status constants (no Azure/SQL deps)
+src/Orchestra.Data/          → Dapper repos, migrations, DbConnectionFactory
+src/Orchestra.Orchestration/ → JobLifecycle, sandbox/PR/reconcile services, messaging
 src/Orchestra.Web/           → React frontend (bundled into API container)
 src/Orchestra.Worker/        → Sandbox worker image (thin adapter over @orchestra/harness)
 src/Orchestra.Agent/         → Coding agent SDK/CLI (Azure Foundry provider, tool loop)
@@ -94,7 +96,7 @@ Container App env vars are defined in [`infra/main.bicep`](infra/main.bicep) / [
 | `Orchestra.Api/**` | `./deploy.sh --api` |
 | `Orchestra.Processor/**`, `JobLifecycle.cs` | `./deploy.sh --processor` |
 | `Orchestra.Worker/**` | `./deploy.sh --worker` |
-| `Orchestra.Shared/Migrations/**` | `./deploy.sh --api` (migrations run on API startup) |
+| `Orchestra.Data/Migrations/**` | `./deploy.sh --api` (migrations run on API startup) |
 | `infra/**` | `./deploy.sh --infra` |
 
 ---
@@ -149,7 +151,7 @@ Local agent sessions are logged under `~/.orca/sessions/<id>/` (`session.log`, `
 ./scripts/test-ts.sh   # all Bun tests (L0 + L1 behaviors)
 ```
 
-**SQL integration tests** use [Testcontainers](https://dotnet.testcontainers.org/) (`Testcontainers.MsSql`) — requires Docker. Shared fixture: `tests/Orchestra.Shared.Tests/Infrastructure/SqlServerFixture.cs` spins up SQL Server, runs DbUp migrations from `Orchestra.Shared`, and exposes a connection string via `[Collection(SqlServerCollection.Name)]`.
+**SQL integration tests** use [Testcontainers](https://dotnet.testcontainers.org/) (`Testcontainers.MsSql`) — requires Docker. Shared fixture: `tests/Orchestra.Shared.Tests/Infrastructure/SqlServerFixture.cs` spins up SQL Server, runs DbUp migrations from `Orchestra.Data`, and exposes a connection string via `[Collection(SqlServerCollection.Name)]`.
 
 ```bash
 dotnet test tests/Orchestra.Shared.Tests/Orchestra.Shared.Tests.csproj

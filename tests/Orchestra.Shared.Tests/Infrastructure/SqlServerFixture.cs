@@ -1,5 +1,5 @@
 using Testcontainers.MsSql;
-using Orchestra.Shared.Data;
+using Orchestra.Data;
 using Xunit;
 
 namespace Orchestra.Shared.Tests.Infrastructure;

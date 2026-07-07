@@ -1,4 +1,4 @@
-using Orchestra.Shared.Models;
+using Orchestra.Domain.Models;
 using Xunit;
 
 namespace Orchestra.Shared.Tests;

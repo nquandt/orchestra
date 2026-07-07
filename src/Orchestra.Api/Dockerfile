@@ -25,13 +25,17 @@ RUN bun install --frozen-lockfile
 
 # Copy project files for restore
 COPY src/Orchestra.ServiceDefaults/Orchestra.ServiceDefaults.csproj src/Orchestra.ServiceDefaults/
-COPY src/Orchestra.Shared/Orchestra.Shared.csproj src/Orchestra.Shared/
+COPY src/Orchestra.Domain/Orchestra.Domain.csproj src/Orchestra.Domain/
+COPY src/Orchestra.Data/Orchestra.Data.csproj src/Orchestra.Data/
+COPY src/Orchestra.Orchestration/Orchestra.Orchestration.csproj src/Orchestra.Orchestration/
 COPY src/Orchestra.Api/Orchestra.Api.csproj src/Orchestra.Api/
 RUN dotnet restore src/Orchestra.Api/Orchestra.Api.csproj
 
 # Copy source and build SPA + API
 COPY src/Orchestra.ServiceDefaults/ src/Orchestra.ServiceDefaults/
-COPY src/Orchestra.Shared/ src/Orchestra.Shared/
+COPY src/Orchestra.Domain/ src/Orchestra.Domain/
+COPY src/Orchestra.Data/ src/Orchestra.Data/
+COPY src/Orchestra.Orchestration/ src/Orchestra.Orchestration/
 COPY src/Orchestra.Api/ src/Orchestra.Api/
 COPY src/Orchestra.Web/ src/Orchestra.Web/
 

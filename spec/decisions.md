@@ -266,7 +266,7 @@ These are small, time-boxed experiments to resolve blocking questions.
 
 ### ADR-13: Split `Orchestra.Shared` into Domain / Data / Orchestration (planned)
 
-**Status:** 🟡 Accepted, not yet implemented (2026-07)
+**Status:** 🟢 Project split implemented 2026-07-07 (`Orchestra.Shared` removed; `tests/Orchestra.Shared.Tests` keeps its historical name — it is referenced by the pipeline contract). Host `Program.cs` modularization still pending.
 
 **Context:** `Orchestra.Shared` holds three distinct concerns: domain models + status constants, data access (Dapper repos, DbUp migrations), and ~15 orchestration services (`JobLifecycle`, `TaskLifecycle`, `AcaSandboxService`, `PullRequestService`, `JobReconcileService`, …). "Shared" as a name invites everything in; both hosts (`Api`, `Processor`) are thin `Program.cs` shells (1,100 / 540 lines) over it. The upcoming scheduler / roles / limits work lands exactly in the orchestration layer, so the grab-bag will only grow.
 

@@ -4,7 +4,9 @@
     <Project Path="src/Orchestra.AppHost/Orchestra.AppHost.csproj" />
     <Project Path="src/Orchestra.Processor/Orchestra.Processor.csproj" />
     <Project Path="src/Orchestra.ServiceDefaults/Orchestra.ServiceDefaults.csproj" />
-    <Project Path="src/Orchestra.Shared/Orchestra.Shared.csproj" />
+    <Project Path="src/Orchestra.Domain/Orchestra.Domain.csproj" />
+    <Project Path="src/Orchestra.Data/Orchestra.Data.csproj" />
+    <Project Path="src/Orchestra.Orchestration/Orchestra.Orchestration.csproj" />
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/Orchestra.Shared.Tests/Orchestra.Shared.Tests.csproj" />

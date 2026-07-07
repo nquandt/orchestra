@@ -5,10 +5,10 @@ using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.Identity.Web;
 using Orchestra.Api.Services;
-using Orchestra.Shared.Data;
-using Orchestra.Shared.Messaging;
-using Orchestra.Shared.Models;
-using Orchestra.Shared.Services;
+using Orchestra.Data;
+using Orchestra.Orchestration.Messaging;
+using Orchestra.Domain.Models;
+using Orchestra.Orchestration.Services;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -293,7 +293,7 @@ app.MapPost("/api/jobs", async (
     _ = Task.Run(async () =>
     {
         using var s = eventsRepo.CreateScope();
-        await s.ServiceProvider.GetRequiredService<JobEventRepository>().AppendAsync(new Orchestra.Shared.Models.JobEvent
+        await s.ServiceProvider.GetRequiredService<JobEventRepository>().AppendAsync(new Orchestra.Domain.Models.JobEvent
         {
             Id = Guid.NewGuid().ToString("N")[..12],
             JobId = job.Id,

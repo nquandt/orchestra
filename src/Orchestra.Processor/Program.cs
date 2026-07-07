@@ -2,10 +2,10 @@ using System.Text.Json;
 using Azure.Identity;
 using Azure.Messaging.ServiceBus;
 using Azure.Extensions.AspNetCore.Configuration.Secrets;
-using Orchestra.Shared.Data;
-using Orchestra.Shared.Messaging;
-using Orchestra.Shared.Models;
-using Orchestra.Shared.Services;
+using Orchestra.Data;
+using Orchestra.Orchestration.Messaging;
+using Orchestra.Domain.Models;
+using Orchestra.Orchestration.Services;
 
 var builder = Host.CreateApplicationBuilder(args);
 

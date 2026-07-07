@@ -1,5 +1,5 @@
-using Orchestra.Shared.Data;
-using Orchestra.Shared.Models;
+using Orchestra.Data;
+using Orchestra.Domain.Models;
 using Orchestra.Shared.Tests.Infrastructure;
 using Xunit;
 
