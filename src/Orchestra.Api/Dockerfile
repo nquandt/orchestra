@@ -15,6 +15,8 @@ WORKDIR /src
 # Bun workspaces — package.json stubs for lockfile resolution, then full Web sources
 COPY package.json bun.lock ./
 COPY src/Orchestra.Agent/package.json src/Orchestra.Agent/
+COPY src/Orchestra.AgentClient/package.json src/Orchestra.AgentClient/
+COPY src/Orchestra.Harness/package.json src/Orchestra.Harness/
 COPY src/Orchestra.Cli/package.json src/Orchestra.Cli/
 COPY src/Orchestra.Pipeline/package.json src/Orchestra.Pipeline/
 COPY src/Orchestra.Web/package.json src/Orchestra.Web/

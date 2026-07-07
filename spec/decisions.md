@@ -145,7 +145,9 @@ These are small, time-boxed experiments to resolve blocking questions.
 
 **Why not managed identity:** ACA Sandboxes expose `IDENTITY_ENDPOINT` + `IDENTITY_HEADER` env vars (not the standard IMDS `169.254.169.254`). `DefaultAzureCredential` in Node.js doesn't handle this format — the token endpoint returns HTTP 500. Azure's docs claim sandbox groups support system-assigned MI for this use case.
 
-**Future spike (S-06):** Investigate if the 500 is a role assignment propagation issue, a sandbox group config issue, or a genuine preview limitation. If fixed, switch `FOUNDRY_AUTH_TYPE` back to `azure-identity` and remove the key injection in `AcaSandboxService`. The RBAC grant is already in place (`orchestra-sandbox-group` MI → `Cognitive Services OpenAI User` on `orchestra-project`).
+**2026-07 update (`@orchestra/agent`):** The agent calls the Foundry **project** API (`/api/projects/{id}/deployments`), which requires `Microsoft.CognitiveServices/accounts/AIServices/deployments/read`. `Cognitive Services OpenAI User` alone does not cover that data action. Infra grants **Foundry User** (`53ca6127-db72-4b80-b1b0-d745d6d5456d`) on the Foundry account in addition to OpenAI User. `AcaSandboxService` prefers KV `foundry-api-key` when present (WorkerMiClientId no longer overrides the key path).
+
+**Future spike (S-06):** Investigate if the 500 is a role assignment propagation issue, a sandbox group config issue, or a genuine preview limitation. If fixed and Foundry User RBAC is verified, consider defaulting sandboxes to `azure-identity` and removing key injection.
 
 ---
 

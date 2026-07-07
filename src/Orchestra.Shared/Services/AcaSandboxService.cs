@@ -106,24 +106,24 @@ public class AcaSandboxService : ISandboxService
         {
             AddEnv("FOUNDRY_RESOURCE_ID", foundryResource);
             AddEnv("FOUNDRY_PROJECT_ID", _config["Foundry:ProjectId"] ?? "");
+
+            // ADR-07: prefer KV api-key when available. WorkerMiClientId alone is not enough for
+            // @orchestra/agent's project /deployments discovery (needs AIServices/deployments/read).
+            var foundryApiKey = _config["foundry-api-key"];
             var workerMiClientId = _config["Sandbox:WorkerMiClientId"];
-            if (!string.IsNullOrEmpty(workerMiClientId))
+            if (!string.IsNullOrEmpty(foundryApiKey))
+            {
+                AddEnv("FOUNDRY_AUTH_TYPE", "api-key");
+                AddEnv("FOUNDRY_API_KEY", foundryApiKey);
+            }
+            else if (!string.IsNullOrEmpty(workerMiClientId))
             {
                 AddEnv("FOUNDRY_AUTH_TYPE", "azure-identity");
                 AddEnv("AZURE_CLIENT_ID", workerMiClientId);
             }
             else
             {
-                var foundryApiKey = _config["foundry-api-key"];
-                if (!string.IsNullOrEmpty(foundryApiKey))
-                {
-                    AddEnv("FOUNDRY_AUTH_TYPE", "api-key");
-                    AddEnv("FOUNDRY_API_KEY", foundryApiKey);
-                }
-                else
-                {
-                    AddEnv("FOUNDRY_AUTH_TYPE", "azure-identity");
-                }
+                AddEnv("FOUNDRY_AUTH_TYPE", "azure-identity");
             }
         }
 

@@ -2,13 +2,14 @@ import { z } from "zod";
 import { buildContinuePrompt } from "@orchestra/agent-client";
 import { createLocalSession, type RunnableSession, type TranscriptState } from "@orchestra/agent-client";
 import type { HarnessEvent } from "@orchestra/agent-client";
+import { runPipeline } from "@orchestra/pipeline";
 import { SlashCommandRegistry } from "../lib/command-pattern.ts";
 import { copyToClipboard } from "./clipboard.js";
 import { commitFromTui } from "./commit.js";
 import { latestAssistantText, rawTranscript, simplifiedTranscript } from "./transcript-export.js";
 
 export const TUI_HELP_TEXT =
-  "/model <id> switch model · /models list deployments · /continue resume task · /new start fresh session · /reload reload active session · /copy last assistant reply · /copys simplified chat · /copya full transcript · /commit AI message · /commit q quick · /commitf force · /help commands · /exit quit";
+  "/model <id> switch model · /models list deployments · /continue resume task · /new start fresh session · /reload reload active session · /copy last assistant reply · /copys simplified chat · /copya full transcript · /commit AI message · /commit q quick · /commitf force · /validate run workspace validation · /help commands · /exit quit";
 
 /** Alias names that inject argv flags before dispatch. */
 const TUI_ALIAS_ARGV: Record<string, { name: string; argv: string[] }> = {
@@ -235,6 +236,27 @@ export function createTuiCommandRegistry(): SlashCommandRegistry<TuiCommandDeps>
       deps.setNotice(`Switched to ${label}`);
       deps.setError(null);
       deps.setInput("");
+    },
+  });
+
+  registry.register({
+    name: "validate",
+    description: "Run workspace validation (.orchestra/pipeline.yaml)",
+    handler: async (deps) => {
+      deps.setInput("");
+      deps.setError(null);
+      deps.setNotice("Running validation…");
+      const result = await runPipeline({
+        workflow: "validate",
+        repoDir: deps.cwd ?? process.cwd(),
+      });
+      if (result.success) {
+        deps.setNotice(result.message ?? `Validation passed (${result.workflow}, ${result.context})`);
+        deps.setError(null);
+      } else {
+        deps.setError(result.message ?? `Validation failed (exit ${result.exitCode})`);
+        deps.setNotice(null);
+      }
     },
   });
 

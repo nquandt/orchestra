@@ -24,7 +24,7 @@ describe("createTuiCommandRegistry", () => {
 
   test("registers all TUI slash commands", () => {
     const names = registry.listCommands().map((c) => c.name).sort();
-    expect(names).toEqual(["commit", "continue", "copy", "exit", "help", "model", "models", "new", "reload"]);
+    expect(names).toEqual(["commit", "continue", "copy", "exit", "help", "model", "models", "new", "reload", "validate"]);
   });
 
   test("dispatches /help", async () => {
@@ -91,5 +91,32 @@ describe("createTuiCommandRegistry", () => {
     const result = await registry.dispatch('/model "my deployment"', deps, { resolveAlias: resolveTuiAlias });
     expect(result).toBe("handled");
     expect(notice).toBe("Switched to OpenAI/my deployment");
+  });
+
+  test("dispatches /validate", async () => {
+    let notice = "";
+    let error = "";
+    const deps = {
+      sessionRef: { current: null },
+      sessionIdRef: { current: null },
+      runtime: { exit: () => {} },
+      cwd: process.cwd(),
+      setInput: () => {},
+      setError: (v: string | null) => {
+        error = v ?? "";
+      },
+      setNotice: (v: string | null) => {
+        notice = v ?? "";
+      },
+      setSessionDir: () => {},
+      setTranscript: () => {},
+      newSession: async () => {},
+      refreshTranscript: () => {},
+    };
+
+    const result = await registry.dispatch("/validate", deps, { resolveAlias: resolveTuiAlias });
+    expect(result).toBe("handled");
+    expect(notice).toBe("");
+    expect(error).toContain("@orchestra/pipeline runner is not implemented yet");
   });
 });
