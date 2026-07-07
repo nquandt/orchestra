@@ -1,4 +1,4 @@
-import type { FoundryClient } from "../provider/foundry.js";
+import type { ModelProvider } from "../provider/model-provider.js";
 import type { Message, ModelInfo, ToolDefinition } from "../types.js";
 import type { AgentEvent } from "../events.js";
 import { composeContext } from "./compose.js";
@@ -9,7 +9,7 @@ import type { SessionMemory } from "./types.js";
 export interface CompressState {
   history: Message[];
   memory: SessionMemory;
-  client: FoundryClient;
+  client: ModelProvider;
   model: ModelInfo;
   systemPrompt: string;
   tools: ToolDefinition[];

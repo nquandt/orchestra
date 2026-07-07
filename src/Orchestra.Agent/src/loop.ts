@@ -1,4 +1,4 @@
-import type { FoundryClient } from "./provider/foundry.js";
+import type { ModelProvider } from "./provider/model-provider.js";
 import type { Message, ModelInfo, ToolDefinition } from "./types.js";
 import type { AgentEvent, AgentEventHandler } from "./events.js";
 import { composeContext, CONTEXT } from "./context/compose.js";
@@ -8,7 +8,7 @@ import type { SessionMemory } from "./context/types.js";
 
 export interface LoopState {
   cwd: string;
-  client: FoundryClient;
+  client: ModelProvider;
   model: ModelInfo;
   systemPrompt: string;
   tools: ToolDefinition[];

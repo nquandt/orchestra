@@ -1,0 +1,5 @@
+{"type":"harness.started","model":"Test/test-model","promptLength":11,"timestamp":1}
+{"type":"turn_start","turnId":1,"timestamp":2}
+{"type":"message_update","turnId":1,"assistantMessageEvent":{"type":"text_delta","delta":"Hello!"}}
+{"type":"turn_end","turnId":1,"timestamp":3}
+{"type":"agent_end","turnCount":1,"messageCount":1,"needsHuman":false,"autonomousExit":false,"prematureStop":false,"reason":null,"source":"none","hasError":false}

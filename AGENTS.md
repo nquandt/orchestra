@@ -143,13 +143,19 @@ Local agent sessions are logged under `~/.orca/sessions/<id>/` (`session.log`, `
 
 ### Tests
 
+**Behavior catalog:** Expected behaviors are documented in [`spec/behaviors/README.md`](spec/behaviors/README.md). TUI tests focus on command dispatch and transcript effects (the TUI is a wrapper — no OpenTUI e2e). Agent/harness scenarios use `ScriptedProvider` (deterministic, no Foundry credits). Shared fixtures live under `tests/fixtures/`.
+
+```bash
+./scripts/test-ts.sh   # all Bun tests (L0 + L1 behaviors)
+```
+
 **SQL integration tests** use [Testcontainers](https://dotnet.testcontainers.org/) (`Testcontainers.MsSql`) — requires Docker. Shared fixture: `tests/Orchestra.Shared.Tests/Infrastructure/SqlServerFixture.cs` spins up SQL Server, runs DbUp migrations from `Orchestra.Shared`, and exposes a connection string via `[Collection(SqlServerCollection.Name)]`.
 
 ```bash
 dotnet test tests/Orchestra.Shared.Tests/Orchestra.Shared.Tests.csproj
 ```
 
-**Dogfood validation (this repo):** `.orchestra/pipeline.yaml` builds `Orchestra.Api` + runs `Orchestra.Shared.Tests`. Locally: `orca pipeline validate --context sandbox`. Worker pre-push gate uses the same contract. See `spec/spikes/s07-agent-pre-push-validation.md`.
+**Dogfood validation (this repo):** `.orchestra/pipeline.yaml` runs `./scripts/test-ts.sh` + `dotnet build/test`. Locally: `orca pipeline validate --context sandbox`. Worker pre-push gate uses the same contract. See `spec/spikes/s07-agent-pre-push-validation.md` and `spec/behaviors/README.md`.
 
 **TODO:** Several repository tests still use hand-rolled **SQLite** schemas (e.g. `TaskRepositoryListTests`). Refactor these onto `SqlServerFixture` over time — one real schema via migrations is simpler to maintain than duplicating table DDL per test file.
 

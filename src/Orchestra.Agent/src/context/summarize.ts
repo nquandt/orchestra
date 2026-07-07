@@ -1,4 +1,4 @@
-import type { FoundryClient } from "../provider/foundry.js";
+import type { ModelProvider } from "../provider/model-provider.js";
 import type { Message, ModelInfo } from "../types.js";
 import type { SessionMemory } from "./types.js";
 import { CONTEXT } from "./compose.js";
@@ -69,7 +69,7 @@ function formatMessageForSummarize(m: Message): string {
 }
 
 export async function updateMemory(input: {
-  client: FoundryClient;
+  client: ModelProvider;
   model: ModelInfo;
   systemPrompt: string;
   memory: SessionMemory;

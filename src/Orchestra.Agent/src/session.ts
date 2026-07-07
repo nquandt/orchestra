@@ -1,4 +1,5 @@
 import { FoundryClient } from "./provider/foundry.js";
+import type { ModelProvider } from "./provider/model-provider.js";
 import { loadFoundryConfig } from "./config/foundry-config.js";
 import { buildTools } from "./tools/index.js";
 import { runTurn, type LoopState } from "./loop.js";
@@ -19,7 +20,7 @@ export interface AgentSession {
 export interface CreateSessionOptions {
   cwd: string;
   model: ModelInfo;
-  client?: FoundryClient;
+  client?: ModelProvider;
   systemPrompt?: string;
   tools?: ToolDefinition[];
   maxSteps?: number;
@@ -31,8 +32,8 @@ export interface CreateSessionOptions {
 
 export async function resolveModel(
   requestedModelId?: string,
-  existingClient?: FoundryClient,
-): Promise<{ client: FoundryClient; model: ModelInfo }> {
+  existingClient?: ModelProvider,
+): Promise<{ client: ModelProvider; model: ModelInfo }> {
   const client = existingClient ?? new FoundryClient(loadFoundryConfig());
   const models = await client.listModels();
   if (models.length === 0) throw new Error("No chat-capable Foundry deployments found");

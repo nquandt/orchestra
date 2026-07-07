@@ -1,4 +1,4 @@
-import type { Message, SessionMemory } from "@orchestra/agent";
+import type { Message, ModelInfo, ModelProvider, SessionMemory } from "@orchestra/agent";
 
 export type { Message, SessionMemory };
 
@@ -107,4 +107,8 @@ export interface AgentHarnessOptions {
   followUp: FollowUpSource;
   sink: HarnessSink;
   callbacks?: HarnessCallbacks;
+  /** Inject a deterministic provider for behavioral tests (skips live Foundry). */
+  modelProvider?: ModelProvider;
+  /** Model used with `modelProvider` (defaults to provider's first listed model). */
+  model?: ModelInfo;
 }

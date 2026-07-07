@@ -1,0 +1,5 @@
+{
+  "id": "greeting",
+  "description": "Single-turn assistant greeting replayed from recorded harness events",
+  "source": "synthetic"
+}

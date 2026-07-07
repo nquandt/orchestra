@@ -11,7 +11,8 @@
   "scripts": {
     "dev": "bun run src/index.ts",
     "build": "bunli build",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "test": "bun test src/"
   },
   "dependencies": {
     "@azure/identity": "^4",

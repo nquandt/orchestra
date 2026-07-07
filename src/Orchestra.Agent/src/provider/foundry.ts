@@ -9,6 +9,7 @@
 import type { FoundryConfig, FoundryRateLimitConfig } from "../config/foundry-config.js";
 import { makeTokenGetter } from "./foundry-auth.js";
 import { ProviderHttpError, RateLimitError, parseRetryAfterMs, computeRateLimitDelayMs } from "./errors.js";
+import type { ModelProvider, StreamTurnCallback } from "./model-provider.js";
 import type { ContentBlock, Message, ModelInfo, StopReason, ToolDefinition } from "../types.js";
 
 interface Deployment {
@@ -47,7 +48,7 @@ function resolveApiRoute(d: Deployment): ApiRoute {
   return { kind: "openai-chat-completions", tokenLimit: inferOpenAITokenLimit(modelName) };
 }
 
-export class FoundryClient {
+export class FoundryClient implements ModelProvider {
   private readonly endpoint: string;
   private readonly getToken: () => Promise<string>;
   private readonly authType: "api-key" | "azure-identity";
@@ -105,7 +106,7 @@ export class FoundryClient {
     systemPrompt: string,
     messages: Message[],
     tools: ToolDefinition[],
-    onEvent: (e: { type: "text_delta"; delta: string } | { type: "toolcall_delta"; toolCallId: string; delta: string }) => void,
+    onEvent: StreamTurnCallback,
     signal?: AbortSignal,
   ): Promise<Message & { role: "assistant" }> {
     const route = this.routes.get(model.id) ?? { kind: "openai-chat-completions" as const, tokenLimit: "max_tokens" as const };
@@ -160,7 +161,7 @@ export class FoundryClient {
     tools: ToolDefinition[],
     token: string,
     route: { tokenLimit: "max_tokens" | "max_completion_tokens" },
-    onEvent: (e: { type: "text_delta"; delta: string } | { type: "toolcall_delta"; toolCallId: string; delta: string }) => void,
+    onEvent: StreamTurnCallback,
     signal?: AbortSignal,
   ): Promise<Message & { role: "assistant" }> {
     const url = `${new URL(this.endpoint).origin}/openai/deployments/${model.id}/chat/completions?api-version=2024-10-21`;
@@ -237,7 +238,7 @@ export class FoundryClient {
     messages: Message[],
     tools: ToolDefinition[],
     token: string,
-    onEvent: (e: { type: "text_delta"; delta: string } | { type: "toolcall_delta"; toolCallId: string; delta: string }) => void,
+    onEvent: StreamTurnCallback,
     signal?: AbortSignal,
   ): Promise<Message & { role: "assistant" }> {
     const url = `${new URL(this.endpoint).origin}/anthropic/v1/messages`;

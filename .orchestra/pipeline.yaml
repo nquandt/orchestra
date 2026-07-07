@@ -45,6 +45,10 @@ workflows:
         run: dotnet build src/Orchestra.Api/Orchestra.Api.csproj -c Debug --no-restore
         needs: [dotnet]
 
+      - id: test-ts
+        run: ./scripts/test-ts.sh
+        needs: [bun]
+
       - id: test
         run: dotnet test tests/Orchestra.Shared.Tests/Orchestra.Shared.Tests.csproj -c Debug --verbosity minimal
         needs: [dotnet]

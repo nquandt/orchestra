@@ -7,6 +7,7 @@ import {
   buildTools,
   type AgentSession,
   type AgentEvent,
+  type ModelProvider,
 } from "@orchestra/agent";
 import {
   announcedMoreWork,
@@ -43,6 +44,8 @@ export class AgentHarness {
   private readonly followUp: AgentHarnessOptions["followUp"];
   private readonly sink: HarnessSink;
   private readonly callbacks: AgentHarnessOptions["callbacks"];
+  private readonly modelProvider?: ModelProvider;
+  private readonly injectedModel?: ModelInfo;
 
   private session?: AgentSession;
   private startTime = Date.now();
@@ -57,7 +60,7 @@ export class AgentHarness {
   private aborted = false;
   private turnRateLimitWaitMs = 0;
   private currentToolArgs: Record<string, unknown> = {};
-  private client?: FoundryClient;
+  private client?: ModelProvider;
 
   private stats: SessionStats = {
     orcaTaskCreates: 0,
@@ -72,6 +75,8 @@ export class AgentHarness {
     this.followUp = options.followUp;
     this.sink = options.sink;
     this.callbacks = options.callbacks ?? {};
+    this.modelProvider = options.modelProvider;
+    this.injectedModel = options.model;
   }
 
   get deliverableContext(): DeliverableContext {
@@ -99,7 +104,7 @@ export class AgentHarness {
     } catch {}
   }
 
-  async listModels(): Promise<Awaited<ReturnType<FoundryClient["listModels"]>>> {
+  async listModels(): Promise<Awaited<ReturnType<ModelProvider["listModels"]>>> {
     if (!this.client) throw new Error("Session not started");
     return this.client.listModels();
   }
@@ -405,29 +410,32 @@ export class AgentHarness {
 
   async run(): Promise<void> {
     this.startTime = Date.now();
-    const foundryCfg = loadFoundryConfig();
-    const client = new FoundryClient({
-      ...foundryCfg,
-      rateLimit: {
-        maxRetries: this.cfg.rateLimit.maxRetries,
-        baseDelayMs: this.cfg.rateLimit.baseDelayMs,
-        maxDelayMs: this.cfg.rateLimit.maxDelayMs,
-        onRateLimited: async ({ attempt, delayMs, error }) => {
-          this.turnRateLimitWaitMs += delayMs;
-          this.log(`Rate limited — waiting ${Math.round(delayMs / 1000)}s (retry ${attempt})`);
-          await this.sink.emit({
-            type: "harness.rate_limited",
-            attempt,
-            delayMs,
-            error,
-            timestamp: Date.now(),
-          });
-          await this.cfg.rateLimit.onRateLimited?.({ attempt, delayMs, error });
+    const client =
+      this.modelProvider ??
+      new FoundryClient({
+        ...loadFoundryConfig(),
+        rateLimit: {
+          maxRetries: this.cfg.rateLimit.maxRetries,
+          baseDelayMs: this.cfg.rateLimit.baseDelayMs,
+          maxDelayMs: this.cfg.rateLimit.maxDelayMs,
+          onRateLimited: async ({ attempt, delayMs, error }) => {
+            this.turnRateLimitWaitMs += delayMs;
+            this.log(`Rate limited — waiting ${Math.round(delayMs / 1000)}s (retry ${attempt})`);
+            await this.sink.emit({
+              type: "harness.rate_limited",
+              attempt,
+              delayMs,
+              error,
+              timestamp: Date.now(),
+            });
+            await this.cfg.rateLimit.onRateLimited?.({ attempt, delayMs, error });
+          },
         },
-      },
-    });
+      });
 
-    const { model } = await resolveModel(this.cfg.requestedModel, client);
+    const model =
+      this.injectedModel ??
+      (await resolveModel(this.cfg.requestedModel, client)).model;
     this.client = client;
     const isResume = (this.cfg.resumeHistory?.length ?? 0) > 0;
     const profile = this.cfg.runtime === "local-tui" ? "local-tui" : "worker";

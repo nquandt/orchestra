@@ -26,6 +26,7 @@
 | [agent-harness.md](agent-harness.md) | `@orchestra/harness` — shared session runtime (Worker + local CLI) |
 | [agent-clients.md](agent-clients.md) | `@orchestra/agent-client` — local/remote session API for TUI and Tauri |
 | [agent-tui.md](agent-tui.md) | `orca agent` interactive TUI — commands, layout, keyboard |
+| [behaviors/README.md](behaviors/README.md) | **Behavior catalog** — expected behaviors, test tiers, how to add tests |
 | [agent-context.md](agent-context.md) | Context limits — rolling memory, prompt composition, continuation policy |
 | [command-pattern.md](command-pattern.md) | `/command (args)` grammar — shared parser, TUI slash commands, CLI dispatch |
 | [events-feed-ui.md](events-feed-ui.md) | Global events activity feed UI spec |
