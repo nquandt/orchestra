@@ -27,4 +27,31 @@ describe("event-reducer", () => {
     const state = applyHarnessEvents(events);
     expect(state.status).toBe("needs_human");
   });
+
+  test("tracks context usage and compaction in transcript", () => {
+    const events: HarnessEvent[] = [
+      {
+        type: "context_compose",
+        turnId: 1,
+        recentIncludedCount: 12,
+        thresholdUsed: 42,
+        estimatedInputTokens: 48_000,
+        contextWindow: 128_000,
+        timestamp: 1,
+      },
+      { type: "context_compress_start", turnId: 1, timestamp: 2 },
+      {
+        type: "context_compress_end",
+        turnId: 1,
+        newSummaryLength: 3200,
+        messagesFolded: 18,
+        timestamp: 3,
+      },
+    ];
+    const state = applyHarnessEvents(events);
+    expect(state.contextUsage?.estimatedTokens).toBe(48_000);
+    expect(state.contextUsage?.contextWindow).toBe(128_000);
+    expect(state.messages.some((m) => m.content.includes("Compacting context"))).toBe(true);
+    expect(state.messages.some((m) => m.content.includes("Context compacted"))).toBe(true);
+  });
 });

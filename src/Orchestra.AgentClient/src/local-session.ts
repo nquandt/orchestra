@@ -1,4 +1,5 @@
 import { join } from "node:path";
+import { readFileSync } from "node:fs";
 import { mkdirSync } from "node:fs";
 import {
   AgentHarness,
@@ -7,7 +8,8 @@ import {
   type HarnessConfig,
   type HarnessEvent,
 } from "@orchestra/harness";
-import { reduceHarnessEvent } from "./event-reducer.js";
+import { reduceHarnessEvent, applyHarnessEvents } from "./event-reducer.js";
+import { rehydrateHistoryFromEvents } from "./resume.js";
 import { SessionStore } from "./session-store.js";
 import type {
   AgentSessionClient,
@@ -23,6 +25,8 @@ export interface RunnableSession extends AgentSessionClient {
   setModel(modelId: string): Promise<string>;
   readonly sessionId?: string;
   readonly sessionDir?: string;
+  /** Reload persisted transcript (if available) into the in-memory transcript. */
+  reloadFromDisk?(): Promise<void>;
 }
 
 export function createLocalSession(opts: LocalSessionOptions): RunnableSession {
@@ -62,6 +66,9 @@ class LocalSession implements RunnableSession {
     this.transcript = reduceHarnessEvent(this.transcript, event);
     this._status = this.transcript.status;
     this.store?.appendEvent(event);
+    if (event.type === "agent.memory_snapshot") {
+      this.store?.saveMemory(event.memory);
+    }
     if (event.type === "harness.started") {
       this.store?.updateStatus("running", event.model);
     }
@@ -102,13 +109,45 @@ class LocalSession implements RunnableSession {
   }
 
   async abort(): Promise<void> {
+    this.followUp.cancel();
     await this.harness?.abort();
+    if (this.runPromise) {
+      try {
+        await this.runPromise;
+      } catch {
+        // run() may reject on provider errors
+      }
+    }
     this._status = "stopped";
   }
 
+  async reloadFromDisk(): Promise<void> {
+    const dir = this.store?.dir;
+    if (!dir) return;
+    const events = this.store?.loadEvents() ?? [];
+    if (events.length > 0) {
+      this.transcript = applyHarnessEvents(events);
+      this._status = this.transcript.status;
+      return;
+    }
+    try {
+      const transcriptPath = join(dir, "transcript.json");
+      const raw = readFileSync(transcriptPath, "utf8");
+      const parsed = JSON.parse(raw) as TranscriptState;
+      this.transcript = parsed;
+      this._status = parsed.status ?? "idle";
+    } catch {
+      // ignore if transcript.json not present
+    }
+  }
+
   dispose(): void {
-    void this.harness?.abort();
-    this.finalizeStore("disposed");
+    void this.shutdown("disposed");
+  }
+
+  private async shutdown(status: string): Promise<void> {
+    await this.abort().catch(() => undefined);
+    this.finalizeStore(status);
   }
 
   private finalizeStore(status: string): void {
@@ -136,6 +175,7 @@ class LocalSession implements RunnableSession {
       autonomousIdleMs: 5_000,
       autoContinueMax: 3,
       orcaAvailable: !!(process.env.ORCA_API_URL && (process.env.ORCA_TOKEN || process.env.AZURE_CLIENT_ID)),
+      runtime: "local-tui",
       rateLimit: { maxRetries: 30, baseDelayMs: 8000, maxDelayMs: 90000 },
     };
 
@@ -149,7 +189,10 @@ class LocalSession implements RunnableSession {
 
   async start(): Promise<void> {
     if (this.runPromise) return;
+    await this.bootHarness();
+  }
 
+  private async bootHarness(): Promise<void> {
     const cwd = this.opts.cwd ?? process.cwd();
     const persist = this.opts.persistSession !== false;
     if (persist) {
@@ -158,10 +201,31 @@ class LocalSession implements RunnableSession {
         mode: this.opts.mode ?? "interactive",
         model: this.opts.model,
         sessionsRoot: this.opts.sessionsRoot,
+        sessionId: this.opts.sessionId,
       });
     }
 
-    this.harness = new AgentHarness(this.buildConfig(), {
+    let resumeHistory: HarnessConfig["resumeHistory"];
+    let resumeMemory: HarnessConfig["resumeMemory"];
+    if (this.store && this.opts.sessionId) {
+      const events = this.store.loadEvents();
+      if (events.length > 0) {
+        this.transcript = applyHarnessEvents(events);
+        this._status = this.transcript.status;
+        resumeHistory = rehydrateHistoryFromEvents(events);
+        resumeMemory = this.store.loadMemoryFromEvents(events) ?? undefined;
+      }
+    }
+
+    const cfg = this.buildConfig();
+    if (resumeHistory && resumeHistory.length > 0) {
+      cfg.resumeHistory = resumeHistory;
+      cfg.resumeTurnId = this.transcript.currentTurnId;
+      cfg.resumeNeedsHuman = this.transcript.status === "needs_human";
+      cfg.resumeMemory = resumeMemory;
+    }
+
+    this.harness = new AgentHarness(cfg, {
       followUp: this.followUp,
       sink: this.sink,
       callbacks: {

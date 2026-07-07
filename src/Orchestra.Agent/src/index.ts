@@ -9,3 +9,4 @@ export { loadFoundryConfig, resolveFoundryConfig, isSandboxFoundryEnv } from "./
 export type { FoundryConfigSource, ResolvedFoundryConfig } from "./config/foundry-config.js";
 export type { FoundryConfig, FoundryAuth, FoundryRateLimitConfig } from "./config/foundry-config.js";
 export { buildTools } from "./tools/index.js";
+export type { SessionMemory } from "./context/types.js";

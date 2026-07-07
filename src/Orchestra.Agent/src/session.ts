@@ -4,6 +4,7 @@ import { buildTools } from "./tools/index.js";
 import { runTurn, type LoopState } from "./loop.js";
 import type { Message, ModelInfo, ToolDefinition } from "./types.js";
 import type { AgentEvent, AgentEventHandler } from "./events.js";
+import type { SessionMemory } from "./context/types.js";
 
 export interface AgentSession {
   prompt(text: string): Promise<void>;
@@ -22,6 +23,10 @@ export interface CreateSessionOptions {
   systemPrompt?: string;
   tools?: ToolDefinition[];
   maxSteps?: number;
+  /** Restored conversation history when resuming a persisted session. */
+  initialHistory?: Message[];
+  /** Restored rolling memory when resuming a persisted session. */
+  initialMemory?: SessionMemory;
 }
 
 export async function resolveModel(
@@ -47,8 +52,9 @@ export function createSession(opts: CreateSessionOptions): AgentSession {
     model: opts.model,
     systemPrompt: opts.systemPrompt ?? "",
     tools: opts.tools ?? buildTools(),
-    history: [] as Message[],
-    maxSteps: opts.maxSteps ?? 50,
+    history: opts.initialHistory ? [...opts.initialHistory] : ([] as Message[]),
+    memory: opts.initialMemory ? { ...opts.initialMemory } : { summary: "" },
+    maxSteps: opts.maxSteps ?? 80,
     handlers: new Set(),
     abortController: null,
   };

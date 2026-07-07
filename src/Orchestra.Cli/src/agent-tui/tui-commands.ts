@@ -1,0 +1,289 @@
+import { z } from "zod";
+import { buildContinuePrompt } from "@orchestra/agent-client";
+import { createLocalSession, type RunnableSession, type TranscriptState } from "@orchestra/agent-client";
+import type { HarnessEvent } from "@orchestra/agent-client";
+import { SlashCommandRegistry } from "../lib/command-pattern.ts";
+import { copyToClipboard } from "./clipboard.js";
+import { commitFromTui } from "./commit.js";
+import { latestAssistantText, rawTranscript, simplifiedTranscript } from "./transcript-export.js";
+
+export const TUI_HELP_TEXT =
+  "/model <id> switch model · /models list deployments · /continue resume task · /new start fresh session · /reload reload active session · /copy last assistant reply · /copys simplified chat · /copya full transcript · /commit AI message · /commit q quick · /commitf force · /help commands · /exit quit";
+
+/** Alias names that inject argv flags before dispatch. */
+const TUI_ALIAS_ARGV: Record<string, { name: string; argv: string[] }> = {
+  copys: { name: "copy", argv: ["--variant", "simplified"] },
+  copya: { name: "copy", argv: ["--variant", "full"] },
+  commitq: { name: "commit", argv: ["--quick"] },
+  commitf: { name: "commit", argv: ["--force"] },
+  commita: { name: "commit", argv: ["--force"] },
+};
+
+export function resolveTuiAlias(name: string, argv: string[]): { name: string; argv: string[] } {
+  const alias = TUI_ALIAS_ARGV[name];
+  if (alias) return { name: alias.name, argv: [...alias.argv, ...argv] };
+  if (name.startsWith("commit") && name !== "commit") {
+    const tail = name.slice("commit".length);
+    const injected: string[] = [];
+    if (tail.includes("f") || tail.startsWith("a")) injected.push("--force");
+    if (tail.includes("q")) injected.push("--quick");
+    return { name: "commit", argv: [...injected, ...argv] };
+  }
+  return { name, argv };
+}
+
+export interface TuiCommandDeps {
+  sessionRef: { current: RunnableSession | null };
+  sessionIdRef: { current: string | null };
+  runtime: { exit: () => void };
+  prompt?: string;
+  cwd?: string;
+  model?: string;
+  autonomous?: boolean;
+  scratchDir?: string;
+  setInput: (value: string) => void;
+  setError: (value: string | null) => void;
+  setNotice: (value: string | null) => void;
+  setSessionDir: (value: string | null) => void;
+  setTranscript: (value: TranscriptState | ((prev: TranscriptState) => TranscriptState)) => void;
+  newSession: () => Promise<void>;
+  refreshTranscript: () => void;
+}
+
+const modelArgsSchema = z.object({
+  modelId: z.string().optional(),
+});
+
+const copyArgsSchema = z.object({
+  variant: z.enum(["latest", "simplified", "full"]).optional().default("latest"),
+});
+
+const commitArgsSchema = z.object({
+  force: z.boolean().optional().default(false),
+  quick: z.boolean().optional().default(false),
+  variant: z.string().optional(),
+});
+
+function requireSession(deps: TuiCommandDeps): RunnableSession {
+  const session = deps.sessionRef.current;
+  if (!session) throw new Error("No active session");
+  return session;
+}
+
+export function createTuiCommandRegistry(): SlashCommandRegistry<TuiCommandDeps> {
+  const registry = new SlashCommandRegistry<TuiCommandDeps>();
+
+  registry.register({
+    name: "continue",
+    description: "Resume the active task with an explicit continuation prompt",
+    handler: async (deps) => {
+      deps.setInput("");
+      const session = requireSession(deps);
+      const state = session.getTranscript();
+      const lastAssistant = latestAssistantText(state.messages);
+      const continuation = buildContinuePrompt({
+        lastAssistantText: lastAssistant ?? "",
+        sessionGoal: deps.prompt?.trim() ?? "",
+      });
+      await session.submitFollowUp(continuation);
+      deps.refreshTranscript();
+      deps.setNotice("Sent /continue prompt to agent");
+      deps.setError(null);
+    },
+  });
+
+  registry.register({
+    name: "new",
+    description: "Start a fresh agent session",
+    handler: async (deps) => {
+      deps.setInput("");
+      await deps.newSession();
+    },
+  });
+
+  registry.register({
+    name: "reload",
+    description: "Reload and resume the active session",
+    handler: async (deps) => {
+      deps.setInput("");
+      const prev = deps.sessionRef.current;
+      const prevSessionId = prev?.sessionId ?? deps.sessionIdRef.current;
+      const prevPrompt = deps.prompt?.trim() ?? "";
+
+      if (prev) {
+        await prev.abort().catch(() => undefined);
+        prev.dispose();
+      }
+
+      deps.setError(null);
+      deps.setNotice(null);
+
+      const session = createLocalSession({
+        prompt: prevPrompt,
+        cwd: deps.cwd,
+        model: deps.model,
+        scratchDir: deps.scratchDir,
+        mode: deps.autonomous ? "autonomous" : "interactive",
+        persistSession: true,
+        sessionId: prevSessionId ?? undefined,
+        onEvent: (_event: HarnessEvent) => {
+          deps.setTranscript(session.getTranscript());
+          if (session.sessionDir) deps.setSessionDir(session.sessionDir);
+        },
+      });
+
+      deps.sessionRef.current = session;
+      deps.sessionIdRef.current = session.sessionId ?? deps.sessionIdRef.current;
+      if (session.sessionDir) deps.setSessionDir(session.sessionDir);
+
+      await session.start();
+      deps.setTranscript(session.getTranscript());
+      deps.setNotice(
+        `Reloaded + resumed · session=${session.sessionId ?? "unknown"} · log=${session.sessionDir ?? "(none)"}`,
+      );
+    },
+  });
+
+  registry.register({
+    name: "exit",
+    description: "Quit the TUI",
+    handler: async (deps) => {
+      deps.setInput("");
+      const session = deps.sessionRef.current;
+      if (session) {
+        await session.abort().catch(() => undefined);
+        session.dispose();
+        deps.sessionRef.current = null;
+      }
+      deps.runtime.exit();
+    },
+  });
+
+  registry.register({
+    name: "help",
+    description: "Show slash commands",
+    handler: (deps) => {
+      deps.setNotice(TUI_HELP_TEXT);
+      deps.setInput("");
+    },
+  });
+
+  registry.register({
+    name: "copy",
+    description: "Copy transcript text to clipboard",
+    aliases: ["copys", "copya"],
+    argsSchema: copyArgsSchema,
+    handler: async (deps, args) => {
+      deps.setInput("");
+      const session = requireSession(deps);
+      const state = session.getTranscript();
+      let payload: string | null;
+      let label: string;
+
+      switch (args.variant) {
+        case "simplified":
+          payload = simplifiedTranscript(state);
+          label = "simplified transcript";
+          break;
+        case "full":
+          payload = rawTranscript(state);
+          label = "full transcript";
+          break;
+        default:
+          payload = latestAssistantText(state.messages);
+          label = "latest assistant reply";
+      }
+
+      if (!payload?.trim()) {
+        deps.setNotice(`Nothing to copy for ${label}`);
+        deps.setError(null);
+        return;
+      }
+      await copyToClipboard(payload);
+      deps.setNotice(`Copied ${label} (${payload.length} chars) to clipboard`);
+      deps.setError(null);
+    },
+  });
+
+  registry.register({
+    name: "models",
+    description: "List available model deployments",
+    handler: async (deps) => {
+      const session = requireSession(deps);
+      const models = await session.listModels();
+      deps.setNotice(models.length ? `Models: ${models.join(", ")}` : "No models found");
+      deps.setError(null);
+      deps.setInput("");
+    },
+  });
+
+  registry.register({
+    name: "model",
+    description: "Switch model deployment",
+    argsSchema: modelArgsSchema,
+    positionalField: "modelId",
+    handler: async (deps, args) => {
+      const modelId = args.modelId?.trim() ?? "";
+      if (!modelId) {
+        deps.setNotice("Usage: /model <deployment-id>  (try /models to list)");
+        deps.setInput("");
+        return;
+      }
+      const session = requireSession(deps);
+      const label = await session.setModel(modelId);
+      deps.refreshTranscript();
+      deps.setNotice(`Switched to ${label}`);
+      deps.setError(null);
+      deps.setInput("");
+    },
+  });
+
+  registry.register({
+    name: "commit",
+    description: "Stage and commit with an AI-generated message from the diff",
+    aliases: ["commitf", "commita", "commitq"],
+    argsSchema: commitArgsSchema,
+    positionalField: "variant",
+    handler: async (deps, args, raw) => {
+      deps.setInput("");
+      deps.setError(null);
+      deps.setNotice(null);
+      const session = requireSession(deps);
+      const state = session.getTranscript();
+      const quick =
+        args.quick || args.variant === "q" || args.variant === "quick" || args.variant === "Q";
+      if (!quick) deps.setNotice("Generating commit message…");
+      try {
+        const { sha, message } = await commitFromTui({
+          quick,
+          transcript: state,
+          prefix: "[orchestra]",
+          sessionGoal: deps.prompt?.trim() || undefined,
+          cwd: deps.cwd,
+          model: deps.model,
+          force: args.force,
+        });
+        deps.setNotice(`Committed via ${raw.split(/\s+/)[0]} · ${sha.slice(0, 12)} · ${message.slice(0, 80)}`);
+      } catch (err) {
+        deps.setError((err as Error).message);
+      }
+    },
+  });
+
+  return registry;
+}
+
+const defaultRegistry = createTuiCommandRegistry();
+
+export async function dispatchTuiCommand(
+  text: string,
+  deps: TuiCommandDeps,
+  registry: SlashCommandRegistry<TuiCommandDeps> = defaultRegistry,
+): Promise<"not_a_command" | "handled"> {
+  const result = await registry.dispatch(text, deps, { resolveAlias: resolveTuiAlias });
+  if (result === "not_a_command") return "not_a_command";
+  if (result === "handled") return "handled";
+  deps.setError(result.message);
+  deps.setInput("");
+  return "handled";
+}

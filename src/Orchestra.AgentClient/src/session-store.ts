@@ -3,6 +3,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { randomBytes } from "node:crypto";
 import type { HarnessEvent } from "@orchestra/harness";
+import type { SessionMemory } from "@orchestra/agent";
 import type { TranscriptState } from "./transcript-types.js";
 
 /** Global Orchestra config + session history (matches CLI `~/.orca`). */
@@ -25,6 +26,8 @@ export interface SessionStoreOptions {
   model?: string;
   /** Override base dir (default `~/.orca/sessions`). */
   sessionsRoot?: string;
+  /** Reuse an existing persisted session directory id. */
+  sessionId?: string;
 }
 
 export class SessionStore {
@@ -33,25 +36,37 @@ export class SessionStore {
   private readonly eventsPath: string;
   private readonly logPath: string;
   private readonly metaPath: string;
+  private readonly memoryPath: string;
 
   constructor(opts: SessionStoreOptions) {
-    const ts = new Date().toISOString().replace(/[-:]/g, "").replace(/\..+/, "");
-    this.id = `${ts}-${randomBytes(3).toString("hex")}`;
     const root = opts.sessionsRoot ?? SESSIONS_DIR;
+    this.id = opts.sessionId ?? (() => {
+      const ts = new Date().toISOString().replace(/[-:]/g, "").replace(/\..+/, "");
+      return `${ts}-${randomBytes(3).toString("hex")}`;
+    })();
     this.dir = join(root, this.id);
     mkdirSync(this.dir, { recursive: true });
     this.eventsPath = join(this.dir, "events.jsonl");
     this.logPath = join(this.dir, "session.log");
     this.metaPath = join(this.dir, "meta.json");
-    this.writeMeta({
-      id: this.id,
-      startedAt: new Date().toISOString(),
-      cwd: opts.cwd,
-      mode: opts.mode,
-      model: opts.model,
-      status: "started",
-    });
-    this.log("info", `session started · cwd=${opts.cwd}`);
+    this.memoryPath = join(this.dir, "memory.json");
+
+    // If resuming, keep prior meta if it exists.
+    // Otherwise create fresh meta/log header.
+    try {
+      const existing = readFileSync(this.metaPath, "utf8");
+      if (!existing) throw new Error("empty");
+    } catch {
+      this.writeMeta({
+        id: this.id,
+        startedAt: new Date().toISOString(),
+        cwd: opts.cwd,
+        mode: opts.mode,
+        model: opts.model,
+        status: "started",
+      });
+      this.log("info", `session started · cwd=${opts.cwd}`);
+    }
   }
 
   private writeMeta(meta: SessionMeta): void {
@@ -60,6 +75,42 @@ export class SessionStore {
 
   appendEvent(event: HarnessEvent): void {
     appendFileSync(this.eventsPath, `${JSON.stringify(event)}\n`);
+  }
+
+  loadEvents(): HarnessEvent[] {
+    try {
+      const raw = readFileSync(this.eventsPath, "utf8");
+      return raw
+        .split("\n")
+        .filter((line) => line.trim().length > 0)
+        .map((line) => JSON.parse(line) as HarnessEvent);
+    } catch {
+      return [];
+    }
+  }
+
+  saveMemory(memory: SessionMemory): void {
+    writeFileSync(this.memoryPath, `${JSON.stringify(memory, null, 2)}\n`);
+  }
+
+  loadMemory(): SessionMemory | null {
+    try {
+      const raw = readFileSync(this.memoryPath, "utf8");
+      return JSON.parse(raw) as SessionMemory;
+    } catch {
+      return null;
+    }
+  }
+
+  /** Latest memory from memory.json or the last agent.memory_snapshot event. */
+  loadMemoryFromEvents(events: HarnessEvent[]): SessionMemory | null {
+    const fromFile = this.loadMemory();
+    if (fromFile) return fromFile;
+    for (let i = events.length - 1; i >= 0; i--) {
+      const event = events[i];
+      if (event?.type === "agent.memory_snapshot") return event.memory;
+    }
+    return null;
   }
 
   log(level: "info" | "error" | "warn", message: string): void {

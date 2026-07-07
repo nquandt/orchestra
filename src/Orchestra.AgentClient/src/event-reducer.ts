@@ -1,5 +1,6 @@
 import { stripNeedsHumanToken, extractAssistantText } from "@orchestra/harness";
 import type { HarnessEvent } from "@orchestra/harness";
+import { formatCompactionMessage } from "./context-format.js";
 import type { HarnessStatus, TranscriptMessage, TranscriptState } from "./transcript-types.js";
 
 export function createEmptyTranscript(): TranscriptState {
@@ -61,6 +62,15 @@ export function reduceHarnessEvent(state: TranscriptState, event: HarnessEvent):
       next.status = "idle";
       next.model = event.model;
       push({ role: "log", content: `Session started · model ${event.model}`, timestamp: event.timestamp });
+      break;
+
+    case "harness.resumed":
+      next.model = event.model;
+      push({
+        role: "log",
+        content: `Session resumed · model ${event.model} · ${event.restoredMessages} messages restored`,
+        timestamp: event.timestamp,
+      });
       break;
 
     case "harness.model_changed":
@@ -200,6 +210,38 @@ export function reduceHarnessEvent(state: TranscriptState, event: HarnessEvent):
           logLevel: "error",
         });
       }
+      break;
+
+    case "context_compose":
+      next.contextUsage = {
+        estimatedTokens: event.estimatedInputTokens,
+        contextWindow: event.contextWindow,
+        recentIncludedCount: event.recentIncludedCount,
+      };
+      break;
+
+    case "context_compress_start":
+      push({
+        role: "log",
+        content: "⊙ Compacting context…",
+        timestamp: event.timestamp,
+      });
+      break;
+
+    case "context_compress_end":
+      push({
+        role: "log",
+        content: formatCompactionMessage(event.messagesFolded, event.newSummaryLength),
+        timestamp: event.timestamp,
+      });
+      break;
+
+    case "context_retry":
+      push({
+        role: "system",
+        content: `↻ Context retry (${event.reason}) · attempt ${event.attempt}/${event.maxAttempts}`,
+        timestamp: event.timestamp,
+      });
       break;
 
     default:

@@ -29,7 +29,7 @@ orca agent tui [options]
 
 ## Layout
 
-Fullscreen alternate buffer (`bufferMode: "alternate"` in CLI config).
+Fullscreen alternate buffer (`bufferMode: "alternate"` in CLI config). Native terminal mouse selection does not work in the alternate buffer — use `/copy`, `/copys`, or `/copya` to copy transcript text to the system clipboard.
 
 ```
 ┌─ Orchestra Agent ─────────────────────────────────────────────────┐
@@ -55,11 +55,27 @@ Implementation: `src/Orchestra.Cli/src/agent-tui/App.tsx` using `@bunli/tui` / O
 | Mouse wheel / trackpad | Scroll transcript when pointer is over it (`useMouse` enabled for agent TUI) |
 | Ctrl+C | `session.abort()` then exit |
 | `/exit` | Quit session |
+| `/copy` | Copy latest assistant reply to clipboard |
+| `/copys` | Copy simplified chat (user + assistant only) to clipboard |
+| `/copya` | Copy full transcript (includes tools/system) to clipboard |
 | `/model <id>` | Switch Foundry deployment mid-session |
 | `/models` | List available deployments |
 | `/help` | Show slash commands |
+| `/continue` | Resume the active task with an explicit continuation prompt |
+| `/new` | Start a fresh agent session |
+| `/reload` | Reload and resume the active session |
 
 Launch with a specific model: `orca agent --model <deployment-id>` (default: `gpt-5.4-nano`).
+
+## Slash command dispatch
+
+TUI slash commands use the shared `/command (args)` grammar from [`command-pattern.md`](command-pattern.md):
+
+- **Parser + registry:** `src/Orchestra.Cli/src/lib/command-pattern.ts` (`parseCommandText`, `SlashCommandRegistry`)
+- **TUI handlers:** `src/Orchestra.Cli/src/agent-tui/tui-commands.ts` (registers `model`, `continue`, `new`, `reload`, `copy`, …)
+- **Input loop:** `App.tsx` calls `dispatchTuiCommand()` before sending text to the agent
+
+Aliases (`/copys`, `/copya`, `/commitf`, `/commitq`) inject argv flags before dispatch. `/commit` drafts a message via a one-shot agent from the staged diff; `/commit q` uses the instant heuristic. Plain `continue` / `yes` chat input is **not** steered — use `/continue`. Regular chat input (no leading `/`) is forwarded to the agent as a follow-up.
 
 ## Session logs
 
@@ -69,6 +85,7 @@ Every local session is persisted under `~/.orca/sessions/<id>/`:
 |------|----------|
 | `session.log` | Human-readable timestamped log (errors, harness messages) |
 | `events.jsonl` | Full harness event stream (one JSON object per line) |
+| `memory.json` | Latest rolling `SessionMemory` snapshot (for `/reload`) |
 | `transcript.json` | Final transcript snapshot on exit |
 | `meta.json` | Session id, cwd, model, status, timestamps |
 

@@ -15,11 +15,19 @@ export interface TranscriptMessage {
   logLevel?: "info" | "error";
 }
 
+/** Rolling estimate from the latest context_compose event. */
+export interface ContextUsage {
+  estimatedTokens: number;
+  contextWindow: number;
+  recentIncludedCount: number;
+}
+
 export interface TranscriptState {
   messages: TranscriptMessage[];
   status: HarnessStatus;
   currentTurnId: number;
   model?: string;
+  contextUsage?: ContextUsage;
 }
 
 export interface AgentSessionClient {
@@ -44,6 +52,8 @@ export interface LocalSessionOptions {
   persistSession?: boolean;
   /** Override sessions root (default ~/.orca/sessions). */
   sessionsRoot?: string;
+  /** Resume into an existing persisted session directory id. */
+  sessionId?: string;
   onEvent?: (event: HarnessEvent) => void;
 }
 

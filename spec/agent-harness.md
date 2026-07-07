@@ -61,7 +61,9 @@ await harness.abort();
 | `turn-outcome.ts` | NEEDS_HUMAN detection, assistant text extraction |
 | `deliverables.ts` | Auto-continue heuristics, scratch-path checks |
 | `follow-up-queue.ts` | `QueueFollowUpSource` for in-process follow-ups |
-| `prompt-directives.ts` | System prompt blocks (cwd, scratch, orca CLI, autonomous) |
+| `prompt-directives.ts` | User-prompt blocks (cwd, scratch, orca CLI, autonomous) |
+| `system-prompt.ts` | Model system prompt (`worker` vs `local-tui` profiles) |
+| `continue-prompt.ts` | `/continue` continuation prompt builder |
 | `stream-throttle.ts` | Batched `message_update` / tool flush for SB |
 
 ## Adapter interfaces

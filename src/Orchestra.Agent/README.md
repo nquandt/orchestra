@@ -62,6 +62,20 @@ bun run src/cli.ts run --prompt "list the files in this repo" [--json-events]
 Exit codes: `0` clean stop, `2` needs-human (`[[[ORCHESTRA:NEEDS_HUMAN]]]`
 token present in the prompt), `1` error, `3` rate-limit.
 
+Default **max tool steps per turn:** `80` (`CreateSessionOptions.maxSteps`). Raises the per-turn tool loop cap for long multi-file edits; surfaced in `agent_end` when exhausted.
+
+## Search tool (grep / ripgrep)
+
+The `grep` tool prefers **ripgrep** in this order:
+
+1. **`@vscode/ripgrep`** — platform-specific binary shipped as an npm dependency (used by `bun install` / package consumers)
+2. **`rg` on PATH** — e.g. Homebrew, Linux packages, worker Docker image
+3. **Pure-JS fallback** — slower recursive scan when neither is available (e.g. a standalone `bunli` binary with no `node_modules`)
+
+Tool failures never crash the agent loop — they return `{ isError: true }` to the model.
+
+For **`orca` installed outside this repo**: run `bun install` in the CLI package (or install a published package that pulls `@orchestra/agent`) to get bundled ripgrep. Standalone compiled binaries still work via the JS fallback.
+
 ## SDK usage
 
 ```ts

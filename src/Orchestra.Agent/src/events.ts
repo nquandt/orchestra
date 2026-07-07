@@ -1,4 +1,5 @@
 import type { Message, StopReason } from "./types.js";
+import type { SessionMemory } from "./context/types.js";
 
 /**
  * Event field names intentionally mirror the previous pi event shapes closely
@@ -9,6 +10,11 @@ import type { Message, StopReason } from "./types.js";
 export type AgentEvent =
   | { type: "turn_start"; timestamp: number }
   | { type: "turn_end"; timestamp: number }
+  | { type: "context_compose"; timestamp: number; recentIncludedCount: number; thresholdUsed: number; estimatedInputTokens: number; contextWindow: number }
+  | { type: "context_compress_start"; timestamp: number }
+  | { type: "context_compress_end"; timestamp: number; newSummaryLength: number; messagesFolded: number }
+  | { type: "context_retry"; timestamp: number; reason: "length" | "context_error"; attempt: number; maxAttempts: number }
+  | { type: "memory_snapshot"; timestamp: number; memory: SessionMemory }
   | {
       type: "message_update";
       assistantMessageEvent: { type: "text_delta"; delta: string; partial?: { model?: string } };

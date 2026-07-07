@@ -17,6 +17,7 @@ import {
 } from "./deliverables.js";
 import { QueueFollowUpSource } from "./follow-up-queue.js";
 import { buildPrompt, resolveIdleTimeoutMs } from "./prompt-directives.js";
+import { resolveSystemPrompt } from "./system-prompt.js";
 import {
   createStreamState,
   flushAllStreams,
@@ -92,6 +93,7 @@ export class AgentHarness {
 
   async abort(): Promise<void> {
     this.aborted = true;
+    this.followUp.cancel?.();
     try {
       await this.session?.abort();
     } catch {}
@@ -118,6 +120,30 @@ export class AgentHarness {
       timestamp: Date.now(),
     });
     return label;
+  }
+
+  private async safeRunTurn(startPrompt: () => Promise<unknown>, label: string): Promise<boolean> {
+    try {
+      return await this.runTurn(startPrompt, label);
+    } catch (err) {
+      if (err instanceof RateLimitError) throw err;
+      const msg = (err as Error).message ?? String(err);
+      this.log(`${label} failed: ${msg}`);
+      this.lastTurnNeedsHuman = true;
+      await this.sink.emit({
+        type: "agent_end",
+        turnCount: this.currentTurnId,
+        messageCount: 0,
+        needsHuman: true,
+        autonomousExit: false,
+        prematureStop: false,
+        reason: msg,
+        source: "none",
+        hasError: true,
+        error: msg,
+      });
+      return false;
+    }
   }
 
   private async runTurn(startPrompt: () => Promise<unknown>, label: string): Promise<boolean> {
@@ -213,7 +239,58 @@ export class AgentHarness {
           break;
         }
 
+        case "context_compose":
+          await this.sink.emit({
+            type: "context_compose",
+            turnId: this.currentTurnId,
+            recentIncludedCount: event.recentIncludedCount,
+            thresholdUsed: event.thresholdUsed,
+            estimatedInputTokens: event.estimatedInputTokens,
+            contextWindow: event.contextWindow,
+            timestamp: Date.now(),
+          });
+          break;
+
+        case "context_compress_start":
+          await this.sink.emit({
+            type: "context_compress_start",
+            turnId: this.currentTurnId,
+            timestamp: Date.now(),
+          });
+          break;
+
+        case "context_compress_end":
+          await this.sink.emit({
+            type: "context_compress_end",
+            turnId: this.currentTurnId,
+            newSummaryLength: event.newSummaryLength,
+            messagesFolded: event.messagesFolded,
+            timestamp: Date.now(),
+          });
+          break;
+
+        case "context_retry":
+          await this.sink.emit({
+            type: "context_retry",
+            turnId: this.currentTurnId,
+            reason: event.reason,
+            attempt: event.attempt,
+            maxAttempts: event.maxAttempts,
+            timestamp: Date.now(),
+          });
+          break;
+
+        case "memory_snapshot":
+          await this.sink.emit({
+            type: "agent.memory_snapshot",
+            turnId: this.currentTurnId,
+            memory: event.memory,
+            timestamp: Date.now(),
+          });
+          break;
+
         case "message_end":
+
           await flushAllStreams(this.sink, this.stream);
           if (event.message?.role === "assistant") {
             this.lastAssistantText = extractAssistantText(event.message);
@@ -352,21 +429,42 @@ export class AgentHarness {
 
     const { model } = await resolveModel(this.cfg.requestedModel, client);
     this.client = client;
-    this.session = createSession({ cwd: this.cfg.cwd, model, client, tools: buildTools() });
+    const isResume = (this.cfg.resumeHistory?.length ?? 0) > 0;
+    const profile = this.cfg.runtime === "local-tui" ? "local-tui" : "worker";
+    this.session = createSession({
+      cwd: this.cfg.cwd,
+      model,
+      client,
+      tools: buildTools(),
+      systemPrompt: resolveSystemPrompt(this.cfg.cwd, this.cfg.mode, profile),
+      initialHistory: this.cfg.resumeHistory,
+      initialMemory: this.cfg.resumeMemory,
+    });
     this.subscribeToSession();
 
-    await this.sink.emit({
-      type: "harness.started",
-      model: `${model.publisher}/${model.id}`,
-      promptLength: this.cfg.initialPrompt.length,
-      timestamp: Date.now(),
-    });
+    if (isResume) {
+      this.currentTurnId = this.cfg.resumeTurnId ?? 0;
+      this.lastTurnNeedsHuman = this.cfg.resumeNeedsHuman ?? false;
+      await this.sink.emit({
+        type: "harness.resumed",
+        model: `${model.publisher}/${model.id}`,
+        restoredMessages: this.cfg.resumeHistory!.length,
+        timestamp: Date.now(),
+      });
+    } else {
+      await this.sink.emit({
+        type: "harness.started",
+        model: `${model.publisher}/${model.id}`,
+        promptLength: this.cfg.initialPrompt.length,
+        timestamp: Date.now(),
+      });
+    }
 
     const fullPrompt = buildPrompt(this.cfg, this.cfg.initialPrompt);
     const skipInitialTurn =
-      this.cfg.mode === "interactive" && !this.cfg.initialPrompt.trim();
+      (this.cfg.mode === "interactive" && !this.cfg.initialPrompt.trim()) || isResume;
     if (!skipInitialTurn) {
-      await this.runTurn(() => this.session!.prompt(fullPrompt), "Prompt");
+      await this.safeRunTurn(() => this.session!.prompt(fullPrompt), "Prompt");
     }
 
     let autoContinueAttempts = 0;
@@ -402,7 +500,7 @@ export class AgentHarness {
       });
 
       const turnsBefore = this.currentTurnId;
-      await this.runTurn(() => this.session!.prompt(followUpText), "Auto-continue");
+      await this.safeRunTurn(() => this.session!.prompt(followUpText), "Auto-continue");
       if (this.currentTurnId === turnsBefore) break;
     }
 
@@ -432,7 +530,7 @@ export class AgentHarness {
         timestamp: Date.now(),
       });
 
-      await this.runTurn(() => this.session!.prompt(next), "Follow-up");
+      await this.safeRunTurn(() => this.session!.prompt(next), "Follow-up");
     }
 
     try {

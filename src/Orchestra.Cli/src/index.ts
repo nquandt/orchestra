@@ -12,7 +12,10 @@ import pipeline from "./commands/pipeline.ts";
 import { applyAgentArgvDefaults } from "./lib/agent-argv.ts";
 import { assertKnownFlags } from "./lib/strict-args.ts";
 
-const commandTree = [task, job, git, whoami, login, logout, agent, pipeline];
+import commit from "./commands/commit.ts";
+import cmd from "./commands/cmd.ts";
+
+const commandTree = [task, job, git, commit, cmd, whoami, login, logout, agent, pipeline];
 
 // `orca agent --prompt` → `orca agent run --prompt` (backward compat).
 applyAgentArgvDefaults();
@@ -36,6 +39,8 @@ const cli = await createCLI({
 cli.command(task);
 cli.command(job);
 cli.command(git);
+cli.command(commit);
+cli.command(cmd);
 cli.command(whoami);
 cli.command(login);
 cli.command(logout);

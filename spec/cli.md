@@ -39,6 +39,8 @@ COMMANDS:
   task          Manage tasks (create, list, update, complete, fail)
   job           Manage jobs (list, status, events, inspect, cancel)
   agent         Local coding agent (TUI in TTY, run for scripts)
+  commit        Stage and commit local changes (human dev workflow)
+  cmd           Run a slash-style command string (e.g. orca cmd "/job list")
   project       Manage projects
   git           Git helpers (branch, push, pr)
   whoami        Show current agent identity and context
@@ -173,6 +175,33 @@ orca job cancel <id>      Cancel a running job
 
 `orca job inspect` calls `GET /api/jobs/{id}/diagnostics` and reports blockers such as
 `handoff_has_mergeable_changes_false`, `no_git_commit_sha`, or `pr_create_failed`.
+
+---
+
+### `orca commit` — Local Git Commit (human dev)
+
+For **local development** only — not used inside cloud sandboxes (the worker auto-commits).
+
+```
+orca commit --message "Fix login bug"     # Stage all + commit with [orchestra] prefix
+```
+
+The TUI `/commit` slash command runs a one-shot agent session to draft a subject/body from the staged `git diff`. Use `/commit q` (or `/commitq`) for the instant heuristic (transcript + diff stat). For manual commits from the shell, use `orca commit --message`.
+
+`--force` / `/commitf` passes `--no-verify` to `git commit`.
+
+See [command-pattern.md](command-pattern.md) for TUI slash dispatch. Cloud agents must **not** run `git commit` — see [limits-and-concurrency.md](limits-and-concurrency.md).
+
+---
+
+### `orca cmd` — Slash-style command dispatch
+
+```
+orca cmd "/job list"
+orca cmd "/job status abc123def456"
+```
+
+Uses the shared `CommandRegistry` in `src/Orchestra.Cli/src/lib/orca-commands.ts`. The bunli subcommands `orca job list` and `orca job status` call the same handlers.
 
 ---
 

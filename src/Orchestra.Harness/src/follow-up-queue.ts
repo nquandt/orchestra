@@ -18,6 +18,11 @@ export class QueueFollowUpSource implements FollowUpSource {
     }
   }
 
+  /** Unblock an idle wait immediately (e.g. on abort/exit). */
+  cancel(): void {
+    this.wakeIdleWaiter();
+  }
+
   waitForFollowUp(ms: number): Promise<string | null> {
     return new Promise((resolve) => {
       if (this.queue.length > 0) {

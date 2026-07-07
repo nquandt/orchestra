@@ -3,9 +3,12 @@ import { useEffect, useRef, useState, type RefObject } from "react";
 import type { ScrollBoxRenderable } from "@opentui/core";
 import { useKeyboard } from "@bunli/tui";
 import { useRuntime } from "@bunli/runtime/app";
-import { createLocalSession, type RunnableSession } from "@orchestra/agent-client";
+import { createLocalSession, type RunnableSession, formatContextUsage } from "@orchestra/agent-client";
 import type { HarnessEvent } from "@orchestra/agent-client";
 import type { TranscriptState } from "@orchestra/agent-client";
+
+import { dispatchTuiCommand } from "./tui-commands.js";
+import { isVagueFollowUp } from "@orchestra/agent-client";
 
 export interface AgentTuiProps {
   prompt?: string;
@@ -14,9 +17,6 @@ export interface AgentTuiProps {
   autonomous?: boolean;
   scratchDir?: string;
 }
-
-const HELP_TEXT =
-  "/model <id> switch model · /models list deployments · /help commands · /exit quit";
 
 function scrollTranscriptBy(scrollRef: RefObject<ScrollBoxRenderable | null>, delta: number): void {
   const sb = scrollRef.current;
@@ -43,6 +43,7 @@ export function AgentTuiApp({ prompt, cwd, model, autonomous, scratchDir }: Agen
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [sessionDir, setSessionDir] = useState<string | null>(null);
+  const sessionIdRef = useRef<string | null>(null);
 
   useEffect(() => {
     const session = createLocalSession({
@@ -59,13 +60,19 @@ export function AgentTuiApp({ prompt, cwd, model, autonomous, scratchDir }: Agen
     });
     sessionRef.current = session;
 
-    void session.start().catch((err) => {
+    void session.start().then(() => {
+      sessionIdRef.current = session.sessionId ?? null;
+      if (session.sessionDir) setSessionDir(session.sessionDir);
+    }).catch((err) => {
       setError((err as Error).message);
       setTranscript(session.getTranscript());
     });
     if (session.sessionDir) setSessionDir(session.sessionDir);
 
-    return () => session.dispose();
+    return () => {
+      sessionRef.current = null;
+      session.dispose();
+    };
   }, [prompt, cwd, model, autonomous, scratchDir]);
 
   useEffect(() => {
@@ -74,7 +81,15 @@ export function AgentTuiApp({ prompt, cwd, model, autonomous, scratchDir }: Agen
 
   useKeyboard((key) => {
     if (key.ctrl && key.name === "c") {
-      void sessionRef.current?.abort().finally(() => runtime.exit());
+      void (async () => {
+        const session = sessionRef.current;
+        if (session) {
+          await session.abort().catch(() => undefined);
+          session.dispose();
+          sessionRef.current = null;
+        }
+        runtime.exit();
+      })();
       return;
     }
 
@@ -98,50 +113,70 @@ export function AgentTuiApp({ prompt, cwd, model, autonomous, scratchDir }: Agen
     if (sessionRef.current) setTranscript(sessionRef.current.getTranscript());
   };
 
+  const newSession = async () => {
+    const prev = sessionRef.current;
+    if (prev) {
+      try {
+        await prev.abort();
+      } finally {
+        prev.dispose();
+      }
+    }
+
+    setError(null);
+    setNotice(null);
+    setTranscript({ messages: [], status: "idle", currentTurnId: 0 });
+    setSessionDir(null);
+
+    const session = createLocalSession({
+      prompt: prompt?.trim() ?? "",
+      cwd,
+      model,
+      scratchDir,
+      mode: autonomous ? "autonomous" : "interactive",
+      persistSession: true,
+      onEvent: (_event: HarnessEvent) => {
+        setTranscript(session.getTranscript());
+        if (session.sessionDir) setSessionDir(session.sessionDir);
+      },
+    });
+
+    sessionRef.current = session;
+    sessionIdRef.current = session.sessionId ?? null;
+    if (session.sessionDir) setSessionDir(session.sessionDir);
+
+    void session.start().catch((err) => {
+      setError((err as Error).message);
+      setTranscript(session.getTranscript());
+    });
+  };
+
   const submit = async () => {
     const text = input.trim();
     if (!text || !sessionRef.current) return;
 
-    if (text === "/exit") {
-      await sessionRef.current.abort();
-      runtime.exit();
-      return;
-    }
+    const commandResult = await dispatchTuiCommand(text, {
+      sessionRef,
+      sessionIdRef,
+      runtime,
+      prompt,
+      cwd,
+      model,
+      autonomous,
+      scratchDir,
+      setInput,
+      setError,
+      setNotice,
+      setSessionDir,
+      setTranscript,
+      newSession,
+      refreshTranscript,
+    });
+    if (commandResult === "handled") return;
 
-    if (text === "/help") {
-      setNotice(HELP_TEXT);
+    if (isVagueFollowUp(text)) {
       setInput("");
-      return;
-    }
-
-    if (text === "/models") {
-      try {
-        const models = await sessionRef.current.listModels();
-        setNotice(models.length ? `Models: ${models.join(", ")}` : "No models found");
-        setError(null);
-      } catch (err) {
-        setError((err as Error).message);
-      }
-      setInput("");
-      return;
-    }
-
-    if (text.startsWith("/model")) {
-      const modelId = text.slice("/model".length).trim();
-      if (!modelId) {
-        setNotice("Usage: /model <deployment-id>  (try /models to list)");
-        setInput("");
-        return;
-      }
-      try {
-        const label = await sessionRef.current.setModel(modelId);
-        refreshTranscript();
-        setNotice(`Switched to ${label}`);
-        setError(null);
-      } catch (err) {
-        setError((err as Error).message);
-      }
-      setInput("");
+      setNotice("Use /continue to resume the active task (plain 'continue' is not steered).");
       return;
     }
 
@@ -155,10 +190,11 @@ export function AgentTuiApp({ prompt, cwd, model, autonomous, scratchDir }: Agen
   const activeModel = transcript.model ?? model ?? "not connected";
   const statusLine = [
     transcript.status,
+    transcript.contextUsage ? formatContextUsage(transcript.contextUsage) : null,
     cwd ? `cwd: ${cwd}` : "",
     `model: ${activeModel}`,
     "PgUp/PgDn scroll",
-    "wheel scroll",
+    "/copy clipboard",
     "Ctrl+C abort",
   ]
     .filter(Boolean)
@@ -191,7 +227,9 @@ export function AgentTuiApp({ prompt, cwd, model, autonomous, scratchDir }: Agen
                     ? `Assistant: ${msg.content}${msg.isStreaming ? "▌" : ""}`
                     : msg.role === "tool"
                       ? `⚙ ${msg.toolName}: ${msg.content.slice(0, 500)}`
-                      : msg.content
+                      : msg.role === "log"
+                        ? msg.content
+                        : msg.content
               }
             />
           </box>

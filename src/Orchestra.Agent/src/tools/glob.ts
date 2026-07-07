@@ -1,5 +1,6 @@
 import { Glob } from "bun";
 import type { ToolDefinition } from "../types.js";
+import { shouldSkipRelativePath } from "./path-filters.js";
 
 export const globTool: ToolDefinition = {
   name: "glob",
@@ -20,6 +21,7 @@ export const globTool: ToolDefinition = {
       const glob = new Glob(pattern);
       const matches: string[] = [];
       for await (const file of glob.scan({ cwd, dot: false })) {
+        if (shouldSkipRelativePath(file)) continue;
         matches.push(file);
         if (matches.length >= 500) break;
       }

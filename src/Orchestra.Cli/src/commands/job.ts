@@ -1,6 +1,7 @@
 import { defineCommand, defineGroup, option } from "@bunli/core";
 import { z } from "zod";
 import { DEFAULT_MODEL } from "../lib/config.ts";
+import { runOrcaCommand } from "../lib/orca-commands.ts";
 import { request } from "../lib/api.ts";
 import { print, error, success } from "../lib/output.ts";
 import { baseOptions, requirePositional, resolveConfig } from "../lib/options.ts";
@@ -11,11 +12,7 @@ const list = defineCommand({
   options: { ...baseOptions },
   handler: async ({ flags }) => {
     const cfg = await resolveConfig(flags);
-    const result = await request(cfg.apiUrl, "/api/jobs", { token: cfg.token });
-    print(result, {
-      columns: ["id", "status", "gitCommitSha", "prUrl", "model", "createdAt"],
-      headers: { createdAt: "CREATED", gitCommitSha: "COMMIT", prUrl: "PR" },
-    });
+    await runOrcaCommand("job", "list", cfg);
   },
 });
 
@@ -93,10 +90,7 @@ const status = defineCommand({
   options: { ...baseOptions },
   handler: async ({ flags, positional }) => {
     const cfg = await resolveConfig(flags);
-    const jobId = positional[0] || cfg.jobId;
-    if (!jobId) error("No job ID. Set ORCA_JOB_ID or pass an ID argument.", 2);
-    const result = await request(cfg.apiUrl, `/api/jobs/${jobId}`, { token: cfg.token });
-    print(result);
+    await runOrcaCommand("job", "status", cfg, positional);
   },
 });
 

@@ -9,8 +9,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 # on it via a relative file: specifier.
 COPY Orchestra.Agent/ /opt/Orchestra.Agent/
 COPY Orchestra.Harness/ /opt/Orchestra.Harness/
+COPY Orchestra.AgentClient/ /opt/Orchestra.AgentClient/
 RUN cd /opt/Orchestra.Agent && bun install --production \
     && cd /opt/Orchestra.Harness && bun install --production \
+    && cd /opt/Orchestra.AgentClient && bun install --production \
     && printf '#!/bin/bash\nexec bun /opt/Orchestra.Agent/src/cli.ts "$@"\n' > /usr/local/bin/orchestra-agent \
     && chmod +x /usr/local/bin/orchestra-agent
 
