@@ -142,7 +142,7 @@ Local agent sessions are logged under `~/.orca/sessions/<id>/` (`session.log`, `
 |--------|-------|
 | API/Processor code | `docker compose up -d --build api processor` |
 | React frontend | Rebuild API container or use Vite hot-reload (see below) |
-| Worker image | `docker build -t orchestra-worker -f src/Orchestra.Worker/Dockerfile src` |
+| Worker image | `docker build -t orchestra-worker -f src/Orchestra.Worker/Dockerfile .` |
 | Harness / AgentClient / CLI TUI | `cd src/Orchestra.Cli && bun run typecheck`; `bun test` in Harness + AgentClient |
 
 ### Tests

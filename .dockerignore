@@ -1,0 +1,6 @@
+# Keep build contexts lean; node_modules are installed inside images.
+**/node_modules
+**/bin
+**/obj
+**/dist
+.git

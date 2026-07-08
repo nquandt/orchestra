@@ -22,9 +22,9 @@
     "@bunli/tui": "^0.6.0",
     "@opentui/core": "^0.1.97",
     "@opentui/react": "^0.1.97",
-    "@orchestra/agent": "file:../Orchestra.Agent",
-    "@orchestra/agent-client": "file:../Orchestra.AgentClient",
-    "@orchestra/pipeline": "file:../Orchestra.Pipeline",
+    "@orchestra/agent": "workspace:*",
+    "@orchestra/agent-client": "workspace:*",
+    "@orchestra/pipeline": "workspace:*",
     "@types/react": "^19.2.17",
     "react": "^19.2.7",
     "zod": "^4"

@@ -2,10 +2,35 @@ import { defineCommand, defineGroup, option } from "@bunli/core";
 import { z } from "zod";
 import { runPipeline } from "@orchestra/pipeline";
 import type { PipelineContext } from "@orchestra/pipeline";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 const contextOption = option(z.enum(["sandbox", "ci", "auto"]).optional(), {
   description: "Execution context (default: auto)",
 });
+
+const toolsDirOption = option(z.string().optional(), {
+  description:
+    "Provision missing capabilities (e.g. dotnet) into this directory. Defaults to a temp dir in the sandbox context; pass --no-provision to disable.",
+});
+
+const noProvisionOption = option(z.boolean().optional(), {
+  description: "Skip capability provisioning (steps with missing capabilities are skipped)",
+});
+
+/** Sandbox context provisions by default: the worker pre-push gate does, and
+ * `orca pipeline validate --context sandbox` (the documented agent command)
+ * must behave the same. Local/auto runs stay non-provisioning unless asked. */
+function resolveToolsDir(flags: {
+  context?: string;
+  "tools-dir"?: string;
+  "no-provision"?: boolean;
+}): string | undefined {
+  if (flags["no-provision"]) return undefined;
+  if (flags["tools-dir"]) return flags["tools-dir"];
+  if (flags.context === "sandbox") return join(tmpdir(), "orca-tools");
+  return undefined;
+}
 
 const run = defineCommand({
   name: "run",
@@ -13,6 +38,8 @@ const run = defineCommand({
   options: {
     context: contextOption,
     "repo-dir": option(z.string().optional(), { description: "Repo root (default: cwd)" }),
+    "tools-dir": toolsDirOption,
+    "no-provision": noProvisionOption,
     ...({ "dry-run": option(z.boolean().optional(), { description: "Resolve only; do not execute steps" }) } as const),
   },
   handler: async ({ flags, positional }) => {
@@ -21,6 +48,7 @@ const run = defineCommand({
       workflow,
       context: flags.context as PipelineContext | undefined,
       repoDir: flags["repo-dir"],
+      toolsDir: resolveToolsDir(flags),
       dryRun: flags["dry-run"],
     });
     if (result.message) {
@@ -57,6 +85,8 @@ const validate = defineCommand({
   options: {
     context: contextOption,
     "repo-dir": option(z.string().optional(), { description: "Repo root (default: cwd)" }),
+    "tools-dir": toolsDirOption,
+    "no-provision": noProvisionOption,
     ...({ "dry-run": option(z.boolean().optional(), { description: "Resolve only; do not execute steps" }) } as const),
   },
   handler: async ({ flags }) => {
@@ -64,6 +94,7 @@ const validate = defineCommand({
       workflow: "validate",
       context: flags.context as PipelineContext | undefined,
       repoDir: flags["repo-dir"],
+      toolsDir: resolveToolsDir(flags),
       dryRun: flags["dry-run"],
     });
     if (result.message) {

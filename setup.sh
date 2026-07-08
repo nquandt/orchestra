@@ -72,7 +72,7 @@ fi
 
 if $DO_DOCKER; then
   log "Docker build ($WORKER_IMAGE)..."
-  docker build -t "$WORKER_IMAGE" -f "$WORKER_DOCKERFILE" src
+  docker build -t "$WORKER_IMAGE" -f "$WORKER_DOCKERFILE" .
 fi
 
 echo ""

@@ -1,0 +1,6 @@
+# bun 1.3's default "isolated" linker fails to link file:-protocol workspace
+# packages (@orchestra/agent, @orchestra/harness) — ENOENT in sandboxes, EPERM
+# on Windows. The hoisted linker handles them correctly. See spec/sandbox-docker.md
+# acceptance notes.
+[install]
+linker = "hoisted"

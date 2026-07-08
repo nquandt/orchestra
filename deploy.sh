@@ -313,7 +313,7 @@ step_worker() {
   az acr update -n "$ACR_NAME" --admin-enabled true -o none 2>/dev/null || true
 
   local SHA IMG="$ACR_SERVER/orchestra-worker"
-  SHA=$(docker_build_image src/Orchestra.Worker/Dockerfile src "$IMG" true)
+  SHA=$(docker_build_image src/Orchestra.Worker/Dockerfile . "$IMG" true)
   docker push "$IMG:latest"
   docker push "$IMG:$SHA"
 

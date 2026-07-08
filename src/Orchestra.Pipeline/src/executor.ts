@@ -55,7 +55,9 @@ export async function executeStep(
     ? `${options.repoDir.replace(/\/$/, "")}/${step.workingDirectory.replace(/^\//, "")}`
     : options.repoDir;
 
-  const proc = Bun.spawn(["bash", "-lc", step.run], {
+  // Plain -c, NOT -lc: a login shell sources /etc/profile, which rebuilds PATH
+  // and silently drops provisioned tools (e.g. dotnet installed into toolsDir).
+  const proc = Bun.spawn(["bash", "-c", step.run], {
     cwd,
     env: {
       ...options.env,

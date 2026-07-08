@@ -14,8 +14,8 @@
     "test": "bun test"
   },
   "dependencies": {
-    "@orchestra/agent": "file:../Orchestra.Agent",
-    "@orchestra/harness": "file:../Orchestra.Harness"
+    "@orchestra/agent": "workspace:*",
+    "@orchestra/harness": "workspace:*"
   },
   "devDependencies": {
     "@types/bun": "latest",

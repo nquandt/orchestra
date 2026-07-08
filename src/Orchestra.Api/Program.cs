@@ -104,7 +104,8 @@ startupLogger.LogInformation(
     "Service Bus publisher {Status} (lazy PR refresh, steer/cancel)",
     sbClient is null ? "disabled" : "enabled");
 
-AuthEndpoints.Map(app);
+AuthEndpoints.MapAuthAndHealth(app);
+AuthEndpoints.MapModels(app);
 JobEndpoints.Map(app);
 TaskEndpoints.Map(app);
 ProjectEndpoints.Map(app);

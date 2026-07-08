@@ -10,9 +10,11 @@ capabilities:
 
 contexts:
   sandbox:
-    provides: [bun, dotnet]
+    # Worker image ships Docker Engine; dockerd starts in entrypoint.sh
+    # (spec/sandbox-docker.md, spike s08). Testcontainers tests run in-sandbox.
+    provides: [bun, dotnet, docker]
     env:
-      ORCHESTRA_SKIP_DOCKER: "1"
+      ORCHESTRA_SKIP_DOCKER: "0"
   ci:
     provides: [bun, dotnet, docker]
     env:

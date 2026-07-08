@@ -92,6 +92,10 @@ public class DockerSandboxService : ISandboxService
         var args = new List<string>
         {
             "run", "-d",
+            // Cloud sandboxes are microVMs where dockerd runs as plain root; locally the
+            // worker container needs privileged mode for the same docker-in-docker
+            // capability (spec/sandbox-docker.md). Local workers run the user's own code.
+            "--privileged",
             "--name", containerName,
             "-p", $"{port}:8765",
         };
@@ -119,7 +123,8 @@ public class DockerSandboxService : ISandboxService
     public async Task DeleteAsync(string containerId, CancellationToken ct = default)
     {
         _logger.LogInformation("Deleting container {Id}", containerId);
-        await RunDockerAsync(["rm", "-f", containerId], ct);
+        // -v: also remove the anonymous /var/lib/docker volume (dind image storage)
+        await RunDockerAsync(["rm", "-f", "-v", containerId], ct);
     }
 
     private static async Task<(int ExitCode, string StdOut, string StdErr)> RunDockerAsync(

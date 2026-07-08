@@ -199,7 +199,8 @@ async function runWorkflowSteps(
     }
 
     const capabilityNeeds = stepCapabilityNeeds(step, stepIds);
-    const missing = missingCapabilities(capabilityNeeds, provided);
+    // Check against the step env's PATH so provisioned tools (dotnet in toolsDir) count.
+    const missing = missingCapabilities(capabilityNeeds, provided, env.PATH);
     if (missing.length > 0) {
       const result = skippedStep(step.id, `missing capabilities: ${missing.join(", ")}`);
       results.push(result);

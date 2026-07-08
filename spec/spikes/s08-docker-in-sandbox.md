@@ -58,12 +58,14 @@ Local sandboxes are plain Docker containers, not microVMs — dockerd inside nee
 
 Recommendation: `--privileged` dind for local worker sandboxes, matching cloud semantics most closely (worker owns its own daemon).
 
-## Follow-ups (not in this spike)
+## Follow-ups
 
-- [ ] Bake docker into `orchestra-worker` image + entrypoint dockerd start; measure image/disk size impact (20 GB disk on M/S tiers; docker layers eat into it)
-- [ ] Flip `ORCHESTRA_SKIP_DOCKER` in sandbox context; run the full validate workflow in a sandbox end-to-end
-- [ ] Per-job resource tier selection (task label → sandbox cpu/memory)
-- [ ] Local `DockerSandboxService`: add `--privileged` (or config flag) for docker-enabled jobs
+> Promoted to a feature — see [`spec/sandbox-docker.md`](../sandbox-docker.md) (2026-07-07).
+
+- [x] Bake docker into `orchestra-worker` image + entrypoint dockerd start
+- [x] Flip `ORCHESTRA_SKIP_DOCKER` in sandbox context; run the full validate workflow in a sandbox end-to-end
+- [x] Local `DockerSandboxService`: `--privileged` + `VOLUME /var/lib/docker` (overlay-on-overlay is EINVAL locally; anonymous volume fixes it; `docker rm -f -v` on delete)
+- [ ] Per-job resource tier selection (task label → sandbox cpu/memory) — roadmap
 - [ ] Revisit `--identity system` for `disk create` when the MI pull path works (token auth is a manual step today)
 
 ## Artifacts

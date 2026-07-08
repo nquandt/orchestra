@@ -9,9 +9,9 @@
   },
   "dependencies": {
     "@azure/service-bus": "^7",
-    "@orchestra/agent": "file:../Orchestra.Agent",
-    "@orchestra/harness": "file:../Orchestra.Harness",
-    "@orchestra/pipeline": "file:../Orchestra.Pipeline",
+    "@orchestra/agent": "workspace:*",
+    "@orchestra/harness": "workspace:*",
+    "@orchestra/pipeline": "workspace:*",
     "ws": "^8.0.0"
   },
   "devDependencies": {

@@ -13,7 +13,8 @@ ENV PATH="/root/.bun/bin:${PATH}"
 WORKDIR /src
 
 # Bun workspaces — package.json stubs for lockfile resolution, then full Web sources
-COPY package.json bun.lock ./
+COPY package.json bun.lock bunfig.toml ./
+COPY src/Orchestra.ApiContract/package.json src/Orchestra.ApiContract/
 COPY src/Orchestra.Agent/package.json src/Orchestra.Agent/
 COPY src/Orchestra.AgentClient/package.json src/Orchestra.AgentClient/
 COPY src/Orchestra.Harness/package.json src/Orchestra.Harness/
@@ -37,6 +38,7 @@ COPY src/Orchestra.Domain/ src/Orchestra.Domain/
 COPY src/Orchestra.Data/ src/Orchestra.Data/
 COPY src/Orchestra.Orchestration/ src/Orchestra.Orchestration/
 COPY src/Orchestra.Api/ src/Orchestra.Api/
+COPY src/Orchestra.ApiContract/ src/Orchestra.ApiContract/
 COPY src/Orchestra.Web/ src/Orchestra.Web/
 
 # SPA built here; Orchestra.Api.csproj skips duplicate bun build when DOTNET_RUNNING_IN_CONTAINER=true

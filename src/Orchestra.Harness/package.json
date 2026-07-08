@@ -10,7 +10,7 @@
     "test": "bun test"
   },
   "dependencies": {
-    "@orchestra/agent": "file:../Orchestra.Agent"
+    "@orchestra/agent": "workspace:*"
   },
   "devDependencies": {
     "@types/bun": "latest",
