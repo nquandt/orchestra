@@ -1,0 +1,449 @@
+using System.Text.Json;
+using Azure.Messaging.ServiceBus;
+using Microsoft.AspNetCore.Mvc;
+using Orchestra.Api.Services;
+using Orchestra.Data;
+using Orchestra.Domain.Models;
+using Orchestra.Orchestration.Messaging;
+using Orchestra.Orchestration.Services;
+
+namespace Orchestra.Api.Endpoints;
+
+/// <summary>Job (and job-scoped PR) endpoints extracted verbatim from Program.cs (ADR-13 part 2).</summary>
+public static class JobEndpoints
+{
+    public static void Map(IEndpointRouteBuilder app)
+    {
+        app.MapGet("/api/jobs", async (JobRepository jobs, bool includeArchived = false) =>
+            await jobs.ListOrderedAsync(includeArchived: includeArchived))
+            .Produces<IEnumerable<Job>>();
+
+        app.MapGet("/api/jobs/{id}", async (
+            string id,
+            JobRepository jobs,
+            JobEventRepository jobEvents,
+            JobReconcileService reconcile) =>
+        {
+            var job = await jobs.GetByIdAsync(id);
+            if (job is null) return Results.NotFound();
+
+            await reconcile.TryReconcileAsync(job, await jobEvents.GetByJobIdAsync(id), jobs);
+            return Results.Ok(job);
+        })
+            .Produces<Job>()
+            .Produces(StatusCodes.Status404NotFound);
+
+        app.MapPost("/api/jobs/{id}/reconcile", async (
+            string id,
+            JobRepository jobs,
+            JobEventRepository jobEvents,
+            TaskRepository tasks,
+            JobReconcileService reconcile,
+            JobPullRequestService prService) =>
+        {
+            var job = await jobs.GetByIdAsync(id);
+            if (job is null) return Results.NotFound();
+
+            var events = await jobEvents.GetByJobIdAsync(id);
+            var result = await reconcile.TryReconcileWithAutoPrAsync(
+                job, events, jobs, jobEvents, prService, tasks);
+
+            return Results.Ok(new ReconcileResponse(
+                result.Reconciled,
+                result.Job,
+                result.PullRequest?.Url ?? result.Job.PrUrl));
+        })
+            .Produces<ReconcileResponse>()
+            .Produces(StatusCodes.Status404NotFound);
+
+        app.MapGet("/api/jobs/{id}/event-log", async (string id, JobRepository jobs, JobEventRepository jobEvents) =>
+        {
+            if (await jobs.GetByIdAsync(id) is null) return Results.NotFound();
+            var events = await jobEvents.GetByJobIdAsync(id);
+            return Results.Ok(events.Select(e => new JobEventLogEntryDto(
+                e.Id, e.JobId, e.EventType, e.Data, e.CreatedAt)));
+        })
+            .Produces<IEnumerable<JobEventLogEntryDto>>()
+            .Produces(StatusCodes.Status404NotFound);
+
+        app.MapGet("/api/jobs/{id}/diagnostics", async (
+            string id,
+            JobRepository jobs,
+            JobEventRepository jobEvents,
+            JobReconcileService reconcile) =>
+        {
+            var job = await jobs.GetByIdAsync(id);
+            if (job is null) return Results.NotFound();
+
+            var allEvents = await jobEvents.GetByJobIdAsync(id);
+            await reconcile.TryReconcileAsync(job, allEvents, jobs);
+
+            var events = allEvents;
+            var diag = JobDiagnostics.Analyze(job, events);
+            return Results.Ok(diag);
+        });
+
+        app.MapPost("/api/jobs", async (
+            CreateJobRequest req,
+            JobRepository jobs,
+            JobProjectService jobProjects,
+            JobProvisioningService provisioner,
+            TaskRepository tasks) =>
+        {
+            // If a job is created from the UI (i.e. not linked to an existing task), we
+            // auto-create a synthetic task so the job is fully attributable.
+            // This keeps Task board + job history consistent.
+            var syntheticTask = new AgentTask
+            {
+                Title = req.Title ?? "Ad-hoc job",
+                Description = req.Description ?? "",
+                ProjectId = string.IsNullOrEmpty(req.ProjectId) ? RootProject.Id : req.ProjectId,
+                RoleId = req.RoleId,
+                Mode = "auto-continue",
+                CreatedBy = "dashboard",
+                Status = TaskStatuses.Ready,
+            };
+            await tasks.CreateAsync(syntheticTask);
+
+            var job = new Job
+            {
+                TaskId = syntheticTask.Id,
+                RepoUrl = req.RepoUrl,
+                Branch = RepoBranchResolver.IsDefaultBranch(req.Branch)
+                    ? OrchestraDefaults.DefaultBranch
+                    : req.Branch!.Trim(),
+                Prompt = req.Prompt,
+                Model = req.Model ?? OrchestraDefaults.Model,
+                ProjectId = req.ProjectId,
+                CredentialName = req.CredentialName,
+                Status = JobStatuses.Queued,
+            };
+            await jobs.CreateAsync(job);
+
+            // Backfill task linkage and mark as assigned.
+            syntheticTask.AssignedJobId = job.Id;
+            syntheticTask.Status = TaskStatuses.Assigned;
+            syntheticTask.StartedAt ??= DateTime.UtcNow;
+            await tasks.UpdateAsync(syntheticTask);
+            await jobProjects.EnsureProjectForJobAsync(job);
+            try
+            {
+                await jobProjects.ResolveJobBranchAsync(job, req.Branch);
+            }
+            catch (InvalidOperationException ex)
+            {
+                job.Status = JobStatuses.Failed;
+                job.ErrorMessage = ex.Message;
+                job.CompletedAt = DateTime.UtcNow;
+                await jobs.UpdateAsync(job);
+                return Results.BadRequest(new { error = ex.Message, jobId = job.Id });
+            }
+
+            // Emit synthetic job.created event
+            var eventsRepo = app.ServiceProvider.GetRequiredService<IServiceScopeFactory>();
+            _ = Task.Run(async () =>
+            {
+                using var s = eventsRepo.CreateScope();
+                await s.ServiceProvider.GetRequiredService<JobEventRepository>().AppendAsync(new Orchestra.Domain.Models.JobEvent
+                {
+                    Id = Guid.NewGuid().ToString("N")[..12],
+                    JobId = job.Id,
+                    EventType = "job.created",
+                    Data = System.Text.Json.JsonSerializer.Serialize(new { jobId = job.Id, repoUrl = job.RepoUrl, prompt = job.Prompt[..Math.Min(100, job.Prompt.Length)] }),
+                    CreatedAt = DateTime.UtcNow
+                });
+            });
+
+            provisioner.StartProvisioning(job.Id);
+
+            return Results.Created($"/api/jobs/{job.Id}", new CreatedJobResponse(job, syntheticTask));
+        })
+            .Produces<CreatedJobResponse>(StatusCodes.Status201Created)
+            .Produces<ErrorResponse>(StatusCodes.Status400BadRequest);
+
+        app.MapDelete("/api/jobs/{id}", async (
+            string id,
+            JobRepository jobs,
+            ISandboxService sandbox,
+            JobEventPublisher eventPublisher,
+            [FromServices] ServiceBusClient? sbClient) =>
+        {
+            var job = await jobs.GetByIdAsync(id);
+            if (job is null) return Results.NotFound();
+
+            // Route cancellation through Processor via job-events so DB task sync + sandbox cleanup
+            // happen in one place (consistent with worker-terminal paths).
+
+            // Best-effort fast worker stop: send cancel command when job is accepting input.
+            var shouldSendCancelCommand = job.Status is JobStatuses.Running or JobStatuses.Paused or JobStatuses.WaitingHuman;
+            if (shouldSendCancelCommand && sbClient is not null)
+            {
+                try
+                {
+                    var sender = sbClient.CreateSender("job-commands");
+                    await sender.SendMessagesAsync([
+                        new ServiceBusMessage(JsonSerializer.Serialize(new { type = "cancel" }))
+                        {
+                            ApplicationProperties = { ["jobId"] = id }
+                        }
+                    ]);
+                    await sender.CloseAsync();
+                }
+                catch { /* best-effort only */ }
+            }
+
+            await eventPublisher.PublishAsync(
+                jobId: job.Id,
+                eventType: "job.cancelled",
+                data: new { jobId = job.Id },
+                ct: default);
+
+            return Results.Ok(job);
+        });
+
+        app.MapPost("/api/jobs/{id}/archive", async (string id, JobRepository jobs) =>
+        {
+            var job = await jobs.GetByIdAsync(id);
+            if (job is null) return Results.NotFound();
+
+            if (job.Status is not (JobStatuses.Completed or JobStatuses.Failed or JobStatuses.Cancelled))
+                return Results.BadRequest(new { error = "Only completed, failed, or cancelled jobs can be archived." });
+
+            if (!job.IsArchived)
+            {
+                job.IsArchived = true;
+                await jobs.SetArchivedAsync(id, true);
+            }
+
+            return Results.Ok(job);
+        });
+
+        // --- Regenerate Summary for a completed job ---
+        app.MapPost("/api/jobs/{id}/regenerate-summary", async (
+            string id,
+            JobRepository jobs,
+            JobEventRepository events,
+            JobSummarizer summarizer,
+            ILogger<Program> logger) =>
+        {
+            var job = await jobs.GetByIdAsync(id);
+            if (job == null)
+                return Results.NotFound();
+
+            if (job.Status is not (JobStatuses.Completed or JobStatuses.Failed or JobStatuses.Cancelled))
+                return Results.BadRequest(new { error = "Only completed, failed, or cancelled jobs can have summaries regenerated." });
+
+            try
+            {
+                var summary = await summarizer.SummarizeJobAsync(job);
+                if (!string.IsNullOrEmpty(summary))
+                {
+                    job.ResultSummary = summary;
+                    await jobs.UpdateAsync(job);
+                    logger.LogInformation("Job {JobId} summary regenerated: {Summary}", id, summary);
+                    return Results.Ok(new { resultSummary = summary });
+                }
+
+                return Results.Ok(new { resultSummary = "(no events to summarize)" });
+            }
+            catch (Exception ex)
+            {
+                logger.LogError(ex, "Failed to regenerate summary for job {JobId}", id);
+                return Results.StatusCode(500);
+            }
+        });
+        app.MapGet("/api/jobs/{id}/events", async (
+            string id,
+            string? since,
+            JobRepository jobs,
+            JobEventRepository events,
+            HttpContext ctx) =>
+        {
+            ctx.Response.ContentType = "text/event-stream";
+            ctx.Response.Headers.CacheControl = "no-cache";
+            ctx.Response.Headers.Connection = "keep-alive";
+
+            var ct = ctx.RequestAborted;
+            // SSE only delivers NEW events. Client must call GET /api/events first for history.
+            // ?since=<lastEventId> lets client resume from a specific point.
+            // With no since param: start from the most recent event ID (new events only)
+            string? lastId = since;
+            if (lastId == null)
+            {
+                // Start from latest event so we only push new ones
+                var latest = await events.GetByJobIdAsync(id, null);
+                lastId = latest.LastOrDefault()?.Id;
+            }
+            var noNewEventsSince = DateTime.UtcNow;
+
+            try
+            {
+                while (!ct.IsCancellationRequested)
+                {
+                    var newEvents = await events.GetByJobIdAsync(id, lastId);
+                    foreach (var evt in newEvents)
+                    {
+                        // Inject eventType as "type" field if not already present
+                        // This ensures the frontend assembler can always switch on event.type
+                        string data;
+                        if (evt.Data.Contains("\"type\":"))
+                        {
+                            data = evt.Data;
+                        }
+                        else
+                        {
+                            var typeJson = $"\"type\":\"{evt.EventType}\"";
+                            data = evt.Data.Length > 1 && evt.Data.StartsWith("{")
+                                ? $"{{{typeJson},{evt.Data[1..]}"
+                                : $"{{{typeJson}}}";
+                        }
+                        await ctx.Response.WriteAsync($"data: {data}", ct);
+                        await ctx.Response.WriteAsync($"\nid: {evt.Id}\n\n", ct);
+                        await ctx.Response.Body.FlushAsync(ct);
+                        lastId = evt.Id;
+                        noNewEventsSince = DateTime.UtcNow;
+                    }
+
+                    var job = await jobs.GetByIdAsync(id);
+                    if (job is null)
+                    {
+                        await ctx.Response.WriteAsync("data: {\"type\":\"error\",\"message\":\"job not found\"}\n\n", ct);
+                        await ctx.Response.Body.FlushAsync(ct);
+                        break;
+                    }
+
+                    var isTerminal = job.Status is JobStatuses.Completed or JobStatuses.Failed or JobStatuses.Cancelled;
+                    if (isTerminal && (DateTime.UtcNow - noNewEventsSince).TotalSeconds >= 2)
+                    {
+                        // Send a terminal signal so the client knows to stop reconnecting
+                        await ctx.Response.WriteAsync(
+                            $"data: {{\"type\":\"stream_end\",\"jobStatus\":\"{job.Status}\"}}"
+                            + "\n\n", ct);
+                        await ctx.Response.Body.FlushAsync(ct);
+                        break;
+                    }
+
+                    await Task.Delay(500, ct);
+                }
+            }
+            catch (OperationCanceledException) { }
+        });
+
+        // --- HITL + job commands (steer, follow-up, extension UI responses) ---
+        app.MapPost("/api/jobs/{id}/hitl/respond", async (
+            string id,
+            HitlResponse req,
+            [FromServices] ServiceBusClient? sbClient,
+            JobRepository jobs) =>
+            await SendJobCommandAsync(id, new { type = "hitl_response", payload = req.Payload }, sbClient, jobs, "hitl_response"));
+
+        app.MapPost("/api/jobs/{id}/follow-up", async (
+            string id,
+            SteerRequest req,
+            [FromServices] ServiceBusClient? sbClient,
+            JobRepository jobs) =>
+            await SendJobCommandAsync(id, new { type = "follow_up", text = req.Text }, sbClient, jobs, "follow_up"));
+
+        app.MapPost("/api/jobs/{id}/pr", async (
+            string id,
+            CreatePrRequest? req,
+            JobRepository jobs,
+            JobEventRepository jobEvents,
+            TaskRepository tasks,
+            JobPullRequestService prService,
+            JobReconcileService reconcile,
+            ILogger<Program> logger) =>
+        {
+            var job = await jobs.GetByIdAsync(id);
+            if (job is null) return Results.NotFound();
+
+            if (!string.IsNullOrEmpty(job.PrUrl))
+                return Results.Ok(new CreatePrResponse(job.PrUrl, null, null, true));
+
+            if (job.Status is JobStatuses.Queued or JobStatuses.Provisioning or JobStatuses.Running)
+            {
+                var events = await jobEvents.GetByJobIdAsync(id);
+                var healed = await reconcile.TryReconcileAsync(job, events, jobs);
+                if (!healed.Reconciled && job.Status is JobStatuses.Queued or JobStatuses.Provisioning or JobStatuses.Running)
+                    return Results.BadRequest(new ErrorResponse($"Job is still running (status={job.Status})"));
+            }
+
+            try
+            {
+                var result = await prService.TryCreateAsync(
+                    job, jobs, jobEvents, tasks, req?.Title, req?.Description);
+                if (result is null)
+                    return Results.BadRequest(new ErrorResponse("No commits were pushed for this job — nothing to open a PR from. Check worker git push logs."));
+
+                return Results.Ok(new CreatePrResponse(result.Url, result.PrId, result.Provider, false));
+            }
+            catch (Exception ex)
+            {
+                logger.LogError(ex, "Failed to create PR for job {JobId}", id);
+                return Results.Problem(detail: ex.Message, title: "Pull request creation failed");
+            }
+        })
+            .Produces<CreatePrResponse>()
+            .Produces<ErrorResponse>(StatusCodes.Status400BadRequest)
+            .Produces(StatusCodes.Status404NotFound);
+
+        // --- Steer running job (publishes to job-commands Service Bus queue) ---
+        app.MapPost("/api/jobs/{id}/steer", async (
+            string id,
+            SteerRequest req,
+            [FromServices] ServiceBusClient? sbClient,
+            JobRepository jobs) =>
+            await SendJobCommandAsync(id, new { type = "steer", text = req.Text }, sbClient, jobs, "steer"));
+
+        app.MapPost("/api/jobs/{id}/refresh-pr", async (
+            string id,
+            JobRepository jobs,
+            JobEventPublisher eventPublisher) =>
+        {
+            var job = await jobs.GetByIdAsync(id);
+            if (job is null) return Results.NotFound();
+
+            if (!await TaskPrRefreshService.EnqueueStatusCheckForJobAsync(job, jobs, eventPublisher))
+            {
+                if (!eventPublisher.IsConfigured)
+                    return Results.Problem("Service Bus not configured — cannot enqueue PR status check.");
+                return Results.BadRequest(new { error = "Job has no open PR to check." });
+            }
+
+            return Results.Accepted();
+        });
+    }
+
+    private static async Task<IResult> SendJobCommandAsync(
+        string id,
+        object body,
+        [FromServices] ServiceBusClient? sbClient,
+        JobRepository jobs,
+        string commandName)
+    {
+        var job = await jobs.GetByIdAsync(id);
+        if (job is null) return Results.NotFound();
+        if (job.Status is not (JobStatuses.Running or JobStatuses.Paused or JobStatuses.WaitingHuman))
+            return Results.BadRequest(new { error = $"Job is not accepting input (status={job.Status})" });
+        if (sbClient is null)
+            return Results.Problem("Service Bus not configured");
+
+        try
+        {
+            var json = body is JsonElement el
+                ? el.GetRawText()
+                : System.Text.Json.JsonSerializer.Serialize(body);
+            var sender = sbClient.CreateSender("job-commands");
+            await sender.SendMessagesAsync([new ServiceBusMessage(json)
+            {
+                ApplicationProperties = { ["jobId"] = id }
+            }]);
+            await sender.CloseAsync();
+            return Results.Ok();
+        }
+        catch (Exception ex)
+        {
+            return Results.Problem($"Failed to send {commandName} command: {ex.Message}");
+        }
+    }
+}

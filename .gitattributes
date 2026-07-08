@@ -1,0 +1,29 @@
+# Normalize line endings: LF in the repo for everything git detects as text.
+# Contributors and sandboxes span Windows + Linux; without this, autocrlf
+# differences produce whole-file diffs and constant LF/CRLF warnings.
+* text=auto
+
+# Always LF on checkout — these break or churn under CRLF.
+*.sh text eol=lf
+*.bash text eol=lf
+*.ts text eol=lf
+*.tsx text eol=lf
+*.mjs text eol=lf
+*.json text eol=lf
+*.yaml text eol=lf
+*.yml text eol=lf
+*.md text eol=lf
+*.sql text eol=lf
+*.bicep text eol=lf
+Dockerfile text eol=lf
+*.env.example text eol=lf
+
+# Windows launchers need CRLF.
+*.cmd text eol=crlf
+*.bat text eol=crlf
+
+# Binary
+*.png binary
+*.jpg binary
+*.ico binary
+*.pfx binary

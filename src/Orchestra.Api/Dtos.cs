@@ -1,0 +1,37 @@
+// Request/response DTOs for Orchestra.Api minimal API endpoints.
+// Deliberately declared with NO namespace (global namespace) to preserve the
+// OpenAPI schema names exactly as they were when these records were file-local
+// types inside Program.cs (see ADR-13 / ADR-14).
+
+record CreateJobRequest(string RepoUrl, string Prompt, string? Branch, string? Model, string? ProjectId, string? CredentialName, string? Title = null, string? RoleId = null, string? Description = null);
+record CreateProjectRequest(string Name, string RepoUrl, string? Branch, string? DefaultModel);
+record HitlResponse(System.Text.Json.JsonElement Payload);
+record CreateTaskRequest(
+    string Title, string? Description, string? ProjectId, string? ParentId,
+    string? RoleId, string? Mode, string[]? DependencyIds, string? DependencyRule,
+    int? Priority, string? CreatedBy);
+record UpdateTaskRequest(string? Title, string? Status, string? Description, string? RoleId, string? Mode, string? AssignedJobId, int? Priority);
+record NoteTaskRequest(string? Summary, string[]? Artifacts, bool Append = false, bool OnlyIfEmpty = false);
+record CompleteTaskRequest(string Summary, string[]? Artifacts);
+record FailTaskRequest(string Reason, string? Severity);
+record RunTaskRequest(string? Model);
+record CreateCredentialRequest(string Name, string Type, string Pat);
+record SteerRequest(string Text);
+record CreatePrRequest(string? Title, string? Description);
+
+// --- OpenAPI response DTOs (ADR-14) ---
+record TaskSourceJobDto(string Id, string Model, string Status, string PromptPreview);
+record TaskAssignedJobDto(string Id, string Status, string? PrUrl, int? PrId, string? PrStatus, string? PrProvider);
+record TaskDto(
+    string Id, string? ProjectId, string? ParentId, string Title, string Description,
+    string Status, int Priority, string? AssignedJobId, string? RoleId, string Mode,
+    string? DependencyIds, string DependencyRule, string? ResultSummary, string? ResultArtifacts,
+    string? SessionId, string? GitBranch, string CreatedBy, DateTime CreatedAt,
+    DateTime? StartedAt, DateTime? CompletedAt, int? ChildrenCount,
+    TaskSourceJobDto? SourceJob, TaskAssignedJobDto? AssignedJob);
+record JobEventLogEntryDto(string Id, string JobId, string EventType, string Data, DateTime CreatedAt);
+record ReconcileResponse(bool Reconciled, Orchestra.Domain.Models.Job Job, string? PrUrl);
+record CreatePrResponse(string Url, int? PrId, string? Provider, bool Existing);
+record CreatedJobResponse(Orchestra.Domain.Models.Job Job, Orchestra.Domain.Models.AgentTask Task);
+record DefaultBranchResponse(string Branch, string Source);
+record ErrorResponse(string Error);
