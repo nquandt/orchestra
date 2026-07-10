@@ -10,7 +10,7 @@ import { latestAssistantText, rawTranscript, simplifiedTranscript } from "./tran
 import { ValidateTuiLogger } from "./validate-tui.js";
 
 export const TUI_HELP_TEXT =
-  "/model <id> switch model · /models list deployments · /continue resume task · /new start fresh session · /reload reload active session · /copy last assistant reply · /copys simplified chat · /copya full transcript · /commit AI message · /commit q quick · /commitf force · /validate run workspace validation (auto-fix on failure) · /help commands · /exit quit";
+  "/model <id> switch model · /models list deployments · /continue resume task · /new start fresh session · /copy last assistant reply · /copys simplified chat · /copya full transcript · /commit AI message · /commit q quick · /commitf force · /validate run workspace validation (auto-fix on failure) · /help commands · /exit quit";
 
 /** Alias names that inject argv flags before dispatch. */
 const TUI_ALIAS_ARGV: Record<string, { name: string; argv: string[] }> = {
@@ -104,48 +104,6 @@ export function createTuiCommandRegistry(): SlashCommandRegistry<TuiCommandDeps>
     },
   });
 
-  registry.register({
-    name: "reload",
-    description: "Reload and resume the active session",
-    handler: async (deps) => {
-      deps.setInput("");
-      const prev = deps.sessionRef.current;
-      const prevSessionId = prev?.sessionId ?? deps.sessionIdRef.current;
-      const prevPrompt = deps.prompt?.trim() ?? "";
-
-      if (prev) {
-        await prev.abort().catch(() => undefined);
-        prev.dispose();
-      }
-
-      deps.setError(null);
-      deps.setNotice(null);
-
-      const session = createLocalSession({
-        prompt: prevPrompt,
-        cwd: deps.cwd,
-        model: deps.model,
-        scratchDir: deps.scratchDir,
-        mode: deps.autonomous ? "autonomous" : "interactive",
-        persistSession: true,
-        sessionId: prevSessionId ?? undefined,
-        onEvent: (_event: HarnessEvent) => {
-          deps.setTranscript(session.getTranscript());
-          if (session.sessionDir) deps.setSessionDir(session.sessionDir);
-        },
-      });
-
-      deps.sessionRef.current = session;
-      deps.sessionIdRef.current = session.sessionId ?? deps.sessionIdRef.current;
-      if (session.sessionDir) deps.setSessionDir(session.sessionDir);
-
-      await session.start();
-      deps.setTranscript(session.getTranscript());
-      deps.setNotice(
-        `Reloaded + resumed · session=${session.sessionId ?? "unknown"} · log=${session.sessionDir ?? "(none)"}`,
-      );
-    },
-  });
 
   registry.register({
     name: "exit",
