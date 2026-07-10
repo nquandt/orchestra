@@ -27,6 +27,30 @@ describe("behavior: tui/slash-model", () => {
     expect(harness.getNotice()).toBe("Switched to OpenAI/my-deployment");
   });
 
+  test("/model updates the active model state for future sessions", async () => {
+    const registry = createTuiCommandRegistry();
+    let activeModel: string | undefined = "initial-model";
+    let switched = "";
+    const harness = withActiveSession(createTuiTestHarness(), {
+      setModel: async (id: string) => {
+        switched = id;
+        return `OpenAI/${id}`;
+      },
+    });
+    harness.deps.setActiveModel = (model) => {
+      activeModel = model;
+    };
+
+    const result = await registry.dispatch('/model "new-deployment"', harness.deps, {
+      resolveAlias: resolveTuiAlias,
+    });
+
+    expect(result).toBe("handled");
+    expect(switched).toBe("new-deployment");
+    expect(activeModel).toBe("new-deployment");
+    expect(harness.getNotice()).toBe("Switched to OpenAI/new-deployment");
+  });
+
   test("/model without args shows usage", async () => {
     const registry = createTuiCommandRegistry();
     const harness = withActiveSession(createTuiTestHarness(), {

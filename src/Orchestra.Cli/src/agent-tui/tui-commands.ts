@@ -48,6 +48,7 @@ export interface TuiCommandDeps {
   setNotice: (value: string | null) => void;
   setSessionDir: (value: string | null) => void;
   setTranscript: (value: TranscriptState | ((prev: TranscriptState) => TranscriptState)) => void;
+  setActiveModel?: (value: string | undefined) => void;
   newSession: () => Promise<void>;
   refreshTranscript: () => void;
 }
@@ -237,6 +238,8 @@ export function createTuiCommandRegistry(): SlashCommandRegistry<TuiCommandDeps>
       deps.setNotice(`Switched to ${label}`);
       deps.setError(null);
       deps.setInput("");
+      // Update the active model state so future sessions use this model
+      deps.setActiveModel?.(modelId);
     },
   });
 

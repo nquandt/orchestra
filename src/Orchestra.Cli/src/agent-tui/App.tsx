@@ -43,13 +43,14 @@ export function AgentTuiApp({ prompt, cwd, model, autonomous, scratchDir }: Agen
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [sessionDir, setSessionDir] = useState<string | null>(null);
+  const [activeModel, setActiveModel] = useState<string | undefined>(model);
   const sessionIdRef = useRef<string | null>(null);
 
   useEffect(() => {
     const session = createLocalSession({
       prompt: prompt?.trim() ?? "",
       cwd,
-      model,
+      model: activeModel,
       scratchDir,
       mode: autonomous ? "autonomous" : "interactive",
       persistSession: true,
@@ -73,7 +74,7 @@ export function AgentTuiApp({ prompt, cwd, model, autonomous, scratchDir }: Agen
       sessionRef.current = null;
       session.dispose();
     };
-  }, [prompt, cwd, model, autonomous, scratchDir]);
+  }, [prompt, cwd, activeModel, autonomous, scratchDir]);
 
   useEffect(() => {
     scrollTranscriptToBottom(scrollRef);
@@ -131,7 +132,7 @@ export function AgentTuiApp({ prompt, cwd, model, autonomous, scratchDir }: Agen
     const session = createLocalSession({
       prompt: prompt?.trim() ?? "",
       cwd,
-      model,
+      model: activeModel,
       scratchDir,
       mode: autonomous ? "autonomous" : "interactive",
       persistSession: true,
@@ -161,7 +162,7 @@ export function AgentTuiApp({ prompt, cwd, model, autonomous, scratchDir }: Agen
       runtime,
       prompt,
       cwd,
-      model,
+      model: activeModel,
       autonomous,
       scratchDir,
       setInput,
@@ -169,6 +170,7 @@ export function AgentTuiApp({ prompt, cwd, model, autonomous, scratchDir }: Agen
       setNotice,
       setSessionDir,
       setTranscript,
+      setActiveModel,
       newSession,
       refreshTranscript,
     });
@@ -187,12 +189,12 @@ export function AgentTuiApp({ prompt, cwd, model, autonomous, scratchDir }: Agen
     setTranscript(sessionRef.current.getTranscript());
   };
 
-  const activeModel = transcript.model ?? model ?? "not connected";
+  const displayModel = transcript.model ?? activeModel ?? "not connected";
   const statusLine = [
     transcript.status,
     transcript.contextUsage ? formatContextUsage(transcript.contextUsage) : null,
     cwd ? `cwd: ${cwd}` : "",
-    `model: ${activeModel}`,
+    `model: ${displayModel}`,
     "PgUp/PgDn scroll",
     "/copy clipboard",
     "Ctrl+C abort",
@@ -203,7 +205,7 @@ export function AgentTuiApp({ prompt, cwd, model, autonomous, scratchDir }: Agen
   return (
     <box flexDirection="column" style={{ width: "100%", height: "100%", padding: 1 }}>
       <box border style={{ padding: 1, marginBottom: 1, flexShrink: 0 }}>
-        <text content={`Orchestra Agent · ${activeModel}`} />
+        <text content={`Orchestra Agent · ${displayModel}`} />
         {sessionDir ? <text content={`Log: ${sessionDir}/session.log`} /> : null}
       </box>
 
