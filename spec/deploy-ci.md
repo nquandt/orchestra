@@ -13,18 +13,37 @@ Uses GitHub Environment **`production`** (optional — add required reviewers be
 
 ---
 
-## 1. One-time Azure setup (OIDC)
+## 1. One-time setup (automated)
+
+From a machine with `az login` and (optionally) `gh auth login`:
+
+```bash
+cp deploy.env.example deploy.local.env   # fill ORCHESTRA_* values
+./scripts/setup-github-deploy.sh
+```
+
+The script is idempotent. It creates (or reuses) an Entra app `orchestra-github-actions`, federated credentials for `production`, `main`, pull requests, and JSR tags, RBAC on your resource group + ACR, repository secrets, and the **`production`** GitHub Environment (required by [deploy-azure.yml](../.github/workflows/deploy-azure.yml)).
+
+### Manual Azure setup (alternative)
 
 Create a dedicated App Registration for GitHub Actions (separate from the Orchestra API app registration).
 
-### A. App registration + federated credential
+#### A. App registration + federated credentials
 
 1. **Entra ID → App registrations → New registration** — name: `orchestra-github-actions`
 2. Note **Application (client) ID** → GitHub secret **`AZURE_CLIENT_ID`**
-3. **Federated credentials** — issuer `https://token.actions.githubusercontent.com`, subject e.g. `repo:YOUR_ORG/orchestra:ref:refs/heads/main` or `repo:YOUR_ORG/orchestra:environment:production`
+3. **Federated credentials** — issuer `https://token.actions.githubusercontent.com`, subjects:
+
+| Name | Subject | Used by |
+|------|---------|---------|
+| `github-production` | `repo:YOUR_ORG/orchestra:environment:production` | Deploy workflow |
+| `github-main` | `repo:YOUR_ORG/orchestra:ref:refs/heads/main` | Push deploys |
+| `github-pull-request` | `repo:YOUR_ORG/orchestra:pull_request` | Bicep what-if on PRs |
+| `github-jsr-tags` | `repo:YOUR_ORG/orchestra:ref:refs/tags/pipeline-v*` | JSR publish |
+
 4. Note **Directory (tenant) ID** → **`AZURE_TENANT_ID`**
 
-### B. RBAC for the deploy identity
+#### B. RBAC for the deploy identity
 
 | Scope | Role | Why |
 |-------|------|-----|
@@ -94,6 +113,18 @@ az deployment group what-if --resource-group ... --template-file infra/main.bice
 ```
 
 Add **`Bicep what-if`** as a required branch protection check before merging infra changes.
+
+### GitHub Environment
+
+[deploy-azure.yml](../.github/workflows/deploy-azure.yml) uses `environment: production`. Create it under **Settings → Environments** (the setup script creates it automatically). Add required reviewers there if you want approval gates before prod deploys.
+
+### JSR publish (optional)
+
+[publish-jsr.yml](../.github/workflows/publish-jsr.yml) uses OIDC — no `JSR_TOKEN` secret. Prerequisites:
+
+1. Repository is **public** (JSR requirement)
+2. Link the repo to `@orchestra/pipeline` on [jsr.io](https://jsr.io/@orchestra/pipeline) → Settings → GitHub repository
+3. Federated credential `github-jsr-tags` (created by setup script)
 
 ### What CI does not run
 

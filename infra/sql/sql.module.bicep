@@ -49,21 +49,37 @@ resource sqlFirewallRule_AllowAllAzureIps 'Microsoft.Sql/servers/firewallRules@2
   parent: sql
 }
 
-resource orchestradbExisting 'Microsoft.Sql/servers/databases@2023-08-01' existing = if (useExistingSqlServer) {
-  name: 'orchestradb-v2'
-  parent: sqlExisting
-}
-
 resource orchestradb 'Microsoft.Sql/servers/databases@2023-08-01' = if (!useExistingSqlServer) {
   name: 'orchestradb-v2'
   location: location
+  parent: sql
   sku: {
-    name: 'GP_Gen5'
+    name: 'GP_S_Gen5'
     tier: 'GeneralPurpose'
     family: 'Gen5'
-    capacity: 2
+    capacity: 1
   }
-  parent: sql
+  properties: {
+    autoPauseDelay: 60
+    minCapacity: json('0.5')
+  }
+}
+
+// Brownfield: manage SKU/tier on the existing database (not a read-only existing ref).
+resource orchestradbBrownfield 'Microsoft.Sql/servers/databases@2023-08-01' = if (useExistingSqlServer) {
+  name: 'orchestradb-v2'
+  location: location
+  parent: sqlExisting
+  sku: {
+    name: 'GP_S_Gen5'
+    tier: 'GeneralPurpose'
+    family: 'Gen5'
+    capacity: 1
+  }
+  properties: {
+    autoPauseDelay: 60
+    minCapacity: json('0.5')
+  }
 }
 
 output sqlServerFqdn string = useExistingSqlServer ? sqlExisting.properties.fullyQualifiedDomainName : sql.properties.fullyQualifiedDomainName

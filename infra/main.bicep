@@ -188,6 +188,7 @@ module container_apps 'container-apps/container-apps.module.bicep' = {
     keyVaultUri: keyvault.outputs.vaultUri
     serviceBusEndpoint: messaging.outputs.serviceBusEndpoint
     serviceBusHostName: messaging.outputs.serviceBusHostName
+    serviceBusNamespace: messaging.outputs.name
     blobEndpoint: storage.outputs.blobEndpoint
     sandboxGroupName: sandboxGroupName
     foundryResource: foundryResource

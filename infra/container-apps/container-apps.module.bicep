@@ -28,6 +28,9 @@ param serviceBusEndpoint string
 @description('Service Bus hostname')
 param serviceBusHostName string
 
+@description('Service Bus namespace name (short name, for KEDA scaler)')
+param serviceBusNamespace string
+
 @description('Blob storage endpoint')
 param blobEndpoint string
 
@@ -149,7 +152,7 @@ var sharedSecrets = [
   { name: 'connectionstrings--sessions', value: blobEndpoint }
 ]
 
-resource api 'Microsoft.App/containerApps@2024-02-02-preview' = {
+resource api 'Microsoft.App/containerApps@2024-08-02-preview' = {
   name: 'api'
   location: location
   identity: {
@@ -185,8 +188,18 @@ resource api 'Microsoft.App/containerApps@2024-02-02-preview' = {
         }
       ]
       scale: {
-        minReplicas: 1
+        minReplicas: 0
         maxReplicas: 1
+        rules: [
+          {
+            name: 'http-scaler'
+            http: {
+              metadata: {
+                concurrentRequests: '10'
+              }
+            }
+          }
+        ]
       }
     }
   }
@@ -196,7 +209,7 @@ resource api 'Microsoft.App/containerApps@2024-02-02-preview' = {
   }
 }
 
-resource processor 'Microsoft.App/containerApps@2024-02-02-preview' = {
+resource processor 'Microsoft.App/containerApps@2024-08-02-preview' = {
   name: 'processor'
   location: location
   identity: {
@@ -229,8 +242,22 @@ resource processor 'Microsoft.App/containerApps@2024-02-02-preview' = {
         }
       ]
       scale: {
-        minReplicas: 1
+        minReplicas: 0
         maxReplicas: 1
+        rules: [
+          {
+            name: 'job-events-queue'
+            custom: {
+              type: 'azure-servicebus'
+              identity: managedIdentityId
+              metadata: {
+                queueName: 'job-events'
+                namespace: serviceBusNamespace
+                messageCount: '1'
+              }
+            }
+          }
+        ]
       }
     }
   }
