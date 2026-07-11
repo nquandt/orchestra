@@ -15,6 +15,7 @@ public class PrEventHandler
     private readonly PullRequestService _prService;
     private readonly CredentialService _creds;
     private readonly JobEventPublisher _publisher;
+    private readonly FailureFollowUpService _failureFollowUps;
     private readonly IConfiguration _config;
     private readonly ILogger<PrEventHandler> _logger;
 
@@ -22,12 +23,14 @@ public class PrEventHandler
         PullRequestService prService,
         CredentialService creds,
         JobEventPublisher publisher,
+        FailureFollowUpService failureFollowUps,
         IConfiguration config,
         ILogger<PrEventHandler> logger)
     {
         _prService = prService;
         _creds = creds;
         _publisher = publisher;
+        _failureFollowUps = failureFollowUps;
         _config = config;
         _logger = logger;
     }
@@ -187,7 +190,10 @@ public class PrEventHandler
         });
 
         if (!string.IsNullOrEmpty(job.TaskId))
+        {
             await TaskLifecycle.OnPrClosedAsync(tasks, job);
+            await _failureFollowUps.MaybeCreateAsync(job, tasks, events);
+        }
 
         _logger.LogInformation("PR closed without merge for job {JobId} (task {TaskId})", job.Id, job.TaskId);
     }

@@ -328,6 +328,14 @@ public class JobEventProcessor : BackgroundService
         {
             await TaskLifecycle.SyncFromJobAsync(
                 scope.ServiceProvider.GetRequiredService<TaskRepository>(), job, _publisher);
+
+            if (job.Status is JobStatuses.Failed)
+            {
+                await scope.ServiceProvider.GetRequiredService<FailureFollowUpService>().MaybeCreateAsync(
+                    job,
+                    scope.ServiceProvider.GetRequiredService<TaskRepository>(),
+                    scope.ServiceProvider.GetRequiredService<JobEventRepository>());
+            }
         }
 
         if (job.Status is JobStatuses.Completed or JobStatuses.Failed or JobStatuses.Cancelled)

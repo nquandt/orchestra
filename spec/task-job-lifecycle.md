@@ -126,6 +126,16 @@ When `worker.completed` / Processor updates job to terminal state:
 
 Implementation: Processor calls `TaskLifecycle.SyncFromJobAsync` when `job.TaskId` is set.
 
+### Failure → task feedback loop (implemented 2026-07-10)
+
+When a task-linked job fails (worker error / non-zero exit) or its PR is closed without merge, the Processor creates **one follow-up task** (`FailureFollowUpService`):
+
+- Child of the failed task; inherits project, role, priority
+- Description carries the failure context: job id, error message, result summary, branch, PR URL, and the original task description
+- **`wait-for-human` + `Ready`, `createdBy: system:failure-loop`** — it lands on the Task Board for triage and the scheduler never auto-runs it (mode gate in `SchedulerPolicy`); a human starts it with `orca task run`
+- Dedup: no new follow-up while an open one (`Ready`/`Pending`/`Assigned`/…) exists for the same task; a finished follow-up allows another on a later failure
+- Out of scope by design: sandbox **provisioning** failures (infra, not code — retry the task instead) and ad-hoc jobs with no task link
+
 ### Agent notes before exit
 
 Agents on task-linked jobs must leave findings via **`orca task note`** (see [task-notes.md](task-notes.md)) before the sandbox exits — especially validation work with no PR. Notes land in `ResultSummary` and appear on the Task Board as **Agent notes**. Job handoff may backfill notes if the agent wrote a summary but forgot the CLI call (`onlyIfEmpty`).
