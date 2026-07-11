@@ -30,6 +30,7 @@ export interface Config {
   jobWaitingHumanTimeoutMs: number;
   jobAutoContinueMax: number;
   autonomousMode: boolean;
+  validationMaxAttempts: number;
   rateLimitMaxRetries: number;
   rateLimitBaseDelayMs: number;
   rateLimitMaxDelayMs: number;
@@ -86,6 +87,8 @@ export function loadConfig(): Config {
     jobWaitingHumanTimeoutMs: intEnv("JOB_WAITING_HUMAN_TIMEOUT_MS", 86400000),
     jobAutoContinueMax: intEnv("JOB_AUTO_CONTINUE_MAX", 3),
     autonomousMode: process.env.ORCHESTRA_AUTONOMOUS !== "false",
+    // In-session fix attempts when pre-push validation blocks (0 disables injection)
+    validationMaxAttempts: intEnv("ORCHESTRA_VALIDATION_MAX_ATTEMPTS", 3),
     // Provider rate limits (429s) are retried per HTTP request in FoundryClient
     // (not accumulated across a whole job turn or session).
     rateLimitMaxRetries: intEnv("JOB_RATE_LIMIT_MAX_RETRIES", 30),

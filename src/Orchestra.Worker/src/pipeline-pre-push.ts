@@ -14,6 +14,18 @@ export interface PrePushValidationResult {
   blocked: boolean;
   success: boolean;
   message?: string;
+  failedStep?: string;
+  /** Tail of the failing step's captured output (for fix-prompt injection). */
+  failureOutput?: string;
+}
+
+const FAILURE_OUTPUT_MAX_LINES = 120;
+
+export function tailLines(text: string, maxLines: number = FAILURE_OUTPUT_MAX_LINES): string {
+  const lines = text.split("\n");
+  return lines.length <= maxLines
+    ? text
+    : `… (${lines.length - maxLines} earlier lines omitted)\n${lines.slice(-maxLines).join("\n")}`;
 }
 
 function parsePorcelainPaths(porcelain: string): string[] {
@@ -132,6 +144,7 @@ export async function runPrePushValidation(ctx: WorkerContext): Promise<PrePushV
   const workflow = process.env.ORCHESTRA_PIPELINE_WORKFLOW ?? "validate";
   ctx.log(`Running pre-push validation (${workflow})...`);
 
+  const stepOutputs = new Map<string, string[]>();
   const result = await runPipeline({
     workflow,
     context: "sandbox",
@@ -140,6 +153,11 @@ export async function runPrePushValidation(ctx: WorkerContext): Promise<PrePushV
     changedPaths,
     toolsDir: join(ctx.cfg.scratchDir, "tools"),
     onEvent: (event) => {
+      if (event.type === "pipeline.step.output" && event.stepId && event.output) {
+        const lines = stepOutputs.get(event.stepId) ?? [];
+        lines.push(event.output);
+        stepOutputs.set(event.stepId, lines);
+      }
       void emitPipelineEvent(ctx, event);
     },
   });
@@ -156,11 +174,15 @@ export async function runPrePushValidation(ctx: WorkerContext): Promise<PrePushV
 
   const mode = result.mode ?? "strict";
   const message = result.message ?? `Pre-push validation failed (exit ${result.exitCode})`;
+  const failedStep = result.failedStep;
+  const failureOutput = failedStep
+    ? tailLines((stepOutputs.get(failedStep) ?? []).join("\n"))
+    : undefined;
   if (mode === "warn") {
     ctx.logError(`${message} — warn mode, push allowed`);
-    return { ran: true, blocked: false, success: false, message };
+    return { ran: true, blocked: false, success: false, message, failedStep, failureOutput };
   }
 
   ctx.logError(`${message} — strict mode, push blocked`);
-  return { ran: true, blocked: true, success: false, message };
+  return { ran: true, blocked: true, success: false, message, failedStep, failureOutput };
 }

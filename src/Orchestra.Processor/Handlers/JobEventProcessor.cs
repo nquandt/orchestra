@@ -277,7 +277,7 @@ public class JobEventProcessor : BackgroundService
             JobLifecycle.ApplyHandoff(job, evt.Data);
             _logger.LogInformation("Job {JobId} → {Status} (worker.completed)", evt.JobId, job.Status);
         }
-        else if (evt.EventType is "worker_error" or "worker.error")
+        else // worker_error / worker.error
         {
             using var errDoc = JsonDocument.Parse(evt.Data ?? "{}");
             var errMsg = errDoc.RootElement.TryGetProperty("error", out var e) ? e.GetString() : "Worker error";
@@ -285,17 +285,6 @@ public class JobEventProcessor : BackgroundService
             job.ErrorMessage = errMsg;
             job.CompletedAt = DateTime.UtcNow;
             _logger.LogError("Job {JobId} → Failed ({EventType}): {Error}", evt.JobId, evt.EventType, errMsg);
-        }
-        else // shim_event
-        {
-            using var dataDoc = JsonDocument.Parse(evt.Data ?? "{}");
-            var shimEvt = dataDoc.RootElement.TryGetProperty("event", out var e) ? e.GetString() : null;
-            if (shimEvt != "pi_exit") return;
-            var code = dataDoc.RootElement.TryGetProperty("code", out var c) ? c.GetInt32() : -1;
-            job.Status = code == 0 ? JobStatuses.Completed : JobStatuses.Failed;
-            job.ErrorMessage = code != 0 ? $"pi exited with code {code}" : null;
-            job.CompletedAt = DateTime.UtcNow;
-            _logger.LogInformation("Job {JobId} → {Status} (pi_exit code={Code})", evt.JobId, job.Status, code);
         }
 
         if (evt.EventType == "worker.completed")
@@ -432,7 +421,7 @@ public class JobEventProcessor : BackgroundService
         eventType is "pr.status-check" or "pr.merged" or "pr.closed";
 
     private static bool IsTerminalLifecycleEvent(string eventType) =>
-        eventType is "shim_event" or "worker.completed" or "worker_error" or "worker.error" or "job.cancelled";
+        eventType is "worker.completed" or "worker_error" or "worker.error" or "job.cancelled";
 
     private static bool IsBlockingExtensionUiRequest(string? data)
     {

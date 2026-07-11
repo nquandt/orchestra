@@ -21,7 +21,7 @@ Orchestra has **two complementary execution models**:
 
 | Layer | What it is | Best for |
 |-------|------------|----------|
-| **Job** | One interactive pi session in a sandbox (branch, live feed, follow-ups) | Same-session work, HITL dialogs, quick dogfood prompts |
+| **Job** | One agent-harness session in a sandbox (branch, live feed, follow-ups) | Same-session work, HITL dialogs, quick dogfood prompts |
 | **Task** | Durable row in the work graph (`AgentTask`) with deps, mode, status | Planned work, parallel fan-out, human approval queues, scheduler-driven runs |
 
 **Jobs are ephemeral sessions.** **Tasks are durable intent.**
@@ -30,7 +30,7 @@ Orchestra has **two complementary execution models**:
 
 Three signals set **`JobStatus.WaitingHuman`** (implemented):
 
-1. **Pi HITL** — `extension_ui_request` for confirm/select/input/editor
+1. **Harness HITL** — `extension_ui_request` for confirm/select/input/editor
 2. **Explicit token** — agent ends with `[[[ORCHESTRA:NEEDS_HUMAN]]]` (optional `:reason` suffix)
 3. **Default** — turn ends without a block → **`Paused`** (optional follow-up, shorter idle timeout)
 
@@ -43,7 +43,7 @@ Three signals set **`JobStatus.WaitingHuman`** (implemented):
 
 ### Interactive vs task continuation
 
-**Same session (Jobs UI)** — keep the job open, send follow-up or HITL response. Context stays in pi session.
+**Same session (Jobs UI)** — keep the job open, send follow-up or HITL response. Context stays in the agent session.
 
 **Async continuation (Task graph)** — with the scheduler live (ADR-15), agent should:
 
@@ -243,7 +243,7 @@ Sandbox layout: repo at `/sandbox/repo`, platform scratch at `/sandbox/.orchestr
 | Step | Owner |
 |------|-------|
 | Clone + branch `orchestra/<jobId>` | `entrypoint.sh` → `/sandbox/repo` |
-| Edit files | Agent (pi tools, cwd = repo) |
+| Edit files | Agent (`@orchestra/agent` tools, cwd = repo) |
 | Optional PR draft | Agent → `.orchestra/pr.md` (not committed) |
 | Commit + push | `worker.mjs` (`pushBranchIfChanged`) |
 | Handoff → DB | `job.handoff` / `worker.completed` → Processor |
@@ -305,13 +305,14 @@ orca task reject <task-id> --reason "..."
 [[[ORCHESTRA:NEEDS_HUMAN]]]
 ```
 
-or rely on pi HITL. The worker classifies at `agent_end` and the processor sets `WaitingHuman` vs `Paused`.
+or rely on harness HITL. The worker classifies at `agent_end` and the processor sets `WaitingHuman` vs `Paused`.
 
 Env vars:
 
 | Var | Default | Purpose |
 |-----|---------|---------|
 | `ORCHESTRA_AUTONOMOUS` | `true` | Prepend autonomous directive to prompt |
+| `ORCHESTRA_VALIDATION_MAX_ATTEMPTS` | `3` | In-session fix turns when pre-push validation blocks, before the job fails ([task-job-lifecycle.md](task-job-lifecycle.md)) |
 | `JOB_IDLE_TIMEOUT_MS` | `300000` (5m) | Idle timeout when status would be `Paused` |
 | `JOB_WAITING_HUMAN_TIMEOUT_MS` | `86400000` (24h) | Idle timeout when `WaitingHuman` |
 

@@ -22,5 +22,6 @@ run_pkg_tests src/Orchestra.Harness
 run_pkg_tests src/Orchestra.Pipeline
 run_pkg_tests src/Orchestra.AgentClient
 run_pkg_tests src/Orchestra.Cli
+run_pkg_tests src/Orchestra.Worker
 
 echo "All TypeScript tests passed."

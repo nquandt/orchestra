@@ -333,9 +333,9 @@ function assembleMessages(events: RpcEvent[], idBase: number): ChatMessage[] {
         break;
 
       case 'worker.error':
-      case 'shim_event': {
+      case 'shim_event': { // shim_event: legacy pi-era rows only (no longer emitted)
         const code = evt.code ?? evt.data?.code;
-        if (evt.event === 'pi_exit' && code !== 0)
+        if ((evt.event === 'pi_exit' || evt.event === 'agent_exit') && code !== 0)
           msgs.push({ id: nextId(), role: 'system', content: `❌ Agent process exited (code ${code})`, timestamp: Date.now() });
         break;
       }

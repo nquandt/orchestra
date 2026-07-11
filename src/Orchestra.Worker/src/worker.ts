@@ -15,6 +15,7 @@ import {
   writeHandoffFile,
 } from "./git-handoff.js";
 import { runPrePushValidation } from "./pipeline-pre-push.js";
+import { ValidatingFollowUpSource } from "./validation-retry.js";
 import { SbFollowUpSource, SbHarnessSink } from "./harness-adapter.js";
 import { toHarnessConfig } from "./harness-config.js";
 
@@ -28,7 +29,9 @@ async function gracefulShutdown(ctx: WorkerContext, reason: string, exitCode: nu
     await ctx.harness?.abort();
   } catch {}
   try {
-    const validation = await runPrePushValidation(ctx);
+    // Reuse the in-session validation result when the repo hasn't changed since
+    // (ValidatingFollowUpSource clears it whenever a new turn starts).
+    const validation = ctx.lastValidation ?? (await runPrePushValidation(ctx));
     if (validation.blocked) {
       ctx.shutdownSuccess = false;
     } else {
@@ -67,7 +70,8 @@ export async function runWorker(ctx: WorkerContext): Promise<void> {
   }, cfg.workerTimeoutMs).unref();
 
   const sink = new SbHarnessSink(ctx);
-  const followUp = new SbFollowUpSource(ctx);
+  const followUp = new ValidatingFollowUpSource(
+    new SbFollowUpSource(ctx), ctx, runPrePushValidation);
 
   ctx.harness = new AgentHarness(toHarnessConfig(cfg), {
     followUp,
@@ -76,6 +80,7 @@ export async function runWorker(ctx: WorkerContext): Promise<void> {
       onLog: (msg) => ctx.log(msg),
       onError: (msg, err) => ctx.logError(msg, err),
       onAgentEnd: async ({ needsHuman, prematureStop }) => {
+        ctx.lastNeedsHuman = needsHuman;
         if (needsHuman) logContinuationTaskHint(ctx, null);
         if (prematureStop) {
           ctx.log("Agent stopped after announcing more work with no tool call — premature stop, will auto-continue");
@@ -114,7 +119,6 @@ export async function runWorker(ctx: WorkerContext): Promise<void> {
         jobId: cfg.jobId,
         error: redactSecrets((err as { message?: string })?.message ?? String(err)),
       });
-      await ctx.emit("shim_event", { event: "agent_exit", code: 1, jobId: cfg.jobId });
       await cleanup(ctx, 1);
     }
   }

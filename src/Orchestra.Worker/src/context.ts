@@ -44,6 +44,13 @@ export class WorkerContext {
   shutdownReason: string | null = null;
   shutdownSuccess = true;
 
+  // ── In-session validation retry (validation-retry.ts) ──
+  /** Result of the last validation run against the current quiescent repo state; cleared when a new turn starts. */
+  lastValidation: import("./pipeline-pre-push.js").PrePushValidationResult | null = null;
+  validationAttempts = 0;
+  /** Set from onAgentEnd — when true, the agent asked for a human; don't inject fix prompts. */
+  lastNeedsHuman = false;
+
   // ── Handoff summary (populated from harness events via git-handoff) ──
   bestAssistantText = "";
   stats: SessionStats = {

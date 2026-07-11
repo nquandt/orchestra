@@ -66,7 +66,7 @@ interface TaskResult {
   summary: string;                       // agent-written summary of what was done (see task-notes.md)
   artifacts: string[];                   // file paths, PR URLs, etc.
   childTaskIds: string[];                // tasks spawned during execution
-  sessionId: string;                     // pi session for full replay
+  sessionId: string;                     // agent session for full replay
 }
 ```
 
@@ -144,7 +144,7 @@ Tasks form a **DAG** (directed acyclic graph) via `dependencies`. The scheduler 
 
 Agents need to be able to **create tasks** during execution. This is what makes the system self-orchestrating.
 
-The Orchestrator exposes a task API that the agent can call. In the worker sandbox, this is available as an **MCP tool** or a **pi extension** that the agent can invoke naturally.
+The Orchestrator exposes a task API that the agent can call. In the worker sandbox this is available today via the **`orca` CLI** (pre-installed, configured with `ORCA_API_URL` + `ORCA_TOKEN` + `ORCA_TASK_ID` at sandbox start).
 
 ### Agent-facing tools
 
@@ -164,13 +164,13 @@ get_task(taskId)
 
 ### Implementation options
 
-| Option | Mechanism |
-|--------|-----------|
-| **A. Custom pi extension** | Extension installed in worker image, calls Orchestrator API over HTTP | 
-| **B. MCP server** | Orchestrator runs an MCP endpoint; sandbox pi connects as MCP client |
-| **C. Pi skill + bash** | Skill that uses `curl` to hit the Orchestrator API |
+| Option | Mechanism | Status |
+|--------|-----------|--------|
+| **A. `orca` CLI in sandbox** | Worker image ships `orca`; agent shells out (`orca task create/complete/note/...`) | ✅ current |
+| **B. Native agent tool** | First-class tool in `@orchestra/agent` calling the API directly | possible later |
+| **C. MCP server** | Orchestrator exposes an MCP endpoint the agent connects to | not planned |
 
-**Recommendation:** Option A — a pi extension is cleanest. The extension is pre-installed in the worker image and configured with the Orchestrator API URL + an auth token (injected at sandbox start).
+(TQ-02 resolution deferred — Option A is the working implementation; revisit B once the scheduler has run under load.)
 
 ---
 
@@ -212,7 +212,7 @@ Completion feedback (job terminal → task status → unlock dependents) already
 | **Task Graph** | Visual DAG of task dependencies. Color-coded by status. Click to drill into session. |
 | **Timeline** | Gantt-style view of task execution over time. Shows parallelism. |
 | **Activity Feed** | Chronological stream: task created, task assigned, agent output, HITL prompt, task completed. |
-| **Agent Logs** | Deep link from any task to its pi session replay. Full tool call history. |
+| **Agent Logs** | Deep link from any task to its agent session replay. Full tool call history. |
 
 ### Events (all go to Service Bus)
 
@@ -243,15 +243,15 @@ type TaskEvent =
 
 ### Bootstrap scenario
 
-1. Human creates an Orchestra project pointing at the `orchestra` ADO repo
-2. Human submits root task: "Implement the WebSocket shim for pi RPC bridge"
+1. Human creates an Orchestra project pointing at the `orchestra` repo
+2. Human submits root task: "Add task-scoped branch support to the worker"
 3. Agent analyzes the codebase, creates child tasks:
-   - "Write shim.js with WebSocket server wrapping pi stdin/stdout"
-   - "Write integration test for shim"
-   - "Update Dockerfile to include shim"
-   - "Update infra.md spec with final shim design"
+   - "Implement branch naming in git-handoff"
+   - "Write integration test for branch handoff"
+   - "Update worker Dockerfile / entrypoint"
+   - "Update events-and-git.md spec with final design"
 4. All 4 run in parallel (no cross-dependencies), `auto-continue`
-5. Agent creates a 5th task: "Review and integrate shim changes" with `dependencies: [task1, task2, task3, task4]`, `mode: wait-for-human`
+5. Agent creates a 5th task: "Review and integrate the changes" with `dependencies: [task1, task2, task3, task4]`, `mode: wait-for-human`
 6. Human gets notified when 1-4 are done, reviews, approves
 7. Review agent runs, creates a PR
 
@@ -270,7 +270,7 @@ The task tool (`create_task`) is available in every agent session. With `mode: w
 | # | Question | Status |
 |---|---------|--------|
 | TQ-01 | Max task graph depth? | → See [limits-and-concurrency.md](limits-and-concurrency.md) (`MaxTaskDepth`, spawn limits) |
-| TQ-02 | Should the agent tool be an extension, MCP server, or skill? Extension is cleanest but requires publishing a package. | Open |
+| TQ-02 | Agent task-tool surface: `orca` CLI vs native agent tool vs MCP? | `orca` CLI works today; revisit a native `@orchestra/agent` tool after scheduler runs under load |
 | TQ-03 | How does branching work? If "Build API" spawns a subtask that modifies the same files as "Build UI," they'll conflict. Do we need per-task branches + merge? | → Partial: [events-and-git.md](events-and-git.md) integrator flow; task-scoped branches in [task-job-lifecycle.md](task-job-lifecycle.md) P3 |
 | TQ-04 | Cost controls — max concurrent sandboxes, max task depth, max tokens per task? | → See [limits-and-concurrency.md](limits-and-concurrency.md) |
 | TQ-05 | Should completed task results be injected as context into dependent tasks automatically? | Open |

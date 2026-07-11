@@ -16,7 +16,7 @@ See also: [tasks.md](tasks.md) (graph + scheduler), [limits-and-concurrency.md](
 | Task spawned by agent | Task → Job (provenance) | `CreatedBy = agent:{jobId}` | UI links back to source job |
 | Sandbox context | Job → env | `ORCA_TASK_ID`, `ORCA_PROJECT_ID` | Injected when `Job.TaskId` / `ProjectId` set |
 
-**Not implemented yet:** scheduler, dependency-aware caps. **Implemented:** `POST /api/tasks/{id}/run`, job terminal → task sync, PR merge gate (`InReview` → `Completed` via events pipeline).
+**Implemented:** event-driven scheduler with global/project caps (ADR-15), `POST /api/tasks/{id}/run`, job terminal → task sync, PR merge gate (`InReview` → `Completed` via events pipeline), failure follow-up tasks.
 
 ---
 
@@ -77,7 +77,7 @@ Scheduler loop is the same operation in bulk (respecting caps from [limits-and-c
 
 | Rule | Rationale |
 |------|-----------|
-| `AssignedJobId` is singular | One pi session, one branch namespace (`orchestra/{jobId}` today; `orchestra/{taskId}/…` future) |
+| `AssignedJobId` is singular | One agent session, one branch namespace (`orchestra/{jobId}` today; `orchestra/{taskId}/…` future) |
 | Re-trigger while `Assigned` + job `Running` | **409 Conflict** — cancel job first or wait |
 | Re-trigger while `Assigned` + job terminal | Allowed → new job (retry / human “Run again”) |
 
@@ -125,6 +125,16 @@ When `worker.completed` / Processor updates job to terminal state:
 **Autonomous job exit (`Paused` → worker exits → `Completed`):** treat as job `Completed` row above — do **not** leave task stuck in `Assigned`.
 
 Implementation: Processor calls `TaskLifecycle.SyncFromJobAsync` when `job.TaskId` is set.
+
+### In-session validation retry (implemented 2026-07-10)
+
+Before a validation failure ever becomes a *job* failure, the worker retries in-session. When the agent reaches full completion (the harness idle wait expires with no follow-up), the worker runs the pre-push validation gate (`.orchestra/pipeline.yaml` `validate`) **while the session is still alive**:
+
+- **Pass / warn / skipped** → session ends; shutdown reuses the result (no double run) and pushes
+- **Strict-mode failure** → the failure report (failed step, output tail) is injected back into the conversation as a follow-up turn — same idea as TUI `/validate` — and the agent gets to fix it. The **full** workflow re-runs at the next completion.
+- Budget: `ORCHESTRA_VALIDATION_MAX_ATTEMPTS` (default 3). Exhausted → `validation.exhausted` event, job fails, and the failure→task loop below escalates to a human with the last validation report.
+- Never injected when the agent escalated to a human (`NEEDS_HUMAN`/HITL) — those follow the WaitingHuman path instead.
+- Observability: `validation.retry` / `validation.exhausted` events carry attempt counts and the failed step.
 
 ### Failure → task feedback loop (implemented 2026-07-10)
 
@@ -249,7 +259,7 @@ Edge case — **partial failure:**
 |-------|-------------|
 | **P0** (now) | `CreatedBy` job links in UI; `Job.TaskId` column exists; docs (this file) |
 | **P1** | `POST /api/tasks/{id}/run`; set `Job.TaskId` on provision; `GET /api/tasks/{id}/jobs`; Processor `OnJobTerminal` updates task | ✅ Implemented |
-| **P2** | Scheduler service (Ready queue + caps); `POST /api/tasks/{id}/approve`; duplicate-run guard |
+| **P2** | Event-driven scheduler + caps (ADR-15); `POST /api/tasks/{id}/approve`; duplicate-run guard | ✅ Implemented |
 | **P3** | PR merge gate + `InReview` status; manual `pr.status-check` refresh; dependency unlock on merge | ✅ Implemented |
 | **P4** | Webhook `POST /webhooks/{provider}` → `pr.merged`/`pr.closed`; scheduled stale checks; project policy UI |
 | **P5** | Branch `orchestra/{taskId}/…`; evaluation queue for `propose` tasks |

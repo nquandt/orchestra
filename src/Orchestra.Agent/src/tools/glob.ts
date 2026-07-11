@@ -23,7 +23,8 @@ export const globTool: ToolDefinition = {
       const glob = new Glob(pattern);
       const matches: string[] = [];
       for await (const file of glob.scan({ cwd: searchRoot, dot: false })) {
-        const relToCtx = relative(ctx.cwd, join(searchRoot, file));
+        // path.relative uses backslashes on Windows; tool output is always POSIX-style
+        const relToCtx = relative(ctx.cwd, join(searchRoot, file)).replaceAll("\\", "/");
         if (shouldSkipRelativePath(relToCtx)) continue;
         matches.push(relToCtx);
         if (matches.length >= 500) break;

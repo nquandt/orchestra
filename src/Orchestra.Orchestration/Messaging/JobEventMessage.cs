@@ -15,7 +15,7 @@ public class JobEventMessage
     [JsonPropertyName("eventType")]
     public string EventType { get; set; } = string.Empty;
 
-    /// <summary>Raw JSON string of the pi SDK event payload.</summary>
+    /// <summary>Raw JSON string of the event payload (agent harness / worker / platform).</summary>
     [JsonPropertyName("data")]
     public string Data { get; set; } = "{}";
 
