@@ -13,7 +13,7 @@ public static class TaskEndpoints
 {
     public static void Map(IEndpointRouteBuilder app)
     {
-        app.MapPost("/api/tasks", async (CreateTaskRequest req, TaskRepository tasks, ProjectRepository projects, JobRepository jobs) =>
+        app.MapPost("/api/tasks", async (CreateTaskRequest req, TaskRepository tasks, ProjectRepository projects, JobRepository jobs, JobEventPublisher eventPublisher) =>
         {
             var projectId = RootProject.Resolve(req.ProjectId);
             if (!RootProject.IsRoot(projectId))
@@ -40,6 +40,14 @@ public static class TaskEndpoints
                     : TaskStatuses.Pending,
             };
             await tasks.CreateAsync(task);
+
+            // Event-driven scheduler: auto-continue tasks born Ready get provisioned
+            // by the Processor; wait-for-human tasks wait for run/approve.
+            if (TaskStatuses.Is(task.Status, TaskStatuses.Ready)
+                && task.Mode == "auto-continue"
+                && eventPublisher.IsConfigured)
+                await eventPublisher.PublishTaskScheduleAsync(task.Id, "task-created");
+
             Job? sourceJob = null;
             var createdByJobId = ParseAgentJobId(task.CreatedBy);
             if (createdByJobId is not null)
@@ -189,7 +197,7 @@ public static class TaskEndpoints
             return Results.Ok(task);
         });
 
-        app.MapPost("/api/tasks/{id}/complete", async (string id, CompleteTaskRequest req, TaskRepository tasks) =>
+        app.MapPost("/api/tasks/{id}/complete", async (string id, CompleteTaskRequest req, TaskRepository tasks, JobEventPublisher eventPublisher) =>
         {
             var task = await tasks.GetByIdAsync(id);
             if (task is null) return Results.NotFound();
@@ -198,7 +206,7 @@ public static class TaskEndpoints
             task.ResultArtifacts = req.Artifacts != null ? JsonSerializer.Serialize(req.Artifacts) : null;
             task.CompletedAt = DateTime.UtcNow;
             await tasks.UpdateAsync(task);
-            await TaskLifecycle.UnlockDependentsAsync(tasks, task.Id);
+            await TaskLifecycle.UnlockDependentsAsync(tasks, task.Id, eventPublisher);
             return Results.Ok(task);
         });
 
@@ -292,7 +300,7 @@ public static class TaskEndpoints
             return Results.Created($"/api/jobs/{job.Id}", new { job, task = ToTaskDto(task, sourceJob) });
         });
 
-        app.MapPost("/api/tasks/{id}/approve", async (string id, TaskRepository tasks) =>
+        app.MapPost("/api/tasks/{id}/approve", async (string id, TaskRepository tasks, JobEventPublisher eventPublisher) =>
         {
             var task = await tasks.GetByIdAsync(id);
             if (task is null) return Results.NotFound();
@@ -301,7 +309,27 @@ public static class TaskEndpoints
 
             task.Status = TaskStatuses.Ready;
             await tasks.UpdateAsync(task);
+
+            // Approval is the human gate — schedule regardless of task mode.
+            if (eventPublisher.IsConfigured)
+                await eventPublisher.PublishTaskScheduleAsync(task.Id, "human-approved", approved: true);
+
             return Results.Ok(task);
+        });
+
+        // Ops recovery: re-request scheduling for every Ready auto-continue task
+        // (e.g. after lost messages or a scheduler outage).
+        app.MapPost("/api/tasks/schedule-sweep", async (TaskRepository tasks, JobEventPublisher eventPublisher) =>
+        {
+            if (!eventPublisher.IsConfigured)
+                return Results.Problem("Service Bus not configured — scheduler unavailable.");
+
+            var ready = (await tasks.ListAsync(status: TaskStatuses.Ready))
+                .Where(t => t.Mode == "auto-continue" && !RootProject.IsRoot(t.ProjectId))
+                .ToList();
+            foreach (var t in ready)
+                await eventPublisher.PublishTaskScheduleAsync(t.Id, "sweep");
+            return Results.Accepted(value: new { enqueued = ready.Count });
         });
 
         app.MapGet("/api/tasks/{id}/jobs", async (string id, TaskRepository tasks, JobRepository jobs) =>

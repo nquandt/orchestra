@@ -18,6 +18,8 @@ public class JobEventProcessor : BackgroundService
     private readonly ServiceBusClient _sbClient;
     private readonly IServiceScopeFactory _scopeFactory;
     private readonly JobPullRequestService _prService;
+    private readonly JobEventPublisher _publisher;
+    private readonly SchedulerOptions _schedulerOptions;
     private long _received = 0;
     private long _completed = 0;
     private long _failed = 0;
@@ -26,12 +28,16 @@ public class JobEventProcessor : BackgroundService
         ILogger<JobEventProcessor> logger,
         ServiceBusClient sbClient,
         IServiceScopeFactory scopeFactory,
-        JobPullRequestService prService)
+        JobPullRequestService prService,
+        JobEventPublisher publisher,
+        SchedulerOptions schedulerOptions)
     {
         _logger = logger;
         _sbClient = sbClient;
         _scopeFactory = scopeFactory;
         _prService = prService;
+        _publisher = publisher;
+        _schedulerOptions = schedulerOptions;
     }
 
     protected override async Task ExecuteAsync(CancellationToken ct)
@@ -127,6 +133,13 @@ public class JobEventProcessor : BackgroundService
         _logger.LogDebug("Event: jobId={JobId} type={Type} dataLen={Len}",
             evt.JobId, evt.EventType, evt.Data?.Length ?? 0);
 
+        // Scheduler request — task-scoped, no job/event-log row to write.
+        if (evt.EventType == "task.schedule")
+        {
+            await HandleTaskScheduleAsync(evt, ct);
+            return;
+        }
+
         using var scope = _scopeFactory.CreateScope();
         var jobs = scope.ServiceProvider.GetRequiredService<JobRepository>();
         var events = scope.ServiceProvider.GetRequiredService<JobEventRepository>();
@@ -174,7 +187,7 @@ public class JobEventProcessor : BackgroundService
             }
 
             if (!string.IsNullOrEmpty(cancelJob.TaskId))
-                await TaskLifecycle.SyncFromJobAsync(scope.ServiceProvider.GetRequiredService<TaskRepository>(), cancelJob);
+                await TaskLifecycle.SyncFromJobAsync(scope.ServiceProvider.GetRequiredService<TaskRepository>(), cancelJob, _publisher);
 
             await TryDeleteSandboxAsync(scope, cancelJob, ct);
             return;
@@ -314,7 +327,7 @@ public class JobEventProcessor : BackgroundService
         if (!string.IsNullOrEmpty(job.TaskId))
         {
             await TaskLifecycle.SyncFromJobAsync(
-                scope.ServiceProvider.GetRequiredService<TaskRepository>(), job);
+                scope.ServiceProvider.GetRequiredService<TaskRepository>(), job, _publisher);
         }
 
         if (job.Status is JobStatuses.Completed or JobStatuses.Failed or JobStatuses.Cancelled)
@@ -365,6 +378,45 @@ public class JobEventProcessor : BackgroundService
         catch (Exception ex)
         {
             _logger.LogWarning(ex, "Auto PR creation failed for job {JobId}", job.Id);
+        }
+    }
+
+    private async Task HandleTaskScheduleAsync(JobEventMessage evt, CancellationToken ct)
+    {
+        string? taskId = null;
+        var approved = false;
+        var attempt = 0;
+        try
+        {
+            using var doc = JsonDocument.Parse(evt.Data ?? "{}");
+            if (doc.RootElement.TryGetProperty("taskId", out var t)) taskId = t.GetString();
+            if (doc.RootElement.TryGetProperty("approved", out var a)) approved = a.GetBoolean();
+            if (doc.RootElement.TryGetProperty("attempt", out var n)) attempt = n.GetInt32();
+        }
+        catch (JsonException ex)
+        {
+            _logger.LogError(ex, "task.schedule: unparseable data {Data}", evt.Data);
+            return;
+        }
+
+        if (string.IsNullOrEmpty(taskId))
+        {
+            _logger.LogError("task.schedule: missing taskId in {Data}", evt.Data);
+            return;
+        }
+
+        using var scope = _scopeFactory.CreateScope();
+        var scheduler = scope.ServiceProvider.GetRequiredService<TaskSchedulerService>();
+        var result = await scheduler.TryScheduleAsync(taskId, approved, ct);
+
+        if (result.Decision == ScheduleDecision.Defer)
+        {
+            var delay = TimeSpan.FromSeconds(_schedulerOptions.RetryDelaySeconds);
+            _logger.LogInformation(
+                "task.schedule deferred for {TaskId} ({Reason}), retry #{Attempt} in {Delay}s",
+                taskId, result.Detail, attempt + 1, delay.TotalSeconds);
+            await _publisher.PublishTaskScheduleAsync(
+                taskId, result.Detail ?? "capacity", approved, attempt + 1, delay, ct);
         }
     }
 

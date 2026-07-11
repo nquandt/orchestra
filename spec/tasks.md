@@ -174,45 +174,31 @@ get_task(taskId)
 
 ---
 
-## Scheduler
+## Scheduler (implemented — event-driven, ADR-15)
 
-The scheduler is a background service in the Orchestrator that continuously:
+The scheduler is **not a polling loop**. The Processor scales to zero on KEDA Service Bus rules, so the scheduler is a `task.schedule` message handler on the `job-events` queue — a schedulable task *wakes* the Processor.
 
-1. Queries for tasks in `ready` status (all dependencies met)
-2. Checks concurrency limits (per-project, global)
-3. Provisions a sandbox and assigns the task (`POST /api/tasks/{id}/run` — see [task-job-lifecycle.md](task-job-lifecycle.md))
-4. Monitors job completion
-5. On completion: evaluates dependent tasks, transitions them to `ready` if all deps met
+**Publish points** (each sends `task.schedule { taskId, reason, approved, attempt }`):
+
+| Trigger | Where | `approved` |
+|---------|-------|------------|
+| Task created directly `ready` with `auto-continue` | `POST /api/tasks` | no |
+| Dependencies met after upstream completes / PR merges | `TaskLifecycle.UnlockDependentsAsync` | no |
+| Human approves a `waiting-human` task | `POST /api/tasks/{id}/approve` | yes |
+| Recovery sweep | `POST /api/tasks/schedule-sweep` / `orca task sweep` | no |
+
+**Handler** (`TaskSchedulerService` + pure `SchedulerPolicy`, Processor):
+
+1. Re-validate: task still `ready`, mode allows auto-run (`auto-continue`, or explicit approval), project scoped, no active job for the task
+2. Check concurrency caps (global + per-project active-job counts, config section `Scheduler`, defaults 20/5 — see [limits-and-concurrency.md](limits-and-concurrency.md))
+3. **At cap:** re-enqueue the same message with a Service Bus scheduled delay (default 60s) — event-driven retry, task stays `ready`
+4. Under cap: create job from task, mark task `assigned`, provision the sandbox inline (`JobProvisioner`, shared with the API's run path)
+
+Completion feedback (job terminal → task status → unlock dependents) already flows through the same queue's lifecycle events; dependents that become `ready` publish their own `task.schedule`, so graphs execute end-to-end without any component polling.
+
+**Not auto-scheduled by design:** manual `PATCH` to `ready`, tasks reset to `ready` by job cancellation, `wait-for-human` tasks without approval, unscoped (root-project) tasks. Use `orca task run` for those.
 
 **Lifecycle rules** (one active job per task, PR does not auto-close, job terminal → task status): [task-job-lifecycle.md](task-job-lifecycle.md).
-
-### Scheduler pseudocode
-
-```
-loop:
-  ready_tasks = db.query(status=ready, order_by=priority)
-  for task in ready_tasks:
-    if concurrency_limit_reached(task.projectId):
-      continue
-    job = sandbox_service.provision(task)
-    task.status = assigned
-    task.assignedJobId = job.id
-    
-  completed_jobs = poll_for_completions()
-  for job in completed_jobs:
-    task = db.get(job.taskId)
-    task.status = completed / failed
-    task.result = job.result
-    
-    # Check dependents
-    dependents = db.query(dependencies contains task.id)
-    for dep in dependents:
-      if all_deps_met(dep) and dep.mode == "auto-continue":
-        dep.status = ready
-      elif all_deps_met(dep) and dep.mode == "wait-for-human":
-        dep.status = waiting-human
-        notify_human(dep)
-```
 
 ---
 

@@ -163,7 +163,7 @@ public class PrEventHandler
         });
 
         if (!string.IsNullOrEmpty(job.TaskId))
-            await TaskLifecycle.OnPrMergedAsync(tasks, job);
+            await TaskLifecycle.OnPrMergedAsync(tasks, job, _publisher);
 
         _logger.LogInformation("PR merged for job {JobId} (task {TaskId})", job.Id, job.TaskId);
     }

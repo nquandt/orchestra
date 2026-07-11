@@ -52,6 +52,13 @@ builder.Services.AddSingleton(sp => new JobEventPublisher(sp.GetRequiredService<
 builder.Services.AddSingleton<PrEventHandler>();
 builder.Services.AddSingleton<JobPullRequestService>();
 
+// Event-driven scheduler (task.schedule messages; see spec/tasks.md)
+var schedulerOptions = new SchedulerOptions();
+builder.Configuration.GetSection("Scheduler").Bind(schedulerOptions);
+builder.Services.AddSingleton(schedulerOptions);
+builder.Services.AddScoped<JobProvisioner>();
+builder.Services.AddScoped<TaskSchedulerService>();
+
 // Service Bus
 var sbConn = builder.Configuration.GetConnectionString("messaging");
 var logger = LoggerFactory.Create(b => b.AddConsole().SetMinimumLevel(LogLevel.Debug)).CreateLogger("Startup");

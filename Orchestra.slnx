@@ -1,7 +1,6 @@
 <Solution>
   <Folder Name="/src/">
     <Project Path="src/Orchestra.Api/Orchestra.Api.csproj" />
-    <Project Path="src/Orchestra.AppHost/Orchestra.AppHost.csproj" />
     <Project Path="src/Orchestra.Processor/Orchestra.Processor.csproj" />
     <Project Path="src/Orchestra.ServiceDefaults/Orchestra.ServiceDefaults.csproj" />
     <Project Path="src/Orchestra.Domain/Orchestra.Domain.csproj" />

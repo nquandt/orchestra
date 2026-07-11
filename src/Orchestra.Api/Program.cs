@@ -66,6 +66,7 @@ builder.Services.AddSingleton(sp => new JobEventPublisher(sp.GetService<ServiceB
 builder.Services.AddSingleton<PrEventHandler>();
 builder.Services.AddSingleton<JobPullRequestService>();
 builder.Services.AddSingleton<JobReconcileService>();
+builder.Services.AddScoped<JobProvisioner>();
 builder.Services.AddSingleton<JobProvisioningService>();
 
 builder.Services.AddCors(o => o.AddDefaultPolicy(p =>

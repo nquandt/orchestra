@@ -15,6 +15,8 @@ Uses GitHub Environment **`production`** (optional — add required reviewers be
 
 ## 1. One-time setup (automated)
 
+> ✅ Completed for the primary deployment on 2026-07-10. The steps below are kept for self-hosters / re-runs (the script is idempotent).
+
 From a machine with `az login` and (optionally) `gh auth login`:
 
 ```bash

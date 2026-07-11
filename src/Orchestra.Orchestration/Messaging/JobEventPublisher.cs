@@ -19,7 +19,8 @@ public class JobEventPublisher
         string jobId,
         string eventType,
         object? data = null,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        TimeSpan? delay = null)
     {
         if (_client is null) return;
 
@@ -32,13 +33,32 @@ public class JobEventPublisher
 
         await using var sender = _client.CreateSender("job-events");
         var json = JsonSerializer.Serialize(payload);
-        await sender.SendMessageAsync(new ServiceBusMessage(json)
+        var message = new ServiceBusMessage(json)
         {
             ApplicationProperties =
             {
                 ["jobId"] = jobId,
                 ["eventType"] = eventType,
             },
-        }, ct);
+        };
+        if (delay is { } d && d > TimeSpan.Zero)
+            message.ScheduledEnqueueTime = DateTimeOffset.UtcNow.Add(d);
+        await sender.SendMessageAsync(message, ct);
     }
+
+    /// <summary>
+    /// Asks the scheduler (Processor) to evaluate a Ready task for provisioning.
+    /// The message rides the job-events queue so the existing KEDA rule wakes a
+    /// scaled-to-zero Processor. <paramref name="approved"/> marks an explicit human
+    /// approval, which overrides the auto-continue mode gate.
+    /// </summary>
+    public Task PublishTaskScheduleAsync(
+        string taskId,
+        string reason,
+        bool approved = false,
+        int attempt = 0,
+        TimeSpan? delay = null,
+        CancellationToken ct = default) =>
+        PublishAsync(string.Empty, "task.schedule",
+            new { taskId, reason, approved, attempt }, ct, delay);
 }

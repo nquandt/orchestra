@@ -350,10 +350,26 @@ const refreshPr = defineCommand({
   },
 });
 
+const sweep = defineCommand({
+  name: "sweep",
+  description:
+    "Re-request scheduling for all Ready auto-continue tasks (recovery after lost messages) — usage: orca task sweep",
+  options: { ...baseOptions },
+  handler: async ({ flags }) => {
+    const cfg = await resolveConfig(flags);
+    const result = await request(cfg.apiUrl, "/api/tasks/schedule-sweep", {
+      method: "POST",
+      token: cfg.token,
+    });
+    const enqueued = result?.enqueued ?? 0;
+    success(enqueued > 0 ? `Schedule requested for ${enqueued} task(s)` : "No Ready auto-continue tasks to schedule");
+  },
+});
+
 export default defineGroup({
   name: "task",
   description: "Manage tasks (create, list, get, update, complete, fail, children, wait)",
-  commands: [create, list, get, update, run, approve, jobs, note, complete, fail, children, wait, refreshPr],
+  commands: [create, list, get, update, run, approve, jobs, note, complete, fail, children, wait, refreshPr, sweep],
 });
 
 /** Print tasks as an indented dependency tree. */

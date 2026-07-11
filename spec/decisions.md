@@ -291,3 +291,25 @@ Also modularize the host entrypoints: extract API endpoint groups into per-resou
 **Decision:** The API exposes an OpenAPI document (ASP.NET Core built-in OpenAPI support); a generation step emits a single TypeScript types package (e.g. `src/Orchestra.ApiContract/` or a generated file checked into each consumer) that `Cli`, `Web`, and `Worker` import instead of hand-written types. Regeneration is wired into the pipeline contract (`.orchestra/pipeline.yaml`) so a stale generated file fails validation — same enforcement path as the pre-push gate.
 
 **Non-goals:** generating clients/fetch wrappers (types only, keep `lib/api.ts` hand-written); versioned API compatibility guarantees (single-deployment system).
+
+---
+
+### ADR-15: Event-driven task scheduler (no polling loop)
+
+**Status:** 🟢 Implemented (2026-07-10).
+
+**Context:** The roadmap's keystone feature is a scheduler that turns `Ready` tasks into provisioned jobs. The original design in `spec/tasks.md` sketched a continuous polling loop in the Processor. Meanwhile the infra moved to scale-to-zero: API and Processor scale on KEDA rules (HTTP / Service Bus `job-events` queue depth) and SQL is serverless with auto-pause. A polling `BackgroundService` would hold the Processor (and the database) permanently warm, defeating that work.
+
+**Decision:** The scheduler is a **message handler, not a loop**. Every transition that makes a task schedulable publishes a `task.schedule` message to the existing `job-events` queue (which already wakes a scaled-to-zero Processor via KEDA):
+
+- task created directly in `Ready` with `mode: auto-continue` (API)
+- dependents unlocked by an upstream completion or PR merge (`TaskLifecycle.UnlockDependentsAsync`)
+- human approval (`POST /api/tasks/{id}/approve` — schedules regardless of mode, since approval *is* the human gate)
+
+The Processor's `task.schedule` handler (`TaskSchedulerService`) re-validates eligibility and enforces concurrency caps (`SchedulerPolicy`: global + per-project active-job ceilings, config section `Scheduler`, defaults 20/5). At cap, the message is **re-enqueued with a Service Bus scheduled delay** (default 60s) instead of blocking — event-driven retry with no timer. Provisioning goes through `JobProvisioner` (Orchestration), shared by the API's fire-and-forget path and the scheduler.
+
+Recovery: `POST /api/tasks/schedule-sweep` / `orca task sweep` re-publishes `task.schedule` for all `Ready` auto-continue tasks (lost messages, scheduler outage).
+
+**Deliberately not auto-scheduled:** tasks moved to `Ready` by manual `PATCH`, tasks un-Readied by job cancellation, `wait-for-human` tasks without approval, and unscoped (root-project) tasks.
+
+**Rejected:** polling `BackgroundService` (defeats scale-to-zero); a dedicated `task-events` queue (new infra + KEDA rule for no isolation benefit yet).

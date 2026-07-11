@@ -57,6 +57,19 @@ public class JobRepository
         return job;
     }
 
+    /// <summary>Count of jobs in an active status, optionally scoped to one project.</summary>
+    public async Task<int> CountActiveAsync(string? projectId = null)
+    {
+        using var conn = _factory.CreateConnection();
+        if (string.IsNullOrEmpty(projectId))
+            return await conn.ExecuteScalarAsync<int>(
+                "SELECT COUNT(*) FROM Jobs WHERE Status IN @Statuses",
+                new { Statuses = JobStatuses.Active });
+        return await conn.ExecuteScalarAsync<int>(
+            "SELECT COUNT(*) FROM Jobs WHERE Status IN @Statuses AND ProjectId = @ProjectId",
+            new { Statuses = JobStatuses.Active, ProjectId = projectId });
+    }
+
     public async Task<IEnumerable<Job>> ListAsync(int limit = 100, bool includeArchived = false)
     {
         using var conn = _factory.CreateConnection();

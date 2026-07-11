@@ -907,6 +907,18 @@
         }
       }
     },
+    "/api/tasks/schedule-sweep": {
+      "post": {
+        "tags": [
+          "Orchestra.Api"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
     "/api/tasks/{id}/jobs": {
       "get": {
         "tags": [

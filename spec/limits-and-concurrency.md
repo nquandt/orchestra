@@ -45,7 +45,7 @@ Three signals set **`JobStatus.WaitingHuman`** (implemented):
 
 **Same session (Jobs UI)** — keep the job open, send follow-up or HITL response. Context stays in pi session.
 
-**Async continuation (Task graph)** — when scheduler exists, agent should:
+**Async continuation (Task graph)** — with the scheduler live (ADR-15), agent should:
 
 ```bash
 orca task create --title "Follow-up: <reason>" \
@@ -55,7 +55,7 @@ orca task create --title "Follow-up: <reason>" \
 orca task complete --summary "Blocked pending human decision on ..."
 ```
 
-Human approves/edits the task description → task becomes `Ready` → scheduler provisions a **new job**. This frees the sandbox and fits bulk orchestration.
+Human approves/edits the task description → `orca task approve` → the scheduler provisions a **new job**. This frees the sandbox and fits bulk orchestration.
 
 **Rule of thumb:** use **WaitingHuman jobs** for quick interactive blocks; use **`wait-for-human` tasks** for durable queue items the team triages on the Task Board.
 
@@ -179,29 +179,22 @@ When budget exceeded:
 
 Caps apply at provision time (before sandbox create). Scheduler **must not** provision when a cap is hit — tasks stay `ready` and are ordered by priority + FIFO within tier.
 
-| Cap | Default | Notes |
-|-----|---------|-------|
-| `globalMaxConcurrentJobs` | 20 | Hard ceiling across all projects |
-| `projectMaxConcurrentJobs` | 5 | Per repo/project |
-| `featureMaxConcurrentJobs` | 3 | Parallel sandboxes per active feature |
-| `userMaxConcurrentJobs` | 2 | Per human who kicked off work (abuse guard) |
+| Cap | Default | Status | Notes |
+|-----|---------|--------|-------|
+| `globalMaxConcurrentJobs` | 20 | ✅ implemented | Hard ceiling across all projects (`Scheduler:GlobalMaxConcurrentJobs`) |
+| `projectMaxConcurrentJobs` | 5 | ✅ implemented | Per repo/project (`Scheduler:ProjectMaxConcurrentJobs`) |
+| `featureMaxConcurrentJobs` | 3 | planned (P3) | Parallel sandboxes per active feature |
+| `userMaxConcurrentJobs` | 2 | planned (P4) | Per human who kicked off work (abuse guard) |
 
-### Scheduler behavior when limits hit
+### Scheduler behavior when limits hit (implemented, ADR-15)
 
-```
-ready_tasks = query(status=ready, order_by=priority, created_at)
-for task in ready_tasks:
-  if at_cap(global): break
-  if at_cap(project): continue
-  if at_cap(feature): continue
-  if at_cap(user): continue
-  if task.mode == propose: continue  # never auto-provision
-  if task.taskType == feature: continue  # humans start features
-  if !deps_satisfied(task): continue
-  provision_sandbox(task)
-```
+The scheduler is event-driven (no polling — see [tasks.md](tasks.md)). `SchedulerPolicy.Decide` runs per `task.schedule` message in the Processor:
 
-Queued tasks emit `task.queued` with reason (`global-cap`, `feature-cap`, etc.) for observability.
+- **Skip** (drop the request): task not `ready`, mode gate fails (`wait-for-human` without explicit approval), unscoped project, an active job already exists, or scheduler disabled (`Scheduler:Enabled=false`)
+- **Defer**: global or project cap hit → the message is re-enqueued with a Service Bus scheduled delay (`Scheduler:RetryDelaySeconds`, default 60) and the task stays `ready`
+- **Schedule**: create job, mark task `assigned`, provision sandbox
+
+Deferred tasks are logged with reason (`global-cap` / `project-cap`); a dedicated `task.queued` observability event is still planned.
 
 ### CLI / API abuse guard
 
@@ -346,9 +339,9 @@ Seeds keeps planning and execution in-repo; Orchestra centralizes orchestration 
 
 | Phase | Scope |
 |-------|-------|
-| **P0** (now) | Job auto-push; autonomous directive; docs |
+| **P0** ✅ | Job auto-push; autonomous directive; docs |
 | **P1** | `taskType`, `propose` status, `orca feature start` |
-| **P2** | Scheduler with global + project caps |
+| **P2** ✅ (2026-07-10) | Event-driven scheduler with global + project caps (ADR-15) |
 | **P3** | Feature-level caps, spawn budgets, pending-review UI |
 | **P4** | Per-user rate limits, analytics on `task.queued` |
 

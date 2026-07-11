@@ -1,5 +1,6 @@
 using Orchestra.Data;
 using Orchestra.Domain.Models;
+using Orchestra.Orchestration.Messaging;
 
 namespace Orchestra.Orchestration.Services;
 
@@ -55,7 +56,7 @@ public static class TaskLifecycle
         }
     }
 
-    public static async Task SyncFromJobAsync(TaskRepository tasks, Job job)
+    public static async Task SyncFromJobAsync(TaskRepository tasks, Job job, JobEventPublisher? publisher = null)
     {
         if (string.IsNullOrEmpty(job.TaskId)) return;
 
@@ -71,7 +72,7 @@ public static class TaskLifecycle
             await tasks.UpdateAsync(task);
 
             if (TaskStatuses.Is(task.Status, TaskStatuses.Completed))
-                await UnlockDependentsAsync(tasks, task.Id);
+                await UnlockDependentsAsync(tasks, task.Id, publisher);
         }
     }
 
@@ -92,7 +93,7 @@ public static class TaskLifecycle
         await tasks.UpdateAsync(task);
     }
 
-    public static async Task OnPrMergedAsync(TaskRepository tasks, Job job)
+    public static async Task OnPrMergedAsync(TaskRepository tasks, Job job, JobEventPublisher? publisher = null)
     {
         if (string.IsNullOrEmpty(job.TaskId)) return;
 
@@ -104,7 +105,7 @@ public static class TaskLifecycle
         task.Status = TaskStatuses.Completed;
         task.CompletedAt = DateTime.UtcNow;
         await tasks.UpdateAsync(task);
-        await UnlockDependentsAsync(tasks, task.Id);
+        await UnlockDependentsAsync(tasks, task.Id, publisher);
     }
 
     public static async Task OnPrClosedAsync(TaskRepository tasks, Job job)
@@ -124,7 +125,8 @@ public static class TaskLifecycle
         await tasks.UpdateAsync(task);
     }
 
-    public static async Task UnlockDependentsAsync(TaskRepository tasks, string completedTaskId)
+    public static async Task UnlockDependentsAsync(
+        TaskRepository tasks, string completedTaskId, JobEventPublisher? publisher = null)
     {
         var all = (await tasks.ListAsync()).ToList();
         foreach (var dependent in all.Where(t => TaskStatuses.Is(t.Status, TaskStatuses.Pending)))
@@ -138,6 +140,9 @@ public static class TaskLifecycle
                 ? TaskStatuses.Ready
                 : TaskStatuses.WaitingHuman;
             await tasks.UpdateAsync(dependent);
+
+            if (TaskStatuses.Is(dependent.Status, TaskStatuses.Ready) && publisher?.IsConfigured == true)
+                await publisher.PublishTaskScheduleAsync(dependent.Id, "dependencies-met");
         }
     }
 
