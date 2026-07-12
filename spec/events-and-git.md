@@ -140,7 +140,7 @@ type ReactionAction =
 │   ├─ orchestra.tasks       (task lifecycle events)       │
 │   ├─ orchestra.git         (branch/PR events)            │
 │   ├─ orchestra.sandbox     (sandbox lifecycle)           │
-│   ├─ orchestra.agent       (pi RPC events, bridged)      │
+│   ├─ orchestra.agent       (agent events)            │
 │   └─ orchestra.external    (ADO webhooks, V2)            │
 │                                                          │
 │  Subscriptions:                                          │
@@ -175,7 +175,7 @@ The git clone and platform scratch space are **separate directories**. Agents wo
 
 ```
 /sandbox/
-  repo/                    ← git clone; pi session cwd
+  repo/                    ← git clone; agent session cwd
   .orchestra/              ← platform scratch (never committed)
     pr.md                  ← optional: agent-written PR draft
     handoff.json           ← worker-written at job exit
@@ -184,7 +184,7 @@ The git clone and platform scratch space are **separate directories**. Agents wo
 
 | Path | Writer | Committed? |
 |------|--------|------------|
-| `repo/**` | Agent (pi tools) | Yes — via worker auto-commit |
+| `repo/**` | Agent (edit tools) | Yes — via worker auto-commit |
 | `.orchestra/pr.md` | Agent (optional) | No — read by worker, stored in DB |
 | `.orchestra/handoff.json` | Worker | No — emitted as `job.handoff` event |
 
@@ -235,7 +235,7 @@ Agents **must not** run `git commit`, `git push`, or `git checkout`. The worker 
 entrypoint.sh
   └─ clone/refresh repo → checkout -B orchestra/<jobId>
 
-pi session (cwd = ORCHESTRA_REPO_DIR)
+agent session (cwd = ORCHESTRA_REPO_DIR)
   └─ agent edits files only
 
 worker.mjs — on agent_end and worker exit

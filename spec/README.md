@@ -2,7 +2,7 @@
 
 > **Orchestra** is an always-on, cloud-hosted orchestration platform for agentic workloads. It runs a custom coding agent (`@orchestra/agent`, see `src/Orchestra.Agent/`) in Azure Container Apps Sandboxes, uses Azure AI Foundry for model access, and exposes a web UI so developers can launch, observe, and collaborate with coding agents without leaving a laptop running.
 
-> **Note:** Triaged 2026-07-07 — docs in this directory are kept true to the implementation. Superseded pre-build designs (pi/RPC/WebSocket-shim era) live in [`archive/`](archive/); superseded ADRs are marked ⚫ in [decisions.md](decisions.md). Standing rule ([roadmap.md](roadmap.md)): a spec that no longer matches reality is either fixed or moved to `archive/`.
+> **Note:** Triaged 2026-07-07, re-swept 2026-07-11 — docs in this directory are kept true to the implementation. Superseded pre-build designs (pi/RPC/WebSocket-shim era) live in [`archive/`](archive/); superseded ADRs are marked ⚫ in [decisions.md](decisions.md). Standing rule ([roadmap.md](roadmap.md)): a spec that no longer matches reality is either fixed or moved to `archive/`.
 
 ---
 
@@ -13,7 +13,6 @@
 | [vision.md](vision.md) | Why we're building this, inspiration, north-star goals |
 | [roadmap.md](roadmap.md) | Horizon outlook — now / next / later sequencing and standing rules |
 | [architecture.md](architecture.md) | System components, data flows, deployment topology |
-| [mvp.md](mvp.md) | Scoped MVP, user stories, acceptance criteria |
 | [security.md](security.md) | Identity, managed identity, egress, secrets |
 | [infra.md](infra.md) | Bicep cloud topology, docker-compose local dev |
 | [tasks.md](tasks.md) | Self-orchestrating work queue, task graph, scheduler |
@@ -23,7 +22,6 @@
 | [limits-and-concurrency.md](limits-and-concurrency.md) | Human-steered concurrency: features, caps, spawn limits, auto-run vs propose |
 | [roles.md](roles.md) | Agent roles (PO, Architect, Engineer, Reviewer), team model, feedback loops |
 | [events-and-git.md](events-and-git.md) | EDA, sandbox layout, worker git/handoff, API-driven PR creation (GitHub/ADO) |
-| [worker-sdk.md](worker-sdk.md) | TypeScript SDK worker architecture (replaces shim) — bidirectional messaging |
 | [agent-harness.md](agent-harness.md) | `@orchestra/harness` — shared session runtime (Worker + local CLI) |
 | [agent-clients.md](agent-clients.md) | `@orchestra/agent-client` — local/remote session API for TUI and Tauri |
 | [agent-tui.md](agent-tui.md) | `orca agent` interactive TUI — commands, layout, keyboard |

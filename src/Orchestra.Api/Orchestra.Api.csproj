@@ -20,6 +20,7 @@
       <PrivateAssets>all</PrivateAssets>
       <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
     </PackageReference>
+    <PackageReference Include="Microsoft.OpenApi" Version="2.7.5" />
   </ItemGroup>
 
   <PropertyGroup>
@@ -36,8 +37,7 @@
 
   <!-- Build and include SPA in publish output -->
   <!-- SPA is built in Dockerfile (deploy.sh) before dotnet publish; skip duplicate bun build -->
-  <Target Name="BuildSpa" BeforeTargets="Build"
-          Condition="Exists('$(SpaRoot)/package.json') AND '$(DOTNET_RUNNING_IN_CONTAINER)' != 'true' AND '$(SkipSpaBuild)' != 'true'">
+  <Target Name="BuildSpa" BeforeTargets="Build" Condition="Exists('$(SpaRoot)/package.json') AND '$(DOTNET_RUNNING_IN_CONTAINER)' != 'true' AND '$(SkipSpaBuild)' != 'true'">
     <PropertyGroup>
       <RepoRoot>$([System.IO.Path]::GetFullPath('$(MSBuildProjectDirectory)/../..'))</RepoRoot>
     </PropertyGroup>

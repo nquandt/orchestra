@@ -3,7 +3,7 @@
 > **Status: partially implemented — alignment spec (2026-07).**  
 > Defines which operations the **API** may perform directly vs which must flow through the **Processor** via Service Bus. Complements [task-job-lifecycle.md](task-job-lifecycle.md) and [events-and-git.md](events-and-git.md).
 
-See also: [architecture.md](architecture.md), [worker-sdk.md](worker-sdk.md), [decisions.md](decisions.md) ADR-11.
+See also: [architecture.md](architecture.md), [decisions.md](decisions.md) ADR-11.
 
 ---
 

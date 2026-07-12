@@ -128,4 +128,4 @@ Covers turn-outcome, deliverables heuristics, and mode-gated auto-continue.
 
 - [agent-clients.md](agent-clients.md) — `LocalSession` wraps this harness
 - [agent-tui.md](agent-tui.md) — interactive CLI shell
-- [worker-sdk.md](worker-sdk.md) — Worker as harness adapter
+- [archive/worker-sdk.md](archive/worker-sdk.md) — original Worker design (historical)

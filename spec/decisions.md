@@ -184,7 +184,7 @@ These are small, time-boxed experiments to resolve blocking questions.
 - C. Create + exec only ✅ — one explicit start path per environment.
 - D. `sandbox.yaml` manifest with process command — possible V2 simplification; not evaluated yet.
 
-**Implementation:** `src/Orchestra.Worker/Dockerfile`, `entrypoint.sh`, `emit-failure.mjs`, `AcaSandboxService.cs`, `DockerSandboxService.cs`. See also [worker-sdk.md](worker-sdk.md) and [infra.md](infra.md).
+**Implementation:** `src/Orchestra.Worker/Dockerfile`, `entrypoint.sh`, `emit-failure.mjs`, `AcaSandboxService.cs`, `DockerSandboxService.cs`. See also [archive/worker-sdk.md](archive/worker-sdk.md) and [infra.md](infra.md).
 
 ---
 

@@ -353,7 +353,7 @@ Seeds keeps planning and execution in-repo; Orchestra centralizes orchestration 
 - [tasks.md](tasks.md) — task graph and scheduler
 - [roles.md](roles.md) — role defaults
 - [cli.md](cli.md) — `orca` commands
-- [worker-sdk.md](worker-sdk.md) — HITL + follow-up flow
+- [archive/worker-sdk.md](archive/worker-sdk.md) — original HITL + follow-up design (historical)
 - [events-and-git.md](events-and-git.md) — branch naming, PR flow
 
 ## Open questions

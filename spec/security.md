@@ -268,7 +268,7 @@ Currently any authenticated member of the tenant has full access. To add role-ba
 |-----------|------|---------|
 | **User** | Entra ID user | Authenticates to web frontend via MSAL |
 | **Orchestrator API** | User-assigned managed identity | Calls ACA Sandbox API, Azure SQL, Service Bus, Blob Storage |
-| **Worker Sandbox Group** | System-assigned managed identity (on sandbox group) | Used by pi-azure-foundry inside each sandbox; ADO clone |
+| **Worker Sandbox Group** | System-assigned managed identity (on sandbox group) | Used by the agent's Foundry model provider inside each sandbox; ADO clone |
 | **ADO System Identity** | Entra service principal (requested from Entra team) | Read access to Azure DevOps repos; assigned to sandbox managed identity |
 
 ---
@@ -289,7 +289,7 @@ Orchestrator runs as a managed identity in ACA (or locally via `az login` in dev
 - **Blob Storage:** managed identity
 
 ### Worker Sandbox → Azure AI Foundry
-pi-azure-foundry uses `DefaultAzureCredential`:
+The agent's Foundry model provider uses `DefaultAzureCredential`:
 ```json
 { "auth": { "type": "azure-identity" } }
 ```
@@ -362,7 +362,7 @@ ACA Sandboxes support header injection on egress (the token-swap pattern). In V2
 
 **What is NOT a secret:**
 - Foundry resource ID / project ID (just names/identifiers)
-- pi-azure-foundry config file
+- Foundry model provider config file
 - ACA sandbox group name / ID
 
 ---

@@ -18,10 +18,10 @@ Roles define what an agent is responsible for and what tools/context/system prom
 interface Role {
   id: string;
   name: string;                          // "Product Owner", "Architect", etc.
-  systemPrompt: string;                  // injected into pi session
+  systemPrompt: string;                  // injected into the agent session prompt
   description: string;                   // human-readable purpose
-  skills?: string[];                     // pi skills to load
-  tools?: string[];                      // pi tools to enable/restrict
+  skills?: string[];                     // agent skills to load
+  tools?: string[];                      // agent tools to enable/restrict
   allowedActions: AgentAction[];         // what this role can do in the task system
   modelPreference?: string;              // some roles may want stronger models
 }
@@ -46,9 +46,9 @@ type AgentAction =
 | **Architect** | Analyzes technical approach. Creates design tasks. Defines interfaces and contracts between components. Reviews integration. | `create_task`, `assign_role`, `approve_task`, `reject_task`, `read_only` | Tech Lead / Architect |
 | **Engineer** | Implements a specific task. Writes code, tests, docs. Can spawn sub-tasks if work is larger than expected. | `create_task`, `modify_code`, `create_branch`, `create_pr` | Developer |
 | **Reviewer** | Reviews completed work. Approves or rejects with feedback. Does not modify code directly. | `approve_task`, `reject_task`, `read_only` | Code Reviewer / QA |
+| **Integrator** | Runs after parallel work completes. Merges branches, resolves conflicts, runs integration tests. | `modify_code`, `create_pr`, `approve_task`, `reject_task` | Release Engineer |
 
 > **Reviewer read-only enforcement — alternative to tool blocking:** rather than hard-blocking edit tools for the Reviewer role, if a reviewer agent does make file changes we can capture the diff at session end and submit it as **code change suggestions on the PR** (GitHub suggested changes / ADO comment with patch) instead of pushing commits. The reviewer stays advisory — the engineer or human accepts suggestions — but nothing the reviewer produced is lost. Prompt-level "do not modify code" remains the first line; diff-capture is the safety net.
-| **Integrator** | Runs after parallel work completes. Merges branches, resolves conflicts, runs integration tests. | `modify_code`, `create_pr`, `approve_task`, `reject_task` | Release Engineer |
 
 ---
 
@@ -121,7 +121,7 @@ Tasks carry a `roleId` that determines which agent configuration executes them.
 
 1. **Human submits root task** — no role (or role = `product-owner` by default)
 2. **PO agent decomposes** — assigns roles to child tasks via `create_task(role: "architect")`
-3. **Scheduler picks up task** — loads the role's system prompt, skills, tools, and model preference into the pi session
+3. **Scheduler picks up task** — loads the role's system prompt, skills, tools, and model preference into the agent session
 4. **Agent executes within role constraints** — the role's `allowedActions` are enforced by the task API (e.g., an engineer can `create_task` but not `approve_task`)
 
 ### Custom roles
@@ -186,12 +186,12 @@ A key difference from a dumb task queue: **downstream agents see the work produc
 
 | What | How |
 |------|-----|
-| Architect's design → Engineer | Task result artifacts (spec, API contract) are injected as context files into the engineer's pi session |
+| Architect's design → Engineer | Task result artifacts (spec, API contract) are injected as context files into the engineer's agent session |
 | Engineer's code → Reviewer | Reviewer's session starts with the diff / PR as context |
 | Parallel engineers → Integrator | Integrator gets all branch names + task summaries as context |
 | Rejection feedback → Re-run | Feedback is prepended to the task description on retry |
 
-Implementation: the scheduler reads `TaskResult.artifacts` from completed dependencies and passes them as `contextFiles` to `createAgentSession()` in the pi SDK.
+Implementation: the scheduler reads `TaskResult.artifacts` from completed dependencies and passes them as context files into the agent session (harness).
 
 ---
 
@@ -244,7 +244,7 @@ interface TeamTemplate {
 
 | # | Question |
 |---|---------|
-| RQ-01 | Should roles map 1:1 to pi subagent definitions? (pi-subagents skill already has agent configs with system prompts, tools, skills) |
+| RQ-01 | Should roles map 1:1 to agent/subagent definitions in `@orchestra/agent`? |
 | RQ-02 | How do we handle git branching strategy? One branch per engineer task? Feature branch per root task? |
 | RQ-03 | Should the PO decomposition be opinionated (follow the team template) or freeform (PO decides structure)? |
 | RQ-04 | How much autonomy does each role get over model selection? Architect might want a stronger reasoning model; engineer might be fine with a faster one. |
