@@ -50,6 +50,7 @@ builder.Services.AddScoped<JobProjectService>();
 builder.Services.AddSingleton<PullRequestService>();
 builder.Services.AddSingleton(sp => new JobEventPublisher(sp.GetRequiredService<ServiceBusClient>()));
 builder.Services.AddSingleton<FailureFollowUpService>();
+builder.Services.AddSingleton<ReviewFollowUpService>();
 builder.Services.AddSingleton<PrEventHandler>();
 builder.Services.AddSingleton<JobPullRequestService>();
 

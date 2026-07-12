@@ -72,6 +72,58 @@ public class PullRequestService
         throw new InvalidOperationException($"Unsupported credential type: {credential.Type}");
     }
 
+    /// <summary>Posts a top-level comment on the job's PR (GitHub issue comment / ADO thread).</summary>
+    public async Task PostPullRequestCommentAsync(
+        Job job,
+        GitCredential credential,
+        string comment,
+        CancellationToken ct = default)
+    {
+        if (job.PrId is null)
+            throw new InvalidOperationException("Job has no PrId — cannot post PR comment.");
+
+        var provider = job.PrProvider ?? credential.Type;
+        if (provider.Equals("github", StringComparison.OrdinalIgnoreCase))
+        {
+            var (owner, repo) = ParseGitHubRepo(job.RepoUrl);
+            var client = CreateGitHubClient(credential.Pat);
+            var json = JsonSerializer.Serialize(new { body = comment });
+            using var content = new StringContent(json, Encoding.UTF8, "application/json");
+            var response = await client.PostAsync(
+                $"https://api.github.com/repos/{owner}/{repo}/issues/{job.PrId}/comments",
+                content,
+                ct);
+            var body = await response.Content.ReadAsStringAsync(ct);
+            if (!response.IsSuccessStatusCode)
+                throw new InvalidOperationException($"GitHub PR comment failed ({(int)response.StatusCode}): {Truncate(body, 500)}");
+            return;
+        }
+
+        if (provider.Equals("ado", StringComparison.OrdinalIgnoreCase))
+        {
+            var (org, project, repo) = ParseAdoRepo(job.RepoUrl);
+            var client = CreateAdoClient(credential.Pat);
+            var apiBase = AdoApiBase(org, project, repo);
+            var payload = new
+            {
+                comments = new[] { new { parentCommentId = 0, content = comment, commentType = 1 } },
+                status = 1, // active
+            };
+            var json = JsonSerializer.Serialize(payload);
+            using var content = new StringContent(json, Encoding.UTF8, "application/json");
+            var response = await client.PostAsync(
+                $"{apiBase}/pullRequests/{job.PrId}/threads?api-version=7.1",
+                content,
+                ct);
+            var body = await response.Content.ReadAsStringAsync(ct);
+            if (!response.IsSuccessStatusCode)
+                throw new InvalidOperationException($"ADO PR comment failed ({(int)response.StatusCode}): {Truncate(body, 500)}");
+            return;
+        }
+
+        throw new InvalidOperationException($"Unsupported PR provider: {provider}");
+    }
+
     private string BuildDescription(Job job, string workBranch)
     {
         var summary = job.PrDescription ?? job.ResultSummary ?? "_No summary captured._";

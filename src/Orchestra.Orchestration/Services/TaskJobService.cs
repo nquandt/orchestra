@@ -45,7 +45,14 @@ public static class TaskJobService
     public static string BuildPrompt(AgentTask task)
     {
         var sb = new StringBuilder();
-        if (!string.IsNullOrEmpty(task.RoleId))
+        var role = RoleRegistry.Resolve(task.RoleId);
+        if (role is not null)
+        {
+            sb.AppendLine($"Role: {role.Name}");
+            sb.AppendLine(role.SystemPrompt.Trim());
+            sb.AppendLine();
+        }
+        else if (!string.IsNullOrEmpty(task.RoleId))
             sb.AppendLine($"Role: {task.RoleId}");
         sb.AppendLine($"Task {task.Id}: {task.Title}");
         if (!string.IsNullOrEmpty(task.Description))

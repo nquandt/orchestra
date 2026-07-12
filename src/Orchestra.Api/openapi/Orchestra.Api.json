@@ -460,6 +460,58 @@
         }
       }
     },
+    "/api/jobs/{id}/pr/comment": {
+      "post": {
+        "tags": [
+          "Orchestra.Api"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PrCommentRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PrCommentResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found"
+          }
+        }
+      }
+    },
     "/api/jobs/{id}/steer": {
       "post": {
         "tags": [
@@ -1855,6 +1907,28 @@
           "onlyIfEmpty": {
             "type": "boolean",
             "default": false
+          }
+        }
+      },
+      "PrCommentRequest": {
+        "required": [
+          "body"
+        ],
+        "type": "object",
+        "properties": {
+          "body": {
+            "type": "string"
+          }
+        }
+      },
+      "PrCommentResponse": {
+        "required": [
+          "prUrl"
+        ],
+        "type": "object",
+        "properties": {
+          "prUrl": {
+            "type": "string"
           }
         }
       },

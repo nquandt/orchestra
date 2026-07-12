@@ -1,5 +1,7 @@
 # Roles & Team Model
 
+> **Status: first slice implemented (2026-07-11) — Engineer + Reviewer.** `RoleRegistry` defines the two built-in roles with system prompts injected into task-linked job prompts (`TaskJobService.BuildPrompt`). On `pr.created` for a task-linked job, `ReviewFollowUpService` creates an auto-continue Reviewer task (child of the engineer task, `createdBy: system:review-loop`, deduped) that the scheduler runs; the reviewer posts findings via `orca job pr-comment <job> --body-file <f>` (`POST /api/jobs/{id}/pr/comment`, GitHub + ADO) and a Task Board verdict via `orca task note`. Disable with `Orchestra:ReviewOnPrCreated=false`. Everything below beyond that slice (`allowedActions` enforcement, PO/Architect/Integrator, approval/rejection state machine, team templates) is **design, not implemented**.
+
 ## North Star
 
 Orchestra models a **virtual development team**. Each agent has a role, and the orchestration system enforces the same workflow gates that a real team would follow: a PO writes requirements, an architect designs solutions, engineers implement, reviewers approve. The task graph encodes these handoffs as dependencies, and `mode` (auto-continue vs wait-for-human) controls where humans stay in the loop.
@@ -44,6 +46,8 @@ type AgentAction =
 | **Architect** | Analyzes technical approach. Creates design tasks. Defines interfaces and contracts between components. Reviews integration. | `create_task`, `assign_role`, `approve_task`, `reject_task`, `read_only` | Tech Lead / Architect |
 | **Engineer** | Implements a specific task. Writes code, tests, docs. Can spawn sub-tasks if work is larger than expected. | `create_task`, `modify_code`, `create_branch`, `create_pr` | Developer |
 | **Reviewer** | Reviews completed work. Approves or rejects with feedback. Does not modify code directly. | `approve_task`, `reject_task`, `read_only` | Code Reviewer / QA |
+
+> **Reviewer read-only enforcement — alternative to tool blocking:** rather than hard-blocking edit tools for the Reviewer role, if a reviewer agent does make file changes we can capture the diff at session end and submit it as **code change suggestions on the PR** (GitHub suggested changes / ADO comment with patch) instead of pushing commits. The reviewer stays advisory — the engineer or human accepts suggestions — but nothing the reviewer produced is lost. Prompt-level "do not modify code" remains the first line; diff-capture is the safety net.
 | **Integrator** | Runs after parallel work completes. Merges branches, resolves conflicts, runs integration tests. | `modify_code`, `create_pr`, `approve_task`, `reject_task` | Release Engineer |
 
 ---

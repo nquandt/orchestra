@@ -16,6 +16,7 @@ public class PrEventHandler
     private readonly CredentialService _creds;
     private readonly JobEventPublisher _publisher;
     private readonly FailureFollowUpService _failureFollowUps;
+    private readonly ReviewFollowUpService _reviewFollowUps;
     private readonly IConfiguration _config;
     private readonly ILogger<PrEventHandler> _logger;
 
@@ -24,6 +25,7 @@ public class PrEventHandler
         CredentialService creds,
         JobEventPublisher publisher,
         FailureFollowUpService failureFollowUps,
+        ReviewFollowUpService reviewFollowUps,
         IConfiguration config,
         ILogger<PrEventHandler> logger)
     {
@@ -31,6 +33,7 @@ public class PrEventHandler
         _creds = creds;
         _publisher = publisher;
         _failureFollowUps = failureFollowUps;
+        _reviewFollowUps = reviewFollowUps;
         _config = config;
         _logger = logger;
     }
@@ -54,7 +57,10 @@ public class PrEventHandler
         await jobs.UpdateAsync(job);
 
         if (!string.IsNullOrEmpty(job.TaskId))
+        {
             await TaskLifecycle.OnPrCreatedAsync(tasks, job);
+            await _reviewFollowUps.MaybeCreateAsync(job, tasks, events);
+        }
 
         await _publisher.PublishAsync(job.Id, "pr.status-check", new
         {

@@ -64,6 +64,7 @@ builder.Services.AddSingleton<RepoBranchResolver>();
 builder.Services.AddSingleton<PullRequestService>();
 builder.Services.AddSingleton(sp => new JobEventPublisher(sp.GetService<ServiceBusClient>()));
 builder.Services.AddSingleton<FailureFollowUpService>();
+builder.Services.AddSingleton<ReviewFollowUpService>();
 builder.Services.AddSingleton<PrEventHandler>();
 builder.Services.AddSingleton<JobPullRequestService>();
 builder.Services.AddSingleton<JobReconcileService>();

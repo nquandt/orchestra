@@ -387,6 +387,42 @@ public static class JobEndpoints
             .Produces<ErrorResponse>(StatusCodes.Status400BadRequest)
             .Produces(StatusCodes.Status404NotFound);
 
+        app.MapPost("/api/jobs/{id}/pr/comment", async (
+            string id,
+            PrCommentRequest req,
+            JobRepository jobs,
+            PullRequestService prService,
+            CredentialService creds,
+            ILogger<Program> logger) =>
+        {
+            var job = await jobs.GetByIdAsync(id);
+            if (job is null) return Results.NotFound();
+
+            if (string.IsNullOrWhiteSpace(req.Body))
+                return Results.BadRequest(new ErrorResponse("Comment body is required."));
+
+            if (!PrIdentity.HydrateFromUrl(job) || job.PrId is null)
+                return Results.BadRequest(new ErrorResponse("Job has no pull request to comment on."));
+
+            var credential = await creds.ResolveCredentialAsync(job.CredentialName, job.RepoUrl);
+            if (credential is null)
+                return Results.BadRequest(new ErrorResponse("No git credential configured for this job's repo."));
+
+            try
+            {
+                await prService.PostPullRequestCommentAsync(job, credential, req.Body);
+                return Results.Ok(new PrCommentResponse(job.PrUrl!));
+            }
+            catch (Exception ex)
+            {
+                logger.LogError(ex, "Failed to post PR comment for job {JobId}", id);
+                return Results.Problem(detail: ex.Message, title: "Pull request comment failed");
+            }
+        })
+            .Produces<PrCommentResponse>()
+            .Produces<ErrorResponse>(StatusCodes.Status400BadRequest)
+            .Produces(StatusCodes.Status404NotFound);
+
         // --- Steer running job (publishes to job-commands Service Bus queue) ---
         app.MapPost("/api/jobs/{id}/steer", async (
             string id,

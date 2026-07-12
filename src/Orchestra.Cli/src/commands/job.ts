@@ -72,6 +72,31 @@ const refreshPr = defineCommand({
   },
 });
 
+const prComment = defineCommand({
+  name: "pr-comment",
+  description: "Post a comment on a job's pull request — usage: orca job pr-comment <id> --body \"...\" | --body-file <path>",
+  options: {
+    body: option(z.string().optional(), { description: "Comment body (markdown)" }),
+    "body-file": option(z.string().optional(), { description: "Read comment body from a file" }),
+    ...baseOptions,
+  },
+  handler: async ({ flags, positional }) => {
+    const cfg = await resolveConfig(flags);
+    const id = requirePositional(positional, 0, "id");
+
+    let body = flags.body;
+    if (!body && flags["body-file"]) body = await Bun.file(flags["body-file"]).text();
+    if (!body?.trim()) error("Provide --body or --body-file", 1);
+
+    const result = await request(cfg.apiUrl, `/api/jobs/${id}/pr/comment`, {
+      method: "POST",
+      token: cfg.token,
+      body: { body },
+    });
+    success(`Comment posted on ${result.prUrl}`);
+  },
+});
+
 const inspect = defineCommand({
   name: "inspect",
   description: "Job + git/PR diagnostics (why auto-PR did or did not run) — usage: orca job inspect <id>",
@@ -168,5 +193,5 @@ const cancel = defineCommand({
 export default defineGroup({
   name: "job",
   description: "Manage jobs (list, status, events, inspect, cancel)",
-  commands: [list, events, reconcile, refreshPr, inspect, status, create, wait, cancel],
+  commands: [list, events, reconcile, refreshPr, prComment, inspect, status, create, wait, cancel],
 });

@@ -146,7 +146,7 @@ public class TaskJobServiceTests
         Assert.Equal("p1", job.ProjectId);
         Assert.Equal("https://github.com/org/repo", job.RepoUrl);
         Assert.Equal("gpt-4.1", job.Model);
-        Assert.Contains("engineer", job.Prompt);
+        Assert.Contains("Role: Engineer", job.Prompt);
         Assert.Contains("Build API", job.Prompt);
     }
 
