@@ -8,6 +8,8 @@ import { copyToClipboard } from "./clipboard.js";
 import { commitFromTui } from "./commit.js";
 import { latestAssistantText, rawTranscript, simplifiedTranscript } from "./transcript-export.js";
 import { ValidateTuiLogger } from "./validate-tui.js";
+import { remoteCommandAllowed, REMOTE_CONNECTING_HINT } from "./remote-ui.js";
+import type { RemoteConnectionPhase } from "@orchestra/agent-client";
 
 export const TUI_HELP_TEXT =
   "/model <id> switch model · /models list deployments · /continue resume task · /new start fresh session · /copy last assistant reply · /copys simplified chat · /copya full transcript · /commit AI message · /commit q quick · /commitf force · /validate run workspace validation (auto-fix on failure) · /pr open pull request (remote sessions) · /help commands · /exit quit";
@@ -62,6 +64,8 @@ export interface TuiCommandDeps {
   setActiveModel?: (value: string | undefined) => void;
   newSession: () => Promise<void>;
   refreshTranscript: () => void;
+  /** Set when running `orca agent --remote`; drives connect-time command gating. */
+  remotePhase?: RemoteConnectionPhase | null;
 }
 
 const modelArgsSchema = z.object({
@@ -338,6 +342,17 @@ export async function dispatchTuiCommand(
   deps: TuiCommandDeps,
   registry: SlashCommandRegistry<TuiCommandDeps> = defaultRegistry,
 ): Promise<"not_a_command" | "handled"> {
+  const trimmed = text.trim();
+  if (trimmed.startsWith("/")) {
+    const rawName = trimmed.slice(1).split(/\s+/)[0] ?? "";
+    const { name } = resolveTuiAlias(rawName, []);
+    if (!remoteCommandAllowed(deps.remotePhase, name)) {
+      deps.setError(REMOTE_CONNECTING_HINT);
+      deps.setInput("");
+      return "handled";
+    }
+  }
+
   const result = await registry.dispatch(text, deps, { resolveAlias: resolveTuiAlias });
   if (result === "not_a_command") return "not_a_command";
   if (result === "handled") return "handled";

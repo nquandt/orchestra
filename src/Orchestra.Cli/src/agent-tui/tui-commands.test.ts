@@ -19,6 +19,30 @@ describe("resolveTuiAlias", () => {
   });
 });
 
+describe("dispatchTuiCommand remote gating", () => {
+  test("blocks slash commands while connecting", async () => {
+    const { dispatchTuiCommand } = await import("./tui-commands.js");
+    const { REMOTE_CONNECTING_HINT } = await import("./remote-ui.js");
+    let error = "";
+    await dispatchTuiCommand("/pr", {
+      sessionRef: { current: null },
+      sessionIdRef: { current: null },
+      runtime: { exit: () => {} },
+      remotePhase: "provisioning",
+      setInput: () => {},
+      setError: (value) => {
+        error = value ?? "";
+      },
+      setNotice: () => {},
+      setSessionDir: () => {},
+      setTranscript: () => {},
+      newSession: async () => {},
+      refreshTranscript: () => {},
+    });
+    expect(error).toBe(REMOTE_CONNECTING_HINT);
+  });
+});
+
 describe("createTuiCommandRegistry", () => {
   test("registers all TUI slash commands", async () => {
     const { createTuiCommandRegistry } = await import("./tui-commands.js");

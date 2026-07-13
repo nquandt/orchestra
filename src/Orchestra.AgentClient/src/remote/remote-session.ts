@@ -156,6 +156,7 @@ export class RemoteSession implements AgentSessionClient {
   private logCounter = 0;
   private phase: RemoteConnectionPhase = "unstarted";
   private pendingFollowUps: string[] = [];
+  private streamRetryLogged = false;
 
   constructor(opts: RemoteSessionOptions) {
     this.opts = opts;
@@ -320,6 +321,7 @@ export class RemoteSession implements AgentSessionClient {
         });
         if (!res.ok || !res.body) throw new Error(`SSE connect failed (${res.status})`);
 
+        this.streamRetryLogged = false;
         const reader = res.body.getReader();
         const decoder = new TextDecoder();
         let buffer = "";
@@ -334,6 +336,10 @@ export class RemoteSession implements AgentSessionClient {
         }
       } catch {
         if (this.disposed || this.terminal) return;
+        if (!this.streamRetryLogged && this.phase === "provisioning") {
+          this.streamRetryLogged = true;
+          this.pushLog("Waiting for job event stream… (sandbox may still be starting)");
+        }
       }
       if (!this.disposed && !this.terminal) {
         await new Promise((r) => setTimeout(r, 2000));
