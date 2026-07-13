@@ -2,5 +2,9 @@
 # packages (@orchestra/agent, @orchestra/harness) — ENOENT in sandboxes, EPERM
 # on Windows. The hoisted linker handles them correctly. See spec/sandbox-docker.md
 # acceptance notes.
+#
+# Hoisted installs may still place nested node_modules/@orchestra/* symlinks into
+# node_modules/.bun/... (cached snapshots that go stale). Root postinstall runs
+# scripts/link-workspace-packages.sh to keep @orchestra/* on live src/ trees.
 [install]
 linker = "hoisted"

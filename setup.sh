@@ -57,6 +57,11 @@ fi
 
 log "Bun install..."
 bun install
+# postinstall runs scripts/link-workspace-packages.sh; rerun if skipped (e.g. --ignore-scripts).
+if [[ -d src/Orchestra.Cli/node_modules/@orchestra ]]; then
+  log "Re-linking workspace packages to live src/..."
+  ./scripts/link-workspace-packages.sh
+fi
 
 log ".NET restore..."
 dotnet restore "$API_PROJECT"

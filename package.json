@@ -1,5 +1,8 @@
 {
   "private": true,
+  "scripts": {
+    "postinstall": "./scripts/link-workspace-packages.sh"
+  },
   "workspaces": [
     "src/Orchestra.Agent",
     "src/Orchestra.AgentClient",

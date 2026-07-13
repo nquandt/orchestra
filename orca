@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Repo-root launcher for the Orchestra CLI (orca).
 # Runs the current TypeScript source under Bun — no build step, always reflects
-# local changes. Run `bun install` in src/Orchestra.Cli once before first use.
+# local changes. Run `bun install` once from the repo root (postinstall keeps
+# workspace packages on live src/, not stale node_modules/.bun copies).
 # Usage from repo root:  ./orca task list
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # Default API URL for local AppHost (override by exporting ORCA_API_URL).
