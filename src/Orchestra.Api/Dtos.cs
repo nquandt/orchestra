@@ -3,7 +3,7 @@
 // OpenAPI schema names exactly as they were when these records were file-local
 // types inside Program.cs (see ADR-13 / ADR-14).
 
-record CreateJobRequest(string RepoUrl, string Prompt, string? Branch, string? Model, string? ProjectId, string? CredentialName, string? Title = null, string? RoleId = null, string? Description = null);
+record CreateJobRequest(string RepoUrl, string Prompt, string? Branch, string? Model, string? ProjectId, string? CredentialName, string? Title = null, string? RoleId = null, string? Description = null, string? SessionKind = null);
 record CreateProjectRequest(string Name, string RepoUrl, string? Branch, string? DefaultModel);
 record HitlResponse(System.Text.Json.JsonElement Payload);
 record CreateTaskRequest(

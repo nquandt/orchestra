@@ -3,12 +3,20 @@ import { useEffect, useRef, useState, type RefObject } from "react";
 import type { ScrollBoxRenderable } from "@opentui/core";
 import { useKeyboard } from "@bunli/tui";
 import { useRuntime } from "@bunli/runtime/app";
-import { createLocalSession, type RunnableSession, formatContextUsage } from "@orchestra/agent-client";
+import { createLocalSession, createRemoteSession, formatContextUsage } from "@orchestra/agent-client";
 import type { HarnessEvent } from "@orchestra/agent-client";
 import type { TranscriptState } from "@orchestra/agent-client";
 
-import { dispatchTuiCommand } from "./tui-commands.js";
+import { dispatchTuiCommand, isLocalSession, type TuiSession } from "./tui-commands.js";
 import { isVagueFollowUp } from "@orchestra/agent-client";
+import { resolveToken } from "../lib/auth.ts";
+
+/** Set when the TUI runs against a cloud sandbox (`--remote`). */
+export interface RemoteTuiConfig {
+  apiUrl: string;
+  repoUrl: string;
+  branch: string;
+}
 
 export interface AgentTuiProps {
   prompt?: string;
@@ -16,6 +24,7 @@ export interface AgentTuiProps {
   model?: string;
   autonomous?: boolean;
   scratchDir?: string;
+  remote?: RemoteTuiConfig;
 }
 
 function scrollTranscriptBy(scrollRef: RefObject<ScrollBoxRenderable | null>, delta: number): void {
@@ -30,9 +39,9 @@ function scrollTranscriptToBottom(scrollRef: RefObject<ScrollBoxRenderable | nul
   sb.scrollTop = Math.max(0, sb.scrollHeight - 1);
 }
 
-export function AgentTuiApp({ prompt, cwd, model, autonomous, scratchDir }: AgentTuiProps) {
+export function AgentTuiApp({ prompt, cwd, model, autonomous, scratchDir, remote }: AgentTuiProps) {
   const runtime = useRuntime();
-  const sessionRef = useRef<RunnableSession | null>(null);
+  const sessionRef = useRef<TuiSession | null>(null);
   const scrollRef = useRef<ScrollBoxRenderable | null>(null);
   const [transcript, setTranscript] = useState<TranscriptState>({
     messages: [],
@@ -46,35 +55,55 @@ export function AgentTuiApp({ prompt, cwd, model, autonomous, scratchDir }: Agen
   const [activeModel, setActiveModel] = useState<string | undefined>(model);
   const sessionIdRef = useRef<string | null>(null);
 
-  useEffect(() => {
-    const session = createLocalSession({
+  const makeSession = (): TuiSession => {
+    if (remote) {
+      return createRemoteSession({
+        apiUrl: remote.apiUrl,
+        repoUrl: remote.repoUrl,
+        branch: remote.branch,
+        prompt: prompt?.trim() || undefined,
+        model: activeModel,
+        title: `Remote session on ${remote.branch}`,
+        token: async () => (await resolveToken(remote.apiUrl)).token ?? undefined,
+      });
+    }
+    return createLocalSession({
       prompt: prompt?.trim() ?? "",
       cwd,
       model: activeModel,
       scratchDir,
       mode: autonomous ? "autonomous" : "interactive",
       persistSession: true,
-      onEvent: (_event: HarnessEvent) => {
-        setTranscript(session.getTranscript());
-        if (session.sessionDir) setSessionDir(session.sessionDir);
-      },
     });
-    sessionRef.current = session;
+  };
 
+  const wireSession = (session: TuiSession): void => {
+    sessionRef.current = session;
+    session.subscribe((_event: HarnessEvent) => {
+      setTranscript(session.getTranscript());
+      if (isLocalSession(session) && session.sessionDir) setSessionDir(session.sessionDir);
+    });
     void session.start().then(() => {
-      sessionIdRef.current = session.sessionId ?? null;
-      if (session.sessionDir) setSessionDir(session.sessionDir);
+      if (isLocalSession(session)) {
+        sessionIdRef.current = session.sessionId ?? null;
+        if (session.sessionDir) setSessionDir(session.sessionDir);
+      }
     }).catch((err) => {
       setError((err as Error).message);
       setTranscript(session.getTranscript());
     });
-    if (session.sessionDir) setSessionDir(session.sessionDir);
+    if (isLocalSession(session) && session.sessionDir) setSessionDir(session.sessionDir);
+  };
 
+  useEffect(() => {
+    const session = makeSession();
+    wireSession(session);
     return () => {
       sessionRef.current = null;
       session.dispose();
     };
-  }, [prompt, cwd, activeModel, autonomous, scratchDir]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [prompt, cwd, activeModel, autonomous, scratchDir, remote]);
 
   useEffect(() => {
     scrollTranscriptToBottom(scrollRef);
@@ -129,27 +158,7 @@ export function AgentTuiApp({ prompt, cwd, model, autonomous, scratchDir }: Agen
     setTranscript({ messages: [], status: "idle", currentTurnId: 0 });
     setSessionDir(null);
 
-    const session = createLocalSession({
-      prompt: prompt?.trim() ?? "",
-      cwd,
-      model: activeModel,
-      scratchDir,
-      mode: autonomous ? "autonomous" : "interactive",
-      persistSession: true,
-      onEvent: (_event: HarnessEvent) => {
-        setTranscript(session.getTranscript());
-        if (session.sessionDir) setSessionDir(session.sessionDir);
-      },
-    });
-
-    sessionRef.current = session;
-    sessionIdRef.current = session.sessionId ?? null;
-    if (session.sessionDir) setSessionDir(session.sessionDir);
-
-    void session.start().catch((err) => {
-      setError((err as Error).message);
-      setTranscript(session.getTranscript());
-    });
+    wireSession(makeSession());
   };
 
   const submit = async () => {
@@ -189,9 +198,11 @@ export function AgentTuiApp({ prompt, cwd, model, autonomous, scratchDir }: Agen
     setTranscript(sessionRef.current.getTranscript());
   };
 
+  const remoteSession = sessionRef.current && !isLocalSession(sessionRef.current) ? sessionRef.current : null;
   const displayModel = transcript.model ?? activeModel ?? "not connected";
   const statusLine = [
     transcript.status,
+    remote ? `remote: ${remote.branch}${remoteSession?.jobId ? ` · job ${remoteSession.jobId}` : ""}` : null,
     transcript.contextUsage ? formatContextUsage(transcript.contextUsage) : null,
     cwd ? `cwd: ${cwd}` : "",
     `model: ${displayModel}`,
@@ -205,7 +216,7 @@ export function AgentTuiApp({ prompt, cwd, model, autonomous, scratchDir }: Agen
   return (
     <box flexDirection="column" style={{ width: "100%", height: "100%", padding: 1 }}>
       <box border style={{ padding: 1, marginBottom: 1, flexShrink: 0 }}>
-        <text content={`Orchestra Agent · ${displayModel}`} />
+        <text content={`Orchestra Agent${remote ? " · REMOTE" : ""} · ${displayModel}`} />
         {sessionDir ? <text content={`Log: ${sessionDir}/session.log`} /> : null}
       </box>
 

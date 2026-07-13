@@ -2,7 +2,7 @@
  * Worker adapter: bootstrap + Service Bus + git handoff around @orchestra/harness.
  */
 
-import { AgentHarness } from "@orchestra/harness";
+import { AgentHarness, type FollowUpSource } from "@orchestra/harness";
 import { existsSync } from "node:fs";
 import type { WorkerContext } from "./context.js";
 import { redactSecrets } from "./logging.js";
@@ -17,6 +17,7 @@ import {
 import { runPrePushValidation } from "./pipeline-pre-push.js";
 import { ValidatingFollowUpSource } from "./validation-retry.js";
 import { SbFollowUpSource, SbHarnessSink } from "./harness-adapter.js";
+import { RemoteSyncFollowUpSource } from "./remote-sync.js";
 import { toHarnessConfig } from "./harness-config.js";
 
 async function gracefulShutdown(ctx: WorkerContext, reason: string, exitCode: number): Promise<void> {
@@ -70,8 +71,9 @@ export async function runWorker(ctx: WorkerContext): Promise<void> {
   }, cfg.workerTimeoutMs).unref();
 
   const sink = new SbHarnessSink(ctx);
-  const followUp = new ValidatingFollowUpSource(
+  let followUp: FollowUpSource = new ValidatingFollowUpSource(
     new SbFollowUpSource(ctx), ctx, runPrePushValidation);
+  if (cfg.remoteSession) followUp = new RemoteSyncFollowUpSource(followUp, ctx);
 
   ctx.harness = new AgentHarness(toHarnessConfig(cfg), {
     followUp,

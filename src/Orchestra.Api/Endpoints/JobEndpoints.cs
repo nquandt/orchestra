@@ -90,17 +90,26 @@ public static class JobEndpoints
             JobProvisioningService provisioner,
             TaskRepository tasks) =>
         {
+            var isRemoteSession = string.Equals(req.SessionKind, JobSessionKinds.Remote, StringComparison.OrdinalIgnoreCase);
+            if (!string.IsNullOrEmpty(req.SessionKind) && !isRemoteSession)
+                return Results.BadRequest(new { error = $"Unknown sessionKind '{req.SessionKind}' (expected '{JobSessionKinds.Remote}')" });
+
+            // Remote sessions work directly on a pushed feature branch — never the trunk
+            // (the worker commits to it every turn; see spec/openspecs/remote-sessions.md).
+            if (isRemoteSession && RepoBranchResolver.IsDefaultBranch(req.Branch))
+                return Results.BadRequest(new { error = "Remote sessions require an explicit non-default branch" });
+
             // If a job is created from the UI (i.e. not linked to an existing task), we
             // auto-create a synthetic task so the job is fully attributable.
             // This keeps Task board + job history consistent.
             var syntheticTask = new AgentTask
             {
-                Title = req.Title ?? "Ad-hoc job",
+                Title = req.Title ?? (isRemoteSession ? "Remote session" : "Ad-hoc job"),
                 Description = req.Description ?? "",
                 ProjectId = string.IsNullOrEmpty(req.ProjectId) ? RootProject.Id : req.ProjectId,
                 RoleId = req.RoleId,
-                Mode = "auto-continue",
-                CreatedBy = "dashboard",
+                Mode = isRemoteSession ? "interactive" : "auto-continue",
+                CreatedBy = isRemoteSession ? "remote-session" : "dashboard",
                 Status = TaskStatuses.Ready,
             };
             await tasks.CreateAsync(syntheticTask);
@@ -117,6 +126,7 @@ public static class JobEndpoints
                 ProjectId = req.ProjectId,
                 CredentialName = req.CredentialName,
                 Status = JobStatuses.Queued,
+                SessionKind = isRemoteSession ? JobSessionKinds.Remote : null,
             };
             await jobs.CreateAsync(job);
 
@@ -360,7 +370,11 @@ public static class JobEndpoints
             if (!string.IsNullOrEmpty(job.PrUrl))
                 return Results.Ok(new CreatePrResponse(job.PrUrl, null, null, true));
 
-            if (job.Status is JobStatuses.Queued or JobStatuses.Provisioning or JobStatuses.Running)
+            // Remote sessions open PRs mid-session (/pr) — the branch is pushed at
+            // every turn boundary, so a live session is fine. Autonomous jobs must
+            // be terminal (or reconcilable) first.
+            if (!JobSessionKinds.IsRemote(job)
+                && job.Status is JobStatuses.Queued or JobStatuses.Provisioning or JobStatuses.Running)
             {
                 var events = await jobEvents.GetByJobIdAsync(id);
                 var healed = await reconcile.TryReconcileAsync(job, events, jobs);

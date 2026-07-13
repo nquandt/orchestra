@@ -431,7 +431,7 @@ Interactive multi-turn session. Default mode is `interactive` (wait for user fol
 | `--cwd` | Working directory |
 | `--autonomous` | Auto-continue when deliverables incomplete |
 | `--scratch-dir` | Scratch directory (default `.orchestra`) |
-| `--remote` | **Not implemented** — future cloud SSE relay |
+| `--remote` | Run the session on a cloud sandbox — requires a pushed feature branch ([openspecs/remote-sessions.md](openspecs/remote-sessions.md)) |
 
 Requires a TTY. See [agent-tui.md](agent-tui.md).
 

@@ -75,7 +75,7 @@ public class JobPullRequestService
                 await jobs.UpdateAsync(job);
         }
 
-        job.WorkBranch ??= $"orchestra/{job.Id}";
+        job.WorkBranch ??= JobSessionKinds.IsRemote(job) ? job.Branch : $"orchestra/{job.Id}";
         if (string.IsNullOrEmpty(job.GitCommitSha))
             return null;
 
@@ -83,6 +83,20 @@ public class JobPullRequestService
 
         if (RepoBranchResolver.IsDefaultBranch(job.Branch))
             await _jobProjects.ResolveJobBranchAsync(job, job.Branch, ct);
+
+        // Remote sessions run on the feature branch itself: PR source is that branch
+        // and the target is the repo's default branch (job.Branch doubles as the
+        // clone/source branch for remote sessions, so retarget it for the PR).
+        if (JobSessionKinds.IsRemote(job) && string.Equals(job.WorkBranch, job.Branch, StringComparison.OrdinalIgnoreCase))
+        {
+            var resolved = await _jobProjects.ResolveDefaultBranchAsync(job.RepoUrl, job.ProjectId, job.CredentialName, ct);
+            if (string.Equals(resolved.Branch, job.WorkBranch, StringComparison.OrdinalIgnoreCase))
+            {
+                _logger.LogWarning("Remote session {JobId}: branch {Branch} is the default branch — cannot open PR", job.Id, job.Branch);
+                return null;
+            }
+            job.Branch = resolved.Branch;
+        }
 
         var credential = await _creds.ResolveCredentialAsync(job.CredentialName, job.RepoUrl, ct);
         if (credential is null)

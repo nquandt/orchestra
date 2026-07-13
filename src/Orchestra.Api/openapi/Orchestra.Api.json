@@ -1450,6 +1450,12 @@
               "null",
               "string"
             ]
+          },
+          "sessionKind": {
+            "type": [
+              "null",
+              "string"
+            ]
           }
         }
       },
@@ -1819,6 +1825,12 @@
           },
           "isArchived": {
             "type": "boolean"
+          },
+          "sessionKind": {
+            "type": [
+              "null",
+              "string"
+            ]
           }
         }
       },

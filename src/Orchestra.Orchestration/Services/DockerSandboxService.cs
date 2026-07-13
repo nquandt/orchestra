@@ -82,12 +82,27 @@ public class DockerSandboxService : ISandboxService
                 envArgs.AddRange(["-e", $"GITHUB_PAT={githubPat}"]);
         }
 
-        envArgs.AddRange(["-e", "ORCHESTRA_AUTONOMOUS=true"]);
-        envArgs.AddRange(["-e", $"JOB_IDLE_TIMEOUT_MS={_config["Orchestra:JobIdleTimeoutMs"] ?? "300000"}"]);
-        envArgs.AddRange(["-e", $"JOB_AUTONOMOUS_IDLE_MS={_config["Orchestra:JobAutonomousIdleMs"] ?? "5000"}"]);
-        envArgs.AddRange(["-e", $"JOB_WAITING_HUMAN_TIMEOUT_MS={_config["Orchestra:JobWaitingHumanTimeoutMs"] ?? "86400000"}"]);
-        envArgs.AddRange(["-e", $"WORKER_TIMEOUT_MS={_config["Orchestra:WorkerTimeoutMs"] ?? OrchestraDefaults.WorkerTimeoutMs.ToString()}"]);
-        envArgs.AddRange(["-e", $"PROMPT_TIMEOUT_MS={_config["Orchestra:PromptTimeoutMs"] ?? OrchestraDefaults.PromptTimeoutMs.ToString()}"]);
+        if (JobSessionKinds.IsRemote(job))
+        {
+            // Interactive remote session profile (spec/openspecs/remote-sessions.md).
+            envArgs.AddRange(["-e", "ORCHESTRA_AUTONOMOUS=false"]);
+            envArgs.AddRange(["-e", $"ORCHESTRA_SESSION_KIND={JobSessionKinds.Remote}"]);
+            envArgs.AddRange(["-e", $"ORCHESTRA_WORK_BRANCH={job.Branch}"]);
+            envArgs.AddRange(["-e", $"JOB_IDLE_TIMEOUT_MS={_config["Orchestra:RemoteSessionIdleTimeoutMs"] ?? "14400000"}"]);
+            envArgs.AddRange(["-e", $"JOB_AUTONOMOUS_IDLE_MS={_config["Orchestra:JobAutonomousIdleMs"] ?? "5000"}"]);
+            envArgs.AddRange(["-e", $"JOB_WAITING_HUMAN_TIMEOUT_MS={_config["Orchestra:RemoteSessionIdleTimeoutMs"] ?? "14400000"}"]);
+            envArgs.AddRange(["-e", $"WORKER_TIMEOUT_MS={_config["Orchestra:RemoteSessionWorkerTimeoutMs"] ?? "28800000"}"]);
+            envArgs.AddRange(["-e", $"PROMPT_TIMEOUT_MS={_config["Orchestra:PromptTimeoutMs"] ?? OrchestraDefaults.PromptTimeoutMs.ToString()}"]);
+        }
+        else
+        {
+            envArgs.AddRange(["-e", "ORCHESTRA_AUTONOMOUS=true"]);
+            envArgs.AddRange(["-e", $"JOB_IDLE_TIMEOUT_MS={_config["Orchestra:JobIdleTimeoutMs"] ?? "300000"}"]);
+            envArgs.AddRange(["-e", $"JOB_AUTONOMOUS_IDLE_MS={_config["Orchestra:JobAutonomousIdleMs"] ?? "5000"}"]);
+            envArgs.AddRange(["-e", $"JOB_WAITING_HUMAN_TIMEOUT_MS={_config["Orchestra:JobWaitingHumanTimeoutMs"] ?? "86400000"}"]);
+            envArgs.AddRange(["-e", $"WORKER_TIMEOUT_MS={_config["Orchestra:WorkerTimeoutMs"] ?? OrchestraDefaults.WorkerTimeoutMs.ToString()}"]);
+            envArgs.AddRange(["-e", $"PROMPT_TIMEOUT_MS={_config["Orchestra:PromptTimeoutMs"] ?? OrchestraDefaults.PromptTimeoutMs.ToString()}"]);
+        }
 
         var args = new List<string>
         {

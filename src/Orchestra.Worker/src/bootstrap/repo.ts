@@ -59,7 +59,10 @@ export async function prepareRepo(): Promise<boolean> {
     return false;
   }
   const clean = stripGitCredentials(repoUrl);
-  process.env.ORCHESTRA_BRANCH = `orchestra/${jobId}`;
+  // Remote sessions work directly on the cloned feature branch; autonomous jobs
+  // get a fresh orchestra/<jobId> branch off the trunk.
+  const remoteWorkBranch = process.env.ORCHESTRA_WORK_BRANCH?.trim() || null;
+  process.env.ORCHESTRA_BRANCH = remoteWorkBranch ?? `orchestra/${jobId}`;
 
   // Re-apply credentials immediately before clone (env may not have been visible at first boot).
   setupGitCredentials();
@@ -72,9 +75,12 @@ export async function prepareRepo(): Promise<boolean> {
     mkdirSync(dirname(repoDir), { recursive: true });
 
     try {
+      // Remote sessions need history: the pre-turn sync merges commits the user
+      // pushes mid-session, and shallow clones can't find merge bases.
+      const depthArgs = remoteWorkBranch ? [] : ["--depth=1"];
       execFileSync(
         "git",
-        ["clone", "--branch", trunk, "--single-branch", "--depth=1", cloneUrl, staging],
+        ["clone", "--branch", trunk, "--single-branch", ...depthArgs, cloneUrl, staging],
         { stdio: ["ignore", "ignore", "pipe"] },
       );
       moveDir(staging, repoDir);
@@ -105,14 +111,16 @@ export async function prepareRepo(): Promise<boolean> {
   }
 
   if (jobId) {
-    try {
-      execFileSync("git", ["checkout", "-B", process.env.ORCHESTRA_BRANCH!], {
-        cwd: repoDir,
-        stdio: "ignore",
-      });
-    } catch {
-      bootErr(`failed to create branch ${process.env.ORCHESTRA_BRANCH}`);
-      return false;
+    if (!remoteWorkBranch) {
+      try {
+        execFileSync("git", ["checkout", "-B", process.env.ORCHESTRA_BRANCH!], {
+          cwd: repoDir,
+          stdio: "ignore",
+        });
+      } catch {
+        bootErr(`failed to create branch ${process.env.ORCHESTRA_BRANCH}`);
+        return false;
+      }
     }
     const sha = execFileSync("git", ["rev-parse", "--short", "HEAD"], {
       cwd: repoDir,

@@ -1,7 +1,7 @@
 export { createLocalSession, type RunnableSession } from "./local-session.js";
 export { ORCA_HOME, SESSIONS_DIR, SessionStore } from "./session-store.js";
 export type { HarnessEvent } from "@orchestra/harness";
-export { createRemoteSession } from "./remote/remote-session.js";
+export { createRemoteSession, RemoteSession } from "./remote/remote-session.js";
 export { applyHarnessEvents, reduceHarnessEvent, createEmptyTranscript } from "./event-reducer.js";
 export { formatContextUsage, formatCompactionMessage } from "./context-format.js";
 export { rehydrateHistoryFromEvents } from "./resume.js";

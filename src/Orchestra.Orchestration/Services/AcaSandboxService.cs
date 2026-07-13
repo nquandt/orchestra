@@ -149,14 +149,30 @@ public class AcaSandboxService : ISandboxService
 
         await TryAddOrcaEnvAsync(AddEnv, job, ct);
 
-        // Enable explicit sandbox stop on inactivity and ensure autoprogress semantics.
-        AddEnv("ORCHESTRA_AUTONOMOUS", "true");
-        // pi-automation expects these to be present so it can decide when to pause/complete.
-        AddEnv("JOB_IDLE_TIMEOUT_MS", _config["Orchestra:JobIdleTimeoutMs"] ?? "300000");
-        AddEnv("JOB_AUTONOMOUS_IDLE_MS", _config["Orchestra:JobAutonomousIdleMs"] ?? "5000");
-        AddEnv("JOB_WAITING_HUMAN_TIMEOUT_MS", _config["Orchestra:JobWaitingHumanTimeoutMs"] ?? "86400000");
-        AddEnv("WORKER_TIMEOUT_MS", _config["Orchestra:WorkerTimeoutMs"] ?? OrchestraDefaults.WorkerTimeoutMs.ToString());
-        AddEnv("PROMPT_TIMEOUT_MS", _config["Orchestra:PromptTimeoutMs"] ?? OrchestraDefaults.PromptTimeoutMs.ToString());
+        if (JobSessionKinds.IsRemote(job))
+        {
+            // Interactive remote session: harness waits for follow-ups between turns,
+            // works directly on the feature branch, and gets hours-scale timeouts
+            // (spec/openspecs/remote-sessions.md).
+            AddEnv("ORCHESTRA_AUTONOMOUS", "false");
+            AddEnv("ORCHESTRA_SESSION_KIND", JobSessionKinds.Remote);
+            AddEnv("ORCHESTRA_WORK_BRANCH", job.Branch);
+            AddEnv("JOB_IDLE_TIMEOUT_MS", _config["Orchestra:RemoteSessionIdleTimeoutMs"] ?? "14400000");
+            AddEnv("JOB_AUTONOMOUS_IDLE_MS", _config["Orchestra:JobAutonomousIdleMs"] ?? "5000");
+            AddEnv("JOB_WAITING_HUMAN_TIMEOUT_MS", _config["Orchestra:RemoteSessionIdleTimeoutMs"] ?? "14400000");
+            AddEnv("WORKER_TIMEOUT_MS", _config["Orchestra:RemoteSessionWorkerTimeoutMs"] ?? "28800000");
+            AddEnv("PROMPT_TIMEOUT_MS", _config["Orchestra:PromptTimeoutMs"] ?? OrchestraDefaults.PromptTimeoutMs.ToString());
+        }
+        else
+        {
+            // Enable explicit sandbox stop on inactivity and ensure autoprogress semantics.
+            AddEnv("ORCHESTRA_AUTONOMOUS", "true");
+            AddEnv("JOB_IDLE_TIMEOUT_MS", _config["Orchestra:JobIdleTimeoutMs"] ?? "300000");
+            AddEnv("JOB_AUTONOMOUS_IDLE_MS", _config["Orchestra:JobAutonomousIdleMs"] ?? "5000");
+            AddEnv("JOB_WAITING_HUMAN_TIMEOUT_MS", _config["Orchestra:JobWaitingHumanTimeoutMs"] ?? "86400000");
+            AddEnv("WORKER_TIMEOUT_MS", _config["Orchestra:WorkerTimeoutMs"] ?? OrchestraDefaults.WorkerTimeoutMs.ToString());
+            AddEnv("PROMPT_TIMEOUT_MS", _config["Orchestra:PromptTimeoutMs"] ?? OrchestraDefaults.PromptTimeoutMs.ToString());
+        }
 
         // Persist job identity for the worker entrypoint.
         AddEnv("ORCHESTRA_JOB_ID", job.Id);

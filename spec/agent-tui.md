@@ -24,7 +24,7 @@ orca agent tui [options]
   --cwd          Working directory (default: current directory)
   --autonomous   Auto-continue like cloud worker (default: interactive)
   --scratch-dir  Scratch directory (default: .orchestra)
-  --remote       Placeholder — prints "not implemented" (future cloud relay)
+  --remote       Run the session on a cloud sandbox (requires pushed feature branch)
 ```
 
 ## Layout
@@ -129,9 +129,9 @@ Configure Foundry first: `orca agent login` or project-local `azure-foundry.conf
 
 TUI-only deps (`@bunli/tui`, `@bunli/runtime`, `react`) are isolated to the `agent tui` command path. Headless `orca` commands do not load OpenTUI.
 
-## Future: `--remote`
+## `--remote`
 
-`orca agent tui --remote` will use `createRemoteSession()` from `@orchestra/agent-client/remote` with the same TUI shell. See [agent-clients.md](agent-clients.md).
+`orca agent tui --remote` runs the agent loop on a cloud sandbox via `createRemoteSession()` from `@orchestra/agent-client` — same TUI shell, different session factory. Preflight requires a clean tree on a pushed, non-trunk branch (`src/lib/remote-preflight.ts`). Remote sessions add `/pr` (open a pull request for the session branch) and disable local-only commands (`/model`, `/models`, `/commit`, `/validate`). See [agent-clients.md](agent-clients.md) and [openspecs/remote-sessions.md](openspecs/remote-sessions.md).
 
 ## Related docs
 

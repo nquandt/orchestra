@@ -141,6 +141,10 @@ public class JobLifecycleTests
         Assert.False(JobLifecycle.ShouldAutoCreatePullRequest(running));
 
         Assert.False(JobLifecycle.ShouldAutoCreatePullRequest(eligible, autoCreateEnabled: false));
+
+        // Remote interactive sessions never auto-PR — the user opens one via /pr.
+        var remote = new Job { Id = "j1", Status = JobStatuses.Completed, RepoUrl = eligible.RepoUrl, GitCommitSha = "abc123", SessionKind = JobSessionKinds.Remote };
+        Assert.False(JobLifecycle.ShouldAutoCreatePullRequest(remote));
     }
 
     [Fact]

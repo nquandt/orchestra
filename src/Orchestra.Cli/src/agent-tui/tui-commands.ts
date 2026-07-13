@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { buildContinuePrompt, buildValidateResolvePrompt } from "@orchestra/agent-client";
-import { createLocalSession, type RunnableSession, type TranscriptState } from "@orchestra/agent-client";
+import { createLocalSession, type RunnableSession, type RemoteSession, type TranscriptState } from "@orchestra/agent-client";
 import type { HarnessEvent } from "@orchestra/agent-client";
 import { runPipeline } from "@orchestra/pipeline";
 import { SlashCommandRegistry } from "../lib/command-pattern.ts";
@@ -10,7 +10,18 @@ import { latestAssistantText, rawTranscript, simplifiedTranscript } from "./tran
 import { ValidateTuiLogger } from "./validate-tui.js";
 
 export const TUI_HELP_TEXT =
-  "/model <id> switch model · /models list deployments · /continue resume task · /new start fresh session · /copy last assistant reply · /copys simplified chat · /copya full transcript · /commit AI message · /commit q quick · /commitf force · /validate run workspace validation (auto-fix on failure) · /help commands · /exit quit";
+  "/model <id> switch model · /models list deployments · /continue resume task · /new start fresh session · /copy last assistant reply · /copys simplified chat · /copya full transcript · /commit AI message · /commit q quick · /commitf force · /validate run workspace validation (auto-fix on failure) · /pr open pull request (remote sessions) · /help commands · /exit quit";
+
+/** TUI session: local harness or remote sandbox relay. */
+export type TuiSession = RunnableSession | RemoteSession;
+
+export function isLocalSession(session: TuiSession): session is RunnableSession {
+  return session.mode !== "remote";
+}
+
+export function isRemoteSession(session: TuiSession): session is RemoteSession {
+  return session.mode === "remote";
+}
 
 /** Alias names that inject argv flags before dispatch. */
 const TUI_ALIAS_ARGV: Record<string, { name: string; argv: string[] }> = {
@@ -35,7 +46,7 @@ export function resolveTuiAlias(name: string, argv: string[]): { name: string; a
 }
 
 export interface TuiCommandDeps {
-  sessionRef: { current: RunnableSession | null };
+  sessionRef: { current: TuiSession | null };
   sessionIdRef: { current: string | null };
   runtime: { exit: () => void };
   prompt?: string;
@@ -61,15 +72,35 @@ const copyArgsSchema = z.object({
   variant: z.enum(["latest", "simplified", "full"]).optional().default("latest"),
 });
 
+const prArgsSchema = z.object({
+  title: z.string().optional(),
+});
+
 const commitArgsSchema = z.object({
   force: z.boolean().optional().default(false),
   quick: z.boolean().optional().default(false),
   variant: z.string().optional(),
 });
 
-function requireSession(deps: TuiCommandDeps): RunnableSession {
+function requireSession(deps: TuiCommandDeps): TuiSession {
   const session = deps.sessionRef.current;
   if (!session) throw new Error("No active session");
+  return session;
+}
+
+function requireLocalSession(deps: TuiCommandDeps, command: string): RunnableSession {
+  const session = requireSession(deps);
+  if (!isLocalSession(session)) {
+    throw new Error(`/${command} is not available in remote sessions`);
+  }
+  return session;
+}
+
+function requireRemoteSession(deps: TuiCommandDeps, command: string): RemoteSession {
+  const session = requireSession(deps);
+  if (!isRemoteSession(session)) {
+    throw new Error(`/${command} is only available in remote sessions (orca agent tui --remote)`);
+  }
   return session;
 }
 
@@ -170,7 +201,7 @@ export function createTuiCommandRegistry(): SlashCommandRegistry<TuiCommandDeps>
     name: "models",
     description: "List available model deployments",
     handler: async (deps) => {
-      const session = requireSession(deps);
+      const session = requireLocalSession(deps, "models");
       const models = await session.listModels();
       deps.setNotice(models.length ? `Models: ${models.join(", ")}` : "No models found");
       deps.setError(null);
@@ -190,7 +221,7 @@ export function createTuiCommandRegistry(): SlashCommandRegistry<TuiCommandDeps>
         deps.setInput("");
         return;
       }
-      const session = requireSession(deps);
+      const session = requireLocalSession(deps, "model");
       const label = await session.setModel(modelId);
       deps.refreshTranscript();
       deps.setNotice(`Switched to ${label}`);
@@ -206,6 +237,13 @@ export function createTuiCommandRegistry(): SlashCommandRegistry<TuiCommandDeps>
     description: "Run workspace validation (.orchestra/pipeline.yaml)",
     handler: async (deps) => {
       deps.setInput("");
+      // /validate runs the pipeline against the local workspace — meaningless
+      // when the agent is executing remotely. (No session at all is fine: the
+      // pipeline still runs, there's just no agent to auto-resolve failures.)
+      const active = deps.sessionRef.current;
+      if (active && !isLocalSession(active)) {
+        throw new Error("/validate is not available in remote sessions");
+      }
       deps.setError(null);
       deps.setNotice("Running validation…");
       const logger = new ValidateTuiLogger(deps.setTranscript);
@@ -253,7 +291,7 @@ export function createTuiCommandRegistry(): SlashCommandRegistry<TuiCommandDeps>
       deps.setInput("");
       deps.setError(null);
       deps.setNotice(null);
-      const session = requireSession(deps);
+      const session = requireLocalSession(deps, "commit");
       const state = session.getTranscript();
       const quick =
         args.quick || args.variant === "q" || args.variant === "quick" || args.variant === "Q";
@@ -272,6 +310,21 @@ export function createTuiCommandRegistry(): SlashCommandRegistry<TuiCommandDeps>
       } catch (err) {
         deps.setError((err as Error).message);
       }
+    },
+  });
+
+  registry.register({
+    name: "pr",
+    description: "Open a pull request for the remote session branch",
+    argsSchema: prArgsSchema,
+    positionalField: "title",
+    handler: async (deps, args) => {
+      deps.setInput("");
+      const session = requireRemoteSession(deps, "pr");
+      deps.setError(null);
+      deps.setNotice("Creating pull request…");
+      const result = await session.createPullRequest(args.title?.trim() || undefined);
+      deps.setNotice(result.url ? `Pull request created: ${result.url}` : "PR request accepted (no URL returned yet — check the job)");
     },
   });
 

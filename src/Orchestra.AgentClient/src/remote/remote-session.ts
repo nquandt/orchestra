@@ -1,38 +1,370 @@
 /**
- * Remote session stub — full SSE relay implemented when `orca agent --remote` ships.
+ * Remote session (spec/openspecs/remote-sessions.md): the agent loop runs on a
+ * cloud sandbox as an interactive-mode job; this client creates the job, streams
+ * its events over SSE into the shared reducer, and relays follow-ups/cancel
+ * through the job command endpoints.
  *
- * Flow (future):
- * 1. POST /api/jobs or /api/tasks/{id}/run → jobId
- * 2. GET /api/jobs/{id}/events/stream (SSE) → HarnessEvent
+ * Flow:
+ * 1. POST /api/jobs { sessionKind: "remote", branch, … } → jobId
+ * 2. GET /api/jobs/{id}/events (SSE, ?since= resume) → HarnessEvent → reducer
  * 3. POST /api/jobs/{id}/follow-up on submitFollowUp()
- * 4. POST /api/jobs/{id}/cancel on abort()
+ * 4. DELETE /api/jobs/{id} on abort() (ends the session; worker pushes + exits)
  */
 
 import type { HarnessEvent } from "@orchestra/harness";
-import { createEmptyTranscript } from "../event-reducer.js";
-import type { AgentSessionClient, HarnessStatus, RemoteSessionOptions, TranscriptState } from "../transcript-types.js";
+import { createEmptyTranscript, reduceHarnessEvent } from "../event-reducer.js";
+import type {
+  AgentSessionClient,
+  HarnessStatus,
+  RemoteSessionOptions,
+  TranscriptState,
+} from "../transcript-types.js";
 
-export function createRemoteSession(_opts: RemoteSessionOptions): AgentSessionClient {
-  return new RemoteSessionStub();
+export function createRemoteSession(opts: RemoteSessionOptions): RemoteSession {
+  return new RemoteSession(opts);
 }
 
-class RemoteSessionStub implements AgentSessionClient {
-  readonly mode = "remote" as const;
-  readonly status: HarnessStatus = "idle";
+/** Map a persisted job event (worker.* wrappers included) to a reducible HarnessEvent. */
+export function mapJobEventToHarnessEvent(evt: Record<string, unknown>): HarnessEvent | null {
+  const type = String(evt.type ?? "");
+  switch (type) {
+    case "worker.started":
+      return {
+        type: "harness.started",
+        model: String(evt.model ?? ""),
+        promptLength: Number(evt.promptLength ?? 0),
+        timestamp: Date.now(),
+      };
+    case "worker.error":
+      return { type: "harness.error", error: String(evt.error ?? "unknown"), timestamp: Date.now() };
+    case "worker.rate_limited":
+      return {
+        type: "harness.rate_limited",
+        attempt: Number(evt.attempt ?? 0),
+        delayMs: Number(evt.delayMs ?? 0),
+        error: String(evt.error ?? ""),
+        timestamp: Date.now(),
+      };
+    case "worker.auto_continue":
+      return {
+        type: "harness.auto_continue",
+        attempt: Number(evt.attempt ?? 0),
+        reason: String(evt.reason ?? ""),
+        stats: (evt.stats ?? {}) as never,
+        timestamp: Date.now(),
+      };
+    case "worker.prompt_timeout":
+      return {
+        type: "harness.prompt_timeout",
+        label: String(evt.label ?? ""),
+        timeoutMs: Number(evt.timeoutMs ?? 0),
+        timestamp: Date.now(),
+      };
+    // Harness/agent events are persisted with their native shape — pass through.
+    case "turn_start":
+    case "turn_end":
+    case "message_update":
+    case "message_end":
+    case "tool_execution_start":
+    case "tool_execution_update":
+    case "tool_execution_end":
+    case "agent_end":
+    case "user.message":
+    case "context_compose":
+    case "context_compress_start":
+    case "context_compress_end":
+    case "context_retry":
+    case "harness.model_changed":
+    case "harness.resumed":
+    case "harness.follow_up":
+      return evt as unknown as HarnessEvent;
+    default:
+      return null;
+  }
+}
 
-  subscribe(_handler: (event: HarnessEvent) => void): () => void {
-    return () => {};
+/** Human-readable side-channel lines for job lifecycle events the reducer doesn't know. */
+export function describeJobLifecycleEvent(evt: Record<string, unknown>): string | null {
+  const type = String(evt.type ?? "");
+  switch (type) {
+    case "job.created":
+      return "Remote session created — provisioning sandbox…";
+    case "sandbox.provisioning":
+      return "Provisioning sandbox…";
+    case "sandbox.ready":
+      return "Sandbox ready";
+    case "git.branch-pushed":
+      return `Pushed ${evt.branch} @ ${String(evt.commitSha ?? "").slice(0, 7)} (${evt.reason ?? "turn"})`;
+    case "git.push-failed":
+      return `Push failed: ${evt.error}`;
+    case "session.remote-sync":
+      return `Synced remote commits on ${evt.branch} (${evt.outcome})`;
+    case "pr.created":
+      return `Pull request created: ${evt.url}`;
+    case "job.handoff":
+      return typeof evt.summary === "string" && evt.summary ? `Handoff: ${evt.summary}` : null;
+    default:
+      return null;
+  }
+}
+
+interface SseEvent {
+  data: string;
+  id?: string;
+}
+
+/** Incremental SSE frame parser (frames are `data: …` / `id: …` lines ending in a blank line). */
+export function parseSseChunk(buffer: string): { events: SseEvent[]; rest: string } {
+  const events: SseEvent[] = [];
+  const frames = buffer.split("\n\n");
+  const rest = frames.pop() ?? "";
+  for (const frame of frames) {
+    let data = "";
+    let id: string | undefined;
+    for (const line of frame.split("\n")) {
+      if (line.startsWith("data:")) data += line.slice(5).trim();
+      else if (line.startsWith("id:")) id = line.slice(3).trim();
+    }
+    if (data) events.push({ data, id });
+  }
+  return { events, rest };
+}
+
+export class RemoteSession implements AgentSessionClient {
+  readonly mode = "remote" as const;
+
+  private readonly opts: RemoteSessionOptions;
+  private readonly fetchImpl: typeof fetch;
+  private readonly subscribers = new Set<(event: HarnessEvent) => void>();
+  private transcript: TranscriptState = createEmptyTranscript();
+  private jobIdValue: string | null = null;
+  private lastEventId: string | null = null;
+  private disposed = false;
+  private terminal = false;
+  private streamAbort: AbortController | null = null;
+  private streamLoop: Promise<void> | null = null;
+  private logCounter = 0;
+
+  constructor(opts: RemoteSessionOptions) {
+    this.opts = opts;
+    this.fetchImpl = opts.fetchImpl ?? fetch;
+    this.jobIdValue = opts.jobId ?? null;
+  }
+
+  get status(): HarnessStatus {
+    return this.transcript.status;
+  }
+
+  get jobId(): string | null {
+    return this.jobIdValue;
+  }
+
+  /** Create the job (when a prompt was provided) and begin streaming. */
+  async start(): Promise<void> {
+    if (this.jobIdValue) {
+      this.startStreaming();
+      return;
+    }
+    if (this.opts.prompt?.trim()) {
+      await this.createJob(this.opts.prompt.trim());
+    }
+    // No prompt: session is created lazily by the first submitFollowUp().
+  }
+
+  subscribe(handler: (event: HarnessEvent) => void): () => void {
+    this.subscribers.add(handler);
+    return () => this.subscribers.delete(handler);
   }
 
   getTranscript(): TranscriptState {
-    return createEmptyTranscript();
+    return this.transcript;
   }
 
-  async submitFollowUp(_text: string): Promise<void> {
-    throw new Error("Remote sessions are not implemented yet. Use `orca agent` locally or the web UI.");
+  async submitFollowUp(text: string): Promise<void> {
+    const trimmed = text.trim();
+    if (!trimmed) return;
+    if (!this.jobIdValue) {
+      await this.createJob(trimmed);
+      return;
+    }
+    await this.api("POST", `/api/jobs/${this.jobIdValue}/follow-up`, { text: trimmed });
   }
 
-  async abort(): Promise<void> {}
+  /** End the remote session: the worker gets a cancel, pushes, and exits. */
+  async abort(): Promise<void> {
+    if (!this.jobIdValue || this.terminal) return;
+    try {
+      await this.api("DELETE", `/api/jobs/${this.jobIdValue}`);
+    } catch {
+      /* best-effort — session may already be terminal */
+    }
+  }
 
-  dispose(): void {}
+  /** Create the pull request for the session branch (the /pr slash command). */
+  async createPullRequest(title?: string): Promise<{ url?: string }> {
+    if (!this.jobIdValue) throw new Error("No remote session yet — send a message first");
+    const res = await this.api("POST", `/api/jobs/${this.jobIdValue}/pr`, {
+      title: title || null,
+      description: null,
+    });
+    return (res ?? {}) as { url?: string };
+  }
+
+  dispose(): void {
+    this.disposed = true;
+    this.streamAbort?.abort();
+    this.subscribers.clear();
+  }
+
+  private async createJob(prompt: string): Promise<void> {
+    if (!this.opts.repoUrl) throw new Error("Remote session requires a repo URL (push your branch first)");
+    if (!this.opts.branch) throw new Error("Remote session requires a feature branch");
+    const created = await this.api("POST", "/api/jobs", {
+      repoUrl: this.opts.repoUrl,
+      branch: this.opts.branch,
+      prompt,
+      model: this.opts.model ?? null,
+      projectId: this.opts.projectId ?? null,
+      credentialName: this.opts.credentialName ?? null,
+      title: this.opts.title ?? `Remote session on ${this.opts.branch}`,
+      sessionKind: "remote",
+    });
+    const jobId = (created as { job?: { id?: string }; id?: string })?.job?.id
+      ?? (created as { id?: string })?.id;
+    if (!jobId) throw new Error("Job creation returned no job id");
+    this.jobIdValue = jobId;
+
+    // The worker never echoes the initial prompt — surface it locally.
+    this.dispatch({ type: "user.message", content: prompt, timestamp: Date.now() });
+    this.pushLog(`Remote session ${jobId} on ${this.opts.branch} — provisioning sandbox…`);
+    this.transcript = { ...this.transcript, status: "running" };
+
+    this.startStreaming();
+  }
+
+  private startStreaming(): void {
+    if (this.streamLoop || !this.jobIdValue) return;
+    this.streamLoop = this.runStreamLoop().catch(() => undefined);
+  }
+
+  private async runStreamLoop(): Promise<void> {
+    const jobId = this.jobIdValue!;
+    while (!this.disposed && !this.terminal) {
+      this.streamAbort = new AbortController();
+      try {
+        const headers: Record<string, string> = { Accept: "text/event-stream" };
+        const token = await this.resolveToken();
+        if (token) headers.Authorization = `Bearer ${token}`;
+        const since = this.lastEventId ? `?since=${encodeURIComponent(this.lastEventId)}` : "";
+        const res = await this.fetchImpl(`${this.opts.apiUrl}/api/jobs/${jobId}/events${since}`, {
+          headers,
+          signal: this.streamAbort.signal,
+        });
+        if (!res.ok || !res.body) throw new Error(`SSE connect failed (${res.status})`);
+
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = "";
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          const { events, rest } = parseSseChunk(buffer);
+          buffer = rest;
+          for (const evt of events) this.handleSseEvent(evt);
+          if (this.terminal) return;
+        }
+      } catch {
+        if (this.disposed || this.terminal) return;
+      }
+      if (!this.disposed && !this.terminal) {
+        await new Promise((r) => setTimeout(r, 2000));
+      }
+    }
+  }
+
+  private handleSseEvent(evt: SseEvent): void {
+    if (evt.id) this.lastEventId = evt.id;
+    let parsed: Record<string, unknown>;
+    try {
+      parsed = JSON.parse(evt.data) as Record<string, unknown>;
+    } catch {
+      return;
+    }
+
+    if (parsed.type === "stream_end") {
+      this.terminal = true;
+      this.dispatch({
+        type: "harness.stopped",
+        reason: String(parsed.jobStatus ?? "completed"),
+        success: parsed.jobStatus === "Completed",
+        timestamp: Date.now(),
+      });
+      return;
+    }
+
+    const harnessEvent = mapJobEventToHarnessEvent(parsed);
+    if (harnessEvent) {
+      this.dispatch(harnessEvent);
+      return;
+    }
+
+    const line = describeJobLifecycleEvent(parsed);
+    if (line) this.pushLog(line);
+  }
+
+  private dispatch(event: HarnessEvent): void {
+    this.transcript = reduceHarnessEvent(this.transcript, event);
+    for (const handler of this.subscribers) handler(event);
+    this.opts.onEvent?.(event);
+  }
+
+  private pushLog(content: string): void {
+    this.transcript = {
+      ...this.transcript,
+      messages: [
+        ...this.transcript.messages,
+        {
+          id: `remote-log-${this.logCounter++}`,
+          role: "log" as const,
+          content,
+          timestamp: Date.now(),
+        },
+      ],
+    };
+    // Wake subscribers so UIs re-render; the log line is already in the transcript.
+    const noop: HarnessEvent = { type: "harness.follow_up", textLength: 0, timestamp: Date.now() };
+    for (const handler of this.subscribers) handler(noop);
+    this.opts.onEvent?.(noop);
+  }
+
+  private async resolveToken(): Promise<string | undefined> {
+    const t = this.opts.token;
+    if (typeof t === "function") return t();
+    return t;
+  }
+
+  private async api(method: string, path: string, body?: unknown): Promise<unknown> {
+    const headers: Record<string, string> = { "Content-Type": "application/json" };
+    const token = await this.resolveToken();
+    if (token) headers.Authorization = `Bearer ${token}`;
+    const res = await this.fetchImpl(`${this.opts.apiUrl}${path}`, {
+      method,
+      headers,
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+    if (!res.ok) {
+      let detail = "";
+      try {
+        detail = (await res.text()).slice(0, 300);
+      } catch {}
+      throw new Error(`API ${method} ${path} failed (${res.status})${detail ? `: ${detail}` : ""}`);
+    }
+    if (res.status === 204) return null;
+    try {
+      return await res.json();
+    } catch {
+      return null;
+    }
+  }
 }

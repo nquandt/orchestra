@@ -218,6 +218,12 @@ function gitDiagnostics(ctx: WorkerContext): Record<string, string> {
 }
 
 function refreshRemoteRefs(ctx: WorkerContext): void {
+  // Remote sessions keep a full clone (pre-turn merges need merge bases) —
+  // depth-limited fetches would re-shallow it.
+  if (ctx.cfg.remoteSession) {
+    gitTry(ctx, ["fetch", "origin", ctx.cfg.workBranch, "--prune"]);
+    return;
+  }
   const trunk = trunkBranch(ctx);
   gitTry(ctx, ["fetch", "origin", trunk, "--depth=1", "--prune"]);
   gitTry(ctx, ["fetch", "origin", ctx.cfg.workBranch, "--depth=20", "--prune"]);

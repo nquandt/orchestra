@@ -29,4 +29,14 @@ public class Job
     public string? PrStatus { get; set; }
     public DateTime? PrStatusCheckedAt { get; set; }
     public bool IsArchived { get; set; }
+    /// <summary>Null/absent = autonomous job; <see cref="JobSessionKinds.Remote"/> = interactive remote session.</summary>
+    public string? SessionKind { get; set; }
+}
+
+public static class JobSessionKinds
+{
+    public const string Remote = "remote";
+
+    public static bool IsRemote(Job job) =>
+        string.Equals(job.SessionKind, Remote, StringComparison.OrdinalIgnoreCase);
 }

@@ -1,0 +1,175 @@
+import { describe, expect, test } from "bun:test";
+import {
+  RemoteSession,
+  createRemoteSession,
+  describeJobLifecycleEvent,
+  mapJobEventToHarnessEvent,
+  parseSseChunk,
+} from "./remote-session.js";
+
+describe("parseSseChunk", () => {
+  test("parses complete frames and keeps the partial tail", () => {
+    const buffer = 'data: {"type":"turn_start"}\nid: e1\n\ndata: {"type":"turn_end"}\nid: e2\n\ndata: {"par';
+    const { events, rest } = parseSseChunk(buffer);
+    expect(events).toEqual([
+      { data: '{"type":"turn_start"}', id: "e1" },
+      { data: '{"type":"turn_end"}', id: "e2" },
+    ]);
+    expect(rest).toBe('data: {"par');
+  });
+
+  test("handles frames without ids", () => {
+    const { events } = parseSseChunk('data: {"type":"stream_end"}\n\n');
+    expect(events).toEqual([{ data: '{"type":"stream_end"}', id: undefined }]);
+  });
+});
+
+describe("mapJobEventToHarnessEvent", () => {
+  test("maps worker.started to harness.started", () => {
+    const evt = mapJobEventToHarnessEvent({ type: "worker.started", model: "pub/m1", promptLength: 42 });
+    expect(evt).toMatchObject({ type: "harness.started", model: "pub/m1", promptLength: 42 });
+  });
+
+  test("passes native harness events through", () => {
+    const evt = mapJobEventToHarnessEvent({ type: "turn_start", turnId: 3, timestamp: 1 });
+    expect(evt).toMatchObject({ type: "turn_start", turnId: 3 });
+  });
+
+  test("returns null for job lifecycle events", () => {
+    expect(mapJobEventToHarnessEvent({ type: "job.created" })).toBeNull();
+    expect(mapJobEventToHarnessEvent({ type: "git.branch-pushed" })).toBeNull();
+  });
+});
+
+describe("describeJobLifecycleEvent", () => {
+  test("describes pushes and syncs", () => {
+    expect(
+      describeJobLifecycleEvent({ type: "git.branch-pushed", branch: "feat/x", commitSha: "abcdef1234", reason: "agent_end" }),
+    ).toContain("feat/x");
+    expect(
+      describeJobLifecycleEvent({ type: "session.remote-sync", branch: "feat/x", outcome: "merged" }),
+    ).toContain("merged");
+    expect(describeJobLifecycleEvent({ type: "tool_execution_start" })).toBeNull();
+  });
+});
+
+function sseResponse(frames: string): Response {
+  return new Response(
+    new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode(frames));
+        controller.close();
+      },
+    }),
+    { status: 200, headers: { "Content-Type": "text/event-stream" } },
+  );
+}
+
+describe("RemoteSession", () => {
+  const baseOpts = {
+    apiUrl: "http://api.test",
+    token: "tok",
+    repoUrl: "https://example.com/repo.git",
+    branch: "feature/x",
+  };
+
+  test("creates the job with sessionKind remote and streams events into the transcript", async () => {
+    const calls: { method: string; url: string; body?: unknown }[] = [];
+    const fetchImpl = (async (url: RequestInfo | URL, init?: RequestInit) => {
+      const u = String(url);
+      calls.push({ method: init?.method ?? "GET", url: u, body: init?.body ? JSON.parse(String(init.body)) : undefined });
+      if (u.endsWith("/api/jobs") && init?.method === "POST") {
+        return Response.json({ job: { id: "job42" } }, { status: 201 });
+      }
+      if (u.includes("/api/jobs/job42/events")) {
+        return sseResponse(
+          'data: {"type":"worker.started","model":"pub/m1","promptLength":5}\nid: e1\n\n' +
+            'data: {"type":"stream_end","jobStatus":"Completed"}\n\n',
+        );
+      }
+      throw new Error(`unexpected fetch ${u}`);
+    }) as typeof fetch;
+
+    const session = createRemoteSession({ ...baseOpts, prompt: "do the thing", fetchImpl });
+    await session.start();
+    // Let the stream loop drain.
+    await new Promise((r) => setTimeout(r, 50));
+
+    const create = calls.find((c) => c.url.endsWith("/api/jobs"));
+    expect(create?.body).toMatchObject({ sessionKind: "remote", branch: "feature/x", prompt: "do the thing" });
+    expect(session.jobId).toBe("job42");
+
+    const transcript = session.getTranscript();
+    const contents = transcript.messages.map((m) => m.content).join("\n");
+    expect(contents).toContain("do the thing");
+    expect(transcript.status).toBe("stopped");
+    session.dispose();
+  });
+
+  test("lazy-creates the job from the first follow-up when no prompt was given", async () => {
+    const bodies: unknown[] = [];
+    const fetchImpl = (async (url: RequestInfo | URL, init?: RequestInit) => {
+      const u = String(url);
+      if (u.endsWith("/api/jobs") && init?.method === "POST") {
+        bodies.push(JSON.parse(String(init.body)));
+        return Response.json({ job: { id: "job9" } }, { status: 201 });
+      }
+      if (u.includes("/events")) return sseResponse("");
+      throw new Error(`unexpected fetch ${u}`);
+    }) as typeof fetch;
+
+    const session = new RemoteSession({ ...baseOpts, fetchImpl });
+    await session.start();
+    expect(session.jobId).toBeNull();
+
+    await session.submitFollowUp("first message becomes the prompt");
+    expect(session.jobId).toBe("job9");
+    expect(bodies[0]).toMatchObject({ prompt: "first message becomes the prompt" });
+    session.dispose();
+  });
+
+  test("routes later follow-ups to the follow-up endpoint", async () => {
+    const followUps: unknown[] = [];
+    const fetchImpl = (async (url: RequestInfo | URL, init?: RequestInit) => {
+      const u = String(url);
+      if (u.endsWith("/api/jobs") && init?.method === "POST") {
+        return Response.json({ job: { id: "job7" } }, { status: 201 });
+      }
+      if (u.endsWith("/api/jobs/job7/follow-up")) {
+        followUps.push(JSON.parse(String(init?.body)));
+        return Response.json({ ok: true });
+      }
+      if (u.includes("/events")) return sseResponse("");
+      throw new Error(`unexpected fetch ${u}`);
+    }) as typeof fetch;
+
+    const session = new RemoteSession({ ...baseOpts, prompt: "start", fetchImpl });
+    await session.start();
+    await session.submitFollowUp("steer this way");
+    expect(followUps).toEqual([{ text: "steer this way" }]);
+    session.dispose();
+  });
+
+  test("createPullRequest posts to the pr endpoint", async () => {
+    let prBody: unknown;
+    const fetchImpl = (async (url: RequestInfo | URL, init?: RequestInit) => {
+      const u = String(url);
+      if (u.endsWith("/api/jobs") && init?.method === "POST") {
+        return Response.json({ job: { id: "job5" } }, { status: 201 });
+      }
+      if (u.endsWith("/api/jobs/job5/pr")) {
+        prBody = JSON.parse(String(init?.body));
+        return Response.json({ url: "https://example.com/pr/1" });
+      }
+      if (u.includes("/events")) return sseResponse("");
+      throw new Error(`unexpected fetch ${u}`);
+    }) as typeof fetch;
+
+    const session = new RemoteSession({ ...baseOpts, prompt: "start", fetchImpl });
+    await session.start();
+    const result = await session.createPullRequest("My PR title");
+    expect(prBody).toMatchObject({ title: "My PR title" });
+    expect(result.url).toBe("https://example.com/pr/1");
+    session.dispose();
+  });
+});

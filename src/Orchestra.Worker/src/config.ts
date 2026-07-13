@@ -22,6 +22,9 @@ export interface Config {
 
   workBranch: string;
   trunkBranch: string;
+  /** Interactive remote session (spec/openspecs/remote-sessions.md): work directly
+   * on the user's feature branch, sync remote commits before each turn, no auto-PR. */
+  remoteSession: boolean;
 
   workerTimeoutMs: number;
   promptTimeoutMs: number;
@@ -69,6 +72,8 @@ export function loadConfig(): Config {
   const scriptScratchDir = join(scratchDir, "scripts");
   mkdirSync(scriptScratchDir, { recursive: true });
 
+  const remoteSession = process.env.ORCHESTRA_SESSION_KIND === "remote";
+
   return {
     jobId,
     prompt,
@@ -78,15 +83,16 @@ export function loadConfig(): Config {
     repoDir,
     scratchDir,
     scriptScratchDir,
-    workBranch: process.env.ORCHESTRA_BRANCH || `orchestra/${jobId}`,
+    workBranch: process.env.ORCHESTRA_WORK_BRANCH || process.env.ORCHESTRA_BRANCH || `orchestra/${jobId}`,
     trunkBranch: process.env.REPO_BRANCH || "main",
+    remoteSession,
     workerTimeoutMs: intEnv("WORKER_TIMEOUT_MS", 3_600_000),
     promptTimeoutMs: intEnv("PROMPT_TIMEOUT_MS", 2_700_000),
     jobIdleTimeoutMs: intEnv("JOB_IDLE_TIMEOUT_MS", 300000),
     jobAutonomousIdleMs: intEnv("JOB_AUTONOMOUS_IDLE_MS", 5000),
     jobWaitingHumanTimeoutMs: intEnv("JOB_WAITING_HUMAN_TIMEOUT_MS", 86400000),
     jobAutoContinueMax: intEnv("JOB_AUTO_CONTINUE_MAX", 3),
-    autonomousMode: process.env.ORCHESTRA_AUTONOMOUS !== "false",
+    autonomousMode: !remoteSession && process.env.ORCHESTRA_AUTONOMOUS !== "false",
     // In-session fix attempts when pre-push validation blocks (0 disables injection)
     validationMaxAttempts: intEnv("ORCHESTRA_VALIDATION_MAX_ATTEMPTS", 3),
     // Provider rate limits (429s) are retried per HTTP request in FoundryClient

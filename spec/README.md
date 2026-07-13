@@ -34,6 +34,7 @@
 | [cli.md](cli.md) | `orca` CLI spec — agent-facing command interface for task management, git, and dogfooding |
 | [openspecs/experimental-ast-aware-edit-tool.md](openspecs/experimental-ast-aware-edit-tool.md) | OpenSpec for an experimental AST-aware edit tool for the agent runtime |
 | [openspecs/ripgrep-search-tool.md](openspecs/ripgrep-search-tool.md) | OpenSpec for evaluating ripgrep as a future replacement for grep |
+| [openspecs/remote-sessions.md](openspecs/remote-sessions.md) | OpenSpec for `orca agent tui --remote` — interactive sessions on cloud sandboxes, branch-mediated sync |
 | [decisions.md](decisions.md) | Open questions, ADRs, trade-off log |
 | [deploy-ci.md](deploy-ci.md) | GitHub Actions deploy (OIDC, secrets, workflow) |
 | [TODO-public-ification.md](TODO-public-ification.md) | Checklist before public GitHub repo + JSR publish |

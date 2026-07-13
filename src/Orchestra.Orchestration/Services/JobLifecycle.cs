@@ -269,9 +269,11 @@ public static partial class JobLifecycle
     /// <summary>
     /// Whether a completed job with pushed commits should automatically open a PR.
     /// GitCommitSha is set only after a successful push (git.branch-pushed or handoff commitSha).
+    /// Remote interactive sessions never auto-PR — the user opens one explicitly via /pr.
     /// </summary>
     public static bool ShouldAutoCreatePullRequest(Job job, bool autoCreateEnabled = true) =>
         autoCreateEnabled
+        && !JobSessionKinds.IsRemote(job)
         && JobStatuses.Is(job.Status, JobStatuses.Completed)
         && string.IsNullOrEmpty(job.PrUrl)
         && !string.IsNullOrEmpty(job.GitCommitSha)

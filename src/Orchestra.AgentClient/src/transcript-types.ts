@@ -59,9 +59,20 @@ export interface LocalSessionOptions {
 
 export interface RemoteSessionOptions {
   apiUrl: string;
-  token: string;
+  /** Static token, or a resolver invoked per request (CLI auth cache / Azure credential). */
+  token?: string | (() => Promise<string | undefined>);
+  /** Attach to an existing job instead of creating one (future `--attach`). */
   jobId?: string;
-  taskId?: string;
   repoUrl?: string;
+  /** Feature branch the remote session works on (required when creating). */
+  branch?: string;
+  /** Initial prompt. When empty, the first submitFollowUp() creates the session. */
   prompt?: string;
+  model?: string;
+  title?: string;
+  projectId?: string;
+  credentialName?: string;
+  onEvent?: (event: HarnessEvent) => void;
+  /** Injected for tests. */
+  fetchImpl?: typeof fetch;
 }

@@ -49,18 +49,21 @@ Used by:
 - `orca agent tui` (interactive, default `mode: interactive`)
 - `orca agent run` (headless, optional `--autonomous`, `--json-events`)
 
-## Remote session (stub)
+## Remote session
 
-`createRemoteSession()` in `src/remote/remote-session.ts` is a **placeholder** for v1. Methods throw or no-op until SSE relay ships.
+`createRemoteSession()` in `src/remote/remote-session.ts` runs the session on a cloud sandbox (`orca agent tui --remote`). The TUI shell is unchanged — only the session factory swaps.
 
-### Planned flow (`orca agent --remote`)
+### Flow
 
-1. `POST /api/jobs` or `POST /api/tasks/{id}/run` → `jobId`
-2. `GET /api/jobs/{id}/events/stream` (SSE) → `HarnessEvent` → event-reducer
+1. `POST /api/jobs` with `sessionKind: "remote"` → `jobId` (lazy: when no initial prompt, the first `submitFollowUp()` creates the job)
+2. `GET /api/jobs/{id}/events` (SSE, `?since=` reconnect) → mapped to `HarnessEvent` → event-reducer; job lifecycle events (`git.branch-pushed`, `session.remote-sync`, `pr.created`, …) become log lines
 3. `POST /api/jobs/{id}/follow-up` on `submitFollowUp()`
-4. `POST /api/jobs/{id}/cancel` on `abort()`
+4. `DELETE /api/jobs/{id}` on `abort()` — ends the session (worker pushes and exits)
+5. `POST /api/jobs/{id}/pr` via `createPullRequest()` (the TUI `/pr` command)
 
-CLI `agent tui --remote` prints an error today; the TUI shell is unchanged — only the session factory swaps.
+Auth: `token` accepts a static string or an async resolver (CLI passes `resolveToken`).
+
+Full design — interactive harness mode on the sandbox, per-turn commit/fetch git protocol, `/pr` command — in [openspecs/remote-sessions.md](openspecs/remote-sessions.md).
 
 ## Event reducer
 
@@ -79,7 +82,7 @@ CLI `agent tui --remote` prints an error today; the TUI shell is unchanged — o
 |--------|---------|--------|
 | CLI TUI | `LocalSession` | v1 shipped |
 | `orca agent run` | `LocalSession` | v1 shipped |
-| `orca agent --remote` | `RemoteSession` | stub |
+| `orca agent tui --remote` | `RemoteSession` | v1 shipped |
 | Tauri desktop | `LocalSession` or `RemoteSession` | future |
 | Tauri mobile | `RemoteSession` only (`/remote` import) | future |
 | Web SPA | shared reducer (optional migration) | follow-up |
