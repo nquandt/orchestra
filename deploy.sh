@@ -471,13 +471,29 @@ PY
   log "Entra auth configured"
 }
 
+# Entra Graph changes require Directory admin on the Orchestra app registration.
+# GHA OIDC only has Azure RBAC — skip unless --entra is explicit or running locally.
+maybe_step_entra() {
+  if $DO_ENTRA; then
+    step_entra_auth
+    return
+  fi
+  if ($DO_API || $DO_ALL) && [ -z "${GITHUB_ACTIONS:-}" ]; then
+    step_entra_auth
+    return
+  fi
+  if ($DO_API || $DO_ALL) && [ -n "${GITHUB_ACTIONS:-}" ]; then
+    warn "Skipping Entra auth in CI — run ./deploy.sh --entra locally (requires Graph admin on Orchestra app)"
+  fi
+}
+
 if $DO_ALL; then
   step_infra
   step_roles
   step_worker
   step_api
   step_processor
-  step_entra_auth
+  maybe_step_entra
   log "Orchestra deployed."
 else
   $DO_INFRA      && step_infra
@@ -486,5 +502,5 @@ else
   $DO_WORKER     && step_worker
   $DO_API        && step_api
   $DO_PROCESSOR  && step_processor
-  if $DO_ENTRA || $DO_API; then step_entra_auth; fi
+  maybe_step_entra
 fi
