@@ -50,11 +50,13 @@ The runtime is shared: same `@orchestra/harness`, same Worker adapter (SB sink, 
 ### CLI / TUI
 
 1. `orca agent tui --remote` starts a remote session; the TUI shell is unchanged — only the session factory swaps (`createLocalSession` → `createRemoteSession`), per the existing guardrail in [agent-clients.md](../agent-clients.md).
-2. `--remote [branch]` prepares the session branch rather than refusing (revised 2026-07-13):
-   - `--remote <branch>`: use that branch — checkout + `pull --ff-only` if it exists (origin or local), create it from the current HEAD and push it if not. The trunk is rejected as a session branch.
+2. `--remote [branch]` prepares the session branch on **origin only** — it never mutates the local checkout (no `checkout`, no `pull`); the sandbox clones from origin, and the developer pulls the session branch locally only when they want to (revised 2026-07-13):
+   - `--remote <branch>` that exists on origin: use it as-is.
+   - `--remote <branch>` that exists only locally: push that ref to origin.
+   - `--remote <branch>` that doesn't exist: create it on origin from the current HEAD (`push origin HEAD:refs/heads/<branch>`). The trunk is rejected as a session branch.
    - `--remote` on a feature branch: use the current branch, auto-pushing the branch/unpushed commits as needed.
-   - `--remote` on the trunk: create and push a generated `remote/<timestamp>` session branch from HEAD.
-   - Uncommitted local changes remain the one hard refusal — the sandbox only ever sees pushed commits.
+   - `--remote` on the trunk: create a generated `remote/<timestamp>` branch on origin from HEAD; the local checkout stays on the trunk.
+   - A dirty tree is refused only when the session is based on the local HEAD (the uncommitted changes would silently not be part of the session).
 3. The TUI shows a clear "remote" indicator (session id, sandbox status: provisioning → ready → running → waiting).
 4. New slash command `/pr [title]` — creates the PR for the session branch via the API. Available in remote sessions v1; a local-session equivalent may follow.
 

@@ -38,13 +38,14 @@ function originHasBranch(origin: string, branch: string): boolean {
 }
 
 describe("runRemotePreflight — no branch argument", () => {
-  test("on the trunk, creates and pushes a generated session branch", () => {
+  test("on the trunk, creates the session branch on origin without changing the local checkout", () => {
     const { work, origin } = setupRepo();
     const result = runRemotePreflight(work);
     expect(result.branch).toMatch(/^remote\/\d{8}-\d{6}$/);
-    expect(sh(work, ["branch", "--show-current"])).toBe(result.branch);
+    // Local repo untouched: still on main, session branch exists only on origin.
+    expect(sh(work, ["branch", "--show-current"])).toBe("main");
     expect(originHasBranch(origin, result.branch)).toBe(true);
-    expect(result.note).toContain("created session branch");
+    expect(result.note).toContain("local checkout is unchanged");
   });
 
   test("on a pushed feature branch, uses it as-is", () => {
@@ -62,6 +63,7 @@ describe("runRemotePreflight — no branch argument", () => {
     const result = runRemotePreflight(work);
     expect(result.branch).toBe("feature/local-only");
     expect(originHasBranch(origin, "feature/local-only")).toBe(true);
+    expect(sh(work, ["branch", "--show-current"])).toBe("feature/local-only");
   });
 
   test("with unpushed commits, pushes them", () => {
@@ -78,18 +80,17 @@ describe("runRemotePreflight — no branch argument", () => {
 });
 
 describe("runRemotePreflight — explicit branch argument", () => {
-  test("creates a missing branch from HEAD and pushes it", () => {
+  test("creates a missing branch on origin from HEAD without switching to it", () => {
     const { work, origin } = setupRepo();
     const result = runRemotePreflight(work, "feature/named");
     expect(result.branch).toBe("feature/named");
-    expect(sh(work, ["branch", "--show-current"])).toBe("feature/named");
+    expect(sh(work, ["branch", "--show-current"])).toBe("main");
     expect(originHasBranch(origin, "feature/named")).toBe(true);
-    expect(result.note).toContain("created feature/named");
+    expect(result.note).toContain("created origin/feature/named");
   });
 
-  test("checks out and pulls a branch that exists on origin", () => {
+  test("uses a branch that exists on origin without touching the local tree", () => {
     const { work } = setupRepo();
-    // Create the branch on origin from a second clone.
     sh(work, ["checkout", "-b", "feature/existing"]);
     writeFileSync(join(work, "remote.txt"), "already there\n");
     sh(work, ["add", "-A"]);
@@ -100,9 +101,18 @@ describe("runRemotePreflight — explicit branch argument", () => {
 
     const result = runRemotePreflight(work, "feature/existing");
     expect(result.branch).toBe("feature/existing");
-    expect(sh(work, ["branch", "--show-current"])).toBe("feature/existing");
-    expect(sh(work, ["log", "--oneline", "-1"])).toContain("remote work");
-    expect(result.note).toContain("pulled origin");
+    // No checkout, no recreated local branch — session uses origin's copy.
+    expect(sh(work, ["branch", "--show-current"])).toBe("main");
+    expect(sh(work, ["branch", "--list", "feature/existing"])).toBe("");
+    expect(result.note).toContain("using existing origin/feature/existing");
+  });
+
+  test("an existing origin branch works even with a dirty local tree", () => {
+    const { work } = setupRepo();
+    sh(work, ["push", "origin", "main:feature/from-elsewhere"]);
+    writeFileSync(join(work, "dirty.txt"), "wip\n");
+    const result = runRemotePreflight(work, "feature/from-elsewhere");
+    expect(result.branch).toBe("feature/from-elsewhere");
   });
 
   test("pushes a branch that exists only locally", () => {
@@ -110,7 +120,8 @@ describe("runRemotePreflight — explicit branch argument", () => {
     sh(work, ["branch", "feature/local"]);
     const result = runRemotePreflight(work, "feature/local");
     expect(originHasBranch(origin, "feature/local")).toBe(true);
-    expect(result.note).toContain("pushed existing local branch");
+    expect(sh(work, ["branch", "--show-current"])).toBe("main");
+    expect(result.note).toContain("pushed local branch");
   });
 
   test("rejects the trunk as a session branch", () => {
@@ -120,10 +131,11 @@ describe("runRemotePreflight — explicit branch argument", () => {
 });
 
 describe("runRemotePreflight — hard failures", () => {
-  test("rejects a dirty tree", () => {
+  test("rejects a dirty tree when the session would be based on HEAD", () => {
     const { work } = setupRepo();
     writeFileSync(join(work, "dirty.txt"), "wip\n");
     expect(() => runRemotePreflight(work)).toThrow(/Uncommitted/);
+    expect(() => runRemotePreflight(work, "feature/new-branch")).toThrow(/Uncommitted/);
   });
 
   test("detects trunk from origin HEAD", () => {

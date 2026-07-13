@@ -2,19 +2,23 @@
  * Branch preparation for `orca agent tui --remote [branch]`
  * (spec/openspecs/remote-sessions.md).
  *
- * A remote session is branch-mediated: the sandbox only ever sees pushed
- * commits. Rather than refusing when the local repo isn't session-ready, this
- * prepares it:
+ * A remote session is branch-mediated: the sandbox clones the session branch
+ * from origin, so preparation only needs the branch to exist there — it NEVER
+ * touches the local working tree (no checkout, no pull). The local repo is
+ * only read (current branch / HEAD) and, when a branch must be created or
+ * updated on origin, pushed from.
  *
- * - `--remote <branch>`: use that branch — check it out and pull if it exists
- *   (origin or local), create it from the current HEAD and push it if not.
+ * - `--remote <branch>` that exists on origin: use it as-is.
+ * - `--remote <branch>` that exists only locally: push that ref to origin.
+ * - `--remote <branch>` that doesn't exist: create it on origin from the
+ *   current HEAD (`push origin HEAD:refs/heads/<branch>`).
  * - `--remote` on a feature branch: use the current branch, pushing it (and
  *   any unpushed commits) as needed.
- * - `--remote` on the trunk: create a fresh `remote/<timestamp>` session
- *   branch from HEAD and push it.
+ * - `--remote` on the trunk: create a `remote/<timestamp>` branch on origin
+ *   from HEAD — the local checkout stays on the trunk.
  *
- * The only hard refusal is a dirty working tree — uncommitted changes can
- * never reach the sandbox and would collide with the agent's pushes later.
+ * A dirty working tree is refused only when the session is being based on the
+ * local HEAD (uncommitted changes would silently not be part of the session).
  */
 
 import { execFileSync } from "node:child_process";
@@ -59,14 +63,10 @@ function ensureCleanTree(cwd: string): void {
   const status = gitTry(cwd, ["status", "--porcelain"]) ?? "";
   if (status) {
     throw new Error(
-      "Uncommitted local changes — the sandbox only sees pushed commits. " +
-        "Commit them (git add -A && git commit) or stash them, then rerun.",
+      "Uncommitted local changes — the session starts from your last pushed commit, so these " +
+        "changes would be silently left out. Commit them (git add -A && git commit) or stash them, then rerun.",
     );
   }
-}
-
-function pushBranch(cwd: string, branch: string): void {
-  git(cwd, ["push", "-u", "origin", `${branch}:${branch}`]);
 }
 
 function branchExistsOnOrigin(cwd: string, branch: string): boolean {
@@ -77,7 +77,7 @@ function branchExistsLocally(cwd: string, branch: string): boolean {
   return gitTry(cwd, ["rev-parse", "--verify", `refs/heads/${branch}`]) !== null;
 }
 
-/** Use an explicitly requested branch: checkout+pull if it exists, create+push if not. */
+/** Use an explicitly requested branch — created on origin if missing, never checked out locally. */
 function prepareRequestedBranch(cwd: string, branch: string, trunk: string): RemotePreflightResult["note"] {
   if (branch === trunk) {
     throw new Error(
@@ -86,42 +86,43 @@ function prepareRequestedBranch(cwd: string, branch: string, trunk: string): Rem
   }
 
   if (branchExistsOnOrigin(cwd, branch)) {
-    git(cwd, ["fetch", "origin", branch]);
-    git(cwd, ["checkout", branch]);
-    git(cwd, ["pull", "--ff-only", "origin", branch]);
-    return `checked out ${branch} and pulled origin`;
+    return `using existing origin/${branch} (pull it locally when you want the session's commits)`;
   }
 
   if (branchExistsLocally(cwd, branch)) {
-    git(cwd, ["checkout", branch]);
-    pushBranch(cwd, branch);
-    return `pushed existing local branch ${branch}`;
+    git(cwd, ["push", "-u", "origin", `${branch}:${branch}`]);
+    return `pushed local branch ${branch} to origin`;
   }
 
-  git(cwd, ["checkout", "-b", branch]);
-  pushBranch(cwd, branch);
-  return `created ${branch} from HEAD and pushed it`;
+  ensureCleanTree(cwd);
+  git(cwd, ["push", "origin", `HEAD:refs/heads/${branch}`]);
+  return `created origin/${branch} from your current HEAD`;
 }
 
-/** No branch given: reuse the current feature branch, or mint one when on the trunk. */
+/** No branch given: session runs on the current feature branch, or a minted one when on the trunk. */
 function prepareCurrentBranch(cwd: string, trunk: string): { branch: string; note?: string } {
   const current = gitTry(cwd, ["branch", "--show-current"]);
 
   if (!current || current === trunk) {
+    ensureCleanTree(cwd);
     const branch = generateSessionBranchName();
-    git(cwd, ["checkout", "-b", branch]);
-    pushBranch(cwd, branch);
-    return { branch, note: `created session branch ${branch} from ${current ?? "HEAD"} and pushed it` };
+    git(cwd, ["push", "origin", `HEAD:refs/heads/${branch}`]);
+    return {
+      branch,
+      note: `created origin/${branch} from ${current ?? "HEAD"} — your local checkout is unchanged`,
+    };
   }
 
   const upstream = gitTry(cwd, ["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"]);
   if (!upstream) {
-    pushBranch(cwd, current);
+    ensureCleanTree(cwd);
+    git(cwd, ["push", "-u", "origin", `${current}:${current}`]);
     return { branch: current, note: `pushed ${current} to origin` };
   }
 
   const localHead = git(cwd, ["rev-parse", "HEAD"]);
   if (localHead !== gitTry(cwd, ["rev-parse", upstream])) {
+    ensureCleanTree(cwd);
     git(cwd, ["push"]);
     return { branch: current, note: `pushed local commits on ${current}` };
   }
@@ -130,9 +131,9 @@ function prepareCurrentBranch(cwd: string, trunk: string): { branch: string; not
 }
 
 /**
- * Prepare the repo for a remote session and return repo URL + session branch.
- * Throws with actionable guidance when preparation is impossible (not a repo,
- * dirty tree, no origin, requested branch is the trunk).
+ * Prepare origin for a remote session and return repo URL + session branch.
+ * Read-only with respect to the local working tree and current branch.
+ * Throws with actionable guidance when preparation is impossible.
  */
 export function runRemotePreflight(cwd: string = process.cwd(), requestedBranch?: string): RemotePreflightResult {
   if (gitTry(cwd, ["rev-parse", "--git-dir"]) === null) {
@@ -144,7 +145,6 @@ export function runRemotePreflight(cwd: string = process.cwd(), requestedBranch?
     throw new Error("No origin remote configured — remote sessions clone from origin.");
   }
 
-  ensureCleanTree(cwd);
   const trunk = detectTrunkBranch(cwd);
 
   const requested = requestedBranch?.trim();

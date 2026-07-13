@@ -431,7 +431,7 @@ Interactive multi-turn session. Default mode is `interactive` (wait for user fol
 | `--cwd` | Working directory |
 | `--autonomous` | Auto-continue when deliverables incomplete |
 | `--scratch-dir` | Scratch directory (default `.orchestra`) |
-| `--remote [branch]` | Run the session on a cloud sandbox. Optional branch argument: created from HEAD if missing, checked out + pulled if it exists; with no argument the current branch is used (auto-pushed), or a `remote/<timestamp>` branch is minted from the trunk ([openspecs/remote-sessions.md](openspecs/remote-sessions.md)) |
+| `--remote [branch]` | Run the session on a cloud sandbox. Branch prep touches origin only — never the local checkout: a named branch is used if on origin, pushed if local-only, or created on origin from HEAD; with no argument the current branch is used (auto-pushed), or a `remote/<timestamp>` branch is minted on origin from the trunk ([openspecs/remote-sessions.md](openspecs/remote-sessions.md)) |
 
 Requires a TTY. See [agent-tui.md](agent-tui.md).
 
