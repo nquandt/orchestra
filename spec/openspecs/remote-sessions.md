@@ -50,10 +50,11 @@ The runtime is shared: same `@orchestra/harness`, same Worker adapter (SB sink, 
 ### CLI / TUI
 
 1. `orca agent tui --remote` starts a remote session; the TUI shell is unchanged — only the session factory swaps (`createLocalSession` → `createRemoteSession`), per the existing guardrail in [agent-clients.md](../agent-clients.md).
-2. `--remote` requires a resolvable repo + branch:
-   - The current branch must not be the trunk; if it is, refuse with guidance to create a branch.
-   - Uncommitted local changes: refuse (or prompt to commit & push) — the sandbox will only ever see pushed commits.
-   - The branch must exist on the remote (push it if the user confirms).
+2. `--remote [branch]` prepares the session branch rather than refusing (revised 2026-07-13):
+   - `--remote <branch>`: use that branch — checkout + `pull --ff-only` if it exists (origin or local), create it from the current HEAD and push it if not. The trunk is rejected as a session branch.
+   - `--remote` on a feature branch: use the current branch, auto-pushing the branch/unpushed commits as needed.
+   - `--remote` on the trunk: create and push a generated `remote/<timestamp>` session branch from HEAD.
+   - Uncommitted local changes remain the one hard refusal — the sandbox only ever sees pushed commits.
 3. The TUI shows a clear "remote" indicator (session id, sandbox status: provisioning → ready → running → waiting).
 4. New slash command `/pr [title]` — creates the PR for the session branch via the API. Available in remote sessions v1; a local-session equivalent may follow.
 

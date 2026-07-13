@@ -24,7 +24,7 @@ orca agent tui [options]
   --cwd          Working directory (default: current directory)
   --autonomous   Auto-continue like cloud worker (default: interactive)
   --scratch-dir  Scratch directory (default: .orchestra)
-  --remote       Run the session on a cloud sandbox (requires pushed feature branch)
+  --remote [br]  Run the session on a cloud sandbox on branch [br] (created/pulled as needed)
 ```
 
 ## Layout
@@ -131,7 +131,7 @@ TUI-only deps (`@bunli/tui`, `@bunli/runtime`, `react`) are isolated to the `age
 
 ## `--remote`
 
-`orca agent tui --remote` runs the agent loop on a cloud sandbox via `createRemoteSession()` from `@orchestra/agent-client` — same TUI shell, different session factory. Preflight requires a clean tree on a pushed, non-trunk branch (`src/lib/remote-preflight.ts`). Remote sessions add `/pr` (open a pull request for the session branch) and disable local-only commands (`/model`, `/models`, `/commit`, `/validate`). See [agent-clients.md](agent-clients.md) and [openspecs/remote-sessions.md](openspecs/remote-sessions.md).
+`orca agent tui --remote [branch]` runs the agent loop on a cloud sandbox via `createRemoteSession()` from `@orchestra/agent-client` — same TUI shell, different session factory. Branch preparation (`src/lib/remote-preflight.ts`) makes the repo session-ready instead of refusing: an explicit branch is checked out + pulled (or created from HEAD and pushed), the current feature branch is auto-pushed, and starting from the trunk mints a `remote/<timestamp>` branch. A dirty tree is the one hard error, rendered as an in-TUI screen (bunli runs `render` only in interactive terminals — never print-and-exit from the handler). Remote sessions add `/pr` (open a pull request for the session branch) and disable local-only commands (`/model`, `/models`, `/commit`, `/validate`). See [agent-clients.md](agent-clients.md) and [openspecs/remote-sessions.md](openspecs/remote-sessions.md).
 
 ## Related docs
 

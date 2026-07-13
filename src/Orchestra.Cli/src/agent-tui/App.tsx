@@ -26,6 +26,8 @@ export interface RemoteTuiConfig {
   apiUrl: string;
   repoUrl: string;
   branch: string;
+  /** What branch preparation did (created/pushed/pulled), shown once at startup. */
+  note?: string;
 }
 
 export interface AgentTuiProps {
@@ -66,6 +68,10 @@ export function AgentTuiApp({ prompt, cwd, model, autonomous, scratchDir, remote
   const sessionIdRef = useRef<string | null>(null);
   const [remotePhase, setRemotePhase] = useState<RemoteConnectionPhase | null>(remote ? "unstarted" : null);
   const [spinnerTick, setSpinnerTick] = useState(0);
+
+  useEffect(() => {
+    if (remote?.note) setNotice(`Branch prep: ${remote.note}`);
+  }, [remote]);
 
   const makeSession = (): TuiSession => {
     if (remote) {
