@@ -8,8 +8,18 @@ import type { HarnessEvent } from "@orchestra/agent-client";
 import type { TranscriptState } from "@orchestra/agent-client";
 
 import { dispatchTuiCommand, isLocalSession, type TuiSession } from "./tui-commands.js";
-import { isVagueFollowUp } from "@orchestra/agent-client";
+import { isVagueFollowUp, type RemoteConnectionPhase } from "@orchestra/agent-client";
 import { resolveToken } from "../lib/auth.ts";
+
+const SPINNER_FRAMES = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+
+const REMOTE_PHASE_TEXT: Record<RemoteConnectionPhase, string | null> = {
+  unstarted: "Remote session ready — type a message to start it (your first message becomes the prompt)",
+  creating: "Connecting to Orchestra — creating remote session (the API may be cold-starting, this can take up to a minute)…",
+  provisioning: "Provisioning cloud sandbox — waiting for the agent to start (usually 1–2 minutes)…",
+  connected: null,
+  ended: null,
+};
 
 /** Set when the TUI runs against a cloud sandbox (`--remote`). */
 export interface RemoteTuiConfig {
@@ -54,6 +64,8 @@ export function AgentTuiApp({ prompt, cwd, model, autonomous, scratchDir, remote
   const [sessionDir, setSessionDir] = useState<string | null>(null);
   const [activeModel, setActiveModel] = useState<string | undefined>(model);
   const sessionIdRef = useRef<string | null>(null);
+  const [remotePhase, setRemotePhase] = useState<RemoteConnectionPhase | null>(remote ? "unstarted" : null);
+  const [spinnerTick, setSpinnerTick] = useState(0);
 
   const makeSession = (): TuiSession => {
     if (remote) {
@@ -81,7 +93,11 @@ export function AgentTuiApp({ prompt, cwd, model, autonomous, scratchDir, remote
     sessionRef.current = session;
     session.subscribe((_event: HarnessEvent) => {
       setTranscript(session.getTranscript());
-      if (isLocalSession(session) && session.sessionDir) setSessionDir(session.sessionDir);
+      if (isLocalSession(session)) {
+        if (session.sessionDir) setSessionDir(session.sessionDir);
+      } else {
+        setRemotePhase(session.connectionPhase);
+      }
     });
     void session.start().then(() => {
       if (isLocalSession(session)) {
@@ -108,6 +124,14 @@ export function AgentTuiApp({ prompt, cwd, model, autonomous, scratchDir, remote
   useEffect(() => {
     scrollTranscriptToBottom(scrollRef);
   }, [transcript.messages, notice, error]);
+
+  // Animate the connecting spinner only while a remote session is starting up.
+  const remoteBusy = remotePhase === "creating" || remotePhase === "provisioning";
+  useEffect(() => {
+    if (!remoteBusy) return;
+    const timer = setInterval(() => setSpinnerTick((t) => t + 1), 120);
+    return () => clearInterval(timer);
+  }, [remoteBusy]);
 
   useKeyboard((key) => {
     if (key.ctrl && key.name === "c") {
@@ -157,6 +181,7 @@ export function AgentTuiApp({ prompt, cwd, model, autonomous, scratchDir, remote
     setNotice(null);
     setTranscript({ messages: [], status: "idle", currentTurnId: 0 });
     setSessionDir(null);
+    setRemotePhase(remote ? "unstarted" : null);
 
     wireSession(makeSession());
   };
@@ -220,6 +245,18 @@ export function AgentTuiApp({ prompt, cwd, model, autonomous, scratchDir, remote
         {sessionDir ? <text content={`Log: ${sessionDir}/session.log`} /> : null}
       </box>
 
+      {remote && remotePhase && REMOTE_PHASE_TEXT[remotePhase] ? (
+        <box border style={{ padding: 1, marginBottom: 1, flexShrink: 0 }}>
+          <text
+            content={
+              remoteBusy
+                ? `${SPINNER_FRAMES[spinnerTick % SPINNER_FRAMES.length]} ${REMOTE_PHASE_TEXT[remotePhase]}`
+                : `● ${REMOTE_PHASE_TEXT[remotePhase]}`
+            }
+          />
+        </box>
+      ) : null}
+
       <scrollbox
         ref={scrollRef}
         scrollY
@@ -267,7 +304,13 @@ export function AgentTuiApp({ prompt, cwd, model, autonomous, scratchDir, remote
           focused={canSubmit}
           onInput={(value) => setInput(value)}
           onSubmit={() => void submit()}
-          placeholder={canSubmit ? "Message or /help…" : "Starting session…"}
+          placeholder={
+            remote && remotePhase === "unstarted"
+              ? "Type your first message to start the remote session…"
+              : canSubmit
+                ? "Message or /help…"
+                : "Starting session…"
+          }
           style={{ flexGrow: 1, width: "100%" }}
         />
       </box>

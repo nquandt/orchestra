@@ -130,6 +130,16 @@ export function parseSseChunk(buffer: string): { events: SseEvent[]; rest: strin
   return { events, rest };
 }
 
+/**
+ * Where the remote session is in its startup handshake — drives the TUI's
+ * connecting indicator.
+ *
+ * unstarted → creating (POST /api/jobs in flight; slow when the API cold-starts)
+ * → provisioning (job accepted, sandbox spinning up) → connected (worker
+ * emitted its first event) → ended (stream_end / abort / dispose).
+ */
+export type RemoteConnectionPhase = "unstarted" | "creating" | "provisioning" | "connected" | "ended";
+
 export class RemoteSession implements AgentSessionClient {
   readonly mode = "remote" as const;
 
@@ -144,6 +154,8 @@ export class RemoteSession implements AgentSessionClient {
   private streamAbort: AbortController | null = null;
   private streamLoop: Promise<void> | null = null;
   private logCounter = 0;
+  private phase: RemoteConnectionPhase = "unstarted";
+  private pendingFollowUps: string[] = [];
 
   constructor(opts: RemoteSessionOptions) {
     this.opts = opts;
@@ -157,6 +169,10 @@ export class RemoteSession implements AgentSessionClient {
 
   get jobId(): string | null {
     return this.jobIdValue;
+  }
+
+  get connectionPhase(): RemoteConnectionPhase {
+    return this.phase;
   }
 
   /** Create the job (when a prompt was provided) and begin streaming. */
@@ -184,6 +200,13 @@ export class RemoteSession implements AgentSessionClient {
     const trimmed = text.trim();
     if (!trimmed) return;
     if (!this.jobIdValue) {
+      // Messages typed while the create call is still in flight queue up and
+      // are relayed as follow-ups once the job exists.
+      if (this.phase === "creating") {
+        this.pendingFollowUps.push(trimmed);
+        this.dispatch({ type: "user.message", content: trimmed, timestamp: Date.now() });
+        return;
+      }
       await this.createJob(trimmed);
       return;
     }
@@ -193,6 +216,7 @@ export class RemoteSession implements AgentSessionClient {
   /** End the remote session: the worker gets a cancel, pushes, and exits. */
   async abort(): Promise<void> {
     if (!this.jobIdValue || this.terminal) return;
+    this.setPhase("ended");
     try {
       await this.api("DELETE", `/api/jobs/${this.jobIdValue}`);
     } catch {
@@ -212,6 +236,7 @@ export class RemoteSession implements AgentSessionClient {
 
   dispose(): void {
     this.disposed = true;
+    this.phase = "ended";
     this.streamAbort?.abort();
     this.subscribers.clear();
   }
@@ -219,27 +244,60 @@ export class RemoteSession implements AgentSessionClient {
   private async createJob(prompt: string): Promise<void> {
     if (!this.opts.repoUrl) throw new Error("Remote session requires a repo URL (push your branch first)");
     if (!this.opts.branch) throw new Error("Remote session requires a feature branch");
-    const created = await this.api("POST", "/api/jobs", {
-      repoUrl: this.opts.repoUrl,
-      branch: this.opts.branch,
-      prompt,
-      model: this.opts.model ?? null,
-      projectId: this.opts.projectId ?? null,
-      credentialName: this.opts.credentialName ?? null,
-      title: this.opts.title ?? `Remote session on ${this.opts.branch}`,
-      sessionKind: "remote",
-    });
+
+    this.setPhase("creating");
+    // Surface the prompt immediately — the create call can take a while when
+    // the API cold-starts from zero replicas.
+    this.dispatch({ type: "user.message", content: prompt, timestamp: Date.now() });
+
+    let created: unknown;
+    try {
+      created = await this.api("POST", "/api/jobs", {
+        repoUrl: this.opts.repoUrl,
+        branch: this.opts.branch,
+        prompt,
+        model: this.opts.model ?? null,
+        projectId: this.opts.projectId ?? null,
+        credentialName: this.opts.credentialName ?? null,
+        title: this.opts.title ?? `Remote session on ${this.opts.branch}`,
+        sessionKind: "remote",
+      });
+    } catch (err) {
+      this.setPhase("unstarted"); // allow retry with the next message
+      throw err;
+    }
     const jobId = (created as { job?: { id?: string }; id?: string })?.job?.id
       ?? (created as { id?: string })?.id;
-    if (!jobId) throw new Error("Job creation returned no job id");
+    if (!jobId) {
+      this.setPhase("unstarted");
+      throw new Error("Job creation returned no job id");
+    }
     this.jobIdValue = jobId;
 
-    // The worker never echoes the initial prompt — surface it locally.
-    this.dispatch({ type: "user.message", content: prompt, timestamp: Date.now() });
+    this.setPhase("provisioning");
     this.pushLog(`Remote session ${jobId} on ${this.opts.branch} — provisioning sandbox…`);
     this.transcript = { ...this.transcript, status: "running" };
 
     this.startStreaming();
+
+    // Relay anything typed while the create call was in flight.
+    const queued = this.pendingFollowUps.splice(0);
+    for (const text of queued) {
+      await this.api("POST", `/api/jobs/${jobId}/follow-up`, { text }).catch(() => undefined);
+    }
+  }
+
+  private setPhase(phase: RemoteConnectionPhase): void {
+    if (this.phase === phase) return;
+    this.phase = phase;
+    this.notify();
+  }
+
+  /** Wake subscribers without a transcript-visible event (phase/log changes). */
+  private notify(): void {
+    const noop: HarnessEvent = { type: "harness.follow_up", textLength: 0, timestamp: Date.now() };
+    for (const handler of this.subscribers) handler(noop);
+    this.opts.onEvent?.(noop);
   }
 
   private startStreaming(): void {
@@ -294,6 +352,7 @@ export class RemoteSession implements AgentSessionClient {
 
     if (parsed.type === "stream_end") {
       this.terminal = true;
+      this.setPhase("ended");
       this.dispatch({
         type: "harness.stopped",
         reason: String(parsed.jobStatus ?? "completed"),
@@ -305,6 +364,8 @@ export class RemoteSession implements AgentSessionClient {
 
     const harnessEvent = mapJobEventToHarnessEvent(parsed);
     if (harnessEvent) {
+      // Any harness-level event means the worker is up and streaming.
+      if (this.phase !== "ended") this.setPhase("connected");
       this.dispatch(harnessEvent);
       return;
     }
@@ -333,9 +394,7 @@ export class RemoteSession implements AgentSessionClient {
       ],
     };
     // Wake subscribers so UIs re-render; the log line is already in the transcript.
-    const noop: HarnessEvent = { type: "harness.follow_up", textLength: 0, timestamp: Date.now() };
-    for (const handler of this.subscribers) handler(noop);
-    this.opts.onEvent?.(noop);
+    this.notify();
   }
 
   private async resolveToken(): Promise<string | undefined> {

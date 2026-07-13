@@ -75,7 +75,7 @@ describe("RemoteSession", () => {
 
   test("creates the job with sessionKind remote and streams events into the transcript", async () => {
     const calls: { method: string; url: string; body?: unknown }[] = [];
-    const fetchImpl = (async (url: RequestInfo | URL, init?: RequestInit) => {
+    const fetchImpl = (async (url: Parameters<typeof fetch>[0], init?: RequestInit) => {
       const u = String(url);
       calls.push({ method: init?.method ?? "GET", url: u, body: init?.body ? JSON.parse(String(init.body)) : undefined });
       if (u.endsWith("/api/jobs") && init?.method === "POST") {
@@ -106,9 +106,46 @@ describe("RemoteSession", () => {
     session.dispose();
   });
 
+  test("tracks connection phases through create → provision → connect → end", async () => {
+    const fetchImpl = (async (url: Parameters<typeof fetch>[0], init?: RequestInit) => {
+      const u = String(url);
+      if (u.endsWith("/api/jobs") && init?.method === "POST") {
+        return Response.json({ job: { id: "job1" } }, { status: 201 });
+      }
+      if (u.includes("/events")) {
+        return sseResponse(
+          'data: {"type":"worker.started","model":"pub/m1","promptLength":5}\nid: e1\n\n' +
+            'data: {"type":"stream_end","jobStatus":"Completed"}\n\n',
+        );
+      }
+      throw new Error(`unexpected fetch ${u}`);
+    }) as typeof fetch;
+
+    const session = new RemoteSession({ ...baseOpts, prompt: "go", fetchImpl });
+    expect(session.connectionPhase).toBe("unstarted");
+    const phases: string[] = [];
+    session.subscribe(() => phases.push(session.connectionPhase));
+    await session.start();
+    await new Promise((r) => setTimeout(r, 50));
+    expect(phases).toContain("creating");
+    expect(phases).toContain("provisioning");
+    expect(phases).toContain("connected");
+    expect(session.connectionPhase).toBe("ended");
+    session.dispose();
+  });
+
+  test("reverts to unstarted when job creation fails, so the next message retries", async () => {
+    const fetchImpl = (async () => new Response("boom", { status: 500 })) as unknown as typeof fetch;
+    const session = new RemoteSession({ ...baseOpts, prompt: "go", fetchImpl });
+    await expect(session.start()).rejects.toThrow(/500/);
+    expect(session.connectionPhase).toBe("unstarted");
+    expect(session.jobId).toBeNull();
+    session.dispose();
+  });
+
   test("lazy-creates the job from the first follow-up when no prompt was given", async () => {
     const bodies: unknown[] = [];
-    const fetchImpl = (async (url: RequestInfo | URL, init?: RequestInit) => {
+    const fetchImpl = (async (url: Parameters<typeof fetch>[0], init?: RequestInit) => {
       const u = String(url);
       if (u.endsWith("/api/jobs") && init?.method === "POST") {
         bodies.push(JSON.parse(String(init.body)));
@@ -130,7 +167,7 @@ describe("RemoteSession", () => {
 
   test("routes later follow-ups to the follow-up endpoint", async () => {
     const followUps: unknown[] = [];
-    const fetchImpl = (async (url: RequestInfo | URL, init?: RequestInit) => {
+    const fetchImpl = (async (url: Parameters<typeof fetch>[0], init?: RequestInit) => {
       const u = String(url);
       if (u.endsWith("/api/jobs") && init?.method === "POST") {
         return Response.json({ job: { id: "job7" } }, { status: 201 });
@@ -152,7 +189,7 @@ describe("RemoteSession", () => {
 
   test("createPullRequest posts to the pr endpoint", async () => {
     let prBody: unknown;
-    const fetchImpl = (async (url: RequestInfo | URL, init?: RequestInit) => {
+    const fetchImpl = (async (url: Parameters<typeof fetch>[0], init?: RequestInit) => {
       const u = String(url);
       if (u.endsWith("/api/jobs") && init?.method === "POST") {
         return Response.json({ job: { id: "job5" } }, { status: 201 });
