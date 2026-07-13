@@ -52,6 +52,17 @@ require_deploy_config() {
   fi
 }
 
+# Fresh CI runners have no ~/.aca config; local machines often already do.
+# Export env vars (aca CLI reads them) and persist config for subsequent commands.
+ensure_aca_config() {
+  require_deploy_config
+  export ACA_SUBSCRIPTION="$SUBSCRIPTION"
+  export ACA_SANDBOX_GROUP="$SANDBOX_GROUP"
+  aca config set -s "$SUBSCRIPTION" 2>/dev/null || true
+  aca config set -g "$RG" 2>/dev/null || true
+  aca config sandbox set --group "$SANDBOX_GROUP" --region "$LOCATION" 2>/dev/null || true
+}
+
 DO_INFRA=false; DO_WORKER=false; DO_API=false; DO_PROCESSOR=false; DO_ENTRA=false; DO_DB_ACCESS=false; DO_ALL=false
 DOCKER_FORCE_NO_CACHE=false
 DOCKER_ALLOW_API_CACHE=false
@@ -261,9 +272,7 @@ step_roles() {
   require_deploy_config
   log "=== Sandbox group roles (aca CLI) ==="
   discover_mi
-  aca config set -s "$SUBSCRIPTION" 2>/dev/null || true
-  aca config set -g "$RG" 2>/dev/null || true
-  aca config sandbox set --group "$SANDBOX_GROUP" --region "$LOCATION" 2>/dev/null || true
+  ensure_aca_config
 
   aca sandboxgroup role create \
     --role "Container Apps SandboxGroup Data Owner" \
@@ -309,6 +318,7 @@ step_worker() {
   require_deploy_config
   log "=== Worker image + sandbox disk ==="
   discover_acr
+  ensure_aca_config
   az acr login --name "$ACR_NAME"
   az acr update -n "$ACR_NAME" --admin-enabled true -o none 2>/dev/null || true
 
