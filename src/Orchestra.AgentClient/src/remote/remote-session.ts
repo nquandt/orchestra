@@ -176,16 +176,15 @@ export class RemoteSession implements AgentSessionClient {
     return this.phase;
   }
 
-  /** Create the job (when a prompt was provided) and begin streaming. */
+  /** Create the job and begin streaming. Provisions the sandbox immediately so the
+   *  TUI can show a connecting state; an empty prompt starts the worker in
+   *  interactive wait-for-follow-up mode (see agent-harness skipInitialTurn). */
   async start(): Promise<void> {
     if (this.jobIdValue) {
       this.startStreaming();
       return;
     }
-    if (this.opts.prompt?.trim()) {
-      await this.createJob(this.opts.prompt.trim());
-    }
-    // No prompt: session is created lazily by the first submitFollowUp().
+    await this.createJob(this.opts.prompt?.trim() ?? "");
   }
 
   subscribe(handler: (event: HarnessEvent) => void): () => void {
@@ -201,14 +200,16 @@ export class RemoteSession implements AgentSessionClient {
     const trimmed = text.trim();
     if (!trimmed) return;
     if (!this.jobIdValue) {
-      // Messages typed while the create call is still in flight queue up and
-      // are relayed as follow-ups once the job exists.
       if (this.phase === "creating") {
         this.pendingFollowUps.push(trimmed);
         this.dispatch({ type: "user.message", content: trimmed, timestamp: Date.now() });
         return;
       }
-      await this.createJob(trimmed);
+      throw new Error("Remote sandbox is not connected yet — wait for the connecting spinner to finish");
+    }
+    if (this.phase !== "connected" && this.phase !== "ended") {
+      this.pendingFollowUps.push(trimmed);
+      this.dispatch({ type: "user.message", content: trimmed, timestamp: Date.now() });
       return;
     }
     await this.api("POST", `/api/jobs/${this.jobIdValue}/follow-up`, { text: trimmed });
@@ -247,9 +248,11 @@ export class RemoteSession implements AgentSessionClient {
     if (!this.opts.branch) throw new Error("Remote session requires a feature branch");
 
     this.setPhase("creating");
-    // Surface the prompt immediately — the create call can take a while when
-    // the API cold-starts from zero replicas.
-    this.dispatch({ type: "user.message", content: prompt, timestamp: Date.now() });
+    // Surface the prompt immediately when the user supplied one — the create
+    // call can take a while when the API cold-starts from zero replicas.
+    if (prompt.trim()) {
+      this.dispatch({ type: "user.message", content: prompt, timestamp: Date.now() });
+    }
 
     let created: unknown;
     try {
@@ -281,7 +284,7 @@ export class RemoteSession implements AgentSessionClient {
 
     this.startStreaming();
 
-    // Relay anything typed while the create call was in flight.
+    // Relay anything queued while the job was still starting up.
     const queued = this.pendingFollowUps.splice(0);
     for (const text of queued) {
       await this.api("POST", `/api/jobs/${jobId}/follow-up`, { text }).catch(() => undefined);
@@ -292,6 +295,17 @@ export class RemoteSession implements AgentSessionClient {
     if (this.phase === phase) return;
     this.phase = phase;
     this.notify();
+    if (phase === "connected") {
+      void this.flushPendingFollowUps();
+    }
+  }
+
+  private async flushPendingFollowUps(): Promise<void> {
+    if (!this.jobIdValue) return;
+    const queued = this.pendingFollowUps.splice(0);
+    for (const text of queued) {
+      await this.api("POST", `/api/jobs/${this.jobIdValue}/follow-up`, { text }).catch(() => undefined);
+    }
   }
 
   /** Wake subscribers without a transcript-visible event (phase/log changes). */

@@ -6,8 +6,9 @@
 # symlinks (which point at src/) and go stale after edits — e.g. RemoteSessionStub
 # lingering after remote-session.ts was implemented.
 #
-# Run automatically via root package.json postinstall; safe to run manually after
-# pulling workspace package changes.
+# Run automatically via root package.json postinstall (local dev only — Docker
+# builds use `bun install --ignore-scripts`). Safe to run manually after pulling
+# workspace package changes.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"

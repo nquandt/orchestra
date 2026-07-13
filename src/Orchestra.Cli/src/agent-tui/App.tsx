@@ -8,14 +8,14 @@ import type { HarnessEvent } from "@orchestra/agent-client";
 import type { TranscriptState } from "@orchestra/agent-client";
 
 import { dispatchTuiCommand, isLocalSession, type TuiSession } from "./tui-commands.js";
-import { isRemoteConnecting, remoteInputEnabled } from "./remote-ui.js";
+import { isRemoteConnecting, isRemoteReady, remoteConnectionLabel, remoteInputEnabled } from "./remote-ui.js";
 import { isVagueFollowUp, type RemoteConnectionPhase } from "@orchestra/agent-client";
 import { resolveToken } from "../lib/auth.ts";
 
 const SPINNER_FRAMES = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 
 const REMOTE_PHASE_TEXT: Record<RemoteConnectionPhase, string | null> = {
-  unstarted: "Remote session ready — type a message to start it (your first message becomes the prompt)",
+  unstarted: "Could not start remote session — fix the error below, then run /new to retry",
   creating: "Connecting to Orchestra — creating remote session (the API may be cold-starting, this can take up to a minute)…",
   provisioning: "Provisioning cloud sandbox — waiting for the agent to start (usually 1–2 minutes)…",
   connected: null,
@@ -67,11 +67,8 @@ export function AgentTuiApp({ prompt, cwd, model, autonomous, scratchDir, remote
   const [sessionDir, setSessionDir] = useState<string | null>(null);
   const [activeModel, setActiveModel] = useState<string | undefined>(model);
   const sessionIdRef = useRef<string | null>(null);
-  const [remotePhase, setRemotePhase] = useState<RemoteConnectionPhase | null>(
-    remote ? (prompt?.trim() ? "creating" : "unstarted") : null,
-  );
+  const [remotePhase, setRemotePhase] = useState<RemoteConnectionPhase | null>(remote ? "creating" : null);
   const [spinnerTick, setSpinnerTick] = useState(0);
-  const [remoteSubmitting, setRemoteSubmitting] = useState(false);
 
   useEffect(() => {
     if (remote?.note) setNotice(`Branch prep: ${remote.note}`);
@@ -152,13 +149,14 @@ export function AgentTuiApp({ prompt, cwd, model, autonomous, scratchDir, remote
     scrollTranscriptToBottom(scrollRef);
   }, [transcript.messages, notice, error]);
 
-  // Animate the connecting spinner while the remote handshake is in progress.
+  // Animate the connecting spinner until the remote worker is streaming.
   const remoteConnecting = Boolean(remote && isRemoteConnecting(remotePhase));
+  const remoteReady = Boolean(remote && isRemoteReady(remotePhase));
   useEffect(() => {
-    if (!remoteConnecting) return;
+    if (!remoteConnecting && remotePhase !== "creating") return;
     const timer = setInterval(() => setSpinnerTick((t) => t + 1), 120);
     return () => clearInterval(timer);
-  }, [remoteConnecting]);
+  }, [remoteConnecting, remotePhase]);
 
   const canSubmitLocal =
     transcript.status === "idle" ||
@@ -167,11 +165,9 @@ export function AgentTuiApp({ prompt, cwd, model, autonomous, scratchDir, remote
     transcript.status === "running";
 
   const canSubmit =
-    remoteSubmitting
-      ? false
-      : remote
-        ? remoteInputEnabled(remotePhase, transcript.status)
-        : canSubmitLocal;
+    remote
+      ? remoteInputEnabled(remotePhase, transcript.status)
+      : canSubmitLocal;
 
   useKeyboard((key) => {
     if (key.ctrl && key.name === "c") {
@@ -215,8 +211,7 @@ export function AgentTuiApp({ prompt, cwd, model, autonomous, scratchDir, remote
     setNotice(null);
     setTranscript({ messages: [], status: "idle", currentTurnId: 0 });
     setSessionDir(null);
-    setRemoteSubmitting(false);
-    setRemotePhase(remote ? (prompt?.trim() ? "creating" : "unstarted") : null);
+    setRemotePhase(remote ? "creating" : null);
 
     wireSession(makeSession());
   };
@@ -254,7 +249,6 @@ export function AgentTuiApp({ prompt, cwd, model, autonomous, scratchDir, remote
 
     setInput("");
     setNotice(null);
-    setRemoteSubmitting(Boolean(remote && remotePhase === "unstarted"));
     setTranscript(sessionRef.current.getTranscript());
     try {
       await sessionRef.current.submitFollowUp(text);
@@ -262,16 +256,17 @@ export function AgentTuiApp({ prompt, cwd, model, autonomous, scratchDir, remote
     } catch (err) {
       setError((err as Error).message);
       setTranscript(sessionRef.current.getTranscript());
-    } finally {
-      setRemoteSubmitting(false);
     }
   };
 
   const remoteSession = sessionRef.current && !isLocalSession(sessionRef.current) ? sessionRef.current : null;
-  const displayModel = transcript.model ?? activeModel ?? "not connected";
+  const remoteStatus = remote ? remoteConnectionLabel(remotePhase, remoteSession?.jobId) : null;
+  const displayModel = remote
+    ? (remoteReady && (transcript.model ?? activeModel) ? (transcript.model ?? activeModel)! : remoteStatus ?? "connecting…")
+    : (transcript.model ?? activeModel ?? "local");
   const statusLine = [
     transcript.status,
-    remote ? `remote: ${remote.branch}${remoteSession?.jobId ? ` · job ${remoteSession.jobId}` : ""}` : null,
+    remote ? `remote: ${remote.branch}${remoteSession?.jobId ? ` · job ${remoteSession.jobId}` : ""}${remoteStatus ? ` · ${remoteStatus}` : ""}` : null,
     transcript.contextUsage ? formatContextUsage(transcript.contextUsage) : null,
     cwd ? `cwd: ${cwd}` : "",
     `model: ${displayModel}`,
@@ -289,11 +284,11 @@ export function AgentTuiApp({ prompt, cwd, model, autonomous, scratchDir, remote
         {sessionDir ? <text content={`Log: ${sessionDir}/session.log`} /> : null}
       </box>
 
-      {remote && remotePhase && REMOTE_PHASE_TEXT[remotePhase] ? (
+      {remote && !remoteReady && remotePhase && REMOTE_PHASE_TEXT[remotePhase] ? (
         <box border style={{ padding: 1, marginBottom: 1, flexShrink: 0 }}>
           <text
             content={
-              remoteConnecting
+              remoteConnecting || remotePhase === "creating"
                 ? `${SPINNER_FRAMES[spinnerTick % SPINNER_FRAMES.length]} ${REMOTE_PHASE_TEXT[remotePhase]}`
                 : `● ${REMOTE_PHASE_TEXT[remotePhase]}`
             }
@@ -342,9 +337,17 @@ export function AgentTuiApp({ prompt, cwd, model, autonomous, scratchDir, remote
         height={3}
         style={{ flexShrink: 0, marginTop: 1, paddingLeft: 1, paddingRight: 1, flexDirection: "row", alignItems: "center" }}
       >
-        {remoteConnecting ? (
+        {remoteConnecting || (remote && remotePhase === "creating") ? (
           <text
             content={`${SPINNER_FRAMES[spinnerTick % SPINNER_FRAMES.length]} ${REMOTE_PHASE_TEXT[remotePhase!]} — Ctrl+C to cancel`}
+          />
+        ) : remote && !remoteReady ? (
+          <text
+            content={
+              remotePhase === "ended"
+                ? "Remote session ended — Ctrl+C to exit, /new to start over"
+                : `${REMOTE_PHASE_TEXT[remotePhase!] ?? "Starting remote session…"} — /new to retry, Ctrl+C to cancel`
+            }
           />
         ) : (
           <>
@@ -354,15 +357,7 @@ export function AgentTuiApp({ prompt, cwd, model, autonomous, scratchDir, remote
               focused={canSubmit}
               onInput={(value) => setInput(value)}
               onSubmit={() => void submit()}
-              placeholder={
-                remote && remotePhase === "unstarted"
-                  ? "Type your first message to start the remote session…"
-                  : remote && remotePhase === "ended"
-                    ? "Remote session ended — Ctrl+C to exit"
-                    : canSubmit
-                      ? "Message or /help…"
-                      : "Waiting for agent…"
-              }
+              placeholder={canSubmit ? "Message or /help…" : "Waiting for agent…"}
               style={{ flexGrow: 1, width: "100%" }}
             />
           </>

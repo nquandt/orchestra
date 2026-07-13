@@ -143,7 +143,7 @@ describe("RemoteSession", () => {
     session.dispose();
   });
 
-  test("lazy-creates the job from the first follow-up when no prompt was given", async () => {
+  test("provisions the sandbox on start even without an explicit prompt", async () => {
     const bodies: unknown[] = [];
     const fetchImpl = (async (url: Parameters<typeof fetch>[0], init?: RequestInit) => {
       const u = String(url);
@@ -156,12 +156,25 @@ describe("RemoteSession", () => {
     }) as typeof fetch;
 
     const session = new RemoteSession({ ...baseOpts, fetchImpl });
+    expect(session.connectionPhase).toBe("unstarted");
     await session.start();
-    expect(session.jobId).toBeNull();
-
-    await session.submitFollowUp("first message becomes the prompt");
     expect(session.jobId).toBe("job9");
-    expect(bodies[0]).toMatchObject({ prompt: "first message becomes the prompt" });
+    expect(bodies[0]).toMatchObject({ prompt: "", sessionKind: "remote" });
+    session.dispose();
+  });
+
+  test("rejects follow-ups before the sandbox is connected", async () => {
+    const fetchImpl = (async (url: Parameters<typeof fetch>[0], init?: RequestInit) => {
+      const u = String(url);
+      if (u.endsWith("/api/jobs") && init?.method === "POST") {
+        return Response.json({ job: { id: "job9" } }, { status: 201 });
+      }
+      if (u.includes("/events")) return sseResponse("");
+      throw new Error(`unexpected fetch ${u}`);
+    }) as typeof fetch;
+
+    const session = new RemoteSession({ ...baseOpts, fetchImpl });
+    await expect(session.submitFollowUp("too early")).rejects.toThrow(/not connected/i);
     session.dispose();
   });
 
@@ -176,12 +189,16 @@ describe("RemoteSession", () => {
         followUps.push(JSON.parse(String(init?.body)));
         return Response.json({ ok: true });
       }
-      if (u.includes("/events")) return sseResponse("");
+      if (u.includes("/events")) {
+        return sseResponse('data: {"type":"worker.started","model":"pub/m1","promptLength":5}\n\n');
+      }
       throw new Error(`unexpected fetch ${u}`);
     }) as typeof fetch;
 
     const session = new RemoteSession({ ...baseOpts, prompt: "start", fetchImpl });
     await session.start();
+    await new Promise((r) => setTimeout(r, 50));
+    expect(session.connectionPhase).toBe("connected");
     await session.submitFollowUp("steer this way");
     expect(followUps).toEqual([{ text: "steer this way" }]);
     session.dispose();

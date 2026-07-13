@@ -22,7 +22,9 @@ COPY src/Orchestra.Cli/package.json src/Orchestra.Cli/
 COPY src/Orchestra.Pipeline/package.json src/Orchestra.Pipeline/
 COPY src/Orchestra.Web/package.json src/Orchestra.Web/
 COPY src/Orchestra.Worker/package.json src/Orchestra.Worker/
-RUN bun install --frozen-lockfile
+# Local-dev postinstall (scripts/link-workspace-packages.sh) is skipped here —
+# container installs are fresh and do not hit Bun's stale .bun cache issue.
+RUN bun install --frozen-lockfile --ignore-scripts
 
 # Copy project files for restore
 COPY src/Orchestra.ServiceDefaults/Orchestra.ServiceDefaults.csproj src/Orchestra.ServiceDefaults/

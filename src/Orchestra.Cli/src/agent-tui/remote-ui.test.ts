@@ -1,5 +1,11 @@
 import { describe, expect, test } from "bun:test";
-import { isRemoteConnecting, remoteCommandAllowed, remoteInputEnabled } from "./remote-ui.js";
+import {
+  isRemoteConnecting,
+  isRemoteReady,
+  remoteCommandAllowed,
+  remoteConnectionLabel,
+  remoteInputEnabled,
+} from "./remote-ui.js";
 
 describe("isRemoteConnecting", () => {
   test("true for creating and provisioning", () => {
@@ -15,20 +21,33 @@ describe("isRemoteConnecting", () => {
   });
 });
 
+describe("isRemoteReady", () => {
+  test("only true when connected", () => {
+    expect(isRemoteReady("connected")).toBe(true);
+    expect(isRemoteReady("provisioning")).toBe(false);
+    expect(isRemoteReady("unstarted")).toBe(false);
+  });
+});
+
 describe("remoteInputEnabled", () => {
-  test("blocks while connecting or ended", () => {
+  test("blocks until connected", () => {
     expect(remoteInputEnabled("creating", "idle")).toBe(false);
     expect(remoteInputEnabled("provisioning", "running")).toBe(false);
+    expect(remoteInputEnabled("unstarted", "idle")).toBe(false);
     expect(remoteInputEnabled("ended", "idle")).toBe(false);
-  });
-
-  test("allows first message when unstarted", () => {
-    expect(remoteInputEnabled("unstarted", "idle")).toBe(true);
   });
 
   test("follows transcript status when connected", () => {
     expect(remoteInputEnabled("connected", "needs_human")).toBe(true);
     expect(remoteInputEnabled("connected", "error")).toBe(false);
+  });
+});
+
+describe("remoteConnectionLabel", () => {
+  test("describes phases", () => {
+    expect(remoteConnectionLabel("creating")).toContain("connecting");
+    expect(remoteConnectionLabel("provisioning", "abc123")).toContain("abc123");
+    expect(remoteConnectionLabel("connected")).toBe("connected");
   });
 });
 
@@ -38,8 +57,9 @@ describe("remoteCommandAllowed", () => {
     expect(remoteCommandAllowed("provisioning", "continue")).toBe(false);
   });
 
-  test("allows help and exit while connecting", () => {
+  test("allows help, exit, and new while connecting", () => {
     expect(remoteCommandAllowed("creating", "help")).toBe(true);
     expect(remoteCommandAllowed("provisioning", "exit")).toBe(true);
+    expect(remoteCommandAllowed("provisioning", "new")).toBe(true);
   });
 });

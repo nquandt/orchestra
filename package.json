@@ -1,7 +1,7 @@
 {
   "private": true,
   "scripts": {
-    "postinstall": "./scripts/link-workspace-packages.sh"
+    "postinstall": "bash -c 'if [ -f scripts/link-workspace-packages.sh ]; then bash scripts/link-workspace-packages.sh; fi'"
   },
   "workspaces": [
     "src/Orchestra.Agent",

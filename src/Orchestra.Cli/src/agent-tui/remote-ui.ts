@@ -5,14 +5,18 @@ export function isRemoteConnecting(phase: RemoteConnectionPhase | null | undefin
   return phase === "creating" || phase === "provisioning";
 }
 
+/** True once the remote worker is streaming events. */
+export function isRemoteReady(phase: RemoteConnectionPhase | null | undefined): boolean {
+  return phase === "connected";
+}
+
 /** Whether the TUI input box should accept messages (not slash commands). */
 export function remoteInputEnabled(
   phase: RemoteConnectionPhase | null | undefined,
   status: HarnessStatus,
 ): boolean {
   if (!phase) return true;
-  if (isRemoteConnecting(phase) || phase === "ended") return false;
-  if (phase === "unstarted") return true;
+  if (!isRemoteReady(phase)) return false;
   return (
     status === "idle" ||
     status === "needs_human" ||
@@ -21,13 +25,36 @@ export function remoteInputEnabled(
   );
 }
 
+/** Human-readable remote connection state for the TUI header. */
+export function remoteConnectionLabel(
+  phase: RemoteConnectionPhase | null | undefined,
+  jobId?: string | null,
+): string {
+  switch (phase) {
+    case "creating":
+      return "connecting to Orchestra…";
+    case "provisioning":
+      return jobId ? `provisioning sandbox · ${jobId}` : "provisioning sandbox…";
+    case "connected":
+      return "connected";
+    case "ended":
+      return "session ended";
+    case "unstarted":
+      return "disconnected";
+    default:
+      return "connecting…";
+  }
+}
+
 /** Slash commands allowed while the remote handshake is still in progress. */
 export function remoteCommandAllowed(
   phase: RemoteConnectionPhase | null | undefined,
   command: string,
 ): boolean {
-  if (!phase || !isRemoteConnecting(phase)) return true;
-  return command === "help" || command === "exit";
+  if (!phase || isRemoteReady(phase)) return true;
+  if (phase === "ended") return command === "help" || command === "exit" || command === "new";
+  return command === "help" || command === "exit" || command === "new";
 }
 
-export const REMOTE_CONNECTING_HINT = "Still connecting — wait for the remote session to start (Ctrl+C to cancel).";
+export const REMOTE_CONNECTING_HINT =
+  "Remote sandbox is still starting — wait until the status shows connected (Ctrl+C to cancel).";

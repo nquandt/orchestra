@@ -38,7 +38,8 @@ COPY src/Orchestra.Harness/package.json      src/Orchestra.Harness/
 COPY src/Orchestra.Pipeline/package.json     src/Orchestra.Pipeline/
 COPY src/Orchestra.Web/package.json          src/Orchestra.Web/
 COPY src/Orchestra.Worker/package.json       src/Orchestra.Worker/
-RUN bun install --production
+# Skip local-dev postinstall (see src/Orchestra.Api/Dockerfile).
+RUN bun install --production --ignore-scripts
 
 # Sources — Bun runs TypeScript directly, no build step. (Web sources are not
 # needed in the worker; its package.json above only satisfies the workspace set.)
