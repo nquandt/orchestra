@@ -97,6 +97,23 @@ export function AgentTuiApp({ prompt, cwd, model, autonomous, scratchDir, remote
 
   const wireSession = (session: TuiSession): void => {
     sessionRef.current = session;
+    // A session without start()/subscribe() means a stale @orchestra/agent-client
+    // got loaded (the pre-v1 remote stub had no start). Self-diagnose instead of
+    // crashing with a bare TypeError so the user can see where it came from.
+    const shape = session as unknown as Record<string, unknown>;
+    if (typeof shape.start !== "function" || typeof shape.subscribe !== "function") {
+      let resolvedFrom = "unknown";
+      try {
+        resolvedFrom = import.meta.resolve("@orchestra/agent-client");
+      } catch {}
+      setError(
+        `Stale @orchestra/agent-client loaded — session object (${session.constructor?.name ?? "?"}) has no start().\n` +
+          `Module resolved from: ${resolvedFrom}\n` +
+          `orca source: ${import.meta.url}\n` +
+          `Fix: git pull, then run 'bun install' at the repo root, and launch via orca.cmd (never dist/index.exe).`,
+      );
+      return;
+    }
     session.subscribe((_event: HarnessEvent) => {
       setTranscript(session.getTranscript());
       if (isLocalSession(session)) {
