@@ -1,6 +1,7 @@
 import { defineCommand, option } from "@bunli/core";
 import { z } from "zod";
 import { AgentTuiApp, type RemoteTuiConfig } from "../agent-tui/App.tsx";
+import { PreflightErrorScreen } from "../agent-tui/PreflightErrorScreen.tsx";
 import { getConfig } from "../lib/config.ts";
 import { runRemotePreflight } from "../lib/remote-preflight.ts";
 
@@ -43,10 +44,15 @@ export default defineCommand({
     }),
   },
   render: ({ flags }) => {
+    // In interactive terminals bunli runs `render` only (handler is the non-TTY
+    // path), so preflight failures must render as a TUI screen — an empty
+    // fragment here means a blank alternate-screen buffer.
+    if (flags.remote && flags.autonomous) {
+      return <PreflightErrorScreen message="--remote runs interactive sessions; use `orca job create` for autonomous cloud jobs." />;
+    }
     const remote = resolveRemote(flags);
     if (remote.error) {
-      // Preflight failed — the handler prints the error and exits before the TUI mounts.
-      return <></>;
+      return <PreflightErrorScreen message={remote.error} />;
     }
     return (
       <AgentTuiApp
