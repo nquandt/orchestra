@@ -25,7 +25,7 @@ Today the only way to run the agent on cloud compute is to submit a job, which r
 
 ## Non-goals (future improvements, not v1)
 
-- Reconnecting to / resuming a remote session from a fresh TUI (`orca agent tui --attach <id>`), listing live remote sessions, or forking a session. The v1 protocol should not *preclude* these, but they are out of scope.
+- Reconnecting to / resuming a remote session from a fresh TUI (`orca agent tui --attach <id>`), listing live remote sessions, or forking a session. The v1 protocol should not *preclude* these, but they are out of scope. → Now specced: [session-attach.md](session-attach.md); web observability: [sessions-web-ui.md](sessions-web-ui.md).
 - Local↔remote pending-change sync (rsync/watch of uncommitted files). Git branch is the only sync channel.
 - Tauri / web clients for remote sessions (they inherit this for free via `@orchestra/agent-client/remote` later).
 - Changing the autonomous jobs worker's behavior.

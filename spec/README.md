@@ -35,6 +35,8 @@
 | [openspecs/experimental-ast-aware-edit-tool.md](openspecs/experimental-ast-aware-edit-tool.md) | OpenSpec for an experimental AST-aware edit tool for the agent runtime |
 | [openspecs/ripgrep-search-tool.md](openspecs/ripgrep-search-tool.md) | OpenSpec for evaluating ripgrep as a future replacement for grep |
 | [openspecs/remote-sessions.md](openspecs/remote-sessions.md) | OpenSpec for `orca agent tui --remote` — interactive sessions on cloud sandboxes, branch-mediated sync |
+| [openspecs/session-attach.md](openspecs/session-attach.md) | OpenSpec for detach/attach — reconnect to running remote sessions, session listing |
+| [openspecs/sessions-web-ui.md](openspecs/sessions-web-ui.md) | OpenSpec for the web UI sessions view — live transcript via shared event-reducer |
 | [decisions.md](decisions.md) | Open questions, ADRs, trade-off log |
 | [deploy-ci.md](deploy-ci.md) | GitHub Actions deploy (OIDC, secrets, workflow) |
 | [TODO-public-ification.md](TODO-public-ification.md) | Checklist before public GitHub repo + JSR publish |

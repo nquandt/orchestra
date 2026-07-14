@@ -31,6 +31,10 @@ Ordered by dependency:
 
 (The agent-facing `create_task` tool decision (TQ-02) is deliberately deferred until after items 3–4 prove the scheduler under load.)
 
+5. ✅ **Remote sessions v1** (2026-07-13) — `orca agent tui --remote`: interactive agent sessions on cloud sandboxes with branch-mediated collaboration (per-turn commit/push, pre-turn sync of human pushes, explicit `/pr`), a first-class `/api/sessions` surface (sessions are not jobs), and phase-tracked connecting UI. Verified end-to-end against the deployment. Design: [openspecs/remote-sessions.md](openspecs/remote-sessions.md).
+6. **Session attach/detach** — quit the TUI without killing the session; `--attach` + `orca session list` reconnect with full transcript rehydration. Also the first real exercise of the mid-session collaboration loop (pull session branch → push edit → `[[remote-sync]]` hint next turn) against the deployment. Spec: [openspecs/session-attach.md](openspecs/session-attach.md).
+7. **Sessions web UI** — `/sessions` list + live transcript detail view via the shared event-reducer (doubles as the `JobView` reducer migration). Spec: [openspecs/sessions-web-ui.md](openspecs/sessions-web-ui.md).
+
 ## Later — Autonomy scaffolding
 
 - **Task decomposition by a PO-role agent** — schema-supported already (`parentId`, `createdBy: agent:<jobId>`); gated on limits + scheduler being solid.
