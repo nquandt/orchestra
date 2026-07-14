@@ -50,13 +50,10 @@ The runtime is shared: same `@orchestra/harness`, same Worker adapter (SB sink, 
 ### CLI / TUI
 
 1. `orca agent tui --remote` starts a remote session; the TUI shell is unchanged — only the session factory swaps (`createLocalSession` → `createRemoteSession`), per the existing guardrail in [agent-clients.md](../agent-clients.md).
-2. `--remote [branch]` prepares the session branch on **origin only** — it never mutates the local checkout (no `checkout`, no `pull`); the sandbox clones from origin, and the developer pulls the session branch locally only when they want to (revised 2026-07-13):
-   - `--remote <branch>` that exists on origin: use it as-is.
-   - `--remote <branch>` that exists only locally: push that ref to origin.
-   - `--remote <branch>` that doesn't exist: create it on origin from the current HEAD (`push origin HEAD:refs/heads/<branch>`). The trunk is rejected as a session branch.
-   - `--remote` on a feature branch: use the current branch, auto-pushing the branch/unpushed commits as needed.
-   - `--remote` on the trunk: create a generated `remote/<timestamp>` branch on origin from HEAD; the local checkout stays on the trunk.
-   - A dirty tree is refused only when the session is based on the local HEAD (the uncommitted changes would silently not be part of the session).
+2. Branch lifecycle belongs to the **sandbox**, not the CLI (revised 2026-07-13). The local CLI is read-only: it names the session branch, sends it in the create payload, and warns about local state; the worker's bootstrap decides what git operations are needed.
+   - *CLI naming:* `--remote <branch>` uses that name (trunk rejected); bare `--remote` uses the current feature branch, or generates `remote/<timestamp>` when on the trunk/detached HEAD.
+   - *CLI warnings (never errors, never fixes):* branch missing from origin ("sandbox will create it from the trunk"), local-only commits, dirty tree, unpushed commits — all surfaced as notices describing what the session won't contain.
+   - *Sandbox bootstrap:* one `ls-remote --symref` learns the trunk and whether the session branch exists on origin. Existing branch → clone it (full history) and work on it directly. Missing branch → clone the trunk, `checkout -B <branch>`, and push it to origin immediately so the developer can pull it between turns.
 3. The TUI shows a clear "remote" indicator (session id, sandbox status: provisioning → ready → running → waiting).
 4. New slash command `/pr [title]` — creates the PR for the session branch via the API. Available in remote sessions v1; a local-session equivalent may follow.
 

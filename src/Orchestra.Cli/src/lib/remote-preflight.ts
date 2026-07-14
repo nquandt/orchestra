@@ -1,24 +1,20 @@
 /**
- * Branch preparation for `orca agent tui --remote [branch]`
+ * Read-only preflight for `orca agent tui --remote [branch]`
  * (spec/openspecs/remote-sessions.md).
  *
- * A remote session is branch-mediated: the sandbox clones the session branch
- * from origin, so preparation only needs the branch to exist there — it NEVER
- * touches the local working tree (no checkout, no pull). The local repo is
- * only read (current branch / HEAD) and, when a branch must be created or
- * updated on origin, pushed from.
+ * Branch lifecycle belongs to the sandbox: the worker's bootstrap decides
+ * whether to clone the session branch or create it from the trunk. The local
+ * CLI's job is only to NAME the branch and describe what will happen — it
+ * never pushes, checks out, or otherwise mutates the local repo or origin.
  *
- * - `--remote <branch>` that exists on origin: use it as-is.
- * - `--remote <branch>` that exists only locally: push that ref to origin.
- * - `--remote <branch>` that doesn't exist: create it on origin from the
- *   current HEAD (`push origin HEAD:refs/heads/<branch>`).
- * - `--remote` on a feature branch: use the current branch, pushing it (and
- *   any unpushed commits) as needed.
- * - `--remote` on the trunk: create a `remote/<timestamp>` branch on origin
- *   from HEAD — the local checkout stays on the trunk.
+ * Branch naming:
+ * - `--remote <branch>`: that branch (trunk rejected).
+ * - `--remote` on a feature branch: the current branch.
+ * - `--remote` on the trunk / detached HEAD: a generated `remote/<timestamp>`.
  *
- * A dirty working tree is refused only when the session is being based on the
- * local HEAD (uncommitted changes would silently not be part of the session).
+ * Local-state observations (dirty tree, unpushed commits, branch not on
+ * origin) are surfaced as warnings so the user knows what the session will
+ * and won't contain — never as errors or auto-fixes.
  */
 
 import { execFileSync } from "node:child_process";
@@ -26,7 +22,7 @@ import { execFileSync } from "node:child_process";
 export interface RemotePreflightResult {
   repoUrl: string;
   branch: string;
-  /** What preparation did, for display in the TUI status line. */
+  /** Human-readable description of what the sandbox will do / what's excluded. */
   note?: string;
 }
 
@@ -59,81 +55,41 @@ export function generateSessionBranchName(now: Date = new Date()): string {
   return `remote/${stamp}`;
 }
 
-function ensureCleanTree(cwd: string): void {
-  const status = gitTry(cwd, ["status", "--porcelain"]) ?? "";
-  if (status) {
-    throw new Error(
-      "Uncommitted local changes — the session starts from your last pushed commit, so these " +
-        "changes would be silently left out. Commit them (git add -A && git commit) or stash them, then rerun.",
-    );
-  }
-}
-
 function branchExistsOnOrigin(cwd: string, branch: string): boolean {
   return (gitTry(cwd, ["ls-remote", "--exit-code", "--heads", "origin", branch]) ?? "") !== "";
 }
 
-function branchExistsLocally(cwd: string, branch: string): boolean {
-  return gitTry(cwd, ["rev-parse", "--verify", `refs/heads/${branch}`]) !== null;
-}
+/** Warnings about local state the session won't include. Read-only. */
+function localStateWarnings(cwd: string, branch: string, isCurrentBranch: boolean, onOrigin: boolean): string[] {
+  const warnings: string[] = [];
 
-/** Use an explicitly requested branch — created on origin if missing, never checked out locally. */
-function prepareRequestedBranch(cwd: string, branch: string, trunk: string): RemotePreflightResult["note"] {
-  if (branch === trunk) {
-    throw new Error(
-      `'${branch}' is the trunk. Remote sessions commit to their branch every turn — pick a feature branch name.`,
-    );
+  if (!onOrigin) {
+    warnings.push(`origin/${branch} doesn't exist — the sandbox will create it from the trunk`);
+    if (gitTry(cwd, ["rev-parse", "--verify", `refs/heads/${branch}`]) !== null) {
+      warnings.push(`your local commits on ${branch} won't be included (push the branch first to include them)`);
+    }
+    return warnings;
   }
 
-  if (branchExistsOnOrigin(cwd, branch)) {
-    return `using existing origin/${branch} (pull it locally when you want the session's commits)`;
-  }
+  if (!isCurrentBranch) return warnings;
 
-  if (branchExistsLocally(cwd, branch)) {
-    git(cwd, ["push", "-u", "origin", `${branch}:${branch}`]);
-    return `pushed local branch ${branch} to origin`;
-  }
-
-  ensureCleanTree(cwd);
-  git(cwd, ["push", "origin", `HEAD:refs/heads/${branch}`]);
-  return `created origin/${branch} from your current HEAD`;
-}
-
-/** No branch given: session runs on the current feature branch, or a minted one when on the trunk. */
-function prepareCurrentBranch(cwd: string, trunk: string): { branch: string; note?: string } {
-  const current = gitTry(cwd, ["branch", "--show-current"]);
-
-  if (!current || current === trunk) {
-    ensureCleanTree(cwd);
-    const branch = generateSessionBranchName();
-    git(cwd, ["push", "origin", `HEAD:refs/heads/${branch}`]);
-    return {
-      branch,
-      note: `created origin/${branch} from ${current ?? "HEAD"} — your local checkout is unchanged`,
-    };
-  }
+  const dirty = (gitTry(cwd, ["status", "--porcelain"]) ?? "") !== "";
+  if (dirty) warnings.push("uncommitted local changes won't be part of the session");
 
   const upstream = gitTry(cwd, ["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"]);
-  if (!upstream) {
-    ensureCleanTree(cwd);
-    git(cwd, ["push", "-u", "origin", `${current}:${current}`]);
-    return { branch: current, note: `pushed ${current} to origin` };
+  if (upstream) {
+    const localHead = gitTry(cwd, ["rev-parse", "HEAD"]);
+    if (localHead && localHead !== gitTry(cwd, ["rev-parse", upstream])) {
+      warnings.push("local unpushed commits won't be part of the session (git push to include them)");
+    }
   }
-
-  const localHead = git(cwd, ["rev-parse", "HEAD"]);
-  if (localHead !== gitTry(cwd, ["rev-parse", upstream])) {
-    ensureCleanTree(cwd);
-    git(cwd, ["push"]);
-    return { branch: current, note: `pushed local commits on ${current}` };
-  }
-
-  return { branch: current };
+  return warnings;
 }
 
 /**
- * Prepare origin for a remote session and return repo URL + session branch.
- * Read-only with respect to the local working tree and current branch.
- * Throws with actionable guidance when preparation is impossible.
+ * Resolve the session branch name and describe what the sandbox will do.
+ * Read-only: throws only when a session can't be described at all (not a
+ * repo, no origin, trunk explicitly requested).
  */
 export function runRemotePreflight(cwd: string = process.cwd(), requestedBranch?: string): RemotePreflightResult {
   if (gitTry(cwd, ["rev-parse", "--git-dir"]) === null) {
@@ -146,15 +102,38 @@ export function runRemotePreflight(cwd: string = process.cwd(), requestedBranch?
   }
 
   const trunk = detectTrunkBranch(cwd);
+  const current = gitTry(cwd, ["branch", "--show-current"]);
 
   const requested = requestedBranch?.trim();
-  if (requested) {
-    const note = prepareRequestedBranch(cwd, requested, trunk);
-    return { repoUrl: stripCredentials(repoUrl), branch: requested, note };
+  if (requested === trunk) {
+    throw new Error(
+      `'${requested}' is the trunk. Remote sessions commit to their branch every turn — pick a feature branch name.`,
+    );
   }
 
-  const { branch, note } = prepareCurrentBranch(cwd, trunk);
-  return { repoUrl: stripCredentials(repoUrl), branch, note };
+  let branch: string;
+  let generated = false;
+  const notes: string[] = [];
+  if (requested) {
+    branch = requested;
+  } else if (current && current !== trunk) {
+    branch = current;
+  } else {
+    branch = generateSessionBranchName();
+    generated = true;
+    notes.push(`session branch ${branch} will be created in the sandbox from the trunk`);
+  }
+
+  if (!generated) {
+    const onOrigin = branchExistsOnOrigin(cwd, branch);
+    notes.push(...localStateWarnings(cwd, branch, branch === current, onOrigin));
+  }
+
+  return {
+    repoUrl: stripCredentials(repoUrl),
+    branch,
+    note: notes.length ? notes.join("; ") : undefined,
+  };
 }
 
 /** Never send embedded PATs/credentials to the API. */
