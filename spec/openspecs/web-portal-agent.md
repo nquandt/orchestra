@@ -1,6 +1,7 @@
 # OpenSpec: Web Portal Agent — browser-based interactive sessions
 
-**Status:** Proposed
+**Status:** Phase W1 implemented (2026-07-14: /sessions list + detail with attach,
+follow-up composer, End/PR actions — see sessions-web-ui.md notes); W2+ proposed
 **Owner:** Orchestra web / agent clients
 **Date:** 2026-07-14
 

@@ -1,6 +1,19 @@
 # OpenSpec: Sessions view in the web UI
 
-**Status:** Proposed — absorbed as Phase W1 of [web-portal-agent.md](web-portal-agent.md)
+**Status:** Implemented (2026-07-14) — absorbed as Phase W1 of [web-portal-agent.md](web-portal-agent.md)
+
+## Implementation notes (2026-07-14)
+
+- `/sessions` + `/sessions/{id}` shipped in Orchestra.Web; the detail page uses the
+  shared `RemoteSession` client (attach: event-log replay → SSE `?since=`), not a
+  parallel assembler. Follow-up input shipped in v1 (open question resolved: yes),
+  without an origin marker yet (deferred to W2's `origin` field).
+- `@orchestra/harness` gained a `./turn-outcome` subpath export so browser bundles
+  don't pull the harness/agent chain; the API Dockerfile copies
+  Agent/Harness/AgentClient sources for the SPA build stage.
+- Deferred: `JobView` reducer migration (JobView still renders extra event types —
+  hitl `extension_ui_request`, `agent_log`, steer-vs-follow-up — that the reducer
+  doesn't cover yet); ended-session diff view.
 **Owner:** Orchestra web
 **Date:** 2026-07-13
 
