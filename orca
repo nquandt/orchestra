@@ -5,9 +5,7 @@
 # workspace packages on live src/, not stale node_modules/.bun copies).
 # Usage from repo root:  ./orca task list
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-# Default API URL for local AppHost (override by exporting ORCA_API_URL).
-: "${ORCA_API_URL:=http://localhost:5013}"
-export ORCA_API_URL
+# API URL resolution lives in the CLI: --api-url > ORCA_API_URL > ~/.orca/config.json (orca login) > localhost.
 # How agents should re-invoke this launcher (harness prompts, validation retries).
 : "${ORCA_CLI_SELF:=./orca}"
 export ORCA_CLI_SELF

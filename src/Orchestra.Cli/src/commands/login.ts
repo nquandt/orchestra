@@ -1,5 +1,5 @@
 import { defineCommand } from "@bunli/core";
-import { getConfig } from "../lib/config.ts";
+import { getConfig, persistApiUrl } from "../lib/config.ts";
 import { login } from "../lib/auth.ts";
 import { error } from "../lib/output.ts";
 import { baseOptions } from "../lib/options.ts";
@@ -16,7 +16,8 @@ export default defineCommand({
       process.stdout.write("Starting device code authentication...\n");
       const result = await login(cfg.apiUrl);
       const display = result.account?.name || result.account?.username || "unknown";
-      console.log(`✓ Logged in as ${display}`);
+      persistApiUrl(cfg.apiUrl);
+      console.log(`✓ Logged in as ${display} (API ${cfg.apiUrl} saved to ~/.orca/config.json)`);
     } catch (err) {
       error(`Login failed: ${(err as Error).message}`, 1);
     }
