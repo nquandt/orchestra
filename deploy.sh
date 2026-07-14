@@ -270,6 +270,14 @@ step_infra() {
 
 step_roles() {
   require_deploy_config
+  # Sandbox data-plane roles are managed out-of-band (once, by an owner) — the
+  # CI service principal typically can't create role assignments. Opt back in
+  # with ORCHESTRA_MANAGE_SANDBOX_ROLES=true.
+  if [[ "${ORCHESTRA_SKIP_SANDBOX_ROLES:-}" == "true" ]] \
+    || { [ -n "${GITHUB_ACTIONS:-}" ] && [[ "${ORCHESTRA_MANAGE_SANDBOX_ROLES:-}" != "true" ]]; }; then
+    warn "Skipping sandbox role assignments (pre-assigned out-of-band). Set ORCHESTRA_MANAGE_SANDBOX_ROLES=true to manage them here."
+    return 0
+  fi
   log "=== Sandbox group roles (aca CLI) ==="
   discover_mi
   ensure_aca_config
@@ -338,10 +346,16 @@ try:
 except: pass" 2>/dev/null || true)
   [ -n "$OLD_ID" ] && echo "y" | aca sandboxgroup disk delete --id "$OLD_ID" 2>&1 || true
 
-  DISK_ID=$(aca sandboxgroup disk create \
+  local DISK_JSON
+  if ! DISK_JSON=$(aca sandboxgroup disk create \
     --image "$IMG:latest" --name orchestra-worker \
     --username "$ACR_NAME" --token "$ACR_PASS" \
-    -o json | python3 -c "import sys,json; print(json.load(sys.stdin)['id'])")
+    -o json); then
+    die "aca sandboxgroup disk create failed (403 = the deploy identity lacks the data-plane role on '$SANDBOX_GROUP'). Grant it once with:
+  aca sandboxgroup role create --role \"Container Apps SandboxGroup Data Owner\" --principal-id <deploy SP object id> --group $SANDBOX_GROUP"
+  fi
+  DISK_ID=$(echo "$DISK_JSON" | python3 -c "import sys,json; print(json.load(sys.stdin)['id'])") \
+    || die "Unexpected disk create output: $DISK_JSON"
   log "Sandbox disk ready: $DISK_ID"
 }
 

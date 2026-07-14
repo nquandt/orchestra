@@ -52,8 +52,9 @@ Create a dedicated App Registration for GitHub Actions (separate from the Orches
 | Resource group | **Contributor** | Bicep deploy, Container Apps, ACR |
 | Resource group | **User Access Administrator** | Role assignments in Bicep |
 | ACR | **AcrPush** | Image push if Contributor alone fails |
+| Sandbox group (data plane) | **Container Apps SandboxGroup Data Owner** | `aca sandboxgroup disk create` in `--worker` (403 without it). Assign once: `aca sandboxgroup role create --role "Container Apps SandboxGroup Data Owner" --principal-id <SP object id> --group <group>` — note this is a data-plane role on the sandbox group, so it must be re-granted if the group is recreated. |
 
-Minimum for routine deploys: **Contributor** on RG + **AcrPush** on ACR.
+Minimum for routine deploys: **Contributor** on RG + **AcrPush** on ACR + the sandbox data-plane role.
 
 ---
 
@@ -134,6 +135,7 @@ Add **`Bicep what-if`** as a required branch protection check before merging inf
 |--------|-----|
 | `--db-access` | Developer laptop SQL firewall only |
 | `--entra` (bundled with `--api`) | Requires Microsoft Graph admin on the Orchestra app registration; GHA OIDC only has Azure RBAC. Run `./deploy.sh --entra` once locally after bootstrap. |
+| Sandbox role assignments (`step_roles`) | Skipped in CI — the SP usually can't create data-plane role assignments. Assign the API/Processor MI roles once out-of-band; set `ORCHESTRA_MANAGE_SANDBOX_ROLES=true` to re-enable in CI, or `ORCHESTRA_SKIP_SANDBOX_ROLES=true` to skip everywhere. |
 
 ---
 
