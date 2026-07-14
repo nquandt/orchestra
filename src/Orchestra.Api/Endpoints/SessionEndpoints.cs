@@ -30,8 +30,8 @@ public static class SessionEndpoints
         {
             if (string.IsNullOrWhiteSpace(req.RepoUrl))
                 return Results.BadRequest(new ErrorResponse("repoUrl is required"));
-            if (string.IsNullOrWhiteSpace(req.Prompt))
-                return Results.BadRequest(new ErrorResponse("prompt is required"));
+            // Prompt may be empty: the worker starts in interactive wait mode and the
+            // first follow-up becomes the opening message (lazy TUI sessions).
             // Sessions commit to their branch every turn — never the trunk.
             if (RepoBranchResolver.IsDefaultBranch(req.Branch))
                 return Results.BadRequest(new ErrorResponse("Sessions require an explicit non-default branch"));
@@ -53,7 +53,7 @@ public static class SessionEndpoints
                 TaskId = syntheticTask.Id,
                 RepoUrl = req.RepoUrl,
                 Branch = req.Branch!.Trim(),
-                Prompt = req.Prompt,
+                Prompt = req.Prompt ?? "",
                 Model = req.Model ?? OrchestraDefaults.Model,
                 ProjectId = req.ProjectId,
                 CredentialName = req.CredentialName,

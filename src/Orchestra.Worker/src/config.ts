@@ -55,12 +55,16 @@ export function loadConfig(): Config {
   const jobId = process.env.JOB_ID;
   if (!jobId) throw new Error("JOB_ID required");
 
+  const remoteSessionKind = process.env.ORCHESTRA_SESSION_KIND === "remote";
+
   const promptFile = process.env.JOB_PROMPT_FILE;
   const prompt =
     promptFile && existsSync(promptFile)
       ? readFileSync(promptFile, "utf8")
       : process.env.JOB_PROMPT ?? "";
-  if (!prompt) throw new Error("JOB_PROMPT or JOB_PROMPT_FILE required");
+  // Remote sessions may start promptless: the harness skips the initial turn
+  // and waits for the first follow-up from the TUI.
+  if (!prompt && !remoteSessionKind) throw new Error("JOB_PROMPT or JOB_PROMPT_FILE required");
 
   const sbConn = process.env.SERVICE_BUS_CONNECTION ?? "";
   const sbEnabled = sbConn.includes("Endpoint=");
@@ -72,7 +76,7 @@ export function loadConfig(): Config {
   const scriptScratchDir = join(scratchDir, "scripts");
   mkdirSync(scriptScratchDir, { recursive: true });
 
-  const remoteSession = process.env.ORCHESTRA_SESSION_KIND === "remote";
+  const remoteSession = remoteSessionKind;
 
   return {
     jobId,

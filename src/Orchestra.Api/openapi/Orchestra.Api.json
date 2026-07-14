@@ -1782,8 +1782,7 @@
       "CreateSessionRequest": {
         "required": [
           "repoUrl",
-          "branch",
-          "prompt"
+          "branch"
         ],
         "type": "object",
         "properties": {
@@ -1797,7 +1796,10 @@
             ]
           },
           "prompt": {
-            "type": "string"
+            "type": [
+              "null",
+              "string"
+            ]
           },
           "model": {
             "type": [
