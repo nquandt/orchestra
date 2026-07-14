@@ -145,8 +145,10 @@ export function reduceHarnessEvent(state: TranscriptState, event: HarnessEvent):
 
     case "message_end":
       if (event.message?.role === "assistant") {
+        // The final message is authoritative — streamed deltas may be partial
+        // (throttled batches, or SB reordering dropping chunks on remote sessions).
         const text = extractAssistantText(event.message);
-        if (text && !assistantBuf) assistantBuf = text;
+        if (text) assistantBuf = text;
         if (event.message.model) assistantModel = event.message.model;
       }
       flushAssistant(false);

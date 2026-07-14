@@ -204,6 +204,35 @@ describe("RemoteSession", () => {
     session.dispose();
   });
 
+  test("drops message_update chunks that arrive after their message_end (SB reordering)", async () => {
+    const fetchImpl = (async (url: Parameters<typeof fetch>[0], init?: RequestInit) => {
+      const u = String(url);
+      if (u.endsWith("/api/sessions") && init?.method === "POST") {
+        return Response.json({ id: "job3" }, { status: 201 });
+      }
+      if (u.includes("/events")) {
+        return sseResponse(
+          'data: {"type":"turn_start","turnId":1,"timestamp":1}\nid: e1\n\n' +
+            'data: {"type":"message_update","turnId":1,"assistantMessageEvent":{"type":"text_delta","delta":"REMOTE "}}\nid: e2\n\n' +
+            'data: {"type":"message_end","turnId":1,"message":{"role":"assistant","content":[{"type":"text","text":"REMOTE SESSION OK."}]}}\nid: e3\n\n' +
+            // Stray late chunk persisted out of order — must NOT open a new bubble.
+            'data: {"type":"message_update","turnId":1,"assistantMessageEvent":{"type":"text_delta","delta":"SESSION OK."}}\nid: e4\n\n' +
+            'data: {"type":"stream_end","jobStatus":"Completed"}\n\n',
+        );
+      }
+      throw new Error(`unexpected fetch ${u}`);
+    }) as typeof fetch;
+
+    const session = new RemoteSession({ ...baseOpts, prompt: "go", fetchImpl });
+    await session.start();
+    await new Promise((r) => setTimeout(r, 50));
+
+    const assistants = session.getTranscript().messages.filter((m) => m.role === "assistant");
+    expect(assistants).toHaveLength(1);
+    expect(assistants[0].content).toBe("REMOTE SESSION OK.");
+    session.dispose();
+  });
+
   test("createPullRequest posts to the pr endpoint", async () => {
     let prBody: unknown;
     const fetchImpl = (async (url: Parameters<typeof fetch>[0], init?: RequestInit) => {

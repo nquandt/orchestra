@@ -158,6 +158,8 @@ export class RemoteSession implements AgentSessionClient {
   private phase: RemoteConnectionPhase = "unstarted";
   private pendingFollowUps: string[] = [];
   private streamRetryLogged = false;
+  /** Turns whose assistant message already finalized — late deltas for them are dropped. */
+  private readonly completedTurns = new Set<number>();
 
   constructor(opts: RemoteSessionOptions) {
     this.opts = opts;
@@ -401,6 +403,24 @@ export class RemoteSession implements AgentSessionClient {
 
     const harnessEvent = mapJobEventToHarnessEvent(parsed);
     if (harnessEvent) {
+      // Service Bus → Processor → SQL doesn't guarantee strict ordering, so a
+      // message_update chunk can be persisted after its message_end. The reducer
+      // would open a fresh assistant bubble for the stray delta (an extra
+      // "Assistant:" fragment mid-reply) — message_end already carried the full
+      // text, so late deltas are dropped.
+      if (harnessEvent.type === "message_end") {
+        this.completedTurns.add(harnessEvent.turnId);
+      } else if (
+        harnessEvent.type === "tool_execution_start" ||
+        harnessEvent.type === "turn_start" ||
+        harnessEvent.type === "user.message"
+      ) {
+        // A new assistant message may legitimately follow these — stop dropping.
+        this.completedTurns.clear();
+      } else if (harnessEvent.type === "message_update" && this.completedTurns.has(harnessEvent.turnId)) {
+        this.debug(`dropped late message_update for completed turn ${harnessEvent.turnId}`);
+        return;
+      }
       // Any harness-level event means the worker is up and streaming.
       if (this.phase !== "ended") this.setPhase("connected");
       this.dispatch(harnessEvent);
