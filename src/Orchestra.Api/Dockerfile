@@ -41,6 +41,10 @@ COPY src/Orchestra.Data/ src/Orchestra.Data/
 COPY src/Orchestra.Orchestration/ src/Orchestra.Orchestration/
 COPY src/Orchestra.Api/ src/Orchestra.Api/
 COPY src/Orchestra.ApiContract/ src/Orchestra.ApiContract/
+# Web imports @orchestra/agent-client/remote (→ harness/turn-outcome → agent types)
+COPY src/Orchestra.Agent/ src/Orchestra.Agent/
+COPY src/Orchestra.Harness/ src/Orchestra.Harness/
+COPY src/Orchestra.AgentClient/ src/Orchestra.AgentClient/
 COPY src/Orchestra.Web/ src/Orchestra.Web/
 
 # SPA built here; Orchestra.Api.csproj skips duplicate bun build when DOTNET_RUNNING_IN_CONTAINER=true
