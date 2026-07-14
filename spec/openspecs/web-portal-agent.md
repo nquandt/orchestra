@@ -61,8 +61,7 @@ dashboard remains sessions-free.
 ## Non-goals (v1)
 
 - File explorer / file viewer / diff review in the browser (future, see below).
-- Dynamically adding repos to a *running* session (future; see registry-access-for-
-  agents in projects-and-repos.md — the manifest format must not preclude it).
+- (moved into scope as Phase W5 — see "Mid-session repo add" below.)
 - Notifications (push/toast "agent is waiting") — design notes below, not built now.
 - Replacing the TUI. Local sessions stay terminal-only.
 - Mobile-native (Tauri) clients — they inherit `@orchestra/agent-client/remote` later.
@@ -186,6 +185,44 @@ deltas only:
   returns the list; both UIs show all links.
 - Pre-turn fetch + remote-sync hint loops all repos.
 
+### Mid-session repo add (user- and agent-initiated)
+
+Repos stop being a create-time snapshot: the worker's repo manifest becomes a **live
+document**, mutable between turns. Nothing architectural blocks this — the pieces are:
+
+- **Command:** `add_repo { repoId }` on the existing job-commands channel (which
+  already carries `follow_up`/`cancel`). Applied at the next turn boundary: worker
+  clones into `/sandbox/repos/<name>`, creates/pushes the session branch on it,
+  appends to the manifest, emits `session.repo-added`.
+- **Live manifest:** the turn-boundary commit/push/fetch loop (projects-and-repos
+  Phase C) iterates the current manifest, not the bootstrap env. Session rows'
+  `Repos` list is updated so attach/rehydrate and the UI stay truthful.
+- **Prompt:** the next turn gets an injected directive ("repo `<name>` was added at
+  `<dir>`: <description>"), same mechanism as the `[[remote-sync]]` hint; the repos
+  section of prompt-directives re-renders from the live manifest.
+- **Credential constraint (the one real limit, v1):** sandbox PATs are injected at
+  provision time. Adds are limited to registry repos satisfiable by credentials
+  already present in the sandbox; the API rejects others with a clear error. Lifted
+  later by the URL-keyed credential helper (projects-and-repos open issue) or
+  worker-side credential refresh over the command channel.
+
+Two entry points, one mechanism:
+
+1. **User (web UI):** `POST /api/sessions/{id}/repos { repoId }` + a registry picker
+   on the session detail page. Always available to the human (subject to the
+   credential constraint). TUI can follow with `/addrepo <name>`.
+2. **Agent (self-ingest):** a harness tool `add_repo(name)` that lists/chooses from
+   the **registry only** — never raw URLs; the agent can only pull code that's
+   already registered, described, and credentialed. Gated by a policy flag
+   `allowAgentRepoAdd`: project-level default (off for normal projects), per-session
+   override at create time (on for scratch/repo-less brainstorm sessions). The tool
+   surfaces registry name+description so the agent can discover what exists
+   (`orca repos list` equivalent — this *is* the "registry access for agents" item
+   from projects-and-repos.md, landing session-first).
+
+Repo *removal* mid-session is deliberately out of scope (checkout teardown +
+in-flight-change questions; no motivating use case yet).
+
 ### Multi-client sessions
 
 Attach already tolerates it; make it deliberate:
@@ -209,7 +246,6 @@ Attach already tolerates it; make it deliberate:
   notifications + a portal-wide badge; later push (email/Teams/webhook). Data source
   exists (status transitions to WaitingHuman/Paused in the event stream); needs a
   user-scoped subscription model — deliberately not designed here.
-- **Dynamic repo add mid-session** — pairs with registry access for agents.
 - **Generative UI / richer tool rendering** (e.g. AG-UI interop) if third-party or
   embedded frontends ever matter.
 
@@ -225,6 +261,10 @@ Attach already tolerates it; make it deliberate:
    (registry-first) with back-compat `RepoUrl`; repo-less worker profile.
 4. **Phase W4 — Multi-repo sessions**: after/with projects-and-repos Phase C;
    per-repo PR lists in both UIs.
+5. **Phase W5 — Mid-session repo add**: `add_repo` command + live manifest + UI
+   picker; then the agent-side `add_repo` tool behind `allowAgentRepoAdd`. Depends on
+   W4's manifest loop (a repo-less or single-repo session that gains a repo *is* a
+   multi-repo session).
 
 Each phase ships independently and is verified against the deployed environment like
 remote-sessions/session-attach were.
