@@ -55,11 +55,13 @@ Used by:
 
 ### Flow
 
-1. `POST /api/jobs` with `sessionKind: "remote"` → `jobId` (lazy: when no initial prompt, the first `submitFollowUp()` creates the job)
-2. `GET /api/jobs/{id}/events` (SSE, `?since=` reconnect) → mapped to `HarnessEvent` → event-reducer; job lifecycle events (`git.branch-pushed`, `session.remote-sync`, `pr.created`, …) become log lines
-3. `POST /api/jobs/{id}/follow-up` on `submitFollowUp()`
-4. `DELETE /api/jobs/{id}` on `abort()` — ends the session (worker pushes and exits)
-5. `POST /api/jobs/{id}/pr` via `createPullRequest()` (the TUI `/pr` command)
+Sessions are not jobs — they have their own API surface (see [openspecs/remote-sessions.md](openspecs/remote-sessions.md)):
+
+1. `POST /api/sessions` → `sessionId`
+2. `GET /api/sessions/{id}/events` (SSE, `?since=` reconnect) → mapped to `HarnessEvent` → event-reducer; lifecycle events (`git.branch-pushed`, `session.remote-sync`, `pr.created`, …) become log lines
+3. `POST /api/sessions/{id}/follow-up` on `submitFollowUp()`
+4. `DELETE /api/sessions/{id}` on `abort()` — ends the session (worker pushes and exits)
+5. `POST /api/sessions/{id}/pr` via `createPullRequest()` (the TUI `/pr` command)
 
 Auth: `token` accepts a static string or an async resolver (CLI passes `resolveToken`).
 

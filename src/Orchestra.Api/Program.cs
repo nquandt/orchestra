@@ -110,6 +110,7 @@ startupLogger.LogInformation(
 AuthEndpoints.MapAuthAndHealth(app);
 AuthEndpoints.MapModels(app);
 JobEndpoints.Map(app);
+SessionEndpoints.Map(app);
 TaskEndpoints.Map(app);
 ProjectEndpoints.Map(app);
 EventEndpoints.Map(app);

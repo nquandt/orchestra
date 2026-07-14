@@ -4,6 +4,12 @@
 // types inside Program.cs (see ADR-13 / ADR-14).
 
 record CreateJobRequest(string RepoUrl, string Prompt, string? Branch, string? Model, string? ProjectId, string? CredentialName, string? Title = null, string? RoleId = null, string? Description = null, string? SessionKind = null);
+record CreateSessionRequest(string RepoUrl, string? Branch, string Prompt, string? Model = null, string? ProjectId = null, string? CredentialName = null, string? Title = null);
+record SessionResponse(string Id, string RepoUrl, string Branch, string Status, string Model, string? PrUrl, DateTime CreatedAt, DateTime? CompletedAt)
+{
+    public SessionResponse(Orchestra.Domain.Models.Job session)
+        : this(session.Id, session.RepoUrl, session.Branch, session.Status, session.Model, session.PrUrl, session.CreatedAt, session.CompletedAt) { }
+}
 record CreateProjectRequest(string Name, string RepoUrl, string? Branch, string? DefaultModel);
 record HitlResponse(System.Text.Json.JsonElement Payload);
 record CreateTaskRequest(

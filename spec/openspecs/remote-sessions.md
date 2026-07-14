@@ -59,10 +59,12 @@ The runtime is shared: same `@orchestra/harness`, same Worker adapter (SB sink, 
 
 ### API / session lifecycle
 
-5. Creating a remote session provisions a sandbox and starts the Worker with an interactive-session profile. Reuse the job pipeline (`POST /api/jobs` with a `sessionKind: "remote-interactive"` / `mode: interactive` field) rather than a parallel entity, so events, SSE, commands, archive, and diagnostics all work unchanged. The job record should be distinguishable in the UI/DB (kind column) so remote sessions don't pollute autonomous-job dashboards and don't trigger job-completion follow-ups (auto-PR, task sync).
-6. Event streaming to the client uses the existing `GET /api/jobs/{id}/events` SSE endpoint (with `?since=` resume) feeding the shared `event-reducer`.
-7. Interaction uses the existing command endpoints: `POST .../follow-up`, `POST .../steer`, `POST .../hitl/respond`, `POST .../cancel`.
-8. `createRemoteSession()` implements `AgentSessionClient` over these endpoints (the "planned flow" in agent-clients.md), including SSE reconnect with `since` on transient drops.
+**Sessions are not jobs** (ADR, 2026-07-13): jobs are *autonomous runs*; a session is a developer's *live agent loop* on a cloud sandbox. Sessions get their own API surface — `POST /api/sessions`, `GET /api/sessions[/{id}]`, `GET /api/sessions/{id}/events` (SSE), `POST /api/sessions/{id}/follow-up`, `DELETE /api/sessions/{id}`, `POST /api/sessions/{id}/pr` — and are invisible on `/api/jobs` (and vice versa: `POST /api/jobs` rejects session creation). The two share the execution substrate (sandbox provisioning, Service Bus events/commands, event persistence); today a session is stored as a Jobs row with `SessionKind='remote'`, which is an implementation detail behind the sessions surface and can move to its own table when attach/fork lands.
+
+5. `POST /api/sessions` provisions a sandbox and starts the Worker with an interactive-session profile (no auto-PR, no job-completion follow-ups).
+6. Event streaming uses `GET /api/sessions/{id}/events` (SSE with `?since=` resume) feeding the shared `event-reducer`.
+7. Interaction uses `POST /api/sessions/{id}/follow-up`; `DELETE /api/sessions/{id}` ends the session (worker pushes and exits).
+8. `createRemoteSession()` implements `AgentSessionClient` over the sessions endpoints, including SSE reconnect with `since` on transient drops.
 
 ### Worker / harness (interactive-session profile)
 
@@ -90,7 +92,7 @@ The runtime is shared: same `@orchestra/harness`, same Worker adapter (SB sink, 
 - **Divergence handling:** force-push / history rewrites are out of scope — the protocol never rewrites history and we don't expect humans to. If the pre-turn fetch can't fast-forward (e.g. concurrent commits on both sides), the worker attempts a normal `git merge`; on conflicts it does **not** resolve them itself — it hands the conflict to the agent in the next turn's prompt ("the branch has conflicting remote changes; resolve the merge") and the agent resolves it like any other edit task, with the worker committing the merge at the turn boundary.
 - **Commit granularity:** keep per-turn commits; never auto-squash. The agent's turn-by-turn commit trail is valuable information for consumers of the branch. Squashing is a merge-time policy: `/pr` sets PR autocomplete to squash-merge where the platform supports it, and the approving team can adjust.
 - **Detach vs cancel (v1):** TUI exit ends the session gracefully — final commit/push, `job.handoff`, sandbox delete. `--attach`/detach is the natural follow-on; the sessionKind/job model doesn't preclude it.
-- **Entity modeling (v1):** `sessionKind` discriminator on Job is sufficient. Revisit a dedicated table only when attach/fork lands.
+- **Entity modeling (v1, revised 2026-07-13):** sessions are a first-class API concept (`/api/sessions`) separate from jobs — jobs are autonomous runs, sessions are not jobs. Storage still shares the Jobs table via the `SessionKind` discriminator as an implementation detail; a dedicated table comes with attach/fork.
 - **Cost controls (v1):** rely on the (configurable) idle timeout to reap warm sandboxes. A parked state (snapshot + deallocate, resume on follow-up) is a future improvement.
 - **Fork/resume persistence:** deferred. Events are already persisted per turn via the existing pipeline; anything more (transcript snapshots) waits for the attach/fork spec.
 

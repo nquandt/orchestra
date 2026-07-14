@@ -1,14 +1,15 @@
 /**
  * Remote session (spec/openspecs/remote-sessions.md): the agent loop runs on a
- * cloud sandbox as an interactive-mode job; this client creates the job, streams
- * its events over SSE into the shared reducer, and relays follow-ups/cancel
- * through the job command endpoints.
+ * cloud sandbox; this client creates the session, streams its events over SSE
+ * into the shared reducer, and relays follow-ups/cancel through the sessions API.
+ * Sessions are not jobs — jobs are autonomous runs; this is a live developer
+ * session with its own /api/sessions surface.
  *
  * Flow:
- * 1. POST /api/jobs { sessionKind: "remote", branch, … } → jobId
- * 2. GET /api/jobs/{id}/events (SSE, ?since= resume) → HarnessEvent → reducer
- * 3. POST /api/jobs/{id}/follow-up on submitFollowUp()
- * 4. DELETE /api/jobs/{id} on abort() (ends the session; worker pushes + exits)
+ * 1. POST /api/sessions { repoUrl, branch, prompt, … } → sessionId
+ * 2. GET /api/sessions/{id}/events (SSE, ?since= resume) → HarnessEvent → reducer
+ * 3. POST /api/sessions/{id}/follow-up on submitFollowUp()
+ * 4. DELETE /api/sessions/{id} on abort() (ends the session; worker pushes + exits)
  */
 
 import type { HarnessEvent } from "@orchestra/harness";
@@ -134,8 +135,8 @@ export function parseSseChunk(buffer: string): { events: SseEvent[]; rest: strin
  * Where the remote session is in its startup handshake — drives the TUI's
  * connecting indicator.
  *
- * unstarted → creating (POST /api/jobs in flight; slow when the API cold-starts)
- * → provisioning (job accepted, sandbox spinning up) → connected (worker
+ * unstarted → creating (POST /api/sessions in flight; slow when the API cold-starts)
+ * → provisioning (session accepted, sandbox spinning up) → connected (worker
  * emitted its first event) → ended (stream_end / abort / dispose).
  */
 export type RemoteConnectionPhase = "unstarted" | "creating" | "provisioning" | "connected" | "ended";
@@ -224,7 +225,7 @@ export class RemoteSession implements AgentSessionClient {
       this.dispatch({ type: "user.message", content: trimmed, timestamp: Date.now() });
       return;
     }
-    await this.api("POST", `/api/jobs/${this.jobIdValue}/follow-up`, { text: trimmed });
+    await this.api("POST", `/api/sessions/${this.jobIdValue}/follow-up`, { text: trimmed });
   }
 
   /** End the remote session: the worker gets a cancel, pushes, and exits. */
@@ -232,7 +233,7 @@ export class RemoteSession implements AgentSessionClient {
     if (!this.jobIdValue || this.terminal) return;
     this.setPhase("ended");
     try {
-      await this.api("DELETE", `/api/jobs/${this.jobIdValue}`);
+      await this.api("DELETE", `/api/sessions/${this.jobIdValue}`);
     } catch {
       /* best-effort — session may already be terminal */
     }
@@ -241,7 +242,7 @@ export class RemoteSession implements AgentSessionClient {
   /** Create the pull request for the session branch (the /pr slash command). */
   async createPullRequest(title?: string): Promise<{ url?: string }> {
     if (!this.jobIdValue) throw new Error("No remote session yet — send a message first");
-    const res = await this.api("POST", `/api/jobs/${this.jobIdValue}/pr`, {
+    const res = await this.api("POST", `/api/sessions/${this.jobIdValue}/pr`, {
       title: title || null,
       description: null,
     });
@@ -268,7 +269,7 @@ export class RemoteSession implements AgentSessionClient {
 
     let created: unknown;
     try {
-      created = await this.api("POST", "/api/jobs", {
+      created = await this.api("POST", "/api/sessions", {
         repoUrl: this.opts.repoUrl,
         branch: this.opts.branch,
         prompt,
@@ -276,30 +277,29 @@ export class RemoteSession implements AgentSessionClient {
         projectId: this.opts.projectId ?? null,
         credentialName: this.opts.credentialName ?? null,
         title: this.opts.title ?? `Remote session on ${this.opts.branch}`,
-        sessionKind: "remote",
       });
     } catch (err) {
       this.setPhase("unstarted"); // allow retry with the next message
       throw err;
     }
-    const jobId = (created as { job?: { id?: string }; id?: string })?.job?.id
-      ?? (created as { id?: string })?.id;
-    if (!jobId) {
+    const sessionId = (created as { id?: string })?.id
+      ?? (created as { session?: { id?: string } })?.session?.id;
+    if (!sessionId) {
       this.setPhase("unstarted");
-      throw new Error("Job creation returned no job id");
+      throw new Error("Session creation returned no id");
     }
-    this.jobIdValue = jobId;
+    this.jobIdValue = sessionId;
 
     this.setPhase("provisioning");
-    this.pushLog(`Remote session ${jobId} on ${this.opts.branch} — provisioning sandbox…`);
+    this.pushLog(`Remote session ${sessionId} on ${this.opts.branch} — provisioning sandbox…`);
     this.transcript = { ...this.transcript, status: "running" };
 
     this.startStreaming();
 
-    // Relay anything queued while the job was still starting up.
+    // Relay anything queued while the session was still starting up.
     const queued = this.pendingFollowUps.splice(0);
     for (const text of queued) {
-      await this.api("POST", `/api/jobs/${jobId}/follow-up`, { text }).catch(() => undefined);
+      await this.api("POST", `/api/sessions/${sessionId}/follow-up`, { text }).catch(() => undefined);
     }
   }
 
@@ -317,7 +317,7 @@ export class RemoteSession implements AgentSessionClient {
     if (!this.jobIdValue) return;
     const queued = this.pendingFollowUps.splice(0);
     for (const text of queued) {
-      await this.api("POST", `/api/jobs/${this.jobIdValue}/follow-up`, { text }).catch(() => undefined);
+      await this.api("POST", `/api/sessions/${this.jobIdValue}/follow-up`, { text }).catch(() => undefined);
     }
   }
 
@@ -342,8 +342,8 @@ export class RemoteSession implements AgentSessionClient {
         const token = await this.resolveToken();
         if (token) headers.Authorization = `Bearer ${token}`;
         const since = this.lastEventId ? `?since=${encodeURIComponent(this.lastEventId)}` : "";
-        this.debug(`SSE connect /api/jobs/${jobId}/events${since} token=${token ? `yes(${token.length})` : "NO"}`);
-        const res = await this.fetchImpl(`${this.opts.apiUrl}/api/jobs/${jobId}/events${since}`, {
+        this.debug(`SSE connect /api/sessions/${jobId}/events${since} token=${token ? `yes(${token.length})` : "NO"}`);
+        const res = await this.fetchImpl(`${this.opts.apiUrl}/api/sessions/${jobId}/events${since}`, {
           headers,
           signal: this.streamAbort.signal,
         });

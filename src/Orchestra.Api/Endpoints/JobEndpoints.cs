@@ -14,8 +14,13 @@ public static class JobEndpoints
 {
     public static void Map(IEndpointRouteBuilder app)
     {
-        app.MapGet("/api/jobs", async (JobRepository jobs, bool includeArchived = false) =>
-            await jobs.ListOrderedAsync(includeArchived: includeArchived))
+        app.MapGet("/api/jobs", async (JobRepository jobs, bool includeArchived = false, bool includeSessions = false) =>
+        {
+            var list = await jobs.ListOrderedAsync(includeArchived: includeArchived);
+            // Interactive remote sessions live under /api/sessions — keep job
+            // dashboards to autonomous runs unless explicitly asked.
+            return includeSessions ? list : list.Where(j => !JobSessionKinds.IsRemote(j));
+        })
             .Produces<IEnumerable<Job>>();
 
         app.MapGet("/api/jobs/{id}", async (
@@ -90,26 +95,22 @@ public static class JobEndpoints
             JobProvisioningService provisioner,
             TaskRepository tasks) =>
         {
-            var isRemoteSession = string.Equals(req.SessionKind, JobSessionKinds.Remote, StringComparison.OrdinalIgnoreCase);
-            if (!string.IsNullOrEmpty(req.SessionKind) && !isRemoteSession)
-                return Results.BadRequest(new { error = $"Unknown sessionKind '{req.SessionKind}' (expected '{JobSessionKinds.Remote}')" });
-
-            // Remote sessions work directly on a pushed feature branch — never the trunk
-            // (the worker commits to it every turn; see spec/openspecs/remote-sessions.md).
-            if (isRemoteSession && RepoBranchResolver.IsDefaultBranch(req.Branch))
-                return Results.BadRequest(new { error = "Remote sessions require an explicit non-default branch" });
+            // Jobs are autonomous runs; interactive remote sessions have their own
+            // surface (ADR: sessions are not jobs — see spec/openspecs/remote-sessions.md).
+            if (!string.IsNullOrEmpty(req.SessionKind))
+                return Results.BadRequest(new { error = "Jobs are autonomous runs — create interactive sessions via POST /api/sessions" });
 
             // If a job is created from the UI (i.e. not linked to an existing task), we
             // auto-create a synthetic task so the job is fully attributable.
             // This keeps Task board + job history consistent.
             var syntheticTask = new AgentTask
             {
-                Title = req.Title ?? (isRemoteSession ? "Remote session" : "Ad-hoc job"),
+                Title = req.Title ?? "Ad-hoc job",
                 Description = req.Description ?? "",
                 ProjectId = string.IsNullOrEmpty(req.ProjectId) ? RootProject.Id : req.ProjectId,
                 RoleId = req.RoleId,
-                Mode = isRemoteSession ? "interactive" : "auto-continue",
-                CreatedBy = isRemoteSession ? "remote-session" : "dashboard",
+                Mode = "auto-continue",
+                CreatedBy = "dashboard",
                 Status = TaskStatuses.Ready,
             };
             await tasks.CreateAsync(syntheticTask);
@@ -126,7 +127,6 @@ public static class JobEndpoints
                 ProjectId = req.ProjectId,
                 CredentialName = req.CredentialName,
                 Status = JobStatuses.Queued,
-                SessionKind = isRemoteSession ? JobSessionKinds.Remote : null,
             };
             await jobs.CreateAsync(job);
 
@@ -267,77 +267,7 @@ public static class JobEndpoints
             string? since,
             JobRepository jobs,
             JobEventRepository events,
-            HttpContext ctx) =>
-        {
-            ctx.Response.ContentType = "text/event-stream";
-            ctx.Response.Headers.CacheControl = "no-cache";
-            ctx.Response.Headers.Connection = "keep-alive";
-
-            var ct = ctx.RequestAborted;
-            // SSE only delivers NEW events. Client must call GET /api/events first for history.
-            // ?since=<lastEventId> lets client resume from a specific point.
-            // With no since param: start from the most recent event ID (new events only)
-            string? lastId = since;
-            if (lastId == null)
-            {
-                // Start from latest event so we only push new ones
-                var latest = await events.GetByJobIdAsync(id, null);
-                lastId = latest.LastOrDefault()?.Id;
-            }
-            var noNewEventsSince = DateTime.UtcNow;
-
-            try
-            {
-                while (!ct.IsCancellationRequested)
-                {
-                    var newEvents = await events.GetByJobIdAsync(id, lastId);
-                    foreach (var evt in newEvents)
-                    {
-                        // Inject eventType as "type" field if not already present
-                        // This ensures the frontend assembler can always switch on event.type
-                        string data;
-                        if (evt.Data.Contains("\"type\":"))
-                        {
-                            data = evt.Data;
-                        }
-                        else
-                        {
-                            var typeJson = $"\"type\":\"{evt.EventType}\"";
-                            data = evt.Data.Length > 1 && evt.Data.StartsWith("{")
-                                ? $"{{{typeJson},{evt.Data[1..]}"
-                                : $"{{{typeJson}}}";
-                        }
-                        await ctx.Response.WriteAsync($"data: {data}", ct);
-                        await ctx.Response.WriteAsync($"\nid: {evt.Id}\n\n", ct);
-                        await ctx.Response.Body.FlushAsync(ct);
-                        lastId = evt.Id;
-                        noNewEventsSince = DateTime.UtcNow;
-                    }
-
-                    var job = await jobs.GetByIdAsync(id);
-                    if (job is null)
-                    {
-                        await ctx.Response.WriteAsync("data: {\"type\":\"error\",\"message\":\"job not found\"}\n\n", ct);
-                        await ctx.Response.Body.FlushAsync(ct);
-                        break;
-                    }
-
-                    var isTerminal = job.Status is JobStatuses.Completed or JobStatuses.Failed or JobStatuses.Cancelled;
-                    if (isTerminal && (DateTime.UtcNow - noNewEventsSince).TotalSeconds >= 2)
-                    {
-                        // Send a terminal signal so the client knows to stop reconnecting
-                        await ctx.Response.WriteAsync(
-                            $"data: {{\"type\":\"stream_end\",\"jobStatus\":\"{job.Status}\"}}"
-                            + "\n\n", ct);
-                        await ctx.Response.Body.FlushAsync(ct);
-                        break;
-                    }
-
-                    await Task.Delay(500, ct);
-                }
-            }
-            catch (OperationCanceledException) { }
-        });
+            HttpContext ctx) => await StreamJobEventsAsync(ctx, id, since, jobs, events));
 
         // --- HITL + job commands (steer, follow-up, extension UI responses) ---
         app.MapPost("/api/jobs/{id}/hitl/respond", async (
@@ -464,7 +394,85 @@ public static class JobEndpoints
         });
     }
 
-    private static async Task<IResult> SendJobCommandAsync(
+    /// <summary>SSE stream of persisted job events — shared by /api/jobs and /api/sessions.</summary>
+    internal static async Task StreamJobEventsAsync(
+        HttpContext ctx,
+        string id,
+        string? since,
+        JobRepository jobs,
+        JobEventRepository events)
+    {
+        ctx.Response.ContentType = "text/event-stream";
+        ctx.Response.Headers.CacheControl = "no-cache";
+        ctx.Response.Headers.Connection = "keep-alive";
+
+        var ct = ctx.RequestAborted;
+        // SSE only delivers NEW events. Client must call GET /api/events first for history.
+        // ?since=<lastEventId> lets client resume from a specific point.
+        // With no since param: start from the most recent event ID (new events only)
+        string? lastId = since;
+        if (lastId == null)
+        {
+            // Start from latest event so we only push new ones
+            var latest = await events.GetByJobIdAsync(id, null);
+            lastId = latest.LastOrDefault()?.Id;
+        }
+        var noNewEventsSince = DateTime.UtcNow;
+
+        try
+        {
+            while (!ct.IsCancellationRequested)
+            {
+                var newEvents = await events.GetByJobIdAsync(id, lastId);
+                foreach (var evt in newEvents)
+                {
+                    // Inject eventType as "type" field if not already present
+                    // This ensures the frontend assembler can always switch on event.type
+                    string data;
+                    if (evt.Data.Contains("\"type\":"))
+                    {
+                        data = evt.Data;
+                    }
+                    else
+                    {
+                        var typeJson = $"\"type\":\"{evt.EventType}\"";
+                        data = evt.Data.Length > 1 && evt.Data.StartsWith("{")
+                            ? $"{{{typeJson},{evt.Data[1..]}"
+                            : $"{{{typeJson}}}";
+                    }
+                    await ctx.Response.WriteAsync($"data: {data}", ct);
+                    await ctx.Response.WriteAsync($"\nid: {evt.Id}\n\n", ct);
+                    await ctx.Response.Body.FlushAsync(ct);
+                    lastId = evt.Id;
+                    noNewEventsSince = DateTime.UtcNow;
+                }
+
+                var job = await jobs.GetByIdAsync(id);
+                if (job is null)
+                {
+                    await ctx.Response.WriteAsync("data: {\"type\":\"error\",\"message\":\"job not found\"}\n\n", ct);
+                    await ctx.Response.Body.FlushAsync(ct);
+                    break;
+                }
+
+                var isTerminal = job.Status is JobStatuses.Completed or JobStatuses.Failed or JobStatuses.Cancelled;
+                if (isTerminal && (DateTime.UtcNow - noNewEventsSince).TotalSeconds >= 2)
+                {
+                    // Send a terminal signal so the client knows to stop reconnecting
+                    await ctx.Response.WriteAsync(
+                        $"data: {{\"type\":\"stream_end\",\"jobStatus\":\"{job.Status}\"}}"
+                        + "\n\n", ct);
+                    await ctx.Response.Body.FlushAsync(ct);
+                    break;
+                }
+
+                await Task.Delay(500, ct);
+            }
+        }
+        catch (OperationCanceledException) { }
+    }
+
+    internal static async Task<IResult> SendJobCommandAsync(
         string id,
         object body,
         [FromServices] ServiceBusClient? sbClient,

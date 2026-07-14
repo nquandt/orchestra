@@ -73,15 +73,15 @@ describe("RemoteSession", () => {
     branch: "feature/x",
   };
 
-  test("creates the job with sessionKind remote and streams events into the transcript", async () => {
+  test("creates the session and streams events into the transcript", async () => {
     const calls: { method: string; url: string; body?: unknown }[] = [];
     const fetchImpl = (async (url: Parameters<typeof fetch>[0], init?: RequestInit) => {
       const u = String(url);
       calls.push({ method: init?.method ?? "GET", url: u, body: init?.body ? JSON.parse(String(init.body)) : undefined });
-      if (u.endsWith("/api/jobs") && init?.method === "POST") {
-        return Response.json({ job: { id: "job42" } }, { status: 201 });
+      if (u.endsWith("/api/sessions") && init?.method === "POST") {
+        return Response.json({ id: "job42" }, { status: 201 });
       }
-      if (u.includes("/api/jobs/job42/events")) {
+      if (u.includes("/api/sessions/job42/events")) {
         return sseResponse(
           'data: {"type":"worker.started","model":"pub/m1","promptLength":5}\nid: e1\n\n' +
             'data: {"type":"stream_end","jobStatus":"Completed"}\n\n',
@@ -95,8 +95,8 @@ describe("RemoteSession", () => {
     // Let the stream loop drain.
     await new Promise((r) => setTimeout(r, 50));
 
-    const create = calls.find((c) => c.url.endsWith("/api/jobs"));
-    expect(create?.body).toMatchObject({ sessionKind: "remote", branch: "feature/x", prompt: "do the thing" });
+    const create = calls.find((c) => c.url.endsWith("/api/sessions"));
+    expect(create?.body).toMatchObject({ branch: "feature/x", prompt: "do the thing" });
     expect(session.jobId).toBe("job42");
 
     const transcript = session.getTranscript();
@@ -109,8 +109,8 @@ describe("RemoteSession", () => {
   test("tracks connection phases through create → provision → connect → end", async () => {
     const fetchImpl = (async (url: Parameters<typeof fetch>[0], init?: RequestInit) => {
       const u = String(url);
-      if (u.endsWith("/api/jobs") && init?.method === "POST") {
-        return Response.json({ job: { id: "job1" } }, { status: 201 });
+      if (u.endsWith("/api/sessions") && init?.method === "POST") {
+        return Response.json({ id: "job1" }, { status: 201 });
       }
       if (u.includes("/events")) {
         return sseResponse(
@@ -147,9 +147,9 @@ describe("RemoteSession", () => {
     const bodies: unknown[] = [];
     const fetchImpl = (async (url: Parameters<typeof fetch>[0], init?: RequestInit) => {
       const u = String(url);
-      if (u.endsWith("/api/jobs") && init?.method === "POST") {
+      if (u.endsWith("/api/sessions") && init?.method === "POST") {
         bodies.push(JSON.parse(String(init.body)));
-        return Response.json({ job: { id: "job9" } }, { status: 201 });
+        return Response.json({ id: "job9" }, { status: 201 });
       }
       if (u.includes("/events")) return sseResponse("");
       throw new Error(`unexpected fetch ${u}`);
@@ -159,15 +159,15 @@ describe("RemoteSession", () => {
     expect(session.connectionPhase).toBe("unstarted");
     await session.start();
     expect(session.jobId).toBe("job9");
-    expect(bodies[0]).toMatchObject({ prompt: "", sessionKind: "remote" });
+    expect(bodies[0]).toMatchObject({ prompt: "" });
     session.dispose();
   });
 
   test("rejects follow-ups before the sandbox is connected", async () => {
     const fetchImpl = (async (url: Parameters<typeof fetch>[0], init?: RequestInit) => {
       const u = String(url);
-      if (u.endsWith("/api/jobs") && init?.method === "POST") {
-        return Response.json({ job: { id: "job9" } }, { status: 201 });
+      if (u.endsWith("/api/sessions") && init?.method === "POST") {
+        return Response.json({ id: "job9" }, { status: 201 });
       }
       if (u.includes("/events")) return sseResponse("");
       throw new Error(`unexpected fetch ${u}`);
@@ -182,10 +182,10 @@ describe("RemoteSession", () => {
     const followUps: unknown[] = [];
     const fetchImpl = (async (url: Parameters<typeof fetch>[0], init?: RequestInit) => {
       const u = String(url);
-      if (u.endsWith("/api/jobs") && init?.method === "POST") {
-        return Response.json({ job: { id: "job7" } }, { status: 201 });
+      if (u.endsWith("/api/sessions") && init?.method === "POST") {
+        return Response.json({ id: "job7" }, { status: 201 });
       }
-      if (u.endsWith("/api/jobs/job7/follow-up")) {
+      if (u.endsWith("/api/sessions/job7/follow-up")) {
         followUps.push(JSON.parse(String(init?.body)));
         return Response.json({ ok: true });
       }
@@ -208,10 +208,10 @@ describe("RemoteSession", () => {
     let prBody: unknown;
     const fetchImpl = (async (url: Parameters<typeof fetch>[0], init?: RequestInit) => {
       const u = String(url);
-      if (u.endsWith("/api/jobs") && init?.method === "POST") {
-        return Response.json({ job: { id: "job5" } }, { status: 201 });
+      if (u.endsWith("/api/sessions") && init?.method === "POST") {
+        return Response.json({ id: "job5" }, { status: 201 });
       }
-      if (u.endsWith("/api/jobs/job5/pr")) {
+      if (u.endsWith("/api/sessions/job5/pr")) {
         prBody = JSON.parse(String(init?.body));
         return Response.json({ url: "https://example.com/pr/1" });
       }
