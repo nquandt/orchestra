@@ -135,10 +135,21 @@ public static class TaskEndpoints
             return Results.Accepted(value: new { enqueued });
         });
 
-        app.MapMethods("/api/tasks/{id}", new[] { "PATCH" }, async (string id, [FromBody] UpdateTaskRequest req, TaskRepository tasks) =>
+        app.MapMethods("/api/tasks/{id}", new[] { "PATCH" }, async (string id, [FromBody] UpdateTaskRequest req, TaskRepository tasks, ProjectRepository projects) =>
         {
             var task = await tasks.GetByIdAsync(id);
             if (task is null) return Results.NotFound();
+
+            if (req.ProjectId != null && RootProject.Resolve(req.ProjectId) != task.ProjectId)
+            {
+                // Reassignment only while no job has snapshotted the old repo.
+                if (!TaskStatuses.IsAny(task.Status, TaskStatuses.Pending, TaskStatuses.Ready, TaskStatuses.Failed))
+                    return Results.BadRequest(new { error = $"Cannot move a task while status is {task.Status} — only Pending/Ready/Failed tasks can change project." });
+                var newProjectId = RootProject.Resolve(req.ProjectId);
+                if (!RootProject.IsRoot(newProjectId) && await projects.GetByIdAsync(newProjectId) is null)
+                    return Results.BadRequest(new { error = $"Project not found: {newProjectId}" });
+                task.ProjectId = newProjectId;
+            }
 
             if (req.Status != null)
             {
@@ -233,6 +244,7 @@ public static class TaskEndpoints
             RunTaskRequest? req,
             TaskRepository tasks,
             ProjectRepository projects,
+            RepoRepository repos,
             JobRepository jobs,
             JobProjectService jobProjects,
             JobProvisioningService provisioner) =>
@@ -251,7 +263,13 @@ public static class TaskEndpoints
             if (project is null)
                 return Results.BadRequest(new { error = "Project not found." });
 
-            var job = TaskJobService.CreateJobFromTask(task, project, req?.Model);
+            // Repo registry read-through: first repo of the project's set until
+            // multi-repo jobs land (spec/openspecs/projects-and-repos.md Phase C).
+            var repo = (await repos.GetForProjectAsync(project.Id)).FirstOrDefault();
+            if (repo is null && string.IsNullOrWhiteSpace(project.RepoUrl))
+                return Results.BadRequest(new { error = "Project has no repos — link a repo to the project before running." });
+
+            var job = TaskJobService.CreateJobFromTask(task, project, req?.Model, repo);
             await jobs.CreateAsync(job);
             await jobProjects.EnsureProjectForJobAsync(job);
             if (RepoBranchResolver.IsDefaultBranch(job.Branch))

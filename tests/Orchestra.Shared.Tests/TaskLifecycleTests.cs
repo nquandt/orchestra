@@ -160,4 +160,37 @@ public class TaskJobServiceTests
 
         Assert.Equal("claude-sonnet", job.Model);
     }
+
+    [Fact]
+    public void CreateJobFromTask_reads_through_linked_repo()
+    {
+        var task = new AgentTask { Id = "t1", Title = "Work", ProjectId = "p1" };
+        var project = new Project { Id = "p1", RepoUrl = "https://github.com/org/legacy", Branch = "main" };
+        var repo = new Repo
+        {
+            Name = "order-service",
+            Url = "https://github.com/org/order-service",
+            DefaultBranch = "develop",
+            CredentialName = "GitHub Org PAT",
+        };
+
+        var job = TaskJobService.CreateJobFromTask(task, project, repo: repo);
+
+        Assert.Equal("https://github.com/org/order-service", job.RepoUrl);
+        Assert.Equal("develop", job.Branch);
+        Assert.Equal("GitHub Org PAT", job.CredentialName);
+    }
+
+    [Fact]
+    public void CreateJobFromTask_falls_back_to_project_fields_without_repo()
+    {
+        var task = new AgentTask { Id = "t1", Title = "Work", ProjectId = "p1" };
+        var project = new Project { Id = "p1", RepoUrl = "https://github.com/org/legacy", Branch = "main" };
+
+        var job = TaskJobService.CreateJobFromTask(task, project);
+
+        Assert.Equal("https://github.com/org/legacy", job.RepoUrl);
+        Assert.Equal("main", job.Branch);
+        Assert.Null(job.CredentialName);
+    }
 }

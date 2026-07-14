@@ -40,6 +40,7 @@ builder.Services.AddSingleton<IDbConnectionFactory>(new DbConnectionFactory(conn
 builder.Services.AddScoped<JobRepository>();
 builder.Services.AddScoped<JobEventRepository>();
 builder.Services.AddScoped<ProjectRepository>();
+builder.Services.AddScoped<RepoRepository>();
 builder.Services.AddScoped<TaskRepository>();
 builder.Services.AddScoped<JobProjectService>();
 builder.Services.AddScoped<JobSummarizer>();
@@ -113,6 +114,7 @@ JobEndpoints.Map(app);
 SessionEndpoints.Map(app);
 TaskEndpoints.Map(app);
 ProjectEndpoints.Map(app);
+RepoEndpoints.Map(app);
 EventEndpoints.Map(app);
 CredentialEndpoints.Map(app);
 

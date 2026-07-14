@@ -4,6 +4,8 @@ import { Dashboard } from './pages/Dashboard'
 import { TaskBoard } from './pages/TaskBoard'
 import { EventsFeed } from './pages/EventsFeed'
 import { JobView } from './pages/JobView'
+import { ProjectsPage } from './pages/ProjectsPage'
+import { ReposPage } from './pages/ReposPage'
 
 // Root route
 const rootRoute = new RootRoute({
@@ -43,12 +45,28 @@ const eventsRoute = new Route({
   component: EventsFeed,
 })
 
+// Projects route
+const projectsRoute = new Route({
+  getParentRoute: () => rootRoute,
+  path: '/projects',
+  component: ProjectsPage,
+})
+
+// Repos route
+const reposRoute = new Route({
+  getParentRoute: () => rootRoute,
+  path: '/repos',
+  component: ReposPage,
+})
+
 // Create route tree
 const routeTree = rootRoute.addChildren([
   jobsRoute,
   jobDetailRoute,
   tasksRoute,
   eventsRoute,
+  projectsRoute,
+  reposRoute,
 ])
 
 // Create router

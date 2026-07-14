@@ -10,13 +10,19 @@ record SessionResponse(string Id, string RepoUrl, string Branch, string Status, 
     public SessionResponse(Orchestra.Domain.Models.Job session)
         : this(session.Id, session.RepoUrl, session.Branch, session.Status, session.Model, session.PrUrl, session.CreatedAt, session.CompletedAt) { }
 }
-record CreateProjectRequest(string Name, string RepoUrl, string? Branch, string? DefaultModel);
+record CreateProjectRequest(string Name, string? RepoUrl = null, string? Branch = null, string? DefaultModel = null, string? DefaultMode = null, string[]? RepoIds = null);
+record UpdateProjectRequest(string? Name, string? DefaultModel, string? DefaultMode, string[]? RepoIds);
+record ProjectDto(
+    string Id, string Name, string RepoUrl, string Branch, string DefaultModel,
+    string DefaultMode, DateTime CreatedAt, string[] RepoIds);
+record CreateRepoRequest(string Name, string Url, string? DefaultBranch, string? CredentialName, string? Description);
+record UpdateRepoRequest(string? Name, string? Url, string? DefaultBranch, string? CredentialName, string? Description);
 record HitlResponse(System.Text.Json.JsonElement Payload);
 record CreateTaskRequest(
     string Title, string? Description, string? ProjectId, string? ParentId,
     string? RoleId, string? Mode, string[]? DependencyIds, string? DependencyRule,
     int? Priority, string? CreatedBy);
-record UpdateTaskRequest(string? Title, string? Status, string? Description, string? RoleId, string? Mode, string? AssignedJobId, int? Priority);
+record UpdateTaskRequest(string? Title, string? Status, string? Description, string? RoleId, string? Mode, string? AssignedJobId, int? Priority, string? ProjectId = null);
 record NoteTaskRequest(string? Summary, string[]? Artifacts, bool Append = false, bool OnlyIfEmpty = false);
 record CompleteTaskRequest(string Summary, string[]? Artifacts);
 record FailTaskRequest(string Reason, string? Severity);

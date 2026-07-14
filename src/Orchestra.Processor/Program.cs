@@ -41,6 +41,7 @@ builder.Services.AddScoped<JobRepository>();
 builder.Services.AddScoped<JobEventRepository>();
 builder.Services.AddScoped<TaskRepository>();
 builder.Services.AddScoped<ProjectRepository>();
+builder.Services.AddScoped<RepoRepository>();
 builder.Services.AddScoped<JobSummarizer>();
 builder.Services.AddScoped<AiSummaryGenerator>();
 builder.Services.AddSingleton<CredentialService>();

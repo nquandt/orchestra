@@ -235,9 +235,12 @@ export interface UpdateTaskRequest {
   mode?: string;
   priority?: number;
   assignedJobId?: string;
+  projectId?: string;
 }
 
-export type Project = Schemas['Project'] & {
+// Server now returns ProjectDto (project fields + repoIds). Local shape until the
+// generated api-contract is refreshed (./scripts/generate-api-types.sh).
+export interface Project {
   id: string;
   name: string;
   repoUrl: string;
@@ -245,11 +248,108 @@ export type Project = Schemas['Project'] & {
   defaultModel: string;
   defaultMode: string;
   createdAt: string;
-};
+  repoIds: string[];
+}
 
 export async function fetchProjects(): Promise<Project[]> {
   const res = await apiFetch('/api/projects');
   if (!res.ok) return [];
+  return res.json();
+}
+
+export async function createProject(req: {
+  name: string;
+  repoIds?: string[];
+  defaultModel?: string;
+  defaultMode?: string;
+}): Promise<Project> {
+  const res = await apiFetch('/api/projects', { method: 'POST', body: JSON.stringify(req) });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.error || err.detail || `Failed to create project (${res.status})`);
+  }
+  return res.json();
+}
+
+export async function updateProject(id: string, req: {
+  name?: string;
+  repoIds?: string[];
+  defaultModel?: string;
+  defaultMode?: string;
+}): Promise<Project> {
+  const res = await apiFetch(`/api/projects/${id}`, { method: 'PATCH', body: JSON.stringify(req) });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.error || err.detail || `Failed to update project (${res.status})`);
+  }
+  return res.json();
+}
+
+// ---------------------------------------------------------------------------
+// Repo registry (spec/openspecs/projects-and-repos.md)
+// ---------------------------------------------------------------------------
+
+export interface Repo {
+  id: string;
+  name: string;
+  url: string;
+  defaultBranch: string;
+  credentialName?: string | null;
+  provider: string;
+  description?: string | null;
+  createdAt: string;
+}
+
+export async function fetchRepos(): Promise<Repo[]> {
+  const res = await apiFetch('/api/repos');
+  if (!res.ok) return [];
+  return res.json();
+}
+
+export async function createRepo(req: {
+  name?: string;
+  url: string;
+  defaultBranch?: string;
+  credentialName?: string;
+  description?: string;
+}): Promise<Repo> {
+  const res = await apiFetch('/api/repos', { method: 'POST', body: JSON.stringify(req) });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.error || err.detail || `Failed to create repo (${res.status})`);
+  }
+  return res.json();
+}
+
+export async function updateRepo(id: string, req: {
+  name?: string;
+  url?: string;
+  defaultBranch?: string;
+  credentialName?: string;
+  description?: string;
+}): Promise<Repo> {
+  const res = await apiFetch(`/api/repos/${id}`, { method: 'PATCH', body: JSON.stringify(req) });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.error || err.detail || `Failed to update repo (${res.status})`);
+  }
+  return res.json();
+}
+
+export async function deleteRepo(id: string): Promise<void> {
+  const res = await apiFetch(`/api/repos/${id}`, { method: 'DELETE' });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.error || err.detail || `Failed to delete repo (${res.status})`);
+  }
+}
+
+export async function verifyRepo(id: string): Promise<{ branch: string; source: string }> {
+  const res = await apiFetch(`/api/repos/${id}/verify`, { method: 'POST' });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.error || err.detail || `Verification failed (${res.status})`);
+  }
   return res.json();
 }
 

@@ -28,14 +28,20 @@ public static class TaskJobService
         return (false, $"Task status {task.Status} is not runnable.");
     }
 
-    public static Job CreateJobFromTask(AgentTask task, Project project, string? model = null)
+    /// <summary>
+    /// Build a job for a task. When the project has a linked repo (repo registry,
+    /// spec/openspecs/projects-and-repos.md), the job snapshots the repo's URL,
+    /// branch, and credential; otherwise falls back to the legacy project fields.
+    /// </summary>
+    public static Job CreateJobFromTask(AgentTask task, Project project, string? model = null, Repo? repo = null)
     {
         return new Job
         {
             TaskId = task.Id,
             ProjectId = RootProject.Resolve(task.ProjectId),
-            RepoUrl = project.RepoUrl,
-            Branch = project.Branch,
+            RepoUrl = repo?.Url ?? project.RepoUrl,
+            Branch = repo?.DefaultBranch ?? project.Branch,
+            CredentialName = repo?.CredentialName,
             Prompt = BuildPrompt(task),
             Model = string.IsNullOrWhiteSpace(model) ? project.DefaultModel : model.Trim(),
             Status = JobStatuses.Queued,

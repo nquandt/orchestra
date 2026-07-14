@@ -275,6 +275,8 @@ function TaskDetailModal({
   const [jobHistory, setJobHistory] = useState<Job[]>([]);
   const [model, setModel] = useState('');
   const [models, setModels] = useState<Model[]>([]);
+  const [projectId, setProjectId] = useState('');
+  const [projects, setProjects] = useState<Project[]>([]);
 
   useEffect(() => {
     let cancelled = false;
@@ -300,6 +302,8 @@ function TaskDetailModal({
         setResultSummary(t.resultSummary ?? '');
         setJobHistory(jobs);
         setModels(modelList);
+        setProjects(projectList);
+        setProjectId(t.projectId ?? '');
         const project = t.projectId ? projectList.find((p) => p.id === t.projectId) : null;
         const preferred =
           project?.defaultModel
@@ -338,6 +342,7 @@ function TaskDetailModal({
         priority,
         roleId: roleId || undefined,
       };
+      if (projectId && projectId !== task?.projectId) patch.projectId = projectId;
       const updated = await updateTask(taskId, patch);
       setTask(updated);
       onUpdated();
@@ -478,6 +483,20 @@ function TaskDetailModal({
                   <select value={mode} onChange={(e) => setMode(e.target.value)} style={inputStyle}>
                     <option value="wait-for-human">Wait for Human</option>
                     <option value="auto-continue">Auto Continue</option>
+                  </select>
+                </Field>
+                <Field label="Project">
+                  {/* Reassignment allowed only while no job has snapshotted the old repo. */}
+                  <select
+                    value={projectId}
+                    onChange={(e) => setProjectId(e.target.value)}
+                    disabled={!['Pending', 'Ready', 'Failed'].includes(status)}
+                    title={!['Pending', 'Ready', 'Failed'].includes(status) ? 'Only Pending/Ready/Failed tasks can change project' : undefined}
+                    style={inputStyle}
+                  >
+                    {projects.map((p) => (
+                      <option key={p.id} value={p.id}>{p.name}</option>
+                    ))}
                   </select>
                 </Field>
               </div>

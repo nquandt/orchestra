@@ -16,6 +16,7 @@ public class TaskSchedulerService
 
     private readonly TaskRepository _tasks;
     private readonly ProjectRepository _projects;
+    private readonly RepoRepository _repos;
     private readonly JobRepository _jobs;
     private readonly JobEventRepository _events;
     private readonly JobProjectService _jobProjects;
@@ -26,6 +27,7 @@ public class TaskSchedulerService
     public TaskSchedulerService(
         TaskRepository tasks,
         ProjectRepository projects,
+        RepoRepository repos,
         JobRepository jobs,
         JobEventRepository events,
         JobProjectService jobProjects,
@@ -35,6 +37,7 @@ public class TaskSchedulerService
     {
         _tasks = tasks;
         _projects = projects;
+        _repos = repos;
         _jobs = jobs;
         _events = events;
         _jobProjects = jobProjects;
@@ -78,7 +81,10 @@ public class TaskSchedulerService
         if (project is null)
             return new(ScheduleDecision.Skip, $"Project {task.ProjectId} not found.");
 
-        var job = TaskJobService.CreateJobFromTask(task, project);
+        // Repo registry read-through: jobs take the first repo in the project's set
+        // until multi-repo jobs land (spec/openspecs/projects-and-repos.md Phase C).
+        var repo = (await _repos.GetForProjectAsync(project.Id)).FirstOrDefault();
+        var job = TaskJobService.CreateJobFromTask(task, project, repo: repo);
         await _jobs.CreateAsync(job);
         await _jobProjects.EnsureProjectForJobAsync(job);
 

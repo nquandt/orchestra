@@ -50,6 +50,8 @@ function App() {
         <nav style={{ display: 'flex', gap: 0, borderBottom: '1px solid #333', marginBottom: '1rem' }}>
           <TabButton label="Jobs" active={currentTab === 'jobs'} onClick={() => navigate({ to: '/jobs', search: {} })} />
           <TabButton label="Tasks" active={currentTab === 'tasks'} onClick={() => navigate({ to: '/tasks', search: {} })} />
+          <TabButton label="Projects" active={currentTab === 'projects'} onClick={() => navigate({ to: '/projects', search: {} })} />
+          <TabButton label="Repos" active={currentTab === 'repos'} onClick={() => navigate({ to: '/repos', search: {} })} />
           <TabButton label="Events" active={currentTab === 'events'} onClick={() => navigate({ to: '/events', search: {} })} />
         </nav>
       )}
