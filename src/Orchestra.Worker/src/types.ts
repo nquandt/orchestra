@@ -12,6 +12,8 @@ export type LogLevel = "info" | "error";
 export interface JobCommand {
   type: string;
   text?: string;
+  /** Client attribution for follow-ups ("web", "tui") — surfaced in the transcript. */
+  origin?: string;
   payload?: HitlPayload;
   id?: string;
   requestId?: string;

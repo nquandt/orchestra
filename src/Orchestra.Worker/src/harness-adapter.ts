@@ -1,5 +1,5 @@
 import type { WorkerContext } from "./context.js";
-import type { FollowUpSource, HarnessEvent, HarnessSink } from "@orchestra/harness";
+import type { FollowUpMessage, FollowUpSource, HarnessEvent, HarnessSink } from "@orchestra/harness";
 import { wakeIdleWaiter } from "./hitl.js";
 
 /** Service Bus follow-up source backed by WorkerContext queue. */
@@ -7,11 +7,11 @@ export class SbFollowUpSource implements FollowUpSource {
   constructor(private readonly ctx: WorkerContext) {}
 
   enqueue(text: string): void {
-    this.ctx.followUpQueue.push(text);
+    this.ctx.followUpQueue.push({ text });
     wakeIdleWaiter(this.ctx);
   }
 
-  waitForFollowUp(ms: number): Promise<string | null> {
+  waitForFollowUp(ms: number): Promise<FollowUpMessage | null> {
     return new Promise((resolve) => {
       if (this.ctx.followUpQueue.length > 0) {
         resolve(this.ctx.followUpQueue.shift() ?? null);

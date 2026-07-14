@@ -7,7 +7,7 @@
 
 import { existsSync } from "node:fs";
 import type { WorkerContext } from "./context.js";
-import type { FollowUpSource } from "@orchestra/harness";
+import type { FollowUpMessage, FollowUpSource } from "@orchestra/harness";
 import { git, gitTry } from "./git-handoff.js";
 
 export interface RemoteSyncResult {
@@ -94,9 +94,11 @@ export class RemoteSyncFollowUpSource implements FollowUpSource {
     this.inner.cancel?.();
   }
 
-  async waitForFollowUp(ms: number): Promise<string | null> {
-    const text = await this.inner.waitForFollowUp(ms);
-    if (text === null) return null;
+  async waitForFollowUp(ms: number): Promise<string | FollowUpMessage | null> {
+    const item = await this.inner.waitForFollowUp(ms);
+    if (item === null) return null;
+    const text = typeof item === "string" ? item : item.text;
+    const origin = typeof item === "string" ? undefined : item.origin;
 
     let result: RemoteSyncResult | null = null;
     try {
@@ -104,7 +106,7 @@ export class RemoteSyncFollowUpSource implements FollowUpSource {
     } catch (err) {
       this.ctx.logError("Remote sync failed — continuing without sync", err);
     }
-    if (!result) return text;
+    if (!result) return item;
 
     await this.ctx.emit("session.remote-sync", {
       type: "session.remote-sync",
@@ -113,6 +115,6 @@ export class RemoteSyncFollowUpSource implements FollowUpSource {
       outcome: result.outcome,
       commits: result.commits,
     });
-    return `${buildRemoteSyncDirective(result, this.ctx.cfg.workBranch)}\n\n${text}`;
+    return { text: `${buildRemoteSyncDirective(result, this.ctx.cfg.workBranch)}\n\n${text}`, origin };
   }
 }

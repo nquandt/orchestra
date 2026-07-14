@@ -8,7 +8,7 @@ import {
 import { getAccessToken } from '../auth/msalConfig';
 import { fetchSession, type Session } from '../services/api';
 import { TranscriptFeed } from '../components/TranscriptFeed';
-import { SessionStatusBadge, SESSION_ACTIVE_STATUSES } from './SessionsPage';
+import { SessionStatusBadge, SESSION_ACTIVE_STATUSES } from '../components/SessionStatus';
 
 /**
  * Session detail: attach to a remote session (event-log rehydration, then live
@@ -34,6 +34,7 @@ export function SessionView({ sessionId, onBack }: { sessionId: string; onBack: 
     const session = createRemoteSession({
       apiUrl: '', // same-origin
       jobId: sessionId,
+      origin: 'web',
       token: async () => {
         try { return await getAccessToken(); } catch { return undefined; }
       },

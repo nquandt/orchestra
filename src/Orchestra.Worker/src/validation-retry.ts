@@ -8,7 +8,7 @@
  * the job fails, and the failure→task loop escalates to a human.
  */
 
-import type { FollowUpSource } from "@orchestra/harness";
+import type { FollowUpMessage, FollowUpSource } from "@orchestra/harness";
 import type { WorkerContext } from "./context.js";
 import type { PrePushValidationResult } from "./pipeline-pre-push.js";
 
@@ -53,7 +53,7 @@ export class ValidatingFollowUpSource implements FollowUpSource {
     this.inner.cancel?.();
   }
 
-  async waitForFollowUp(ms: number): Promise<string | null> {
+  async waitForFollowUp(ms: number): Promise<string | FollowUpMessage | null> {
     const next = await this.inner.waitForFollowUp(ms);
     if (next !== null) {
       // A new turn is about to run — any previous validation result is stale.

@@ -282,7 +282,7 @@ public static class JobEndpoints
             SteerRequest req,
             [FromServices] ServiceBusClient? sbClient,
             JobRepository jobs) =>
-            await SendJobCommandAsync(id, new { type = "follow_up", text = req.Text }, sbClient, jobs, "follow_up"));
+            await SendJobCommandAsync(id, new { type = "follow_up", text = req.Text, origin = req.Origin }, sbClient, jobs, "follow_up"));
 
         app.MapPost("/api/jobs/{id}/pr", async (
             string id,
@@ -373,7 +373,7 @@ public static class JobEndpoints
             SteerRequest req,
             [FromServices] ServiceBusClient? sbClient,
             JobRepository jobs) =>
-            await SendJobCommandAsync(id, new { type = "steer", text = req.Text }, sbClient, jobs, "steer"));
+            await SendJobCommandAsync(id, new { type = "steer", text = req.Text, origin = req.Origin }, sbClient, jobs, "steer"));
 
         app.MapPost("/api/jobs/{id}/refresh-pr", async (
             string id,

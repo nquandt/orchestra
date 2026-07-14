@@ -35,6 +35,7 @@ export type {
   HarnessEvent,
   HarnessSink,
   FollowUpSource,
+  FollowUpMessage,
   HarnessCallbacks,
   AgentHarnessOptions,
   HarnessRateLimitConfig,

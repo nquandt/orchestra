@@ -127,7 +127,7 @@ public static class SessionEndpoints
             JobRepository jobs) =>
         {
             if (await GetSessionAsync(id, jobs) is null) return Results.NotFound();
-            return await JobEndpoints.SendJobCommandAsync(id, new { type = "follow_up", text = req.Text }, sbClient, jobs, "follow_up");
+            return await JobEndpoints.SendJobCommandAsync(id, new { type = "follow_up", text = req.Text, origin = req.Origin }, sbClient, jobs, "follow_up");
         });
 
         // End the session: worker gets a cancel, pushes its final state, and exits.

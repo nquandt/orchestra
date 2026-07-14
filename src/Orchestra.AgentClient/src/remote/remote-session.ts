@@ -291,17 +291,17 @@ export class RemoteSession implements AgentSessionClient {
     if (!this.jobIdValue) {
       if (this.phase === "creating") {
         this.pendingFollowUps.push(trimmed);
-        this.dispatch({ type: "user.message", content: trimmed, timestamp: Date.now() });
+        this.dispatch({ type: "user.message", content: trimmed, origin: this.opts.origin, timestamp: Date.now() });
         return;
       }
       throw new Error("Remote sandbox is not connected yet — wait for the connecting spinner to finish");
     }
     if (this.phase !== "connected" && this.phase !== "ended") {
       this.pendingFollowUps.push(trimmed);
-      this.dispatch({ type: "user.message", content: trimmed, timestamp: Date.now() });
+      this.dispatch({ type: "user.message", content: trimmed, origin: this.opts.origin, timestamp: Date.now() });
       return;
     }
-    await this.api("POST", `/api/sessions/${this.jobIdValue}/follow-up`, { text: trimmed });
+    await this.api("POST", `/api/sessions/${this.jobIdValue}/follow-up`, { text: trimmed, origin: this.opts.origin });
   }
 
   /** End the remote session: the worker gets a cancel, pushes, and exits. */
@@ -340,7 +340,7 @@ export class RemoteSession implements AgentSessionClient {
     // Surface the prompt immediately when the user supplied one — the create
     // call can take a while when the API cold-starts from zero replicas.
     if (prompt.trim()) {
-      this.dispatch({ type: "user.message", content: prompt, timestamp: Date.now() });
+      this.dispatch({ type: "user.message", content: prompt, origin: this.opts.origin, timestamp: Date.now() });
     }
 
     let created: unknown;
@@ -375,7 +375,7 @@ export class RemoteSession implements AgentSessionClient {
     // Relay anything queued while the session was still starting up.
     const queued = this.pendingFollowUps.splice(0);
     for (const text of queued) {
-      await this.api("POST", `/api/sessions/${sessionId}/follow-up`, { text }).catch(() => undefined);
+      await this.api("POST", `/api/sessions/${sessionId}/follow-up`, { text, origin: this.opts.origin }).catch(() => undefined);
     }
   }
 
@@ -393,7 +393,7 @@ export class RemoteSession implements AgentSessionClient {
     if (!this.jobIdValue) return;
     const queued = this.pendingFollowUps.splice(0);
     for (const text of queued) {
-      await this.api("POST", `/api/sessions/${this.jobIdValue}/follow-up`, { text }).catch(() => undefined);
+      await this.api("POST", `/api/sessions/${this.jobIdValue}/follow-up`, { text, origin: this.opts.origin }).catch(() => undefined);
     }
   }
 

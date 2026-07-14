@@ -112,7 +112,7 @@ export function reduceHarnessEvent(state: TranscriptState, event: HarnessEvent):
 
     case "user.message":
       flushAssistant(false);
-      push({ role: "user", content: event.content, timestamp: event.timestamp });
+      push({ role: "user", content: event.content, origin: event.origin, timestamp: event.timestamp });
       break;
 
     case "turn_start":

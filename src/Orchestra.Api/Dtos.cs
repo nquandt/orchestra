@@ -28,7 +28,7 @@ record CompleteTaskRequest(string Summary, string[]? Artifacts);
 record FailTaskRequest(string Reason, string? Severity);
 record RunTaskRequest(string? Model);
 record CreateCredentialRequest(string Name, string Type, string Pat);
-record SteerRequest(string Text);
+record SteerRequest(string Text, string? Origin = null);
 record CreatePrRequest(string? Title, string? Description);
 record PrCommentRequest(string Body);
 

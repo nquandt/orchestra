@@ -1,5 +1,41 @@
 import { useEffect, useMemo, useRef } from 'react';
+import ReactMarkdown from 'react-markdown';
+import remarkGfm from 'remark-gfm';
 import type { TranscriptMessage } from '@orchestra/agent-client/remote';
+
+/** Assistant markdown, styled to sit inside the chat bubble (tight margins, dark-theme code). */
+function Markdown({ content }: { content: string }) {
+  return (
+    <div className="chat-markdown" style={{ lineHeight: 1.5, fontSize: '0.9rem', wordBreak: 'break-word' }}>
+      <ReactMarkdown
+        remarkPlugins={[remarkGfm]}
+        components={{
+          code: (props) => {
+            const { children, className } = props;
+            const isBlock = /language-/.test(className ?? '') || String(children).includes('\n');
+            return isBlock ? (
+              <pre style={{ backgroundColor: '#161b22', border: '1px solid #30363d', borderRadius: 6, padding: '0.6rem', overflow: 'auto', fontSize: '0.8rem' }}>
+                <code>{children}</code>
+              </pre>
+            ) : (
+              <code style={{ backgroundColor: '#161b22', borderRadius: 3, padding: '1px 4px', fontSize: '0.82em' }}>{children}</code>
+            );
+          },
+          a: ({ href, children }) => (
+            <a href={href} target="_blank" rel="noreferrer" style={{ color: '#58a6ff' }}>{children}</a>
+          ),
+          table: ({ children }) => (
+            <div style={{ overflowX: 'auto' }}>
+              <table style={{ borderCollapse: 'collapse' }} className="md-table">{children}</table>
+            </div>
+          ),
+        }}
+      >
+        {content}
+      </ReactMarkdown>
+    </div>
+  );
+}
 
 function redactSecrets(text: string): string {
   return text
@@ -59,6 +95,7 @@ export function TranscriptFeed({
               <span style={{ fontWeight: 600, color: '#c9d1d9' }}>
                 {msg.role === 'user' ? 'You' : msg.role === 'assistant' ? 'Agent' : msg.role === 'tool' ? msg.toolName : msg.role === 'log' ? 'Worker' : 'System'}
               </span>
+              {msg.role === 'user' && msg.origin && <span> · from {msg.origin}</span>}
               {msg.model && <span> · {msg.model}</span>}
               {msg.isStreaming && <span style={{ color: '#f59e0b' }}> ●</span>}
             </div>
@@ -77,10 +114,14 @@ export function TranscriptFeed({
               }}>{redactSecrets(msg.content)}</div>
             ) : msg.role === 'system' ? (
               <div style={{ color: '#8b949e', fontStyle: 'italic', fontSize: '0.85rem' }}>{redactSecrets(msg.content)}</div>
+            ) : msg.role === 'assistant' ? (
+              <div>
+                <Markdown content={msg.content} />
+                {msg.isStreaming && <span style={{ display: 'inline-block', width: 2, height: '1em', backgroundColor: '#58a6ff', animation: 'blink 1s infinite', verticalAlign: 'text-bottom', marginLeft: 1 }} />}
+              </div>
             ) : (
               <div style={{ whiteSpace: 'pre-wrap', wordBreak: 'break-word', lineHeight: 1.5, fontSize: '0.9rem' }}>
                 {msg.content}
-                {msg.isStreaming && <span style={{ display: 'inline-block', width: 2, height: '1em', backgroundColor: '#58a6ff', animation: 'blink 1s infinite', verticalAlign: 'text-bottom', marginLeft: 1 }} />}
               </div>
             )}
           </div>

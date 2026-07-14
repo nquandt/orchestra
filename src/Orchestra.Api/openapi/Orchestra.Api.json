@@ -2794,6 +2794,12 @@
         "properties": {
           "text": {
             "type": "string"
+          },
+          "origin": {
+            "type": [
+              "null",
+              "string"
+            ]
           }
         }
       },

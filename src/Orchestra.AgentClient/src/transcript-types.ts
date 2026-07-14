@@ -7,6 +7,8 @@ export interface TranscriptMessage {
   role: "user" | "assistant" | "tool" | "system" | "log";
   content: string;
   timestamp: number;
+  /** Client that sent a user message ("web", "tui") — multi-client attribution. */
+  origin?: string;
   model?: string;
   toolName?: string;
   toolArgs?: string;
@@ -72,6 +74,8 @@ export interface RemoteSessionOptions {
   title?: string;
   projectId?: string;
   credentialName?: string;
+  /** Attribution tag sent with follow-ups ("web", "tui") — shown in multi-client transcripts. */
+  origin?: string;
   onEvent?: (event: HarnessEvent) => void;
   /** Diagnostic trace (API calls, SSE lifecycle, phase changes). Callers persist it. */
   onDebug?: (line: string) => void;

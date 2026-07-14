@@ -8,7 +8,7 @@
 
 import { existsSync, readFileSync } from "node:fs";
 import type { ServiceBusClient, ServiceBusSender, ServiceBusReceiver } from "@azure/service-bus";
-import type { AgentHarness } from "@orchestra/harness";
+import type { AgentHarness, FollowUpMessage } from "@orchestra/harness";
 import type { Config } from "./config.js";
 import { formatLine, redactSecrets } from "./logging.js";
 import type { AgentSession, SessionStats } from "./types.js";
@@ -33,7 +33,7 @@ export class WorkerContext {
   harness?: AgentHarness;
 
   // ── Follow-up queue ──
-  followUpQueue: string[] = [];
+  followUpQueue: FollowUpMessage[] = [];
   idleWake: (() => void) | null = null;
 
   // ── Git ──

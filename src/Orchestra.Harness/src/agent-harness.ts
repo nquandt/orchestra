@@ -518,8 +518,10 @@ export class AgentHarness {
       if (maxRuntime > 0 && Date.now() - this.startTime >= maxRuntime - 5000) break;
 
       const idleMs = resolveIdleTimeoutMs(this.cfg, this.lastTurnNeedsHuman);
-      const next = await this.followUp.waitForFollowUp(idleMs);
-      if (!next) break;
+      const item = await this.followUp.waitForFollowUp(idleMs);
+      if (!item) break;
+      const next = typeof item === "string" ? item : item.text;
+      const origin = typeof item === "string" ? undefined : item.origin;
 
       this.agentEnded = false;
       this.lastTurnNeedsHuman = false;
@@ -530,6 +532,7 @@ export class AgentHarness {
         await this.sink.emit({
           type: "user.message",
           content: next,
+          origin,
           timestamp: Date.now(),
         });
       }

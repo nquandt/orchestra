@@ -105,10 +105,11 @@ describe("RemoteSyncFollowUpSource", () => {
     sh(dev, ["push"]);
 
     const source = new RemoteSyncFollowUpSource(queueSource(["continue please"]), makeCtx(sandbox));
-    const text = await source.waitForFollowUp(1000);
+    const item = await source.waitForFollowUp(1000);
+    const text = typeof item === "string" ? item : (item?.text ?? "");
     expect(text).toContain("[[remote-sync]]");
     expect(text).toContain("human: add b");
-    expect(text?.endsWith("continue please")).toBe(true);
+    expect(text.endsWith("continue please")).toBe(true);
   });
 
   test("passes follow-ups through untouched when in sync", async () => {

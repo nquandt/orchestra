@@ -5,6 +5,7 @@
  * protocol, read out of message_end/agent_end in turn-outcome.ts.
  */
 
+import type { FollowUpMessage } from "@orchestra/harness";
 import type { WorkerContext } from "./context.js";
 
 export function wakeIdleWaiter(ctx: WorkerContext): void {
@@ -16,7 +17,7 @@ export function wakeIdleWaiter(ctx: WorkerContext): void {
 }
 
 /** Resolve with the next queued follow-up, or null after `ms` of idle. */
-export function waitForFollowUp(ctx: WorkerContext, ms: number): Promise<string | null> {
+export function waitForFollowUp(ctx: WorkerContext, ms: number): Promise<FollowUpMessage | null> {
   return new Promise((resolve) => {
     if (ctx.followUpQueue.length > 0) {
       resolve(ctx.followUpQueue.shift() ?? null);

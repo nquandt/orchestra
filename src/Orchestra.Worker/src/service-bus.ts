@@ -51,7 +51,7 @@ export async function handleJobCommand(ctx: WorkerContext, cmd: JobCommand): Pro
   // "steer" (mid-turn interruption) isn't supported by the agent's synchronous
   // turn loop — queue it as a follow-up instead, same as "follow_up".
   if ((cmd.type === "steer" || cmd.type === "follow_up") && cmd.text) {
-    ctx.followUpQueue.push(cmd.text);
+    ctx.followUpQueue.push({ text: cmd.text, origin: cmd.origin });
     wakeIdleWaiter(ctx);
   } else if (
     cmd.type === "hitl_response" ||

@@ -42,3 +42,14 @@ a {
   0%, 50% { opacity: 1; }
   51%, 100% { opacity: 0; }
 }
+
+/* Assistant markdown inside chat bubbles */
+.chat-markdown > :first-child { margin-top: 0; }
+.chat-markdown > :last-child { margin-bottom: 0; }
+.chat-markdown p, .chat-markdown ul, .chat-markdown ol, .chat-markdown pre, .chat-markdown blockquote { margin: 0.4rem 0; }
+.chat-markdown h1, .chat-markdown h2, .chat-markdown h3, .chat-markdown h4 { margin: 0.7rem 0 0.35rem; font-size: 1em; }
+.chat-markdown h1 { font-size: 1.15em; }
+.chat-markdown h2 { font-size: 1.08em; }
+.chat-markdown ul, .chat-markdown ol { padding-left: 1.4rem; }
+.chat-markdown blockquote { border-left: 3px solid #30363d; padding-left: 0.6rem; color: #8b949e; }
+.chat-markdown .md-table th, .chat-markdown .md-table td { border: 1px solid #30363d; padding: 3px 8px; font-size: 0.85em; }

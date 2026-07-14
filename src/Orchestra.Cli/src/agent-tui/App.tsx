@@ -112,6 +112,7 @@ export function AgentTuiApp({ prompt, cwd, model, autonomous, scratchDir, remote
         prompt: remote.attachId ? undefined : prompt?.trim() || undefined,
         model: activeModel,
         title: remote.branch ? `Remote session on ${remote.branch}` : undefined,
+        origin: "tui",
         token: async () => (await resolveToken(remote.apiUrl)).token ?? undefined,
         onDebug: debugLog,
       });

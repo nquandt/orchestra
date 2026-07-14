@@ -71,7 +71,7 @@ export type HarnessEvent =
   | { type: "harness.follow_up"; textLength: number; timestamp: number }
   | { type: "harness.prompt_timeout"; label: string; timeoutMs: number; timestamp: number }
   | { type: "harness.rate_limited"; attempt: number; delayMs: number; error: string; timestamp: number }
-  | { type: "user.message"; content: string; autoContinue?: boolean; timestamp: number }
+  | { type: "user.message"; content: string; origin?: string; autoContinue?: boolean; timestamp: number }
   | { type: "turn_start"; turnId: number; timestamp: number }
   | { type: "turn_end"; turnId: number; timestamp: number }
   | { type: "message_update"; turnId: number; assistantMessageEvent: { type: "text_delta"; delta: string }; message?: { role: string; model?: string } }
@@ -86,8 +86,14 @@ export type HarnessEvent =
   | { type: "context_retry"; turnId: number; reason: "length" | "context_error"; attempt: number; maxAttempts: number; timestamp: number }
   | { type: "agent.memory_snapshot"; turnId: number; memory: SessionMemory; timestamp: number };
 
+/** A queued follow-up. `origin` attributes the message to a client ("web", "tui") for multi-client sessions. */
+export interface FollowUpMessage {
+  text: string;
+  origin?: string;
+}
+
 export interface FollowUpSource {
-  waitForFollowUp(ms: number): Promise<string | null>;
+  waitForFollowUp(ms: number): Promise<string | FollowUpMessage | null>;
   enqueue(text: string): void;
   /** Unblock idle waiters without enqueueing (optional — local TUI). */
   cancel?(): void;
