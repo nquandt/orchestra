@@ -52,8 +52,17 @@ export function remoteCommandAllowed(
   command: string,
 ): boolean {
   if (!phase || isRemoteReady(phase)) return true;
-  if (phase === "ended") return command === "help" || command === "exit" || command === "new";
-  return command === "help" || command === "exit" || command === "new";
+  // /end works even mid-handshake — the session may already exist server-side.
+  return command === "help" || command === "exit" || command === "new" || command === "end";
+}
+
+/** Printed after the TUI exits without ending the remote session (detach-by-default). */
+export function printDetachHint(sessionId: string): void {
+  console.log(
+    `\nDetached — session ${sessionId} keeps running until its idle timeout.\n` +
+      `Reattach: orca agent tui --attach ${sessionId}\n` +
+      `End it:   orca session end ${sessionId}\n`,
+  );
 }
 
 export const REMOTE_CONNECTING_HINT =

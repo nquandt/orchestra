@@ -48,6 +48,73 @@ describe("createTuiCommandRegistry", () => {
     const { createTuiCommandRegistry } = await import("./tui-commands.js");
     const registry = createTuiCommandRegistry();
     const names = registry.listCommands().map((c) => c.name).sort();
-    expect(names).toEqual(["commit", "continue", "copy", "exit", "help", "model", "models", "new", "pr", "validate"]);
+    expect(names).toEqual(["commit", "continue", "copy", "end", "exit", "help", "model", "models", "new", "pr", "validate"]);
+  });
+});
+
+describe("/exit detach vs /end", () => {
+  function makeDeps(session: Record<string, unknown>) {
+    let exited = false;
+    const deps = {
+      sessionRef: { current: session as never },
+      sessionIdRef: { current: null },
+      runtime: {
+        exit: () => {
+          exited = true;
+        },
+      },
+      remotePhase: "connected" as const,
+      setInput: () => {},
+      setError: () => {},
+      setNotice: () => {},
+      setSessionDir: () => {},
+      setTranscript: () => {},
+      newSession: async () => {},
+      refreshTranscript: () => {},
+    };
+    return { deps, exited: () => exited };
+  }
+
+  test("/exit detaches remote sessions (dispose, never abort)", async () => {
+    const { dispatchTuiCommand } = await import("./tui-commands.js");
+    const calls: string[] = [];
+    const session = {
+      mode: "remote",
+      jobId: "job42",
+      abort: async () => calls.push("abort"),
+      dispose: () => calls.push("dispose"),
+    };
+    const { deps, exited } = makeDeps(session);
+    await dispatchTuiCommand("/exit", deps as never);
+    expect(calls).toEqual(["dispose"]);
+    expect(exited()).toBe(true);
+  });
+
+  test("/exit still aborts local sessions", async () => {
+    const { dispatchTuiCommand } = await import("./tui-commands.js");
+    const calls: string[] = [];
+    const session = {
+      mode: "local",
+      abort: async () => calls.push("abort"),
+      dispose: () => calls.push("dispose"),
+    };
+    const { deps } = makeDeps(session);
+    await dispatchTuiCommand("/exit", deps as never);
+    expect(calls).toEqual(["abort", "dispose"]);
+  });
+
+  test("/end aborts the remote session and exits", async () => {
+    const { dispatchTuiCommand } = await import("./tui-commands.js");
+    const calls: string[] = [];
+    const session = {
+      mode: "remote",
+      jobId: "job42",
+      abort: async () => calls.push("abort"),
+      dispose: () => calls.push("dispose"),
+    };
+    const { deps, exited } = makeDeps(session);
+    await dispatchTuiCommand("/end", deps as never);
+    expect(calls).toEqual(["abort", "dispose"]);
+    expect(exited()).toBe(true);
   });
 });

@@ -5,15 +5,24 @@ import { PreflightErrorScreen } from "../agent-tui/PreflightErrorScreen.tsx";
 import { getConfig } from "../lib/config.ts";
 import { runRemotePreflight } from "../lib/remote-preflight.ts";
 
-/** Resolve --remote [branch] into session config, or an error message to render. */
+/** Resolve --remote [branch] / --attach <id> into session config, or an error message to render. */
 function resolveRemote(
-  flags: { remote?: boolean; cwd?: string },
+  flags: { remote?: boolean; attach?: boolean; cwd?: string },
   positional: string[] = [],
 ): { config?: RemoteTuiConfig; error?: string } {
-  if (!flags.remote) return {};
+  if (!flags.remote && !flags.attach) return {};
   const cfg = getConfig();
   if (!cfg.apiUrl) {
     return { error: "Remote sessions need the Orchestra API. Set ORCA_API_URL (and run `orca login`)." };
+  }
+  if (flags.attach) {
+    // `orca agent tui --attach <id>` — reconnect to a running session. Needs no
+    // local git state at all (origin-only branch model); just auth + the id.
+    const attachId = positional[0]?.trim();
+    if (!attachId) {
+      return { error: "Pass the session id: orca agent tui --attach <id>  (find it with `orca session list`)" };
+    }
+    return { config: { apiUrl: cfg.apiUrl, attachId } };
   }
   try {
     // `orca agent tui --remote [branch]` — the first positional is the session
@@ -48,12 +57,17 @@ export default defineCommand({
         "Run the session on a cloud sandbox. Optional first argument names the session branch (created from HEAD if missing, pulled if it exists); otherwise the current branch is used, or a remote/<timestamp> branch is created from the trunk.",
       argumentKind: "flag",
     }),
+    attach: option(z.boolean().default(false), {
+      description:
+        "Reconnect to a running remote session by id (see `orca session list`); replays the transcript and resumes live.",
+      argumentKind: "flag",
+    }),
   },
   render: ({ flags, positional }) => {
     // In interactive terminals bunli runs `render` only (handler is the non-TTY
     // path), so preflight failures must render as a TUI screen — an empty
     // fragment here means a blank alternate-screen buffer.
-    if (flags.remote && flags.autonomous) {
+    if ((flags.remote || flags.attach) && flags.autonomous) {
       return <PreflightErrorScreen message="--remote runs interactive sessions; use `orca job create` for autonomous cloud jobs." />;
     }
     const remote = resolveRemote(flags, positional);
@@ -72,12 +86,12 @@ export default defineCommand({
     );
   },
   handler: async ({ flags }) => {
-    if (flags.remote && flags.autonomous) {
+    if ((flags.remote || flags.attach) && flags.autonomous) {
       console.error("--remote runs interactive sessions; use `orca job create` for autonomous cloud jobs.");
       process.exitCode = 2;
       return;
     }
-    if (flags.remote && !process.stdin.isTTY) {
+    if ((flags.remote || flags.attach) && !process.stdin.isTTY) {
       console.error("Remote sessions require an interactive terminal.");
       process.exitCode = 2;
       return;

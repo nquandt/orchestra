@@ -61,7 +61,7 @@ export interface RemoteSessionOptions {
   apiUrl: string;
   /** Static token, or a resolver invoked per request (CLI auth cache / Azure credential). */
   token?: string | (() => Promise<string | undefined>);
-  /** Attach to an existing job instead of creating one (future `--attach`). */
+  /** Attach to an existing session instead of creating one (`--attach <id>`): replays the event log, then resumes SSE. */
   jobId?: string;
   repoUrl?: string;
   /** Feature branch the remote session works on (required when creating). */

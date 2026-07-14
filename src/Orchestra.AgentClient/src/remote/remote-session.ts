@@ -10,6 +10,12 @@
  * 2. GET /api/sessions/{id}/events (SSE, ?since= resume) → HarnessEvent → reducer
  * 3. POST /api/sessions/{id}/follow-up on submitFollowUp()
  * 4. DELETE /api/sessions/{id} on abort() (ends the session; worker pushes + exits)
+ *
+ * Attach (spec/openspecs/session-attach.md): constructing with opts.jobId skips
+ * creation — start() replays the persisted event log through the reducer
+ * (rehydrating the full transcript), then resumes live SSE with ?since=<last
+ * replayed event>. dispose() without abort() detaches: the session keeps
+ * running on its sandbox.
  */
 
 import type { HarnessEvent } from "@orchestra/harness";
@@ -114,6 +120,30 @@ interface SseEvent {
   id?: string;
 }
 
+/** Persisted event-log entry (GET /api/sessions/{id}/event-log). */
+export interface SessionEventLogEntry {
+  id: string;
+  eventType: string;
+  data: string;
+}
+
+/**
+ * Merge a persisted event-log entry into the same shape the SSE stream emits:
+ * the JSON payload with `type` injected from eventType when the payload lacks it
+ * (mirrors StreamJobEventsAsync server-side).
+ */
+export function parseEventLogEntry(entry: SessionEventLogEntry): Record<string, unknown> | null {
+  let parsed: Record<string, unknown>;
+  try {
+    parsed = JSON.parse(entry.data || "{}") as Record<string, unknown>;
+  } catch {
+    return null;
+  }
+  if (typeof parsed !== "object" || parsed === null) return null;
+  if (!parsed.type) parsed.type = entry.eventType;
+  return parsed;
+}
+
 /** Incremental SSE frame parser (frames are `data: …` / `id: …` lines ending in a blank line). */
 export function parseSseChunk(buffer: string): { events: SseEvent[]; rest: string } {
   const events: SseEvent[] = [];
@@ -196,10 +226,54 @@ export class RemoteSession implements AgentSessionClient {
         `promptLen=${this.opts.prompt?.trim().length ?? 0} jobId=${this.jobIdValue ?? "(new)"}`,
     );
     if (this.jobIdValue) {
-      this.startStreaming();
+      await this.attachExisting(this.jobIdValue);
       return;
     }
     await this.createJob(this.opts.prompt?.trim() ?? "");
+  }
+
+  /**
+   * Attach to an existing session: replay the persisted event log through the
+   * reducer so the full transcript appears, then resume live SSE from the last
+   * replayed event id.
+   */
+  private async attachExisting(sessionId: string): Promise<void> {
+    this.setPhase("provisioning");
+    const info = (await this.api("GET", `/api/sessions/${sessionId}`)) as {
+      status?: string;
+      branch?: string;
+    } | null;
+
+    const entries = (await this.api("GET", `/api/sessions/${sessionId}/event-log`)) as
+      | SessionEventLogEntry[]
+      | null;
+    let replayed = 0;
+    for (const entry of entries ?? []) {
+      const parsed = parseEventLogEntry(entry);
+      if (parsed && this.applyEventRecord(parsed, { rehydrating: true })) replayed++;
+      if (entry.id) this.lastEventId = entry.id;
+    }
+    this.debug(
+      `attach ${sessionId} status=${info?.status ?? "?"} events=${entries?.length ?? 0} replayed=${replayed} lastEventId=${this.lastEventId ?? "(none)"}`,
+    );
+
+    const status = info?.status ?? "";
+    if (status === "Completed" || status === "Failed" || status === "Cancelled") {
+      this.terminal = true;
+      this.setPhase("ended");
+      this.dispatch({
+        type: "harness.stopped",
+        reason: status,
+        success: status === "Completed",
+        timestamp: Date.now(),
+      });
+      return;
+    }
+
+    this.pushLog(`Attached to session ${sessionId}${info?.branch ? ` on ${info.branch}` : ""} — transcript rehydrated (${replayed} events)`);
+    this.transcript = { ...this.transcript, status: "running" };
+    this.setPhase("connected");
+    this.startStreaming();
   }
 
   subscribe(handler: (event: HarnessEvent) => void): () => void {
@@ -401,13 +475,22 @@ export class RemoteSession implements AgentSessionClient {
       return;
     }
 
+    this.applyEventRecord(parsed, { rehydrating: false });
+  }
+
+  /**
+   * Route one event payload (live SSE frame or replayed event-log entry) into
+   * the transcript. Returns true when a harness event was dispatched.
+   */
+  private applyEventRecord(parsed: Record<string, unknown>, opts: { rehydrating: boolean }): boolean {
     const harnessEvent = mapJobEventToHarnessEvent(parsed);
     if (harnessEvent) {
       // Service Bus → Processor → SQL doesn't guarantee strict ordering, so a
-      // message_update chunk can be persisted after its message_end. The reducer
-      // would open a fresh assistant bubble for the stray delta (an extra
-      // "Assistant:" fragment mid-reply) — message_end already carried the full
-      // text, so late deltas are dropped.
+      // message_update chunk can be persisted after its message_end (in the SSE
+      // stream *and* in the stored event log). The reducer would open a fresh
+      // assistant bubble for the stray delta (an extra "Assistant:" fragment
+      // mid-reply) — message_end already carried the full text, so late deltas
+      // are dropped.
       if (harnessEvent.type === "message_end") {
         this.completedTurns.add(harnessEvent.turnId);
       } else if (
@@ -419,16 +502,19 @@ export class RemoteSession implements AgentSessionClient {
         this.completedTurns.clear();
       } else if (harnessEvent.type === "message_update" && this.completedTurns.has(harnessEvent.turnId)) {
         this.debug(`dropped late message_update for completed turn ${harnessEvent.turnId}`);
-        return;
+        return false;
       }
-      // Any harness-level event means the worker is up and streaming.
-      if (this.phase !== "ended") this.setPhase("connected");
+      // Any live harness-level event means the worker is up and streaming.
+      // Replayed history says nothing about the worker's current state.
+      if (!opts.rehydrating && this.phase !== "ended") this.setPhase("connected");
       this.dispatch(harnessEvent);
-      return;
+      return true;
     }
 
     const line = describeJobLifecycleEvent(parsed);
-    if (line) this.pushLog(line);
+    // Skip provisioning noise when replaying history — only live progress matters.
+    if (line && !opts.rehydrating) this.pushLog(line);
+    return false;
   }
 
   private dispatch(event: HarnessEvent): void {

@@ -3,6 +3,7 @@
 import { createCLI } from "@bunli/core";
 import task from "./commands/task.ts";
 import job from "./commands/job.ts";
+import session from "./commands/session.ts";
 import git from "./commands/git.ts";
 import whoami from "./commands/whoami.ts";
 import login from "./commands/login.ts";
@@ -16,7 +17,7 @@ import commit from "./commands/commit.ts";
 import cmd from "./commands/cmd.ts";
 import config from "./commands/config.ts";
 
-const commandTree = [task, job, git, commit, cmd, config, whoami, login, logout, agent, pipeline];
+const commandTree = [task, job, session, git, commit, cmd, config, whoami, login, logout, agent, pipeline];
 
 // `orca agent --prompt` → `orca agent run --prompt` (backward compat).
 applyAgentArgvDefaults();
@@ -39,6 +40,7 @@ const cli = await createCLI({
 
 cli.command(task);
 cli.command(job);
+cli.command(session);
 cli.command(git);
 cli.command(commit);
 cli.command(cmd);

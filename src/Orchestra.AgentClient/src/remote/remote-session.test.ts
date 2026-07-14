@@ -4,6 +4,7 @@ import {
   createRemoteSession,
   describeJobLifecycleEvent,
   mapJobEventToHarnessEvent,
+  parseEventLogEntry,
   parseSseChunk,
 } from "./remote-session.js";
 
@@ -231,6 +232,94 @@ describe("RemoteSession", () => {
     expect(assistants).toHaveLength(1);
     expect(assistants[0].content).toBe("REMOTE SESSION OK.");
     session.dispose();
+  });
+
+  test("attach rehydrates the transcript from the event log and resumes SSE with ?since=", async () => {
+    const eventLog = [
+      { id: "e1", eventType: "job.created", data: "{}" },
+      { id: "e2", eventType: "turn_start", data: '{"type":"turn_start","turnId":1,"timestamp":1}' },
+      { id: "e3", eventType: "user.message", data: '{"type":"user.message","content":"hello","timestamp":1}' },
+      {
+        id: "e4",
+        eventType: "message_end",
+        data: '{"type":"message_end","turnId":1,"message":{"role":"assistant","content":[{"type":"text","text":"hi from history"}]}}',
+      },
+      // Late delta persisted out of order — must be dropped on replay too.
+      {
+        id: "e5",
+        eventType: "message_update",
+        data: '{"type":"message_update","turnId":1,"assistantMessageEvent":{"type":"text_delta","delta":"hi from"}}',
+      },
+    ];
+    const sseUrls: string[] = [];
+    const fetchImpl = (async (url: Parameters<typeof fetch>[0], init?: RequestInit) => {
+      const u = String(url);
+      if (u.endsWith("/api/sessions/job77") && (init?.method ?? "GET") === "GET") {
+        return Response.json({ id: "job77", status: "Running", branch: "feat/y" });
+      }
+      if (u.endsWith("/api/sessions/job77/event-log")) {
+        return Response.json(eventLog);
+      }
+      if (u.includes("/api/sessions/job77/events")) {
+        sseUrls.push(u);
+        return sseResponse(
+          'data: {"type":"message_end","turnId":2,"message":{"role":"assistant","content":[{"type":"text","text":"live reply"}]}}\nid: e6\n\n',
+        );
+      }
+      throw new Error(`unexpected fetch ${u}`);
+    }) as typeof fetch;
+
+    const session = new RemoteSession({ apiUrl: "http://api.test", token: "tok", jobId: "job77", fetchImpl });
+    await session.start();
+    await new Promise((r) => setTimeout(r, 50));
+
+    expect(session.connectionPhase).toBe("connected");
+    expect(sseUrls[0]).toContain("since=e5");
+    const assistants = session.getTranscript().messages.filter((m) => m.role === "assistant");
+    expect(assistants.map((m) => m.content)).toEqual(["hi from history", "live reply"]);
+    const users = session.getTranscript().messages.filter((m) => m.role === "user");
+    expect(users.map((m) => m.content)).toEqual(["hello"]);
+    session.dispose();
+  });
+
+  test("attach to an ended session replays history and reports ended without streaming", async () => {
+    let sseCalls = 0;
+    const fetchImpl = (async (url: Parameters<typeof fetch>[0]) => {
+      const u = String(url);
+      if (u.endsWith("/api/sessions/job88")) {
+        return Response.json({ id: "job88", status: "Cancelled", branch: "feat/z" });
+      }
+      if (u.endsWith("/api/sessions/job88/event-log")) {
+        return Response.json([
+          {
+            id: "e1",
+            eventType: "message_end",
+            data: '{"type":"message_end","turnId":1,"message":{"role":"assistant","content":[{"type":"text","text":"old reply"}]}}',
+          },
+        ]);
+      }
+      if (u.includes("/events")) {
+        sseCalls++;
+        return sseResponse("");
+      }
+      throw new Error(`unexpected fetch ${u}`);
+    }) as typeof fetch;
+
+    const session = new RemoteSession({ apiUrl: "http://api.test", token: "tok", jobId: "job88", fetchImpl });
+    await session.start();
+    expect(session.connectionPhase).toBe("ended");
+    expect(sseCalls).toBe(0);
+    const assistants = session.getTranscript().messages.filter((m) => m.role === "assistant");
+    expect(assistants.map((m) => m.content)).toEqual(["old reply"]);
+    session.dispose();
+  });
+
+  test("parseEventLogEntry injects the eventType when the payload lacks type", () => {
+    expect(parseEventLogEntry({ id: "1", eventType: "turn_start", data: '{"turnId":2}' })).toEqual({
+      type: "turn_start",
+      turnId: 2,
+    });
+    expect(parseEventLogEntry({ id: "1", eventType: "x", data: "not json" })).toBeNull();
   });
 
   test("createPullRequest posts to the pr endpoint", async () => {

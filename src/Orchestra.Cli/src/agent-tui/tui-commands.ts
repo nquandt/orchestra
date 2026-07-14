@@ -8,11 +8,11 @@ import { copyToClipboard } from "./clipboard.js";
 import { commitFromTui } from "./commit.js";
 import { latestAssistantText, rawTranscript, simplifiedTranscript } from "./transcript-export.js";
 import { ValidateTuiLogger } from "./validate-tui.js";
-import { remoteCommandAllowed, REMOTE_CONNECTING_HINT } from "./remote-ui.js";
+import { printDetachHint, remoteCommandAllowed, REMOTE_CONNECTING_HINT } from "./remote-ui.js";
 import type { RemoteConnectionPhase } from "@orchestra/agent-client";
 
 export const TUI_HELP_TEXT =
-  "/model <id> switch model · /models list deployments · /continue resume task · /new start fresh session · /copy last assistant reply · /copys simplified chat · /copya full transcript · /commit AI message · /commit q quick · /commitf force · /validate run workspace validation (auto-fix on failure) · /pr open pull request (remote sessions) · /help commands · /exit quit";
+  "/model <id> switch model · /models list deployments · /continue resume task · /new start fresh session · /copy last assistant reply · /copys simplified chat · /copya full transcript · /commit AI message · /commit q quick · /commitf force · /validate run workspace validation (auto-fix on failure) · /pr open pull request (remote sessions) · /end end remote session · /help commands · /exit quit (remote: detach, session keeps running)";
 
 /** TUI session: local harness or remote sandbox relay. */
 export type TuiSession = RunnableSession | RemoteSession;
@@ -142,15 +142,37 @@ export function createTuiCommandRegistry(): SlashCommandRegistry<TuiCommandDeps>
 
   registry.register({
     name: "exit",
-    description: "Quit the TUI",
+    description: "Quit the TUI (remote sessions detach and keep running — /end to end them)",
     handler: async (deps) => {
       deps.setInput("");
       const session = deps.sessionRef.current;
+      let detachedId: string | null = null;
       if (session) {
-        await session.abort().catch(() => undefined);
+        // Detach-by-default (spec/openspecs/session-attach.md): quitting the TUI
+        // leaves a remote session running on its sandbox; only /end cancels it.
+        if (isLocalSession(session)) {
+          await session.abort().catch(() => undefined);
+        } else {
+          detachedId = session.jobId;
+        }
         session.dispose();
         deps.sessionRef.current = null;
       }
+      deps.runtime.exit();
+      if (detachedId) printDetachHint(detachedId);
+    },
+  });
+
+  registry.register({
+    name: "end",
+    description: "End the remote session (worker pushes final state, sandbox is deleted) and quit",
+    handler: async (deps) => {
+      deps.setInput("");
+      const session = requireRemoteSession(deps, "end");
+      deps.setNotice("Ending remote session…");
+      await session.abort().catch(() => undefined);
+      session.dispose();
+      deps.sessionRef.current = null;
       deps.runtime.exit();
     },
   });

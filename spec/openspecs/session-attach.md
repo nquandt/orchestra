@@ -1,6 +1,6 @@
 # OpenSpec: Session Attach — reconnect, list, and detach for remote sessions
 
-**Status:** Proposed
+**Status:** Implemented (2026-07-13) — see Implementation notes
 **Owner:** Orchestra agent clients / API
 **Date:** 2026-07-13
 
@@ -41,6 +41,26 @@ The building blocks already exist: sessions survive on the sandbox independently
 - Start a session, send a message, quit the TUI, run `orca agent tui --attach <id>` from a fresh terminal: full transcript appears, a follow-up continues the same agent conversation.
 - `orca session list` shows the running session; after `/end`, it shows as ended and the sandbox is deleted.
 - Killing the TUI process (not `/end`) leaves the worker running — verified by sending a follow-up via the API afterward.
+
+## Implementation notes (2026-07-13)
+
+- **API:** `GET /api/sessions/{id}/event-log` added (sessions-scoped mirror of the
+  jobs endpoint) so attach never touches the `/api/jobs` surface.
+- **Client:** `RemoteSession.start()` with `opts.jobId` rehydrates: `GET
+  /api/sessions/{id}` (status check) → `GET …/event-log` → replay through the
+  same reordering-tolerant path as live SSE (`applyEventRecord`; late
+  `message_update` after `message_end` is dropped in history too) → SSE with
+  `?since=<last replayed id>`. Attaching to a terminal session renders the
+  transcript and reports "ended" without opening SSE.
+- **CLI:** `orca agent tui --attach <id>` (id is a positional, like `--remote
+  [branch]`); `orca session list [--all] / show <id> / end <id>`.
+- **TUI:** `/exit` and Ctrl+C detach remote sessions (dispose only; a reattach
+  hint with the session id prints after exit); `/end` performs cancel + exit.
+  Local sessions keep abort-on-exit.
+- **Deferred within this spec:** interactive picker for `--attach` with no id
+  (error directs to `orca session list`); `/sessions` inside the TUI; showing
+  the idle-timeout deadline (worker-side value isn't surfaced in the API yet);
+  the multi-client "another consumer is streaming" warning.
 
 ## Open questions
 

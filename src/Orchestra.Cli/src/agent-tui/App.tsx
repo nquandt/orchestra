@@ -8,7 +8,7 @@ import type { HarnessEvent } from "@orchestra/agent-client";
 import type { TranscriptState } from "@orchestra/agent-client";
 
 import { dispatchTuiCommand, isLocalSession, type TuiSession } from "./tui-commands.js";
-import { isRemoteConnecting, isRemoteReady, remoteConnectionLabel, remoteInputEnabled } from "./remote-ui.js";
+import { isRemoteConnecting, isRemoteReady, printDetachHint, remoteConnectionLabel, remoteInputEnabled } from "./remote-ui.js";
 import { isVagueFollowUp, ORCA_HOME, type RemoteConnectionPhase } from "@orchestra/agent-client";
 import { resolveToken } from "../lib/auth.ts";
 import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
@@ -41,13 +41,16 @@ const REMOTE_PHASE_TEXT: Record<RemoteConnectionPhase, string | null> = {
   ended: "Remote session ended",
 };
 
-/** Set when the TUI runs against a cloud sandbox (`--remote`). */
+/** Set when the TUI runs against a cloud sandbox (`--remote` / `--attach`). */
 export interface RemoteTuiConfig {
   apiUrl: string;
-  repoUrl: string;
-  branch: string;
+  /** Set when creating a new session (`--remote`). */
+  repoUrl?: string;
+  branch?: string;
   /** What branch preparation did (created/pushed/pulled), shown once at startup. */
   note?: string;
+  /** Set when reconnecting to a running session (`--attach <id>`). */
+  attachId?: string;
 }
 
 export interface AgentTuiProps {
@@ -98,16 +101,17 @@ export function AgentTuiApp({ prompt, cwd, model, autonomous, scratchDir, remote
   const makeSession = (): TuiSession => {
     if (remote) {
       const debugLog = makeRemoteDebugLogger(
-        `api=${remote.apiUrl} branch=${remote.branch} note=${remote.note ?? "(none)"}`,
+        `api=${remote.apiUrl} ${remote.attachId ? `attach=${remote.attachId}` : `branch=${remote.branch}`} note=${remote.note ?? "(none)"}`,
       );
       remoteLogRef.current = debugLog;
       return createRemoteSession({
         apiUrl: remote.apiUrl,
+        jobId: remote.attachId,
         repoUrl: remote.repoUrl,
         branch: remote.branch,
-        prompt: prompt?.trim() || undefined,
+        prompt: remote.attachId ? undefined : prompt?.trim() || undefined,
         model: activeModel,
-        title: `Remote session on ${remote.branch}`,
+        title: remote.branch ? `Remote session on ${remote.branch}` : undefined,
         token: async () => (await resolveToken(remote.apiUrl)).token ?? undefined,
         onDebug: debugLog,
       });
@@ -201,12 +205,21 @@ export function AgentTuiApp({ prompt, cwd, model, autonomous, scratchDir, remote
     if (key.ctrl && key.name === "c") {
       void (async () => {
         const session = sessionRef.current;
+        let detachedId: string | null = null;
         if (session) {
-          await session.abort().catch(() => undefined);
+          // Remote sessions detach on exit (spec/openspecs/session-attach.md):
+          // the sandbox keeps running until /end or its idle timeout. Only
+          // local sessions are aborted — their loop dies with this process.
+          if (isLocalSession(session)) {
+            await session.abort().catch(() => undefined);
+          } else {
+            detachedId = session.jobId;
+          }
           session.dispose();
           sessionRef.current = null;
         }
         runtime.exit();
+        if (detachedId) printDetachHint(detachedId);
       })();
       return;
     }
@@ -294,13 +307,13 @@ export function AgentTuiApp({ prompt, cwd, model, autonomous, scratchDir, remote
     : (transcript.model ?? activeModel ?? "local");
   const statusLine = [
     transcript.status,
-    remote ? `remote: ${remote.branch}${remoteSession?.jobId ? ` · job ${remoteSession.jobId}` : ""}${remoteStatus ? ` · ${remoteStatus}` : ""}` : null,
+    remote ? `remote: ${remote.branch ?? "attached"}${remoteSession?.jobId ? ` · session ${remoteSession.jobId}` : ""}${remoteStatus ? ` · ${remoteStatus}` : ""}` : null,
     transcript.contextUsage ? formatContextUsage(transcript.contextUsage) : null,
     cwd ? `cwd: ${cwd}` : "",
     `model: ${displayModel}`,
     "PgUp/PgDn scroll",
     "/copy clipboard",
-    "Ctrl+C abort",
+    remote ? "Ctrl+C detach · /end end session" : "Ctrl+C abort",
   ]
     .filter(Boolean)
     .join(" · ");

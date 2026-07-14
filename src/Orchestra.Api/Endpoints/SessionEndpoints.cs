@@ -105,6 +105,21 @@ public static class SessionEndpoints
             await JobEndpoints.StreamJobEventsAsync(ctx, id, since, jobs, events);
         });
 
+        // Persisted event history — attach replays this through the client-side
+        // reducer before resuming live SSE (spec/openspecs/session-attach.md).
+        app.MapGet("/api/sessions/{id}/event-log", async (
+            string id,
+            JobRepository jobs,
+            JobEventRepository jobEvents) =>
+        {
+            if (await GetSessionAsync(id, jobs) is null) return Results.NotFound();
+            var events = await jobEvents.GetByJobIdAsync(id);
+            return Results.Ok(events.Select(e => new JobEventLogEntryDto(
+                e.Id, e.JobId, e.EventType, e.Data, e.CreatedAt)));
+        })
+            .Produces<IEnumerable<JobEventLogEntryDto>>()
+            .Produces(StatusCodes.Status404NotFound);
+
         app.MapPost("/api/sessions/{id}/follow-up", async (
             string id,
             SteerRequest req,

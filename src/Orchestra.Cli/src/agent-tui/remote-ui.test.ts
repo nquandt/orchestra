@@ -57,9 +57,11 @@ describe("remoteCommandAllowed", () => {
     expect(remoteCommandAllowed("provisioning", "continue")).toBe(false);
   });
 
-  test("allows help, exit, and new while connecting", () => {
+  test("allows help, exit, new, and end while connecting", () => {
     expect(remoteCommandAllowed("creating", "help")).toBe(true);
     expect(remoteCommandAllowed("provisioning", "exit")).toBe(true);
     expect(remoteCommandAllowed("provisioning", "new")).toBe(true);
+    expect(remoteCommandAllowed("provisioning", "end")).toBe(true);
+    expect(remoteCommandAllowed("ended", "end")).toBe(true);
   });
 });
