@@ -6,6 +6,8 @@ import { EventsFeed } from './pages/EventsFeed'
 import { JobView } from './pages/JobView'
 import { ProjectsPage } from './pages/ProjectsPage'
 import { ReposPage } from './pages/ReposPage'
+import { SessionsPage } from './pages/SessionsPage'
+import { SessionView } from './pages/SessionView'
 
 // Root route
 const rootRoute = new RootRoute({
@@ -29,6 +31,24 @@ const jobDetailRoute = new Route({
 function JobDetailView() {
   const params = jobDetailRoute.useParams()
   return <JobView jobId={params.jobId} onBack={() => window.history.back()} />
+}
+
+// Sessions routes (interactive remote sessions — not jobs)
+const sessionsRoute = new Route({
+  getParentRoute: () => rootRoute,
+  path: '/sessions',
+  component: SessionsPage,
+})
+
+const sessionDetailRoute = new Route({
+  getParentRoute: () => rootRoute,
+  path: '/sessions/$sessionId',
+  component: SessionDetailView,
+})
+
+function SessionDetailView() {
+  const params = sessionDetailRoute.useParams()
+  return <SessionView sessionId={params.sessionId} onBack={() => window.history.back()} />
 }
 
 // Tasks route
@@ -63,6 +83,8 @@ const reposRoute = new Route({
 const routeTree = rootRoute.addChildren([
   jobsRoute,
   jobDetailRoute,
+  sessionsRoute,
+  sessionDetailRoute,
   tasksRoute,
   eventsRoute,
   projectsRoute,

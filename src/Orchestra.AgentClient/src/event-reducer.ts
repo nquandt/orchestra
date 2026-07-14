@@ -1,4 +1,6 @@
-import { stripNeedsHumanToken, extractAssistantText } from "@orchestra/harness";
+// Runtime imports come from the dependency-free turn-outcome subpath so browser
+// bundles (Orchestra.Web) never pull the full harness (agent SDK, Node APIs).
+import { stripNeedsHumanToken, extractAssistantText } from "@orchestra/harness/turn-outcome";
 import type { HarnessEvent } from "@orchestra/harness";
 import { formatCompactionMessage } from "./context-format.js";
 import type { HarnessStatus, TranscriptMessage, TranscriptState } from "./transcript-types.js";

@@ -473,6 +473,48 @@ export async function fetchTaskJobs(taskId: string): Promise<Job[]> {
 }
 
 // ---------------------------------------------------------------------------
+// Sessions (spec/openspecs/web-portal-agent.md Phase W1)
+// Interactive remote sessions — not jobs. Transcript streaming is handled by
+// RemoteSession from @orchestra/agent-client/remote, not by these helpers.
+// ---------------------------------------------------------------------------
+
+export interface Session {
+  id: string;
+  repoUrl: string;
+  branch: string;
+  status: string;
+  model: string;
+  prUrl?: string | null;
+  createdAt: string;
+  completedAt?: string | null;
+}
+
+export async function fetchSessions(): Promise<Session[]> {
+  const res = await apiFetch('/api/sessions');
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.detail || err.error || `Failed to load sessions (${res.status})`);
+  }
+  return res.json();
+}
+
+export async function fetchSession(id: string): Promise<Session | null> {
+  const res = await apiFetch(`/api/sessions/${id}`);
+  if (res.status === 404) return null;
+  if (!res.ok) throw new Error(`Failed to load session (${res.status})`);
+  return res.json();
+}
+
+/** End the session: the worker pushes its final state and exits (async — status flips a few seconds later). */
+export async function endSession(id: string): Promise<void> {
+  const res = await apiFetch(`/api/sessions/${id}`, { method: 'DELETE' });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.detail || err.error || `Failed to end session (${res.status})`);
+  }
+}
+
+// ---------------------------------------------------------------------------
 // Global Events Feed
 // ---------------------------------------------------------------------------
 

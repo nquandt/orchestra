@@ -15,10 +15,9 @@
     "noEmit": true,
     "jsx": "react-jsx",
 
-    /* Linting */
-    "noUnusedLocals": true,
-    "noUnusedParameters": true,
-    "erasableSyntaxOnly": true,
+    /* Linting — unused-vars is enforced by eslint. noUnusedLocals/
+       erasableSyntaxOnly are off because tsc also checks imported workspace
+       sources (@orchestra/agent-client -> harness) that don't hold to them. */
     "noFallthroughCasesInSwitch": true
   },
   "include": ["src"]

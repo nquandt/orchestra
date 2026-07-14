@@ -97,6 +97,7 @@
       "dependencies": {
         "@azure/msal-browser": "^3",
         "@azure/msal-react": "^2",
+        "@orchestra/agent-client": "workspace:*",
         "@orchestra/api-contract": "workspace:*",
         "@tanstack/react-router": "^1.170.11",
         "react": "^19.2.6",
