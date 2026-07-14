@@ -71,15 +71,25 @@ jobs:
             infra:
               - 'infra/**'
             worker:
+              # Everything baked into the worker image (see src/Orchestra.Worker/Dockerfile
+              # workspace COPYs) — not just the Worker package itself.
               - 'src/Orchestra.Worker/**'
+              - 'src/Orchestra.Agent/**'
+              - 'src/Orchestra.AgentClient/**'
+              - 'src/Orchestra.ApiContract/**'
+              - 'src/Orchestra.Cli/**'
+              - 'src/Orchestra.Harness/**'
+              - 'src/Orchestra.Pipeline/**'
 
       - name: Apply path-based deploy target
         if: github.event_name == 'push'
         run: |
+          # Targets are ADDITIVE — a commit touching both worker and API paths must
+          # deploy both (the old either/or here silently dropped an API change).
           if [ "${{ steps.paths.outputs.infra }}" = "true" ]; then
-            echo "value=infra" >> "$GITHUB_OUTPUT"
+            echo "value=full" >> "$GITHUB_OUTPUT"
           elif [ "${{ steps.paths.outputs.worker }}" = "true" ]; then
-            echo "value=worker" >> "$GITHUB_OUTPUT"
+            echo "value=all-images" >> "$GITHUB_OUTPUT"
           else
             echo "value=${{ steps.target.outputs.value }}" >> "$GITHUB_OUTPUT"
           fi
