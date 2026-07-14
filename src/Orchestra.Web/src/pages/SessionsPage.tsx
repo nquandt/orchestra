@@ -38,8 +38,11 @@ export function SessionsPage() {
       <div style={{ display: 'flex', alignItems: 'baseline', gap: '0.75rem', marginBottom: '0.75rem' }}>
         <h2 style={{ margin: 0, fontSize: '1.1rem' }}>Interactive Sessions</h2>
         <span style={{ color: '#8b949e', fontSize: '0.8rem' }}>
-          Live agent sessions on cloud sandboxes — start one with <code>orca agent tui --remote</code>
+          Live agent sessions on cloud sandboxes
         </span>
+        <Link to="/sessions/new" style={{ marginLeft: 'auto' }}>
+          <button style={{ backgroundColor: '#1f6feb' }}>+ New session</button>
+        </Link>
       </div>
 
       {error && <div style={{ color: '#f85149', marginBottom: '0.75rem' }}>{error}</div>}
@@ -73,8 +76,8 @@ export function SessionsPage() {
                   </Link>
                 </td>
                 <td style={{ padding: '6px 8px' }}><SessionStatusBadge status={s.status} /></td>
-                <td style={{ padding: '6px 8px' }}>{s.repoUrl.split('/').slice(-1)[0]}</td>
-                <td style={{ padding: '6px 8px', fontFamily: 'monospace' }}>🌿 {s.branch}</td>
+                <td style={{ padding: '6px 8px' }}>{s.repoUrl ? s.repoUrl.split('/').slice(-1)[0] : '💬 chat-only'}</td>
+                <td style={{ padding: '6px 8px', fontFamily: 'monospace' }}>{s.branch ? `🌿 ${s.branch}` : '—'}</td>
                 <td style={{ padding: '6px 8px' }}>{s.model}</td>
                 <td style={{ padding: '6px 8px', color: '#8b949e' }}>{new Date(s.createdAt).toLocaleString()}</td>
                 <td style={{ padding: '6px 8px' }}>

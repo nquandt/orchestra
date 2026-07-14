@@ -69,6 +69,10 @@ async function bootstrap(): Promise<void> {
   if (process.env.REPO_URL) {
     const ok = await prepareRepo();
     if (!ok) throw new Error("repository preparation failed — cannot run agent without git");
+  } else {
+    // Repo-less session (web-portal-agent.md Phase W3): the workspace is an
+    // empty ephemeral dir — no clone, no git protocol, no PR.
+    mkdirSync(process.env.ORCHESTRA_REPO_DIR || "/sandbox/repo", { recursive: true });
   }
 
   spillLargePrompt();

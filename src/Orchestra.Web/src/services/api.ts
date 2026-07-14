@@ -498,6 +498,23 @@ export async function fetchSessions(): Promise<Session[]> {
   return res.json();
 }
 
+/** Create a session from the portal: registry repo (repoIds, ≤1 for now) or repo-less. */
+export async function createSession(req: {
+  repoIds?: string[];
+  branch?: string;
+  prompt?: string;
+  model?: string;
+  projectId?: string;
+  title?: string;
+}): Promise<Session> {
+  const res = await apiFetch('/api/sessions', { method: 'POST', body: JSON.stringify(req) });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.detail || err.error || `Failed to create session (${res.status})`);
+  }
+  return res.json();
+}
+
 export async function fetchSession(id: string): Promise<Session | null> {
   const res = await apiFetch(`/api/sessions/${id}`);
   if (res.status === 404) return null;

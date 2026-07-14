@@ -140,13 +140,15 @@ export function SessionView({ sessionId, onBack }: { sessionId: string; onBack: 
             <input type="checkbox" checked={showLogs} onChange={toggleLogs} />
             Worker logs
           </label>
-          <button
-            onClick={handleCreatePr}
-            disabled={creatingPr}
-            style={{ backgroundColor: '#1a7f37', borderColor: '#1a7f37' }}
-          >
-            {creatingPr ? 'Creating PR…' : meta?.prUrl ? '🔀 View Pull Request' : '🔀 Create Pull Request'}
-          </button>
+          {meta?.repoUrl && (
+            <button
+              onClick={handleCreatePr}
+              disabled={creatingPr}
+              style={{ backgroundColor: '#1a7f37', borderColor: '#1a7f37' }}
+            >
+              {creatingPr ? 'Creating PR…' : meta?.prUrl ? '🔀 View Pull Request' : '🔀 Create Pull Request'}
+            </button>
+          )}
           {active && (
             <button onClick={handleEnd} disabled={ending}>{ending ? 'Ending…' : 'End session'}</button>
           )}
@@ -156,8 +158,12 @@ export function SessionView({ sessionId, onBack }: { sessionId: string; onBack: 
       {/* Meta */}
       {meta && (
         <div style={{ padding: '0.5rem 0', fontSize: '0.8rem', color: '#8b949e', display: 'flex', gap: '1rem', flexWrap: 'wrap', flexShrink: 0 }}>
-          <span>📦 {meta.repoUrl.split('/').slice(-1)[0]}</span>
-          <span style={{ fontFamily: 'monospace' }}>🌿 {meta.branch}</span>
+          {meta.repoUrl
+            ? <>
+                <span>📦 {meta.repoUrl.split('/').slice(-1)[0]}</span>
+                <span style={{ fontFamily: 'monospace' }}>🌿 {meta.branch}</span>
+              </>
+            : <span>💬 chat-only (no repo)</span>}
           <span>🤖 {transcript.model || meta.model}</span>
           <span>Created {new Date(meta.createdAt).toLocaleString()}</span>
         </div>

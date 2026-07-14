@@ -26,20 +26,38 @@ public static class SessionEndpoints
             JobRepository jobs,
             JobProjectService jobProjects,
             JobProvisioningService provisioner,
+            RepoRepository repos,
             TaskRepository tasks) =>
         {
-            if (string.IsNullOrWhiteSpace(req.RepoUrl))
-                return Results.BadRequest(new ErrorResponse("repoUrl is required"));
+            // Repo resolution (web-portal-agent.md Phase W3): RepoIds (registry) wins,
+            // then the CLI's RepoUrl; neither = a repo-less session (no clone, no git
+            // protocol, no PR — a plain chat agent on a sandbox).
+            var repoUrl = req.RepoUrl ?? "";
+            var credentialName = req.CredentialName;
+            if (req.RepoIds is { Length: > 0 })
+            {
+                if (req.RepoIds.Length > 1)
+                    return Results.BadRequest(new ErrorResponse("Multi-repo sessions are not supported yet — pass a single repoId"));
+                var repo = await repos.GetByIdAsync(req.RepoIds[0]);
+                if (repo is null)
+                    return Results.BadRequest(new ErrorResponse($"Unknown repo id '{req.RepoIds[0]}'"));
+                repoUrl = repo.Url;
+                credentialName ??= repo.CredentialName;
+            }
+            var hasRepo = !string.IsNullOrWhiteSpace(repoUrl);
+
             // Prompt may be empty: the worker starts in interactive wait mode and the
             // first follow-up becomes the opening message (lazy TUI sessions).
             // Sessions commit to their branch every turn — never the trunk.
-            if (RepoBranchResolver.IsDefaultBranch(req.Branch))
+            if (hasRepo && string.IsNullOrWhiteSpace(req.Branch))
+                return Results.BadRequest(new ErrorResponse("branch is required for sessions with a repo"));
+            if (hasRepo && RepoBranchResolver.IsDefaultBranch(req.Branch))
                 return Results.BadRequest(new ErrorResponse("Sessions require an explicit non-default branch"));
 
             // Synthetic task keeps the session attributable on the task board.
             var syntheticTask = new AgentTask
             {
-                Title = req.Title ?? $"Remote session on {req.Branch}",
+                Title = req.Title ?? (hasRepo ? $"Remote session on {req.Branch}" : "Chat session (no repo)"),
                 Description = "",
                 ProjectId = string.IsNullOrEmpty(req.ProjectId) ? RootProject.Id : req.ProjectId,
                 Mode = "interactive",
@@ -51,12 +69,12 @@ public static class SessionEndpoints
             var session = new Job
             {
                 TaskId = syntheticTask.Id,
-                RepoUrl = req.RepoUrl,
-                Branch = req.Branch!.Trim(),
+                RepoUrl = repoUrl,
+                Branch = hasRepo ? req.Branch!.Trim() : "",
                 Prompt = req.Prompt ?? "",
                 Model = req.Model ?? OrchestraDefaults.Model,
                 ProjectId = req.ProjectId,
-                CredentialName = req.CredentialName,
+                CredentialName = credentialName,
                 Status = JobStatuses.Queued,
                 SessionKind = JobSessionKinds.Remote,
             };
@@ -178,6 +196,9 @@ public static class SessionEndpoints
         {
             var session = await GetSessionAsync(id, jobs);
             if (session is null) return Results.NotFound();
+
+            if (string.IsNullOrWhiteSpace(session.RepoUrl))
+                return Results.BadRequest(new ErrorResponse("This session has no repository — nothing to open a PR from."));
 
             if (!string.IsNullOrEmpty(session.PrUrl))
                 return Results.Ok(new CreatePrResponse(session.PrUrl, null, null, true));

@@ -8,6 +8,7 @@ import { ProjectsPage } from './pages/ProjectsPage'
 import { ReposPage } from './pages/ReposPage'
 import { SessionsPage } from './pages/SessionsPage'
 import { SessionView } from './pages/SessionView'
+import { NewSessionPage } from './pages/NewSessionPage'
 
 // Root route
 const rootRoute = new RootRoute({
@@ -38,6 +39,12 @@ const sessionsRoute = new Route({
   getParentRoute: () => rootRoute,
   path: '/sessions',
   component: SessionsPage,
+})
+
+const newSessionRoute = new Route({
+  getParentRoute: () => rootRoute,
+  path: '/sessions/new',
+  component: NewSessionPage,
 })
 
 const sessionDetailRoute = new Route({
@@ -84,6 +91,7 @@ const routeTree = rootRoute.addChildren([
   jobsRoute,
   jobDetailRoute,
   sessionsRoute,
+  newSessionRoute,
   sessionDetailRoute,
   tasksRoute,
   eventsRoute,

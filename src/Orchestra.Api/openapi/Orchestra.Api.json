@@ -2184,14 +2184,13 @@
         }
       },
       "CreateSessionRequest": {
-        "required": [
-          "repoUrl",
-          "branch"
-        ],
         "type": "object",
         "properties": {
           "repoUrl": {
-            "type": "string"
+            "type": [
+              "null",
+              "string"
+            ]
           },
           "branch": {
             "type": [
@@ -2228,6 +2227,15 @@
               "null",
               "string"
             ]
+          },
+          "repoIds": {
+            "type": [
+              "null",
+              "array"
+            ],
+            "items": {
+              "type": "string"
+            }
           }
         }
       },

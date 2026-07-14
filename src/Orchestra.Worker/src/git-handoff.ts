@@ -244,6 +244,8 @@ function hasUnpushedCommits(ctx: WorkerContext): boolean {
 /** Commit + push the work branch if there are changes/unpushed commits. */
 export async function pushBranchIfChanged(ctx: WorkerContext, reason = "session end"): Promise<void> {
   const { workBranch } = ctx.cfg;
+  // Repo-less session: no git protocol at all — skip silently, not as a failure.
+  if (!process.env.REPO_URL) return;
   if (!existsSync(`${ctx.cfg.repoDir}/.git`)) {
     const error = `No git repository in ${ctx.cfg.repoDir} — push skipped`;
     ctx.log(error);
