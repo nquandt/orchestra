@@ -9,8 +9,27 @@ import type { TranscriptState } from "@orchestra/agent-client";
 
 import { dispatchTuiCommand, isLocalSession, type TuiSession } from "./tui-commands.js";
 import { isRemoteConnecting, isRemoteReady, remoteConnectionLabel, remoteInputEnabled } from "./remote-ui.js";
-import { isVagueFollowUp, type RemoteConnectionPhase } from "@orchestra/agent-client";
+import { isVagueFollowUp, ORCA_HOME, type RemoteConnectionPhase } from "@orchestra/agent-client";
 import { resolveToken } from "../lib/auth.ts";
+import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+
+/** Diagnostic trace for remote sessions — truncated at each session start. */
+export const REMOTE_TUI_LOG_PATH = join(ORCA_HOME, "remote-tui.log");
+
+function makeRemoteDebugLogger(header: string): (line: string) => void {
+  try {
+    mkdirSync(ORCA_HOME, { recursive: true });
+    writeFileSync(REMOTE_TUI_LOG_PATH, `--- remote TUI ${new Date().toISOString()} ${header}\n`);
+  } catch {
+    return () => {};
+  }
+  return (line) => {
+    try {
+      appendFileSync(REMOTE_TUI_LOG_PATH, `${line}\n`);
+    } catch {}
+  };
+}
 
 const SPINNER_FRAMES = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 
@@ -74,8 +93,14 @@ export function AgentTuiApp({ prompt, cwd, model, autonomous, scratchDir, remote
     if (remote?.note) setNotice(`Branch prep: ${remote.note}`);
   }, [remote]);
 
+  const remoteLogRef = useRef<((line: string) => void) | null>(null);
+
   const makeSession = (): TuiSession => {
     if (remote) {
+      const debugLog = makeRemoteDebugLogger(
+        `api=${remote.apiUrl} branch=${remote.branch} note=${remote.note ?? "(none)"}`,
+      );
+      remoteLogRef.current = debugLog;
       return createRemoteSession({
         apiUrl: remote.apiUrl,
         repoUrl: remote.repoUrl,
@@ -84,6 +109,7 @@ export function AgentTuiApp({ prompt, cwd, model, autonomous, scratchDir, remote
         model: activeModel,
         title: `Remote session on ${remote.branch}`,
         token: async () => (await resolveToken(remote.apiUrl)).token ?? undefined,
+        onDebug: debugLog,
       });
     }
     return createLocalSession({
@@ -129,7 +155,9 @@ export function AgentTuiApp({ prompt, cwd, model, autonomous, scratchDir, remote
         if (session.sessionDir) setSessionDir(session.sessionDir);
       }
     }).catch((err) => {
-      setError((err as Error).message);
+      const message = (err as Error).message;
+      remoteLogRef.current?.(`${new Date().toISOString()} start() FAILED: ${message}\n${(err as Error).stack ?? ""}`);
+      setError(message);
       setTranscript(session.getTranscript());
     });
     if (isLocalSession(session) && session.sessionDir) setSessionDir(session.sessionDir);
@@ -282,6 +310,7 @@ export function AgentTuiApp({ prompt, cwd, model, autonomous, scratchDir, remote
       <box border style={{ padding: 1, marginBottom: 1, flexShrink: 0 }}>
         <text content={`Orchestra Agent${remote ? " · REMOTE" : ""} · ${displayModel}`} />
         {sessionDir ? <text content={`Log: ${sessionDir}/session.log`} /> : null}
+        {remote ? <text content={`Debug log: ${REMOTE_TUI_LOG_PATH}`} /> : null}
       </box>
 
       {remote && !remoteReady && remotePhase && REMOTE_PHASE_TEXT[remotePhase] ? (

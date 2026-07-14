@@ -14,17 +14,32 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
-command -v jq >/dev/null 2>&1 || { echo "link-workspace-packages: jq required" >&2; exit 1; }
-
 mkdir -p "$ROOT/node_modules/@orchestra"
+
+# MSYS `ln -s` on Windows creates reparse points Bun can't read (EACCES).
+# Use real NTFS junctions there; plain symlinks elsewhere.
+link_dir() {
+  local src="$1" dst="$2"
+  if [[ "${OS:-}" == "Windows_NT" ]]; then
+    rm -rf "$dst"
+    local win_src win_dst
+    win_src="$(cygpath -w "$src")"
+    win_dst="$(cygpath -w "$dst")"
+    # `//J` survives MSYS path mangling (cmd sees `/J`); separate args keep spaces intact.
+    cmd //c mklink //J "$win_dst" "$win_src" >/dev/null
+  else
+    ln -sfn "$src" "$dst"
+  fi
+}
 
 for pkg_json in "$ROOT"/src/Orchestra.*/package.json; do
   [[ -f "$pkg_json" ]] || continue
-  name="$(jq -r '.name // empty' "$pkg_json")"
+  # No jq dependency — postinstall must work on a bare machine.
+  name="$(sed -n 's/.*"name"[[:space:]]*:[[:space:]]*"\(@orchestra\/[^"]*\)".*/\1/p' "$pkg_json" | head -1)"
   [[ "$name" == @orchestra/* ]] || continue
   short="${name#@orchestra/}"
   src_dir="$(cd "$(dirname "$pkg_json")" && pwd)"
-  ln -sfn "$src_dir" "$ROOT/node_modules/@orchestra/$short"
+  link_dir "$src_dir" "$ROOT/node_modules/@orchestra/$short"
 done
 
 # Nested packages: drop @orchestra links so resolution hoists to root (live src).

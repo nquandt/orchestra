@@ -73,6 +73,8 @@ export interface RemoteSessionOptions {
   projectId?: string;
   credentialName?: string;
   onEvent?: (event: HarnessEvent) => void;
+  /** Diagnostic trace (API calls, SSE lifecycle, phase changes). Callers persist it. */
+  onDebug?: (line: string) => void;
   /** Injected for tests. */
   fetchImpl?: typeof fetch;
 }

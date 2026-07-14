@@ -176,10 +176,22 @@ export class RemoteSession implements AgentSessionClient {
     return this.phase;
   }
 
+  private debug(line: string): void {
+    try {
+      this.opts.onDebug?.(`${new Date().toISOString()} ${line}`);
+    } catch {
+      /* diagnostics must never break the session */
+    }
+  }
+
   /** Create the job and begin streaming. Provisions the sandbox immediately so the
    *  TUI can show a connecting state; an empty prompt starts the worker in
    *  interactive wait-for-follow-up mode (see agent-harness skipInitialTurn). */
   async start(): Promise<void> {
+    this.debug(
+      `start() apiUrl=${this.opts.apiUrl} repo=${this.opts.repoUrl ?? "(none)"} branch=${this.opts.branch ?? "(none)"} ` +
+        `promptLen=${this.opts.prompt?.trim().length ?? 0} jobId=${this.jobIdValue ?? "(new)"}`,
+    );
     if (this.jobIdValue) {
       this.startStreaming();
       return;
@@ -293,6 +305,7 @@ export class RemoteSession implements AgentSessionClient {
 
   private setPhase(phase: RemoteConnectionPhase): void {
     if (this.phase === phase) return;
+    this.debug(`phase ${this.phase} → ${phase}`);
     this.phase = phase;
     this.notify();
     if (phase === "connected") {
@@ -329,10 +342,12 @@ export class RemoteSession implements AgentSessionClient {
         const token = await this.resolveToken();
         if (token) headers.Authorization = `Bearer ${token}`;
         const since = this.lastEventId ? `?since=${encodeURIComponent(this.lastEventId)}` : "";
+        this.debug(`SSE connect /api/jobs/${jobId}/events${since} token=${token ? `yes(${token.length})` : "NO"}`);
         const res = await this.fetchImpl(`${this.opts.apiUrl}/api/jobs/${jobId}/events${since}`, {
           headers,
           signal: this.streamAbort.signal,
         });
+        this.debug(`SSE response status=${res.status} hasBody=${!!res.body}`);
         if (!res.ok || !res.body) throw new Error(`SSE connect failed (${res.status})`);
 
         this.streamRetryLogged = false;
@@ -348,7 +363,9 @@ export class RemoteSession implements AgentSessionClient {
           for (const evt of events) this.handleSseEvent(evt);
           if (this.terminal) return;
         }
-      } catch {
+        this.debug("SSE stream ended (reader done)");
+      } catch (err) {
+        this.debug(`SSE error: ${(err as Error).message ?? String(err)} (disposed=${this.disposed} terminal=${this.terminal})`);
         if (this.disposed || this.terminal) return;
         if (!this.streamRetryLogged && this.phase === "provisioning") {
           this.streamRetryLogged = true;
@@ -427,16 +444,25 @@ export class RemoteSession implements AgentSessionClient {
     const headers: Record<string, string> = { "Content-Type": "application/json" };
     const token = await this.resolveToken();
     if (token) headers.Authorization = `Bearer ${token}`;
-    const res = await this.fetchImpl(`${this.opts.apiUrl}${path}`, {
-      method,
-      headers,
-      body: body === undefined ? undefined : JSON.stringify(body),
-    });
+    this.debug(`API ${method} ${path} token=${token ? `yes(${token.length})` : "NO"}`);
+    let res: Response;
+    try {
+      res = await this.fetchImpl(`${this.opts.apiUrl}${path}`, {
+        method,
+        headers,
+        body: body === undefined ? undefined : JSON.stringify(body),
+      });
+    } catch (err) {
+      this.debug(`API ${method} ${path} network error: ${(err as Error).message}`);
+      throw new Error(`Cannot reach Orchestra API at ${this.opts.apiUrl}: ${(err as Error).message}`);
+    }
+    this.debug(`API ${method} ${path} → ${res.status}`);
     if (!res.ok) {
       let detail = "";
       try {
         detail = (await res.text()).slice(0, 300);
       } catch {}
+      this.debug(`API ${method} ${path} error body: ${detail || "(empty)"}`);
       throw new Error(`API ${method} ${path} failed (${res.status})${detail ? `: ${detail}` : ""}`);
     }
     if (res.status === 204) return null;
