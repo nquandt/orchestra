@@ -1,6 +1,6 @@
 # OpenSpec: Sessions view in the web UI
 
-**Status:** Proposed
+**Status:** Proposed — absorbed as Phase W1 of [web-portal-agent.md](web-portal-agent.md)
 **Owner:** Orchestra web
 **Date:** 2026-07-13
 
