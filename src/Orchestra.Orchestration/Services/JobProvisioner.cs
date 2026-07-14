@@ -47,7 +47,8 @@ public class JobProvisioner
             job.Status = JobStatuses.Provisioning;
             await _jobs.UpdateAsync(job);
 
-            if (RepoBranchResolver.IsDefaultBranch(job.Branch))
+            // Repo-less sessions have no repo/branch — nothing to resolve or clone.
+            if (!string.IsNullOrWhiteSpace(job.RepoUrl) && RepoBranchResolver.IsDefaultBranch(job.Branch))
                 await _jobProjects.ResolveJobBranchAsync(job, job.Branch);
 
             var gitCredential = await _creds.ResolveCredentialAsync(job.CredentialName, job.RepoUrl);
