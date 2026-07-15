@@ -133,6 +133,22 @@ public class AcaSandboxService : ISandboxService
             AddEnv("REPO_BRANCH", job.Branch);
         }
 
+        // Multi-repo job (web-portal-agent.md Phase W4): the worker clones each
+        // manifest entry into /sandbox/repos/<name>. Same work branch in all.
+        var jobRepos = job.GetRepos();
+        if (jobRepos.Count > 1)
+        {
+            var manifest = jobRepos.Select(r => new
+            {
+                name = r.Name,
+                dir = $"/sandbox/repos/{r.Name}",
+                url = r.Url,
+                branch = string.IsNullOrWhiteSpace(r.Branch) ? job.Branch : r.Branch,
+                description = r.Description,
+            });
+            AddEnv("ORCHESTRA_REPOS", System.Text.Json.JsonSerializer.Serialize(manifest));
+        }
+
         if (credential != null)
         {
             AddEnv("GIT_CREDENTIAL_NAME", credential.Name);

@@ -106,6 +106,10 @@ export function describeJobLifecycleEvent(evt: Record<string, unknown>): string 
       return `Push failed: ${evt.error}`;
     case "session.remote-sync":
       return `Synced remote commits on ${evt.branch} (${evt.outcome})`;
+    case "session.repo-added":
+      return `Repo added to session: ${evt.repo} (${evt.dir})`;
+    case "session.repo-add-failed":
+      return `Failed to add repo ${evt.repo}`;
     case "pr.created":
       return `Pull request created: ${evt.url}`;
     case "job.handoff":

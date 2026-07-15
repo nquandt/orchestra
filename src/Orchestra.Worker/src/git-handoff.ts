@@ -12,10 +12,10 @@ import { isOrchestrationOnlyPrompt } from "@orchestra/harness";
 import { stripNeedsHumanToken } from "@orchestra/harness";
 import type { HandoffObject, PrDraft } from "./types.js";
 
-/** Run git in the repo dir, redacting secrets from any thrown error. */
-export function git(ctx: WorkerContext, args: string[]): string {
+/** Run git in a specific dir, redacting secrets from any thrown error. */
+export function gitAt(dir: string, args: string[]): string {
   try {
-    return execFileSync("git", args, { cwd: ctx.cfg.repoDir, encoding: "utf8" }).trim();
+    return execFileSync("git", args, { cwd: dir, encoding: "utf8" }).trim();
   } catch (err) {
     const e = err as { stderr?: { toString?: () => string }; message?: string };
     const stderr = e.stderr?.toString?.() ?? "";
@@ -24,12 +24,21 @@ export function git(ctx: WorkerContext, args: string[]): string {
   }
 }
 
-export function gitTry(ctx: WorkerContext, args: string[]): string | null {
+export function gitTryAt(dir: string, args: string[]): string | null {
   try {
-    return git(ctx, args);
+    return gitAt(dir, args);
   } catch {
     return null;
   }
+}
+
+/** Run git in the primary repo dir, redacting secrets from any thrown error. */
+export function git(ctx: WorkerContext, args: string[]): string {
+  return gitAt(ctx.cfg.repoDir, args);
+}
+
+export function gitTry(ctx: WorkerContext, args: string[]): string | null {
+  return gitTryAt(ctx.cfg.repoDir, args);
 }
 
 function trunkBranch(ctx: WorkerContext): string {
@@ -241,9 +250,68 @@ function hasUnpushedCommits(ctx: WorkerContext): boolean {
   return localHead !== remoteRef;
 }
 
+/**
+ * Multi-repo push (Phase W4): commit+push each manifest repo that changed, on
+ * the shared work branch. Events carry a `repo` field so the API can open one
+ * PR per changed repo. Reuses the dir-parameterized git helpers; each repo is
+ * independent (one failing doesn't block the others).
+ */
+async function pushManifestRepos(ctx: WorkerContext, reason: string): Promise<void> {
+  const { workBranch } = ctx.cfg;
+  for (const repo of ctx.cfg.repos ?? []) {
+    const dir = repo.dir;
+    if (!existsSync(`${dir}/.git`)) {
+      ctx.log(`Repo ${repo.name}: no git repository at ${dir} — push skipped`);
+      continue;
+    }
+    try {
+      // Clean remote (drop any PAT), then fetch the work branch for FF checks.
+      const base = stripGitCredentials(repo.url);
+      gitTryAt(dir, ["remote", "set-url", "origin", base]);
+      gitTryAt(dir, ["fetch", "origin", workBranch, "--prune"]);
+
+      const status = gitTryAt(dir, ["status", "--porcelain"]) ?? "";
+      if (status) {
+        const message = buildCommitMessage(ctx);
+        ctx.log(`Repo ${repo.name}: committing ${status.split("\n").length} changed file(s) (${reason})`);
+        gitAt(dir, ["add", "-A"]);
+        gitAt(dir, ["commit", "-m", message]);
+      }
+
+      const head = gitAt(dir, ["rev-parse", "HEAD"]);
+      const remoteRef = gitTryAt(dir, ["rev-parse", "--verify", `origin/${workBranch}`]);
+      if (!status && remoteRef && head === remoteRef) {
+        ctx.log(`Repo ${repo.name}: no changes to push (${reason})`);
+        await ctx.emit("git.no-changes", {
+          type: "git.no-changes", jobId: ctx.cfg.jobId, repo: repo.name, branch: workBranch, reason,
+        });
+        continue;
+      }
+
+      ctx.log(`Repo ${repo.name}: pushing ${workBranch} (${reason})...`);
+      gitAt(dir, ["push", "-u", "origin", `HEAD:${workBranch}`]);
+      ctx.log(`Repo ${repo.name}: pushed ${head.slice(0, 7)}`);
+      await ctx.emit("git.branch-pushed", {
+        type: "git.branch-pushed", jobId: ctx.cfg.jobId, repo: repo.name, branch: workBranch, commitSha: head, reason,
+      });
+    } catch (err) {
+      const msg = redactSecrets((err as { message?: string })?.message ?? String(err));
+      ctx.logError(`Repo ${repo.name}: git push failed (${reason})`, { message: msg });
+      await ctx.emit("git.push-failed", {
+        type: "git.push-failed", jobId: ctx.cfg.jobId, repo: repo.name, branch: workBranch, error: msg, reason,
+      });
+    }
+  }
+}
+
 /** Commit + push the work branch if there are changes/unpushed commits. */
 export async function pushBranchIfChanged(ctx: WorkerContext, reason = "session end"): Promise<void> {
   const { workBranch } = ctx.cfg;
+  // Multi-repo job: push each manifest repo (Phase W4).
+  if ((ctx.cfg.repos ?? []).length > 0) {
+    await pushManifestRepos(ctx, reason);
+    return;
+  }
   // Repo-less session: no git protocol at all — skip silently, not as a failure.
   if (!process.env.REPO_URL) return;
   if (!existsSync(`${ctx.cfg.repoDir}/.git`)) {

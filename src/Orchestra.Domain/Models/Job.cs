@@ -31,6 +31,34 @@ public class Job
     public bool IsArchived { get; set; }
     /// <summary>Null/absent = autonomous job; <see cref="JobSessionKinds.Remote"/> = interactive remote session.</summary>
     public string? SessionKind { get; set; }
+
+    /// <summary>
+    /// Multi-repo snapshot (JSON list of <see cref="JobRepo"/>). Null = legacy
+    /// single-repo job described by <see cref="RepoUrl"/>/<see cref="Branch"/>.
+    /// The first entry mirrors RepoUrl for back-compat.
+    /// </summary>
+    public string? ReposJson { get; set; }
+
+    public List<JobRepo> GetRepos()
+    {
+        if (string.IsNullOrWhiteSpace(ReposJson)) return [];
+        try
+        {
+            return System.Text.Json.JsonSerializer.Deserialize<List<JobRepo>>(
+                ReposJson, JobRepo.JsonOptions) ?? [];
+        }
+        catch { return []; }
+    }
+
+    public void SetRepos(List<JobRepo> repos) =>
+        ReposJson = System.Text.Json.JsonSerializer.Serialize(repos, JobRepo.JsonOptions);
+}
+
+/// <summary>One repo in a multi-repo job snapshot (jobs stay self-contained).</summary>
+public record JobRepo(string Name, string Url, string Branch, string? CredentialName = null, string? Description = null, string? PrUrl = null)
+{
+    public static readonly System.Text.Json.JsonSerializerOptions JsonOptions =
+        new(System.Text.Json.JsonSerializerDefaults.Web);
 }
 
 public static class JobSessionKinds

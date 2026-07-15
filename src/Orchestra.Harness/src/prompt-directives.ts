@@ -12,6 +12,21 @@ function pathsDirective(cfg: HarnessConfig): string {
 - Do NOT add orchestration or batch scripts to the repo (e.g. no scripts/create-*-tasks.sh in the clone).`;
 }
 
+function reposDirective(cfg: HarnessConfig): string {
+  const repos = cfg.repos ?? [];
+  if (repos.length < 2) return "";
+  const lines = repos.map(
+    (r) => `- ${r.dir} (${r.name}${r.description ? ` — ${r.description}` : ""}), branch ${r.branch}`,
+  );
+  return [
+    `MULTI-REPO CHECKOUT — this job spans ${repos.length} repositories:`,
+    ...lines,
+    `- Each repo is a separate git checkout on the same work branch. Edit files in whichever repos the task requires.`,
+    `- Orchestra commits and pushes each repo you change at the turn boundary and opens one pull request per changed repo — do NOT run git yourself.`,
+    `- ${cfg.cwd} is the checkout root; use the per-repo paths above when editing.`,
+  ].join("\n");
+}
+
 function autonomousDirective(cfg: HarnessConfig): string {
   return `ORCHESTRA AUTONOMOUS MODE — follow strictly:
 - Do NOT ask the user clarifying questions in prose. Make reasonable decisions and proceed.
@@ -51,6 +66,8 @@ function taskNotesDirective(taskId: string | undefined): string {
 /** Build the full prompt: directives joined with the user's prompt. */
 export function buildPrompt(cfg: HarnessConfig, userPrompt: string): string {
   const parts = [pathsDirective(cfg), validationDirective("worker")];
+  const repos = reposDirective(cfg);
+  if (repos) parts.push(repos);
   if (cfg.mode === "autonomous") parts.push(autonomousDirective(cfg));
   const taskNotes = taskNotesDirective(cfg.taskId);
   if (taskNotes) parts.push(taskNotes);

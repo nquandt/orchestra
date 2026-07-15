@@ -4,7 +4,8 @@ import type { Config } from "./config.js";
 export function toHarnessConfig(cfg: Config): HarnessConfig {
   return {
     mode: cfg.autonomousMode ? "autonomous" : "interactive",
-    cwd: cfg.repoDir,
+    cwd: cfg.workspaceDir,
+    repos: cfg.repos.map((r) => ({ name: r.name, dir: r.dir, branch: r.branch, description: r.description })),
     scratchDir: cfg.scratchDir,
     scriptScratchDir: cfg.scriptScratchDir,
     initialPrompt: cfg.prompt,

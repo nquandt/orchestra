@@ -1,7 +1,10 @@
 # OpenSpec: Web Portal Agent — browser-based interactive sessions
 
-**Status:** Phase W1 implemented (2026-07-14: /sessions list + detail with attach,
-follow-up composer, End/PR actions — see sessions-web-ui.md notes); W2+ proposed
+**Status:** Phases W1–W5 implemented (2026-07-14). W1 sessions list/detail + attach;
+W2 markdown chat + follow-up origin + JobView reducer migration; W3 create-from-web +
+repo-less sessions; W4 multi-repo sessions (denormalized repo snapshot, per-repo
+branch/commit/push, one PR per changed repo, agent manifest directive); W5 mid-session
+repo add (UI + `add_repo` command; agent-side `add_repo` tool still deferred — see notes).
 **Owner:** Orchestra web / agent clients
 **Date:** 2026-07-14
 

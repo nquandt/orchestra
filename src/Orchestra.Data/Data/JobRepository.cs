@@ -117,11 +117,11 @@ public class JobRepository
             INSERT INTO Jobs (Id, ProjectId, TaskId, RepoUrl, Branch, Prompt, Model,
                 Status, ContainerId, ContainerHost, ContainerPort, CredentialName,
                 CreatedBy, CreatedAt, StartedAt, CompletedAt, ResultSummary, ErrorMessage,
-                WorkBranch, GitCommitSha, PrUrl, PrDescription, PrId, PrProvider, PrStatus, PrStatusCheckedAt, SessionKind)
+                WorkBranch, GitCommitSha, PrUrl, PrDescription, PrId, PrProvider, PrStatus, PrStatusCheckedAt, SessionKind, ReposJson)
             VALUES (@Id, @ProjectId, @TaskId, @RepoUrl, @Branch, @Prompt, @Model,
                 @Status, @ContainerId, @ContainerHost, @ContainerPort, @CredentialName,
                 @CreatedBy, @CreatedAt, @StartedAt, @CompletedAt, @ResultSummary, @ErrorMessage,
-                @WorkBranch, @GitCommitSha, @PrUrl, @PrDescription, @PrId, @PrProvider, @PrStatus, @PrStatusCheckedAt, @SessionKind)
+                @WorkBranch, @GitCommitSha, @PrUrl, @PrDescription, @PrId, @PrProvider, @PrStatus, @PrStatusCheckedAt, @SessionKind, @ReposJson)
             """, job);
     }
 
@@ -151,7 +151,8 @@ public class JobRepository
                 PrProvider = @PrProvider,
                 PrStatus = @PrStatus,
                 PrStatusCheckedAt = @PrStatusCheckedAt,
-                SessionKind = @SessionKind
+                SessionKind = @SessionKind,
+                ReposJson = @ReposJson
             WHERE Id = @Id
             """, job);
     }

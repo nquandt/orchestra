@@ -8,6 +8,15 @@
 import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
+/** One repo of a multi-repo job (env ORCHESTRA_REPOS manifest entry). */
+export interface WorkerRepo {
+  name: string;
+  dir: string;
+  url: string;
+  branch: string;
+  description?: string;
+}
+
 export interface Config {
   jobId: string;
   prompt: string;
@@ -17,6 +26,10 @@ export interface Config {
   sbEnabled: boolean;
 
   repoDir: string;
+  /** Agent working directory: the repo dir (≤1 repo) or the repos parent (multi). */
+  workspaceDir: string;
+  /** Multi-repo manifest (mutable — mid-session repo adds append here). Empty = legacy single-repo env. */
+  repos: WorkerRepo[];
   scratchDir: string;
   scriptScratchDir: string;
 
@@ -39,6 +52,26 @@ export interface Config {
   rateLimitMaxDelayMs: number;
 
   requestedModel: string;
+}
+
+/** Parse the ORCHESTRA_REPOS manifest ([{name,dir?,url,branch,description}]). */
+export function parseReposManifest(raw: string | undefined): WorkerRepo[] {
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw) as Array<Partial<WorkerRepo>>;
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter((r) => r?.name && r?.url)
+      .map((r) => ({
+        name: String(r.name),
+        dir: r.dir || `/sandbox/repos/${r.name}`,
+        url: String(r.url),
+        branch: String(r.branch || "main"),
+        description: r.description ? String(r.description) : undefined,
+      }));
+  } catch {
+    return [];
+  }
 }
 
 function intEnv(name: string, fallback: number): number {
@@ -69,9 +102,12 @@ export function loadConfig(): Config {
   const sbConn = process.env.SERVICE_BUS_CONNECTION ?? "";
   const sbEnabled = sbConn.includes("Endpoint=");
 
-  const repoDir =
-    process.env.ORCHESTRA_REPO_DIR ||
-    (existsSync("/sandbox/repo/.git") ? "/sandbox/repo" : "/workspace");
+  const repos = parseReposManifest(process.env.ORCHESTRA_REPOS);
+  const repoDir = repos.length > 0
+    ? repos[0].dir
+    : process.env.ORCHESTRA_REPO_DIR ||
+      (existsSync("/sandbox/repo/.git") ? "/sandbox/repo" : "/workspace");
+  const workspaceDir = repos.length > 1 ? (process.env.ORCHESTRA_REPOS_ROOT || "/sandbox/repos") : repoDir;
   const scratchDir = process.env.ORCHESTRA_SCRATCH_DIR || "/sandbox/.orchestra";
   const scriptScratchDir = join(scratchDir, "scripts");
   mkdirSync(scriptScratchDir, { recursive: true });
@@ -85,6 +121,8 @@ export function loadConfig(): Config {
     sbConn,
     sbEnabled,
     repoDir,
+    workspaceDir,
+    repos,
     scratchDir,
     scriptScratchDir,
     workBranch: process.env.ORCHESTRA_WORK_BRANCH || process.env.ORCHESTRA_BRANCH || `orchestra/${jobId}`,

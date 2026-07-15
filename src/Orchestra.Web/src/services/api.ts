@@ -478,6 +478,13 @@ export async function fetchTaskJobs(taskId: string): Promise<Job[]> {
 // RemoteSession from @orchestra/agent-client/remote, not by these helpers.
 // ---------------------------------------------------------------------------
 
+export interface SessionRepo {
+  name: string;
+  url: string;
+  branch: string;
+  prUrl?: string | null;
+}
+
 export interface Session {
   id: string;
   repoUrl: string;
@@ -487,6 +494,21 @@ export interface Session {
   prUrl?: string | null;
   createdAt: string;
   completedAt?: string | null;
+  /** Present for multi-repo sessions (Phase W4); null/absent for single/no-repo. */
+  repos?: SessionRepo[] | null;
+}
+
+/** Add a repo to a running session (Phase W5): registry id, applied at the next turn boundary. */
+export async function addSessionRepo(id: string, repoId: string): Promise<Session> {
+  const res = await apiFetch(`/api/sessions/${id}/repos`, {
+    method: 'POST',
+    body: JSON.stringify({ repoId }),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.detail || err.error || `Failed to add repo (${res.status})`);
+  }
+  return res.json();
 }
 
 export async function fetchSessions(): Promise<Session[]> {

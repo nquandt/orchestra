@@ -161,6 +161,129 @@ public class JobPullRequestService
         }
     }
 
+    /// <summary>
+    /// Multi-repo jobs/sessions (web-portal-agent.md Phase W4): one PR per repo
+    /// that pushed commits. Per-repo PR urls persist in the job's repo snapshot
+    /// (ReposJson); the first created PR also fills the legacy PrUrl fields.
+    /// </summary>
+    public async Task<List<JobRepo>> TryCreateForReposAsync(
+        Job job,
+        JobRepository jobs,
+        JobEventRepository jobEvents,
+        string? titleOverride = null,
+        string? descriptionOverride = null,
+        CancellationToken ct = default)
+    {
+        var snapshot = job.GetRepos();
+        if (snapshot.Count == 0) return snapshot;
+
+        // Which repos actually pushed? The worker tags multi-repo git events with `repo`.
+        var events = await jobEvents.GetByJobIdAsync(job.Id);
+        var pushedByRepo = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var evt in events.Where(e => e.EventType == "git.branch-pushed"))
+        {
+            try
+            {
+                var data = JsonSerializer.Deserialize<Dictionary<string, JsonElement>>(evt.Data ?? "{}");
+                if (data is null) continue;
+                var repoName = data.TryGetValue("repo", out var r) ? r.GetString() : null;
+                var sha = data.TryGetValue("commitSha", out var c) ? c.GetString() : null;
+                // Untagged events belong to the primary (first) repo.
+                pushedByRepo[repoName ?? snapshot[0].Name] = sha ?? "";
+            }
+            catch { /* malformed event data — ignore */ }
+        }
+
+        var title = titleOverride ?? await ResolvePrTitleAsync(job, tasks: null, handoffData: null, ct);
+        var updated = new List<JobRepo>(snapshot);
+        var changed = false;
+
+        for (var i = 0; i < updated.Count; i++)
+        {
+            var repo = updated[i];
+            if (!string.IsNullOrEmpty(repo.PrUrl)) continue;               // already has a PR
+            if (!pushedByRepo.TryGetValue(repo.Name, out var sha)) continue; // no commits pushed
+
+            var target = await _jobProjects.ResolveDefaultBranchAsync(repo.Url, job.ProjectId, repo.CredentialName ?? job.CredentialName, ct);
+            if (string.Equals(target.Branch, repo.Branch, StringComparison.OrdinalIgnoreCase))
+            {
+                _logger.LogWarning("Job {JobId} repo {Repo}: work branch is the default branch — skipping PR", job.Id, repo.Name);
+                continue;
+            }
+
+            var credential = await _creds.ResolveCredentialAsync(repo.CredentialName ?? job.CredentialName, repo.Url, ct);
+            if (credential is null)
+            {
+                _logger.LogWarning("Job {JobId} repo {Repo}: no credential — skipping PR", job.Id, repo.Name);
+                continue;
+            }
+
+            // Transient view of the job scoped to this repo — PullRequestService only
+            // reads RepoUrl / WorkBranch (source) / Branch (target).
+            var scoped = new Job
+            {
+                Id = job.Id,
+                RepoUrl = repo.Url,
+                WorkBranch = repo.Branch,
+                Branch = target.Branch,
+                GitCommitSha = string.IsNullOrEmpty(sha) ? job.GitCommitSha : sha,
+                Prompt = job.Prompt,
+                ResultSummary = job.ResultSummary,
+                PrDescription = job.PrDescription,
+                CredentialName = repo.CredentialName ?? job.CredentialName,
+                ProjectId = job.ProjectId,
+                SessionKind = job.SessionKind,
+            };
+
+            try
+            {
+                var result = await _prService.CreatePullRequestAsync(scoped, credential, title, descriptionOverride, ct);
+                updated[i] = repo with { PrUrl = result.Url };
+                changed = true;
+
+                await jobEvents.AppendAsync(new JobEvent
+                {
+                    Id = Guid.NewGuid().ToString("N")[..12],
+                    JobId = job.Id,
+                    EventType = "pr.created",
+                    Data = JsonSerializer.Serialize(new
+                    {
+                        type = "pr.created",
+                        jobId = job.Id,
+                        repo = repo.Name,
+                        url = result.Url,
+                        prId = result.PrId,
+                        provider = result.Provider,
+                        sourceBranch = repo.Branch,
+                        targetBranch = target.Branch,
+                    }),
+                    CreatedAt = DateTime.UtcNow
+                });
+
+                if (string.IsNullOrEmpty(job.PrUrl))
+                {
+                    job.PrUrl = result.Url;
+                    job.PrId = result.PrId;
+                    job.PrProvider = result.Provider;
+                    job.PrStatus = "open";
+                    job.PrStatusCheckedAt = DateTime.UtcNow;
+                }
+                _logger.LogInformation("Created PR for job {JobId} repo {Repo}: {Url}", job.Id, repo.Name, result.Url);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "PR creation failed for job {JobId} repo {Repo}", job.Id, repo.Name);
+            }
+        }
+
+        if (changed)
+        {
+            job.SetRepos(updated);
+            await jobs.UpdateAsync(job);
+        }
+        return updated;
+    }
+
     private static async Task<string> ResolvePrTitleAsync(
         Job job,
         TaskRepository? tasks,

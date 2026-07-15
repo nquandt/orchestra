@@ -62,6 +62,20 @@ public class DockerSandboxService : ISandboxService
             envArgs.AddRange(["-e", $"REPO_BRANCH={job.Branch}"]);
         }
 
+        var jobRepos = job.GetRepos();
+        if (jobRepos.Count > 1)
+        {
+            var manifest = jobRepos.Select(r => new
+            {
+                name = r.Name,
+                dir = $"/sandbox/repos/{r.Name}",
+                url = r.Url,
+                branch = string.IsNullOrWhiteSpace(r.Branch) ? job.Branch : r.Branch,
+                description = r.Description,
+            });
+            envArgs.AddRange(["-e", $"ORCHESTRA_REPOS={System.Text.Json.JsonSerializer.Serialize(manifest)}"]);
+        }
+
         if (credential != null)
         {
             envArgs.AddRange(["-e", $"GIT_CREDENTIAL_NAME={credential.Name}"]);

@@ -42,6 +42,16 @@ export interface HarnessConfig {
   resumeMemory?: SessionMemory;
   /** Runtime profile (default: worker). */
   runtime?: HarnessRuntime;
+  /** Multi-repo checkout manifest (empty/omitted = single-repo cwd). */
+  repos?: HarnessRepo[];
+}
+
+/** One repo of a multi-repo checkout, rendered into the agent's prompt. */
+export interface HarnessRepo {
+  name: string;
+  dir: string;
+  branch: string;
+  description?: string;
 }
 
 export interface SessionStats {

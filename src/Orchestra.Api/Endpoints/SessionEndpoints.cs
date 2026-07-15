@@ -29,20 +29,31 @@ public static class SessionEndpoints
             RepoRepository repos,
             TaskRepository tasks) =>
         {
-            // Repo resolution (web-portal-agent.md Phase W3): RepoIds (registry) wins,
+            // Repo resolution (web-portal-agent.md Phase W3/W4): RepoIds (registry) wins,
             // then the CLI's RepoUrl; neither = a repo-less session (no clone, no git
-            // protocol, no PR — a plain chat agent on a sandbox).
+            // protocol, no PR — a plain chat agent on a sandbox). Multiple RepoIds =
+            // multi-repo session: same work branch in every repo, one PR per changed repo.
             var repoUrl = req.RepoUrl ?? "";
             var credentialName = req.CredentialName;
+            var repoSnapshot = new List<JobRepo>();
             if (req.RepoIds is { Length: > 0 })
             {
-                if (req.RepoIds.Length > 1)
-                    return Results.BadRequest(new ErrorResponse("Multi-repo sessions are not supported yet — pass a single repoId"));
-                var repo = await repos.GetByIdAsync(req.RepoIds[0]);
-                if (repo is null)
-                    return Results.BadRequest(new ErrorResponse($"Unknown repo id '{req.RepoIds[0]}'"));
-                repoUrl = repo.Url;
-                credentialName ??= repo.CredentialName;
+                var credentials = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                foreach (var repoId in req.RepoIds.Distinct())
+                {
+                    var repo = await repos.GetByIdAsync(repoId);
+                    if (repo is null)
+                        return Results.BadRequest(new ErrorResponse($"Unknown repo id '{repoId}'"));
+                    repoSnapshot.Add(new JobRepo(repo.Name, repo.Url, req.Branch?.Trim() ?? "", repo.CredentialName, repo.Description));
+                    if (!string.IsNullOrEmpty(repo.CredentialName)) credentials.Add(repo.CredentialName);
+                }
+                // v1 constraint (projects-and-repos.md): one credential per session —
+                // sandbox auth is one PAT per provider env.
+                if (credentials.Count > 1)
+                    return Results.BadRequest(new ErrorResponse(
+                        $"Selected repos use different credentials ({string.Join(", ", credentials)}) — multi-repo sessions currently need one shared credential"));
+                repoUrl = repoSnapshot[0].Url;
+                credentialName ??= credentials.FirstOrDefault() ?? repoSnapshot[0].CredentialName;
             }
             var hasRepo = !string.IsNullOrWhiteSpace(repoUrl);
 
@@ -71,6 +82,9 @@ public static class SessionEndpoints
                 TaskId = syntheticTask.Id,
                 RepoUrl = repoUrl,
                 Branch = hasRepo ? req.Branch!.Trim() : "",
+                ReposJson = repoSnapshot.Count > 0
+                    ? System.Text.Json.JsonSerializer.Serialize(repoSnapshot, JobRepo.JsonOptions)
+                    : null,
                 Prompt = req.Prompt ?? "",
                 Model = req.Model ?? OrchestraDefaults.Model,
                 ProjectId = req.ProjectId,
@@ -148,6 +162,82 @@ public static class SessionEndpoints
             return await JobEndpoints.SendJobCommandAsync(id, new { type = "follow_up", text = req.Text, origin = req.Origin }, sbClient, jobs, "follow_up");
         });
 
+        // Add a repo to a running session (web-portal-agent.md Phase W5). Registry-only:
+        // the worker clones it at the next turn boundary and the agent is told about it.
+        app.MapPost("/api/sessions/{id}/repos", async (
+            string id,
+            AddSessionRepoRequest req,
+            JobRepository jobs,
+            RepoRepository repos,
+            [FromServices] ServiceBusClient? sbClient) =>
+        {
+            var session = await GetSessionAsync(id, jobs);
+            if (session is null) return Results.NotFound();
+            if (string.IsNullOrWhiteSpace(session.Branch))
+                return Results.BadRequest(new ErrorResponse("Can't add a repo to a repo-less session — start a session with a repo first."));
+            if (string.IsNullOrWhiteSpace(req.RepoId))
+                return Results.BadRequest(new ErrorResponse("repoId is required"));
+
+            var repo = await repos.GetByIdAsync(req.RepoId);
+            if (repo is null)
+                return Results.BadRequest(new ErrorResponse($"Unknown repo id '{req.RepoId}'"));
+
+            var manifest = session.GetRepos();
+            // Seed the original repo as the primary entry when converting a
+            // single-repo session to multi-repo (its checkout stays where it is).
+            if (manifest.Count == 0)
+            {
+                manifest.Add(new JobRepo(
+                    RepoNameFromUrl(session.RepoUrl), session.RepoUrl, session.Branch,
+                    session.CredentialName, null));
+            }
+            if (manifest.Any(r => string.Equals(r.Url, repo.Url, StringComparison.OrdinalIgnoreCase)))
+                return Results.BadRequest(new ErrorResponse($"Repo '{repo.Name}' is already in this session."));
+
+            // v1 credential constraint: the sandbox has one PAT per provider —
+            // a new repo must be satisfiable by the session's existing credential.
+            if (!string.IsNullOrEmpty(repo.CredentialName)
+                && !string.IsNullOrEmpty(session.CredentialName)
+                && !string.Equals(repo.CredentialName, session.CredentialName, StringComparison.OrdinalIgnoreCase))
+            {
+                return Results.BadRequest(new ErrorResponse(
+                    $"Repo '{repo.Name}' uses credential '{repo.CredentialName}', but this session runs with '{session.CredentialName}'. Mid-session repo add currently needs the same credential."));
+            }
+
+            manifest.Add(new JobRepo(repo.Name, repo.Url, session.Branch, repo.CredentialName, repo.Description));
+            session.SetRepos(manifest);
+            await jobs.UpdateAsync(session);
+
+            // Tell the worker to clone it before the next turn.
+            if (sbClient is not null)
+            {
+                try
+                {
+                    var sender = sbClient.CreateSender("job-commands");
+                    await sender.SendMessagesAsync([
+                        new ServiceBusMessage(System.Text.Json.JsonSerializer.Serialize(new
+                        {
+                            type = "add_repo",
+                            name = repo.Name,
+                            url = repo.Url,
+                            branch = session.Branch,
+                            description = repo.Description,
+                        }))
+                        {
+                            ApplicationProperties = { ["jobId"] = id }
+                        }
+                    ]);
+                    await sender.CloseAsync();
+                }
+                catch { /* best-effort — the manifest is persisted regardless */ }
+            }
+
+            return Results.Ok(new SessionResponse(session));
+        })
+            .Produces<SessionResponse>()
+            .Produces<ErrorResponse>(StatusCodes.Status400BadRequest)
+            .Produces(StatusCodes.Status404NotFound);
+
         // End the session: worker gets a cancel, pushes its final state, and exits.
         app.MapDelete("/api/sessions/{id}", async (
             string id,
@@ -200,6 +290,17 @@ public static class SessionEndpoints
             if (string.IsNullOrWhiteSpace(session.RepoUrl))
                 return Results.BadRequest(new ErrorResponse("This session has no repository — nothing to open a PR from."));
 
+            // Multi-repo session: one PR per repo that pushed commits (Phase W4).
+            if (session.GetRepos().Count > 1)
+            {
+                var repoResults = await prService.TryCreateForReposAsync(
+                    session, jobs, jobEvents, req?.Title, req?.Description);
+                var withPr = repoResults.Where(r => !string.IsNullOrEmpty(r.PrUrl)).ToList();
+                if (withPr.Count == 0)
+                    return Results.BadRequest(new ErrorResponse("No commits pushed in any repo of this session yet — nothing to open a PR from."));
+                return Results.Ok(new CreatePrResponse(withPr[0].PrUrl!, null, null, false));
+            }
+
             if (!string.IsNullOrEmpty(session.PrUrl))
                 return Results.Ok(new CreatePrResponse(session.PrUrl, null, null, true));
 
@@ -228,5 +329,14 @@ public static class SessionEndpoints
     {
         var record = await jobs.GetByIdAsync(id);
         return record is not null && JobSessionKinds.IsRemote(record) ? record : null;
+    }
+
+    /// <summary>Slug for a repo not sourced from the registry (the original repo of a converted session).</summary>
+    private static string RepoNameFromUrl(string url)
+    {
+        var trimmed = url.TrimEnd('/');
+        var tail = trimmed[(trimmed.LastIndexOf('/') + 1)..];
+        if (tail.EndsWith(".git", StringComparison.OrdinalIgnoreCase)) tail = tail[..^4];
+        return string.IsNullOrWhiteSpace(tail) ? "repo" : tail;
     }
 }

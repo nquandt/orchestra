@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useNavigate } from '@tanstack/react-router';
 import {
   createSession,
@@ -17,8 +17,6 @@ function defaultBranchName(): string {
   return `remote/${ts.getFullYear()}${pad(ts.getMonth() + 1)}${pad(ts.getDate())}-${pad(ts.getHours())}${pad(ts.getMinutes())}${pad(ts.getSeconds())}`;
 }
 
-const NO_REPO = '__none__';
-
 /**
  * Start an interactive session from the portal (web-portal-agent.md Phase W3):
  * pick a registry repo (a project pre-fills it) or none for a chat-only agent.
@@ -30,7 +28,7 @@ export function NewSessionPage() {
   const [models, setModels] = useState<Model[]>([]);
 
   const [projectId, setProjectId] = useState('');
-  const [repoId, setRepoId] = useState<string>(NO_REPO);
+  const [selectedRepoIds, setSelectedRepoIds] = useState<string[]>([]);
   const [branch, setBranch] = useState(defaultBranchName);
   const [model, setModel] = useState(DEFAULT_MODEL);
   const [title, setTitle] = useState('');
@@ -44,15 +42,18 @@ export function NewSessionPage() {
     fetchModels().then(setModels).catch(() => undefined);
   }, []);
 
-  const hasRepo = repoId !== NO_REPO;
-  const selectedRepo = useMemo(() => repos.find((r) => r.id === repoId), [repos, repoId]);
+  const hasRepo = selectedRepoIds.length > 0;
+
+  const toggleRepo = (id: string) => {
+    setSelectedRepoIds((prev) => (prev.includes(id) ? prev.filter((r) => r !== id) : [...prev, id]));
+  };
 
   const handleProjectChange = (id: string) => {
     setProjectId(id);
     const project = projects.find((p) => p.id === id);
     if (!project) return;
     if (project.defaultModel) setModel(project.defaultModel);
-    if (project.repoIds.length > 0) setRepoId(project.repoIds[0]); // repo set → first repo until multi-repo lands
+    if (project.repoIds.length > 0) setSelectedRepoIds(project.repoIds); // pre-fill the whole repo set
   };
 
   const handleCreate = async () => {
@@ -60,7 +61,7 @@ export function NewSessionPage() {
     setError(null);
     try {
       const session = await createSession({
-        repoIds: hasRepo ? [repoId] : [],
+        repoIds: selectedRepoIds,
         branch: hasRepo ? branch.trim() : undefined,
         prompt: prompt.trim() || undefined,
         model,
@@ -101,13 +102,23 @@ export function NewSessionPage() {
         </div>
 
         <div style={fieldStyle}>
-          <label style={labelStyle}>Repository</label>
-          <select value={repoId} onChange={(e) => setRepoId(e.target.value)} style={inputStyle}>
-            <option value={NO_REPO}>No repository — chat-only session</option>
-            {repos.map((r) => <option key={r.id} value={r.id}>{r.name} ({r.url})</option>)}
-          </select>
-          {selectedRepo?.description && (
-            <span style={{ fontSize: '0.75rem', color: '#6e7681' }}>{selectedRepo.description}</span>
+          <label style={labelStyle}>
+            Repositories {hasRepo ? `(${selectedRepoIds.length} selected)` : '— none selected = chat-only session'}
+          </label>
+          <div style={{ ...inputStyle, maxHeight: 180, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '0.3rem' }}>
+            {repos.length === 0 && <span style={{ color: '#6e7681', fontSize: '0.8rem' }}>No repos registered — add some on the Repos page.</span>}
+            {repos.map((r) => (
+              <label key={r.id} style={{ display: 'flex', gap: '0.4rem', alignItems: 'baseline', cursor: 'pointer', fontSize: '0.85rem' }}>
+                <input type="checkbox" checked={selectedRepoIds.includes(r.id)} onChange={() => toggleRepo(r.id)} />
+                <span>{r.name}</span>
+                {r.description && <span style={{ color: '#6e7681', fontSize: '0.75rem' }}>— {r.description}</span>}
+              </label>
+            ))}
+          </div>
+          {selectedRepoIds.length > 1 && (
+            <span style={{ fontSize: '0.75rem', color: '#6e7681' }}>
+              Multi-repo: the agent works all selected repos on one branch; a PR opens per changed repo.
+            </span>
           )}
         </div>
 

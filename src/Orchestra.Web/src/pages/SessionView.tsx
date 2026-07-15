@@ -6,7 +6,7 @@ import {
   type TranscriptState,
 } from '@orchestra/agent-client/remote';
 import { getAccessToken } from '../auth/msalConfig';
-import { fetchSession, type Session } from '../services/api';
+import { fetchSession, fetchRepos, addSessionRepo, type Session, type Repo } from '../services/api';
 import { TranscriptFeed } from '../components/TranscriptFeed';
 import { SessionStatusBadge, SESSION_ACTIVE_STATUSES } from '../components/SessionStatus';
 
@@ -28,6 +28,9 @@ export function SessionView({ sessionId, onBack }: { sessionId: string; onBack: 
   const [showLogs, setShowLogs] = useState(
     () => localStorage.getItem('orchestra.showWorkerLogs') !== 'false',
   );
+  const [repos, setRepos] = useState<Repo[]>([]);
+  const [addingRepo, setAddingRepo] = useState(false);
+  const [showAddRepo, setShowAddRepo] = useState(false);
   const sessionRef = useRef<RemoteSession | null>(null);
 
   useEffect(() => {
@@ -62,8 +65,33 @@ export function SessionView({ sessionId, onBack }: { sessionId: string; onBack: 
     return () => clearInterval(interval);
   }, [sessionId]);
 
+  useEffect(() => {
+    fetchRepos().then(setRepos).catch(() => undefined);
+  }, []);
+
   const active = !!meta && SESSION_ACTIVE_STATUSES.has(meta.status);
   const composerEnabled = active && !sending;
+  const hasRepo = !!meta?.repoUrl;
+
+  // Registry repos not already in the session — candidates for mid-session add.
+  const sessionRepoUrls = new Set([
+    ...(meta?.repoUrl ? [meta.repoUrl.toLowerCase()] : []),
+    ...((meta?.repos ?? []).map((r) => r.url.toLowerCase())),
+  ]);
+  const addableRepos = repos.filter((r) => !sessionRepoUrls.has(r.url.toLowerCase()));
+
+  const handleAddRepo = async (repoId: string) => {
+    setAddingRepo(true);
+    try {
+      const updated = await addSessionRepo(sessionId, repoId);
+      setMeta(updated);
+      setShowAddRepo(false);
+    } catch (err) {
+      alert(err instanceof Error ? err.message : 'Failed to add repo');
+    } finally {
+      setAddingRepo(false);
+    }
+  };
 
   const handleSend = async () => {
     const text = input.trim();
@@ -157,15 +185,43 @@ export function SessionView({ sessionId, onBack }: { sessionId: string; onBack: 
 
       {/* Meta */}
       {meta && (
-        <div style={{ padding: '0.5rem 0', fontSize: '0.8rem', color: '#8b949e', display: 'flex', gap: '1rem', flexWrap: 'wrap', flexShrink: 0 }}>
-          {meta.repoUrl
-            ? <>
-                <span>📦 {meta.repoUrl.split('/').slice(-1)[0]}</span>
-                <span style={{ fontFamily: 'monospace' }}>🌿 {meta.branch}</span>
-              </>
-            : <span>💬 chat-only (no repo)</span>}
+        <div style={{ padding: '0.5rem 0', fontSize: '0.8rem', color: '#8b949e', display: 'flex', gap: '1rem', flexWrap: 'wrap', flexShrink: 0, alignItems: 'center' }}>
+          {meta.repos && meta.repos.length > 0
+            ? meta.repos.map((r) => (
+                <span key={r.name}>
+                  📦 {r.name}
+                  {r.prUrl && <> · <a href={r.prUrl} target="_blank" rel="noreferrer" style={{ color: '#58a6ff' }}>PR</a></>}
+                </span>
+              ))
+            : meta.repoUrl
+              ? <>
+                  <span>📦 {meta.repoUrl.split('/').slice(-1)[0]}</span>
+                  <span style={{ fontFamily: 'monospace' }}>🌿 {meta.branch}</span>
+                </>
+              : <span>💬 chat-only (no repo)</span>}
+          {meta.repos && meta.repos.length > 0 && (
+            <span style={{ fontFamily: 'monospace' }}>🌿 {meta.branch}</span>
+          )}
           <span>🤖 {transcript.model || meta.model}</span>
           <span>Created {new Date(meta.createdAt).toLocaleString()}</span>
+          {hasRepo && active && (
+            showAddRepo ? (
+              <span style={{ display: 'inline-flex', gap: '0.35rem', alignItems: 'center' }}>
+                <select
+                  disabled={addingRepo}
+                  defaultValue=""
+                  onChange={(e) => e.target.value && handleAddRepo(e.target.value)}
+                  style={{ fontSize: '0.8rem', backgroundColor: '#161b22', color: '#c9d1d9', border: '1px solid #30363d', borderRadius: 4, padding: '2px' }}
+                >
+                  <option value="" disabled>{addingRepo ? 'Adding…' : 'Select repo…'}</option>
+                  {addableRepos.map((r) => <option key={r.id} value={r.id}>{r.name}</option>)}
+                </select>
+                <button onClick={() => setShowAddRepo(false)} style={{ fontSize: '0.75rem' }}>✕</button>
+              </span>
+            ) : (
+              <button onClick={() => setShowAddRepo(true)} style={{ fontSize: '0.75rem' }} title="Add a registry repo to this session">+ Add repo</button>
+            )
+          )}
         </div>
       )}
 

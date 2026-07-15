@@ -781,6 +781,58 @@
         }
       }
     },
+    "/api/sessions/{id}/repos": {
+      "post": {
+        "tags": [
+          "Orchestra.Api"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AddSessionRepoRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found"
+          }
+        }
+      }
+    },
     "/api/sessions/{id}/pr": {
       "post": {
         "tags": [
@@ -1792,6 +1844,17 @@
   },
   "components": {
     "schemas": {
+      "AddSessionRepoRequest": {
+        "required": [
+          "repoId"
+        ],
+        "type": "object",
+        "properties": {
+          "repoId": {
+            "type": "string"
+          }
+        }
+      },
       "AgentTask": {
         "type": "object",
         "properties": {
@@ -2529,6 +2592,12 @@
               "null",
               "string"
             ]
+          },
+          "reposJson": {
+            "type": [
+              "null",
+              "string"
+            ]
           }
         }
       },
@@ -2757,6 +2826,32 @@
           }
         }
       },
+      "SessionRepoDto": {
+        "required": [
+          "name",
+          "url",
+          "branch",
+          "prUrl"
+        ],
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "url": {
+            "type": "string"
+          },
+          "branch": {
+            "type": "string"
+          },
+          "prUrl": {
+            "type": [
+              "null",
+              "string"
+            ]
+          }
+        }
+      },
       "SessionResponse": {
         "type": "object",
         "properties": {
@@ -2791,6 +2886,15 @@
               "string"
             ],
             "format": "date-time"
+          },
+          "repos": {
+            "type": [
+              "null",
+              "array"
+            ],
+            "items": {
+              "$ref": "#/components/schemas/SessionRepoDto"
+            }
           }
         }
       },

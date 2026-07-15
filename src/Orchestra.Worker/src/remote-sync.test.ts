@@ -115,7 +115,9 @@ describe("RemoteSyncFollowUpSource", () => {
   test("passes follow-ups through untouched when in sync", async () => {
     const { sandbox } = setupRepos();
     const source = new RemoteSyncFollowUpSource(queueSource(["just continue"]), makeCtx(sandbox));
-    expect(await source.waitForFollowUp(1000)).toBe("just continue");
+    const item = await source.waitForFollowUp(1000);
+    const text = typeof item === "string" ? item : (item?.text ?? "");
+    expect(text).toBe("just continue");
   });
 
   test("returns null (idle timeout) without syncing", async () => {

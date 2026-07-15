@@ -6,6 +6,7 @@
 import { ServiceBusClient } from "@azure/service-bus";
 import type { WorkerContext } from "./context.js";
 import { wakeIdleWaiter } from "./hitl.js";
+import { addRepoToSession } from "./add-repo.js";
 import type { JobCommand } from "./types.js";
 
 /** Connect the sender and subscribe to job-commands (no-op when SB disabled). */
@@ -62,6 +63,11 @@ export async function handleJobCommand(ctx: WorkerContext, cmd: JobCommand): Pro
     // No-op: HITL is now the NEEDS_HUMAN text-token + follow-up protocol, not
     // a blocking extension-UI request — nothing to respond to on this path.
     ctx.log(`Ignoring legacy HITL command: ${cmd.type}`);
+  } else if (cmd.type === "add_repo") {
+    // Mid-session repo add (Phase W5): clone now; the directive queued on the
+    // context is prepended to the agent's next follow-up. No wake — adding a
+    // repo shouldn't force a turn (an empty wake would end the session).
+    await addRepoToSession(ctx, cmd as { name?: string; url?: string; branch?: string; description?: string });
   } else if (cmd.type === "cancel") {
     await ctx.harness?.abort();
   }

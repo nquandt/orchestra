@@ -7,10 +7,14 @@ record CreateJobRequest(string RepoUrl, string Prompt, string? Branch, string? M
 // RepoUrl is the CLI back-compat path; the web sends RepoIds (registry ids, ≤1 until
 // multi-repo lands) or neither for a repo-less session (web-portal-agent.md Phase W3).
 record CreateSessionRequest(string? RepoUrl = null, string? Branch = null, string? Prompt = null, string? Model = null, string? ProjectId = null, string? CredentialName = null, string? Title = null, string[]? RepoIds = null);
-record SessionResponse(string Id, string RepoUrl, string Branch, string Status, string Model, string? PrUrl, DateTime CreatedAt, DateTime? CompletedAt)
+record SessionRepoDto(string Name, string Url, string Branch, string? PrUrl);
+record SessionResponse(string Id, string RepoUrl, string Branch, string Status, string Model, string? PrUrl, DateTime CreatedAt, DateTime? CompletedAt, SessionRepoDto[]? Repos)
 {
     public SessionResponse(Orchestra.Domain.Models.Job session)
-        : this(session.Id, session.RepoUrl, session.Branch, session.Status, session.Model, session.PrUrl, session.CreatedAt, session.CompletedAt) { }
+        : this(session.Id, session.RepoUrl, session.Branch, session.Status, session.Model, session.PrUrl, session.CreatedAt, session.CompletedAt,
+            session.GetRepos() is { Count: > 0 } repos
+                ? repos.Select(r => new SessionRepoDto(r.Name, r.Url, r.Branch, r.PrUrl)).ToArray()
+                : null) { }
 }
 record CreateProjectRequest(string Name, string? RepoUrl = null, string? Branch = null, string? DefaultModel = null, string? DefaultMode = null, string[]? RepoIds = null);
 record UpdateProjectRequest(string? Name, string? DefaultModel, string? DefaultMode, string[]? RepoIds);
@@ -31,6 +35,7 @@ record FailTaskRequest(string Reason, string? Severity);
 record RunTaskRequest(string? Model);
 record CreateCredentialRequest(string Name, string Type, string Pat);
 record SteerRequest(string Text, string? Origin = null);
+record AddSessionRepoRequest(string RepoId);
 record CreatePrRequest(string? Title, string? Description);
 record PrCommentRequest(string Body);
 

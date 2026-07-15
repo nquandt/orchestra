@@ -36,6 +36,11 @@ export class WorkerContext {
   followUpQueue: FollowUpMessage[] = [];
   idleWake: (() => void) | null = null;
 
+  // ── Pending prompt directives (mid-session repo adds, etc.) ──
+  // Prepended to the next turn's follow-up so the agent learns about
+  // out-of-band changes (web-portal-agent.md Phase W5).
+  pendingDirectives: string[] = [];
+
   // ── Git ──
   lastPushedCommitSha: string | null = null;
 

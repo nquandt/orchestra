@@ -9,12 +9,12 @@
 
 import { lstatSync, mkdirSync, rmdirSync, rmSync, symlinkSync, unlinkSync } from "node:fs";
 import { dirname } from "node:path";
-import { loadConfig } from "./config.js";
+import { loadConfig, parseReposManifest } from "./config.js";
 import { WorkerContext } from "./context.js";
 import { reportStartupFailure } from "./emit-failure.js";
 import { runWorker } from "./worker.js";
 import { setupGitCredentials } from "./bootstrap/credentials.js";
-import { prepareRepo } from "./bootstrap/repo.js";
+import { prepareRepo, prepareRepoAt } from "./bootstrap/repo.js";
 import { spillLargePrompt } from "./bootstrap/prompt-file.js";
 import { bootErr, bootLog, initBootstrapLog } from "./bootstrap/log.js";
 
@@ -36,9 +36,12 @@ function acquireLock(): boolean {
   return true;
 }
 
-/** Create sandbox dirs and point /workspace at the repo dir. */
+/** Create sandbox dirs and point /workspace at the repo dir (or repos root when multi-repo). */
 function setupSandboxLayout(): void {
-  const repoDir = process.env.ORCHESTRA_REPO_DIR || "/sandbox/repo";
+  const multiRepo = parseReposManifest(process.env.ORCHESTRA_REPOS).length > 1;
+  const repoDir = multiRepo
+    ? process.env.ORCHESTRA_REPOS_ROOT || "/sandbox/repos"
+    : process.env.ORCHESTRA_REPO_DIR || "/sandbox/repo";
   const scratchDir = process.env.ORCHESTRA_SCRATCH_DIR || "/sandbox/.orchestra";
   mkdirSync(dirname(repoDir), { recursive: true });
   mkdirSync(`${scratchDir}/scripts`, { recursive: true });
@@ -66,7 +69,15 @@ async function bootstrap(): Promise<void> {
   setupSandboxLayout();
   setupGitCredentials();
 
-  if (process.env.REPO_URL) {
+  const manifest = parseReposManifest(process.env.ORCHESTRA_REPOS);
+  if (manifest.length > 0) {
+    // Multi-repo job (Phase W4): clone each manifest entry; same work branch
+    // in every repo. First entry is the primary (publishes REPO_BRANCH env).
+    for (const [i, entry] of manifest.entries()) {
+      const ok = await prepareRepoAt({ url: entry.url, dir: entry.dir, workBranch: entry.branch || null, primary: i === 0 });
+      if (!ok) throw new Error(`repository preparation failed for ${entry.name} — cannot run agent without git`);
+    }
+  } else if (process.env.REPO_URL) {
     const ok = await prepareRepo();
     if (!ok) throw new Error("repository preparation failed — cannot run agent without git");
   } else {

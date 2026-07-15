@@ -20,6 +20,11 @@ export interface JobCommand {
   cancelled?: boolean;
   confirmed?: boolean;
   value?: unknown;
+  // add_repo (Phase W5)
+  name?: string;
+  url?: string;
+  branch?: string;
+  description?: string;
 }
 
 export interface HitlPayload {
