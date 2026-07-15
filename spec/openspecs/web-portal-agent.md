@@ -253,6 +253,33 @@ Attach already tolerates it; make it deliberate:
 - **Generative UI / richer tool rendering** (e.g. AG-UI interop) if third-party or
   embedded frontends ever matter.
 
+## Implementation notes (2026-07-14/15)
+
+All five phases shipped and were verified live against the deployment
+(`api.whitesand-…`). Verification drove the real `RemoteSession` client and
+inspected the persisted event log:
+
+- **W1** — create → reply → `GET /api/sessions` → detach → re-attach (rehydrate)
+  → follow-up → end (Cancelled).
+- **W2** — markdown rendering; follow-up `origin` (web/tui) end-to-end
+  (`FollowUpMessage {text, origin}` through the harness loop → `user.message`
+  event → reducer → `TranscriptMessage.origin`); JobView migrated to the shared
+  `useJobTranscript` pipeline.
+- **W3** — repo-less session: no clone, no git events, `/pr` → 400,
+  `origin=web` on persisted `user.message`.
+- **W4** — two-repo session pushed both repos on the shared branch with per-repo
+  `git.branch-pushed` events; one PR per changed repo.
+- **W5** — single-repo session converted to multi-repo mid-flight; worker
+  emitted `session.repo-added` and the `[[repo-added]]` directive reached the
+  agent's next-turn prompt.
+
+**Still deferred (only agent-facing item):** the agent-side `add_repo` *tool*
+(self-ingest behind `allowAgentRepoAdd`). The human-facing path (UI/API/worker
+`add_repo` command + live manifest) is complete; the remaining piece is a
+harness tool + project/session policy flag that lets the *agent* choose to pull
+a registry repo. It rides the same `addRepoToSession` worker path, so it's
+additive.
+
 ## Phasing
 
 1. **Phase W1 — Sessions observability** (= sessions-web-ui.md, unblocked today):
