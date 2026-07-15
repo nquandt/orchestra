@@ -205,6 +205,74 @@ describe("RemoteSession", () => {
     session.dispose();
   });
 
+  test("echoes the user message immediately and dedupes the worker's later echo", async () => {
+    let pushEvent: (frame: string) => void = () => {};
+    const fetchImpl = (async (url: Parameters<typeof fetch>[0], init?: RequestInit) => {
+      const u = String(url);
+      if (u.endsWith("/api/sessions") && init?.method === "POST") return Response.json({ id: "jobE" }, { status: 201 });
+      if (u.endsWith("/api/sessions/jobE/follow-up")) return Response.json({ ok: true });
+      if (u.includes("/events")) {
+        return new Response(
+          new ReadableStream<Uint8Array>({
+            start(controller) {
+              const enc = new TextEncoder();
+              controller.enqueue(enc.encode('data: {"type":"worker.started","model":"m","promptLength":1}\n\n'));
+              pushEvent = (frame) => controller.enqueue(enc.encode(frame));
+            },
+          }),
+          { status: 200, headers: { "Content-Type": "text/event-stream" } },
+        );
+      }
+      throw new Error(`unexpected fetch ${u}`);
+    }) as typeof fetch;
+
+    const session = new RemoteSession({ ...baseOpts, prompt: "start", fetchImpl });
+    await session.start();
+    await new Promise((r) => setTimeout(r, 50));
+
+    await session.submitFollowUp("hello there");
+    const userMsgs = () => session.getTranscript().messages.filter((m) => m.role === "user");
+    // Shown immediately, before any worker echo.
+    expect(userMsgs().map((m) => m.content)).toContain("hello there");
+    const countAfterSend = userMsgs().length;
+
+    // Worker echoes it (with a remote-sync directive prefix) once it dequeues it.
+    pushEvent('data: {"type":"user.message","content":"[[remote-sync]] synced\\n\\nhello there","timestamp":1}\n\n');
+    await new Promise((r) => setTimeout(r, 30));
+
+    // No duplicate — still exactly one "hello there" user bubble.
+    expect(userMsgs().length).toBe(countAfterSend);
+    expect(userMsgs().filter((m) => m.content === "hello there").length).toBe(1);
+    session.dispose();
+  });
+
+  test("serializes follow-up delivery so messages reach the worker in order", async () => {
+    const order: string[] = [];
+    const fetchImpl = (async (url: Parameters<typeof fetch>[0], init?: RequestInit) => {
+      const u = String(url);
+      if (u.endsWith("/api/sessions") && init?.method === "POST") return Response.json({ id: "jobO" }, { status: 201 });
+      if (u.endsWith("/api/sessions/jobO/follow-up")) {
+        const body = JSON.parse(String(init?.body)) as { text: string };
+        // Make the first POST resolve slower than the second would on its own.
+        await new Promise((r) => setTimeout(r, order.length === 0 ? 40 : 0));
+        order.push(body.text);
+        return Response.json({ ok: true });
+      }
+      if (u.includes("/events")) return sseResponse('data: {"type":"worker.started","model":"m","promptLength":1}\n\n');
+      throw new Error(`unexpected fetch ${u}`);
+    }) as typeof fetch;
+
+    const session = new RemoteSession({ ...baseOpts, prompt: "start", fetchImpl });
+    await session.start();
+    await new Promise((r) => setTimeout(r, 50));
+
+    const a = session.submitFollowUp("first");
+    const b = session.submitFollowUp("second");
+    await Promise.all([a, b]);
+    expect(order).toEqual(["first", "second"]);
+    session.dispose();
+  });
+
   test("drops message_update chunks that arrive after their message_end (SB reordering)", async () => {
     const fetchImpl = (async (url: Parameters<typeof fetch>[0], init?: RequestInit) => {
       const u = String(url);

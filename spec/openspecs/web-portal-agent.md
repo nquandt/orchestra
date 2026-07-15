@@ -237,6 +237,18 @@ Attach already tolerates it; make it deliberate:
 - The existing multi-client-attach warning deferred from session-attach.md stays
   deferred.
 
+## Follow-ups (post-W5)
+
+- **UI revamp** → [web-ui-revamp.md](web-ui-revamp.md): the sessions UI reused
+  the Jobs view styling; move to a shadcn "New York"/zinc component system,
+  simpler chat layout, richer markdown, inline file previews.
+- **Interactive message handling (shipped 2026-07-15):** the web composer now
+  echoes the user's message immediately and serializes follow-up delivery so
+  messages reach the worker in send order (`RemoteSession` optimistic echo +
+  ordered `sendChain` + worker-echo dedup). Deeper strict-ordering guarantees
+  (Service Bus message sessions / sequence numbers, drop-if-stale) remain a
+  future hardening if reordering is observed under load.
+
 ## Future work (noted now so nothing precludes it)
 
 - **File explorer / viewer / diff review.** The browser client of a remote sandbox

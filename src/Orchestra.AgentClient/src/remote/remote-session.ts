@@ -194,6 +194,10 @@ export class RemoteSession implements AgentSessionClient {
   private streamRetryLogged = false;
   /** Turns whose assistant message already finalized — late deltas for them are dropped. */
   private readonly completedTurns = new Set<number>();
+  /** Serializes follow-up POSTs so messages reach the worker in the order the user sent them. */
+  private sendChain: Promise<unknown> = Promise.resolve();
+  /** User messages shown optimistically, awaiting the worker's echo (which we then dedupe). */
+  private readonly optimisticEchoes: string[] = [];
 
   constructor(opts: RemoteSessionOptions) {
     this.opts = opts;
@@ -294,20 +298,47 @@ export class RemoteSession implements AgentSessionClient {
   async submitFollowUp(text: string): Promise<void> {
     const trimmed = text.trim();
     if (!trimmed) return;
+
+    // Echo immediately, in send order, so the message appears the instant the
+    // user hits send and later worker echoes can't reorder the transcript.
+    this.echoUserMessage(trimmed);
+
     if (!this.jobIdValue) {
       if (this.phase === "creating") {
         this.pendingFollowUps.push(trimmed);
-        this.dispatch({ type: "user.message", content: trimmed, origin: this.opts.origin, timestamp: Date.now() });
         return;
       }
       throw new Error("Remote sandbox is not connected yet — wait for the connecting spinner to finish");
     }
     if (this.phase !== "connected" && this.phase !== "ended") {
       this.pendingFollowUps.push(trimmed);
-      this.dispatch({ type: "user.message", content: trimmed, origin: this.opts.origin, timestamp: Date.now() });
       return;
     }
-    await this.api("POST", `/api/sessions/${this.jobIdValue}/follow-up`, { text: trimmed, origin: this.opts.origin });
+    await this.enqueueSend(trimmed);
+  }
+
+  /** Optimistically render a user message and mark it for echo-dedup. */
+  private echoUserMessage(text: string): void {
+    this.optimisticEchoes.push(text);
+    this.dispatch({ type: "user.message", content: text, origin: this.opts.origin, timestamp: Date.now() });
+  }
+
+  /**
+   * Deliver a follow-up, serialized behind any in-flight sends so the worker
+   * receives them in order (Service Bus is best-effort FIFO with a single
+   * consumer, so ordered client delivery keeps turns sequential).
+   */
+  private enqueueSend(text: string): Promise<void> {
+    const send = this.sendChain.then(async () => {
+      if (!this.jobIdValue) return;
+      try {
+        await this.api("POST", `/api/sessions/${this.jobIdValue}/follow-up`, { text, origin: this.opts.origin });
+      } catch (err) {
+        this.pushLog(`Failed to send message: ${(err as Error).message ?? String(err)}`);
+      }
+    });
+    this.sendChain = send;
+    return send;
   }
 
   /** End the remote session: the worker gets a cancel, pushes, and exits. */
@@ -378,11 +409,9 @@ export class RemoteSession implements AgentSessionClient {
 
     this.startStreaming();
 
-    // Relay anything queued while the session was still starting up.
+    // Relay anything queued while the session was still starting up, in order.
     const queued = this.pendingFollowUps.splice(0);
-    for (const text of queued) {
-      await this.api("POST", `/api/sessions/${sessionId}/follow-up`, { text, origin: this.opts.origin }).catch(() => undefined);
-    }
+    for (const text of queued) await this.enqueueSend(text);
   }
 
   private setPhase(phase: RemoteConnectionPhase): void {
@@ -398,9 +427,7 @@ export class RemoteSession implements AgentSessionClient {
   private async flushPendingFollowUps(): Promise<void> {
     if (!this.jobIdValue) return;
     const queued = this.pendingFollowUps.splice(0);
-    for (const text of queued) {
-      await this.api("POST", `/api/sessions/${this.jobIdValue}/follow-up`, { text, origin: this.opts.origin }).catch(() => undefined);
-    }
+    for (const text of queued) await this.enqueueSend(text);
   }
 
   /** Wake subscribers without a transcript-visible event (phase/log changes). */
@@ -491,6 +518,23 @@ export class RemoteSession implements AgentSessionClient {
   private applyEventRecord(parsed: Record<string, unknown>, opts: { rehydrating: boolean }): boolean {
     const harnessEvent = mapJobEventToHarnessEvent(parsed);
     if (harnessEvent) {
+      // The worker echoes each follow-up as a user.message once it dequeues it
+      // (possibly prefixed with a [[remote-sync]]/[[repo-added]] directive). We
+      // already showed the user's message optimistically at send time, so drop
+      // the echo to avoid a duplicate. Echoes from other clients (no matching
+      // optimistic entry) and replayed history still render normally.
+      if (harnessEvent.type === "user.message" && !opts.rehydrating) {
+        const content = harnessEvent.content ?? "";
+        const idx = this.optimisticEchoes.findIndex(
+          (t) => content === t || content.trimEnd().endsWith(t),
+        );
+        if (idx >= 0) {
+          this.optimisticEchoes.splice(idx, 1);
+          this.completedTurns.clear(); // a new turn is beginning
+          if (this.phase !== "ended") this.setPhase("connected");
+          return false;
+        }
+      }
       // Service Bus → Processor → SQL doesn't guarantee strict ordering, so a
       // message_update chunk can be persisted after its message_end (in the SSE
       // stream *and* in the stored event log). The reducer would open a fresh
