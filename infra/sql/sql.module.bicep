@@ -49,19 +49,20 @@ resource sqlFirewallRule_AllowAllAzureIps 'Microsoft.Sql/servers/firewallRules@2
   parent: sql
 }
 
+// Basic DTU tier: flat ~$4.90/month, predictable — no serverless vCore-second
+// billing. Chosen over GP_S serverless because the single-user prototype workload
+// never let the DB auto-pause, so serverless billed ~$5/day. 2GB is ample for the
+// tiny relational schema (Projects/Jobs/Tasks/JobEvents/Repos).
 resource orchestradb 'Microsoft.Sql/servers/databases@2023-08-01' = if (!useExistingSqlServer) {
   name: 'orchestradb-v2'
   location: location
   parent: sql
   sku: {
-    name: 'GP_S_Gen5'
-    tier: 'GeneralPurpose'
-    family: 'Gen5'
-    capacity: 1
+    name: 'Basic'
+    tier: 'Basic'
   }
   properties: {
-    autoPauseDelay: 60
-    minCapacity: json('0.5')
+    maxSizeBytes: 2147483648
   }
 }
 
@@ -71,14 +72,11 @@ resource orchestradbBrownfield 'Microsoft.Sql/servers/databases@2023-08-01' = if
   location: location
   parent: sqlExisting
   sku: {
-    name: 'GP_S_Gen5'
-    tier: 'GeneralPurpose'
-    family: 'Gen5'
-    capacity: 1
+    name: 'Basic'
+    tier: 'Basic'
   }
   properties: {
-    autoPauseDelay: 60
-    minCapacity: json('0.5')
+    maxSizeBytes: 2147483648
   }
 }
 

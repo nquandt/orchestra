@@ -4,8 +4,8 @@
   "metadata": {
     "_generator": {
       "name": "bicep",
-      "version": "0.44.1.10279",
-      "templateHash": "17603027043815732634"
+      "version": "0.45.6.27763",
+      "templateHash": "225762314477478720"
     }
   },
   "parameters": {
@@ -92,6 +92,20 @@
         "description": "When true, reference existing sandbox group + worker MI (no PUT). Use for brownfield / preview sandbox groups."
       }
     },
+    "useExistingSqlServer": {
+      "type": "bool",
+      "defaultValue": false,
+      "metadata": {
+        "description": "When true, reference existing SQL server (no PUT on server/admin). Auto-detected in deploy.sh for brownfield."
+      }
+    },
+    "manageRbacAssignments": {
+      "type": "bool",
+      "defaultValue": true,
+      "metadata": {
+        "description": "When true, deploy worker + app RBAC role assignments. Set false when assignments already exist (brownfield)."
+      }
+    },
     "tags": {
       "type": "object",
       "defaultValue": {
@@ -132,8 +146,8 @@
           "metadata": {
             "_generator": {
               "name": "bicep",
-              "version": "0.44.1.10279",
-              "templateHash": "10791485482418190294"
+              "version": "0.45.6.27763",
+              "templateHash": "13785533054956177332"
             }
           },
           "parameters": {
@@ -298,8 +312,8 @@
           "metadata": {
             "_generator": {
               "name": "bicep",
-              "version": "0.44.1.10279",
-              "templateHash": "9783857011775105016"
+              "version": "0.45.6.27763",
+              "templateHash": "15751775356286638014"
             }
           },
           "parameters": {
@@ -376,8 +390,8 @@
           "metadata": {
             "_generator": {
               "name": "bicep",
-              "version": "0.44.1.10279",
-              "templateHash": "16875165546744029570"
+              "version": "0.45.6.27763",
+              "templateHash": "611162480966571947"
             }
           },
           "parameters": {
@@ -438,8 +452,8 @@
           "metadata": {
             "_generator": {
               "name": "bicep",
-              "version": "0.44.1.10279",
-              "templateHash": "1249193773192744053"
+              "version": "0.45.6.27763",
+              "templateHash": "6125928493662885894"
             }
           },
           "parameters": {
@@ -547,8 +561,8 @@
           "metadata": {
             "_generator": {
               "name": "bicep",
-              "version": "0.44.1.10279",
-              "templateHash": "268278200451325824"
+              "version": "0.45.6.27763",
+              "templateHash": "12093149330297810624"
             }
           },
           "parameters": {
@@ -601,6 +615,9 @@
         "parameters": {
           "location": {
             "value": "[parameters('location')]"
+          },
+          "useExistingSqlServer": {
+            "value": "[parameters('useExistingSqlServer')]"
           }
         },
         "template": {
@@ -609,8 +626,8 @@
           "metadata": {
             "_generator": {
               "name": "bicep",
-              "version": "0.44.1.10279",
-              "templateHash": "15477389233122418965"
+              "version": "0.45.6.27763",
+              "templateHash": "8141123858206281785"
             }
           },
           "parameters": {
@@ -620,25 +637,38 @@
               "metadata": {
                 "description": "The location for the resource(s) to be deployed."
               }
+            },
+            "useExistingSqlServer": {
+              "type": "bool",
+              "defaultValue": false,
+              "metadata": {
+                "description": "When true, reference existing SQL server (no PUT on server/admin). Use for brownfield."
+              }
             }
+          },
+          "variables": {
+            "sqlServerName": "[take(format('sql-{0}', uniqueString(resourceGroup().id)), 63)]",
+            "sqlAdminMiName": "[take(format('sql-admin-{0}', uniqueString(resourceGroup().id)), 63)]"
           },
           "resources": [
             {
+              "condition": "[not(parameters('useExistingSqlServer'))]",
               "type": "Microsoft.ManagedIdentity/userAssignedIdentities",
               "apiVersion": "2024-11-30",
-              "name": "[take(format('sql-admin-{0}', uniqueString(resourceGroup().id)), 63)]",
+              "name": "[variables('sqlAdminMiName')]",
               "location": "[parameters('location')]"
             },
             {
+              "condition": "[not(parameters('useExistingSqlServer'))]",
               "type": "Microsoft.Sql/servers",
               "apiVersion": "2023-08-01",
-              "name": "[take(format('sql-{0}', uniqueString(resourceGroup().id)), 63)]",
+              "name": "[variables('sqlServerName')]",
               "location": "[parameters('location')]",
               "properties": {
                 "administrators": {
                   "administratorType": "ActiveDirectory",
-                  "login": "[take(format('sql-admin-{0}', uniqueString(resourceGroup().id)), 63)]",
-                  "sid": "[reference(resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', take(format('sql-admin-{0}', uniqueString(resourceGroup().id)), 63)), '2024-11-30').principalId]",
+                  "login": "[variables('sqlAdminMiName')]",
+                  "sid": "[reference(resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', variables('sqlAdminMiName')), '2024-11-30').principalId]",
                   "tenantId": "[subscription().tenantId]",
                   "azureADOnlyAuthentication": true
                 },
@@ -650,52 +680,70 @@
                 "aspire-resource-name": "sql"
               },
               "dependsOn": [
-                "[resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', take(format('sql-admin-{0}', uniqueString(resourceGroup().id)), 63))]"
+                "[resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', variables('sqlAdminMiName'))]"
               ]
             },
             {
+              "condition": "[not(parameters('useExistingSqlServer'))]",
               "type": "Microsoft.Sql/servers/firewallRules",
               "apiVersion": "2023-08-01",
-              "name": "[format('{0}/{1}', take(format('sql-{0}', uniqueString(resourceGroup().id)), 63), 'AllowAllAzureIps')]",
+              "name": "[format('{0}/{1}', variables('sqlServerName'), 'AllowAllAzureIps')]",
               "properties": {
                 "endIpAddress": "0.0.0.0",
                 "startIpAddress": "0.0.0.0"
               },
               "dependsOn": [
-                "[resourceId('Microsoft.Sql/servers', take(format('sql-{0}', uniqueString(resourceGroup().id)), 63))]"
+                "[resourceId('Microsoft.Sql/servers', variables('sqlServerName'))]"
               ]
             },
             {
+              "condition": "[not(parameters('useExistingSqlServer'))]",
               "type": "Microsoft.Sql/servers/databases",
               "apiVersion": "2023-08-01",
-              "name": "[format('{0}/{1}', take(format('sql-{0}', uniqueString(resourceGroup().id)), 63), 'orchestradb-v2')]",
+              "name": "[format('{0}/{1}', variables('sqlServerName'), 'orchestradb-v2')]",
               "location": "[parameters('location')]",
               "sku": {
-                "name": "GP_Gen5",
-                "tier": "GeneralPurpose",
-                "family": "Gen5"
+                "name": "Basic",
+                "tier": "Basic"
+              },
+              "properties": {
+                "maxSizeBytes": 2147483648
               },
               "dependsOn": [
-                "[resourceId('Microsoft.Sql/servers', take(format('sql-{0}', uniqueString(resourceGroup().id)), 63))]"
+                "[resourceId('Microsoft.Sql/servers', variables('sqlServerName'))]"
               ]
+            },
+            {
+              "condition": "[parameters('useExistingSqlServer')]",
+              "type": "Microsoft.Sql/servers/databases",
+              "apiVersion": "2023-08-01",
+              "name": "[format('{0}/{1}', variables('sqlServerName'), 'orchestradb-v2')]",
+              "location": "[parameters('location')]",
+              "sku": {
+                "name": "Basic",
+                "tier": "Basic"
+              },
+              "properties": {
+                "maxSizeBytes": 2147483648
+              }
             }
           ],
           "outputs": {
             "sqlServerFqdn": {
               "type": "string",
-              "value": "[reference(resourceId('Microsoft.Sql/servers', take(format('sql-{0}', uniqueString(resourceGroup().id)), 63)), '2023-08-01').fullyQualifiedDomainName]"
+              "value": "[if(parameters('useExistingSqlServer'), reference(resourceId('Microsoft.Sql/servers', variables('sqlServerName')), '2023-08-01').fullyQualifiedDomainName, reference(resourceId('Microsoft.Sql/servers', variables('sqlServerName')), '2023-08-01').fullyQualifiedDomainName)]"
             },
             "name": {
               "type": "string",
-              "value": "[take(format('sql-{0}', uniqueString(resourceGroup().id)), 63)]"
+              "value": "[variables('sqlServerName')]"
             },
             "id": {
               "type": "string",
-              "value": "[resourceId('Microsoft.Sql/servers', take(format('sql-{0}', uniqueString(resourceGroup().id)), 63))]"
+              "value": "[if(parameters('useExistingSqlServer'), resourceId('Microsoft.Sql/servers', variables('sqlServerName')), resourceId('Microsoft.Sql/servers', variables('sqlServerName')))]"
             },
             "sqlServerAdminName": {
               "type": "string",
-              "value": "[reference(resourceId('Microsoft.Sql/servers', take(format('sql-{0}', uniqueString(resourceGroup().id)), 63)), '2023-08-01').administrators.login]"
+              "value": "[variables('sqlAdminMiName')]"
             }
           }
         }
@@ -736,8 +784,8 @@
           "metadata": {
             "_generator": {
               "name": "bicep",
-              "version": "0.44.1.10279",
-              "templateHash": "7778652562759896728"
+              "version": "0.45.6.27763",
+              "templateHash": "14547593679447241285"
             }
           },
           "parameters": {
@@ -833,8 +881,8 @@
           "metadata": {
             "_generator": {
               "name": "bicep",
-              "version": "0.44.1.10279",
-              "templateHash": "4278593332297823852"
+              "version": "0.45.6.27763",
+              "templateHash": "2213597150397455520"
             }
           },
           "parameters": {
@@ -928,8 +976,8 @@
           "metadata": {
             "_generator": {
               "name": "bicep",
-              "version": "0.44.1.10279",
-              "templateHash": "4341224442133631063"
+              "version": "0.45.6.27763",
+              "templateHash": "12151829111628169006"
             }
           },
           "parameters": {
@@ -1022,8 +1070,8 @@
           "metadata": {
             "_generator": {
               "name": "bicep",
-              "version": "0.44.1.10279",
-              "templateHash": "17146026336044080204"
+              "version": "0.45.6.27763",
+              "templateHash": "7869446868686737570"
             }
           },
           "parameters": {
@@ -1092,6 +1140,7 @@
       ]
     },
     {
+      "condition": "[parameters('manageRbacAssignments')]",
       "type": "Microsoft.Resources/deployments",
       "apiVersion": "2025-04-01",
       "name": "worker-roles",
@@ -1115,8 +1164,8 @@
           "metadata": {
             "_generator": {
               "name": "bicep",
-              "version": "0.44.1.10279",
-              "templateHash": "3312782677903913441"
+              "version": "0.45.6.27763",
+              "templateHash": "1284308513181537116"
             }
           },
           "parameters": {
@@ -1140,8 +1189,9 @@
             }
           },
           "variables": {
-            "kvSecretsUserRoleId": "4633458b-17de-408a-b874-044757c12d93",
-            "openAiUserRoleId": "5e0bd9bd-7b93-4f28-af87-19fc36ad3bd1"
+            "kvSecretsUserRoleId": "4633458b-17de-408a-b874-0445c86b69e6",
+            "openAiUserRoleId": "5e0bd9bd-7b93-4f28-af87-19fc36ad61bd",
+            "foundryUserRoleId": "53ca6127-db72-4b80-b1b0-d745d6d5456d"
           },
           "resources": [
             {
@@ -1165,6 +1215,17 @@
                 "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', variables('openAiUserRoleId'))]",
                 "principalType": "ServicePrincipal"
               }
+            },
+            {
+              "type": "Microsoft.Authorization/roleAssignments",
+              "apiVersion": "2022-04-01",
+              "scope": "[resourceId('Microsoft.CognitiveServices/accounts', parameters('foundryAccountName'))]",
+              "name": "[guid(resourceGroup().id, parameters('workerMiPrincipalId'), variables('foundryUserRoleId'), parameters('foundryAccountName'))]",
+              "properties": {
+                "principalId": "[parameters('workerMiPrincipalId')]",
+                "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', variables('foundryUserRoleId'))]",
+                "principalType": "ServicePrincipal"
+              }
             }
           ]
         }
@@ -1175,6 +1236,7 @@
       ]
     },
     {
+      "condition": "[parameters('manageRbacAssignments')]",
       "type": "Microsoft.Resources/deployments",
       "apiVersion": "2025-04-01",
       "name": "orchestra-rbac",
@@ -1194,8 +1256,8 @@
           "metadata": {
             "_generator": {
               "name": "bicep",
-              "version": "0.44.1.10279",
-              "templateHash": "7882342236851808829"
+              "version": "0.45.6.27763",
+              "templateHash": "17184857912753246930"
             }
           },
           "parameters": {
@@ -1267,6 +1329,9 @@
           "serviceBusHostName": {
             "value": "[reference(resourceId('Microsoft.Resources/deployments', 'messaging'), '2025-04-01').outputs.serviceBusHostName.value]"
           },
+          "serviceBusNamespace": {
+            "value": "[reference(resourceId('Microsoft.Resources/deployments', 'messaging'), '2025-04-01').outputs.name.value]"
+          },
           "blobEndpoint": {
             "value": "[reference(resourceId('Microsoft.Resources/deployments', 'storage'), '2025-04-01').outputs.blobEndpoint.value]"
           },
@@ -1302,8 +1367,8 @@
           "metadata": {
             "_generator": {
               "name": "bicep",
-              "version": "0.44.1.10279",
-              "templateHash": "13299920987437315933"
+              "version": "0.45.6.27763",
+              "templateHash": "15208410886984597745"
             }
           },
           "parameters": {
@@ -1366,6 +1431,12 @@
               "type": "string",
               "metadata": {
                 "description": "Service Bus hostname"
+              }
+            },
+            "serviceBusNamespace": {
+              "type": "string",
+              "metadata": {
+                "description": "Service Bus namespace name (short name, for KEDA scaler)"
               }
             },
             "blobEndpoint": {
@@ -1684,7 +1755,7 @@
           "resources": [
             {
               "type": "Microsoft.App/containerApps",
-              "apiVersion": "2024-02-02-preview",
+              "apiVersion": "2024-08-02-preview",
               "name": "api",
               "location": "[parameters('location')]",
               "identity": {
@@ -1720,8 +1791,18 @@
                     }
                   ],
                   "scale": {
-                    "minReplicas": 1,
-                    "maxReplicas": 1
+                    "minReplicas": 0,
+                    "maxReplicas": 1,
+                    "rules": [
+                      {
+                        "name": "http-scaler",
+                        "http": {
+                          "metadata": {
+                            "concurrentRequests": "10"
+                          }
+                        }
+                      }
+                    ]
                   }
                 }
               },
@@ -1732,7 +1813,7 @@
             },
             {
               "type": "Microsoft.App/containerApps",
-              "apiVersion": "2024-02-02-preview",
+              "apiVersion": "2024-08-02-preview",
               "name": "processor",
               "location": "[parameters('location')]",
               "identity": {
@@ -1771,8 +1852,22 @@
                     }
                   ],
                   "scale": {
-                    "minReplicas": 1,
-                    "maxReplicas": 1
+                    "minReplicas": 0,
+                    "maxReplicas": 1,
+                    "rules": [
+                      {
+                        "name": "job-events-queue",
+                        "custom": {
+                          "type": "azure-servicebus",
+                          "identity": "[parameters('managedIdentityId')]",
+                          "metadata": {
+                            "queueName": "job-events",
+                            "namespace": "[parameters('serviceBusNamespace')]",
+                            "messageCount": "1"
+                          }
+                        }
+                      }
+                    ]
                   }
                 }
               },
@@ -1785,7 +1880,7 @@
           "outputs": {
             "apiFqdn": {
               "type": "string",
-              "value": "[reference(resourceId('Microsoft.App/containerApps', 'api'), '2024-02-02-preview').configuration.ingress.fqdn]"
+              "value": "[reference(resourceId('Microsoft.App/containerApps', 'api'), '2024-08-02-preview').configuration.ingress.fqdn]"
             }
           }
         }
