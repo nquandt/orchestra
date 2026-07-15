@@ -1,7 +1,8 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { Link } from '@tanstack/react-router';
 import { fetchSessions, endSession, type Session } from '../services/api';
 import { SessionStatusBadge, SESSION_ACTIVE_STATUSES } from '../components/SessionStatus';
+import { usePolling } from '../hooks/usePolling';
 
 export function SessionsPage() {
   const [sessions, setSessions] = useState<Session[] | null>(null);
@@ -14,11 +15,7 @@ export function SessionsPage() {
       .catch((err) => setError(err instanceof Error ? err.message : String(err)));
   };
 
-  useEffect(() => {
-    load();
-    const interval = setInterval(load, 5000);
-    return () => clearInterval(interval);
-  }, []);
+  usePolling(load, 5000);
 
   const handleEnd = async (id: string) => {
     if (!window.confirm(`End session ${id}? The worker pushes its final state and exits.`)) return;

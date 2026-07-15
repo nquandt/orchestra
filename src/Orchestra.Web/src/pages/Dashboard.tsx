@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'react';
 import { useNavigate } from '@tanstack/react-router';
 import { fetchJobs, createJob, cancelJob, archiveJob, fetchCredentials, fetchModels, fetchDefaultBranch, DEFAULT_MODEL, type Job, type GitCredentialInfo, type Model } from '../services/api';
+import { usePolling } from '../hooks/usePolling';
 
 const TERMINAL_STATUSES = new Set(['Completed', 'Failed', 'Cancelled']);
 
@@ -14,11 +15,7 @@ export function Dashboard() {
     setJobs(await fetchJobs({ includeArchived: showArchived }));
   };
 
-  useEffect(() => {
-    loadJobs();
-    const interval = setInterval(loadJobs, 5000);
-    return () => clearInterval(interval);
-  }, [showArchived]);
+  usePolling(loadJobs, 5000, [showArchived]);
 
   const handleSelectJob = (id: string) => {
     navigate({ to: '/jobs/$jobId', params: { jobId: id } });

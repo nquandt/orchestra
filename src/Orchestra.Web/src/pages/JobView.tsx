@@ -1,7 +1,8 @@
-import { useState, useEffect } from 'react';
+import { useState } from 'react';
 import { fetchJob, cancelJob, archiveJob, sendHitlResponse, followUpJob, steerJob, createJobPr, type Job } from '../services/api';
 import { TranscriptFeed } from '../components/TranscriptFeed';
 import { useJobTranscript } from '../hooks/useJobTranscript';
+import { usePolling } from '../hooks/usePolling';
 
 const INPUT_ACCEPTING_STATUSES = new Set(['Running', 'Paused', 'WaitingHuman']);
 
@@ -51,11 +52,7 @@ export function JobView({ jobId, onBack }: { jobId: string; onBack: () => void }
     return transcript.messages;
   })();
 
-  useEffect(() => {
-    fetchJob(jobId).then(setJob);
-    const interval = setInterval(() => fetchJob(jobId).then(setJob), 5000);
-    return () => clearInterval(interval);
-  }, [jobId]);
+  usePolling(() => { fetchJob(jobId).then(setJob); }, 5000, [jobId]);
 
   const toggleWorkerLogs = () => {
     setShowWorkerLogs(prev => {

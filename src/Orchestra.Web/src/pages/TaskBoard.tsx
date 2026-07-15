@@ -22,6 +22,7 @@ import {
   type Project,
   type Model,
 } from '../services/api';
+import { usePolling } from '../hooks/usePolling';
 
 const COLUMNS: { key: TaskStatus | 'active'; label: string; statuses: TaskStatus[] }[] = [
   { key: 'Pending', label: 'Pending', statuses: ['Pending'] },
@@ -75,12 +76,8 @@ export function TaskBoard() {
     }
   }, [filterRole, filterStatus, loadTasks]);
 
-  // Load tasks on mount and periodically
-  useEffect(() => {
-    loadTasks();
-    const interval = setInterval(loadTasks, 5000);
-    return () => clearInterval(interval);
-  }, [loadTasks]);
+  // Load tasks on mount and periodically (paused while the tab is hidden)
+  usePolling(loadTasks, 5000, [loadTasks]);
 
   // Open task modal from URL query parameter
   useEffect(() => {

@@ -8,6 +8,7 @@ import {
 import { getAccessToken } from '../auth/msalConfig';
 import { fetchSession, fetchRepos, addSessionRepo, type Session, type Repo } from '../services/api';
 import { TranscriptFeed } from '../components/TranscriptFeed';
+import { usePolling } from '../hooks/usePolling';
 import { SessionStatusBadge, SESSION_ACTIVE_STATUSES } from '../components/SessionStatus';
 
 /**
@@ -54,16 +55,11 @@ export function SessionView({ sessionId, onBack }: { sessionId: string; onBack: 
     };
   }, [sessionId]);
 
-  useEffect(() => {
-    const load = () => {
-      fetchSession(sessionId)
-        .then((s) => (s ? setMeta(s) : setNotFound(true)))
-        .catch(() => undefined);
-    };
-    load();
-    const interval = setInterval(load, 5000);
-    return () => clearInterval(interval);
-  }, [sessionId]);
+  usePolling(() => {
+    fetchSession(sessionId)
+      .then((s) => (s ? setMeta(s) : setNotFound(true)))
+      .catch(() => undefined);
+  }, 5000, [sessionId]);
 
   useEffect(() => {
     fetchRepos().then(setRepos).catch(() => undefined);
