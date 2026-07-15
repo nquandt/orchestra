@@ -197,7 +197,9 @@ export class RemoteSession implements AgentSessionClient {
 
   constructor(opts: RemoteSessionOptions) {
     this.opts = opts;
-    this.fetchImpl = opts.fetchImpl ?? fetch;
+    // Bind to globalThis: the browser's fetch throws "Illegal invocation" when
+    // called as a method (this.fetchImpl(...)) rather than on window.
+    this.fetchImpl = opts.fetchImpl ?? fetch.bind(globalThis);
     this.jobIdValue = opts.jobId ?? null;
   }
 
