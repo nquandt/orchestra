@@ -14,7 +14,7 @@ function gitConfig(args: string[]): void {
 }
 
 export function setupGitCredentials(): void {
-  gitConfig(["--global", "credential.helper", "store"]);
+  gitConfig(["--global", "--replace-all", "credential.helper", "store"]);
   gitConfig(["--global", "user.email", "orchestra-agent@orchestra.dev"]);
   gitConfig(["--global", "user.name", "Orchestra Agent"]);
 

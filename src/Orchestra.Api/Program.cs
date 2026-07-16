@@ -13,11 +13,15 @@ var builder = WebApplication.CreateBuilder(args);
 builder.LoadDotEnv();
 
 // Azure Key Vault (all secrets become IConfiguration values)
+// NOTE: the ADR-14 OpenAPI design-time doc generator loads this assembly in-process.
+// If it can't reach Key Vault (e.g. no Azure DNS/network), the build fails.
+// Detect that design-time environment and skip Key Vault registration.
 var kvUri = builder.Configuration.GetConnectionString("keyvault")
     ?? builder.Configuration["KeyVault:Uri"]
     ?? Environment.GetEnvironmentVariable("KEYVAULT_URI");
-if (!string.IsNullOrEmpty(kvUri))
-    builder.Configuration.AddAzureKeyVault(new Uri(kvUri), new DefaultAzureCredential());
+
+// register KV after we compute isOpenApiDesignTimeBuild (below)
+var shouldRegisterKeyVault = !string.IsNullOrEmpty(kvUri);
 
 builder.AddServiceDefaults();
 
@@ -31,6 +35,10 @@ builder.AddOrchestraAuth();
 // into our AppDomain) and use a placeholder connection string instead of failing fast.
 var isOpenApiDesignTimeBuild = AppDomain.CurrentDomain.GetAssemblies()
     .Any(a => a.GetName().Name == "GetDocument.Insider");
+
+if (shouldRegisterKeyVault && !isOpenApiDesignTimeBuild)
+    builder.Configuration.AddAzureKeyVault(new Uri(kvUri), new DefaultAzureCredential());
+
 var connStr = isOpenApiDesignTimeBuild
     ? "Server=.;Database=OrchestraDesignTime;Trusted_Connection=True;Encrypt=False;"
     : DatabaseConnection.RequireConnectionString(builder.Configuration);

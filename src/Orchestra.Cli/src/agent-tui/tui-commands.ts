@@ -5,7 +5,7 @@ import type { HarnessEvent } from "@orchestra/agent-client";
 import { runPipeline } from "@orchestra/pipeline";
 import { SlashCommandRegistry } from "../lib/command-pattern.ts";
 import { copyToClipboard } from "./clipboard.js";
-import { commitFromTui } from "./commit.js";
+import { commitFromTui, runCommitPreflightValidation } from "./commit.js";
 import { latestAssistantText, rawTranscript, simplifiedTranscript } from "./transcript-export.js";
 import { ValidateTuiLogger } from "./validate-tui.js";
 import { printDetachHint, remoteCommandAllowed, REMOTE_CONNECTING_HINT } from "./remote-ui.js";
@@ -321,6 +321,15 @@ export function createTuiCommandRegistry(): SlashCommandRegistry<TuiCommandDeps>
       const state = session.getTranscript();
       const quick =
         args.quick || args.variant === "q" || args.variant === "quick" || args.variant === "Q";
+      const repoDir = deps.cwd ?? process.cwd();
+      deps.setNotice("Running validation before commit…");
+      const preflight = await runCommitPreflightValidation({ cwd: repoDir });
+      if (!preflight.success) {
+        deps.setError(preflight.message);
+        deps.setInput("");
+        return;
+      }
+
       if (!quick) deps.setNotice("Generating commit message…");
       try {
         const { sha, message } = await commitFromTui({

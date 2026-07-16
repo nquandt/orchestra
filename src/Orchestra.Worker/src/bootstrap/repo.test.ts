@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -36,11 +36,29 @@ const ENV_KEYS = [
   "ORCHESTRA_REPO_STAGING",
   "ORCHESTRA_SCRATCH_DIR",
   "JOB_ID",
+  "HOME",
+  "GIT_CONFIG_NOSYSTEM",
 ] as const;
 const savedEnv = new Map<string, string | undefined>(ENV_KEYS.map((k) => [k, process.env[k]]));
+const GIT_CONFIG_KEYS = ["GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM"] as const;
+const savedGitConfig = new Map<string, string | undefined>(
+  GIT_CONFIG_KEYS.map((k) => [k, process.env[k]]),
+);
+
+beforeEach(() => {
+  const root = mkdtempSync(join(tmpdir(), "repo-boot-home-"));
+  process.env.HOME = root;
+  process.env.GIT_CONFIG_NOSYSTEM = "1";
+  delete process.env.GIT_CONFIG_GLOBAL;
+  delete process.env.GIT_CONFIG_SYSTEM;
+});
 
 afterEach(() => {
   for (const [k, v] of savedEnv) {
+    if (v === undefined) delete process.env[k];
+    else process.env[k] = v;
+  }
+  for (const [k, v] of savedGitConfig) {
     if (v === undefined) delete process.env[k];
     else process.env[k] = v;
   }

@@ -9,6 +9,42 @@ import {
   stageAllChanges,
 } from "../lib/git-commit.js";
 
+export async function runCommitPreflightValidation(opts: {
+  cwd?: string;
+}): Promise<{ success: boolean; message: string }> {
+  // Pipeline contract for TUI commit gating.
+  // If a pipeline.yaml exists, run the validate workflow before staging/committing.
+  // Keep this intentionally lightweight: if pipeline doesn't exist, skip.
+  const { existsSync } = await import("node:fs");
+  const { join } = await import("node:path");
+
+  const repoDir = opts.cwd ?? process.cwd();
+  const pipelinePath = join(repoDir, ".orchestra", "pipeline.yaml");
+  if (!existsSync(pipelinePath)) {
+    return { success: true, message: "No .orchestra/pipeline.yaml — skipping validation" };
+  }
+
+  // Import lazily to avoid overhead when no pipeline exists.
+  const { runPipeline } = await import("@orchestra/pipeline");
+
+  const result = await runPipeline({
+    workflow: "validate",
+    repoDir,
+    context: "sandbox",
+  });
+
+  if (result.success) {
+    return { success: true, message: result.message ?? "Validation passed" };
+  }
+
+  return {
+    success: false,
+    message:
+      result.message ??
+      `Validation failed${result.failedStep ? ` at ${result.failedStep}` : ""} (exit ${result.exitCode})`,
+  };
+}
+
 export function formatDiffStat(stat: string): string {
   return stat.replace(/\s+/g, " ").trim().slice(0, 160);
 }
