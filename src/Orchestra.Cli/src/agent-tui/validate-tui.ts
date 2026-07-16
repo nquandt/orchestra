@@ -23,6 +23,10 @@ export class ValidateTuiLogger {
     this.push("validate · starting…");
   }
 
+  log(content: string, opts?: { logLevel?: "info" | "error" }): void {
+    this.push(content, opts);
+  }
+
   private currentStep(): ValidateStepReport | undefined {
     return this.activeStepId ? this.steps.get(this.activeStepId) : undefined;
   }

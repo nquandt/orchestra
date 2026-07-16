@@ -322,15 +322,30 @@ export function createTuiCommandRegistry(): SlashCommandRegistry<TuiCommandDeps>
       const quick =
         args.quick || args.variant === "q" || args.variant === "quick" || args.variant === "Q";
       const repoDir = deps.cwd ?? process.cwd();
+      const logger = new ValidateTuiLogger(deps.setTranscript);
       deps.setNotice("Running validation before commit…");
-      const preflight = await runCommitPreflightValidation({ cwd: repoDir });
+      logger.log("commit · preflight validation…");
+      const preflight = await runCommitPreflightValidation({
+        cwd: repoDir,
+        onEvent: (event) => logger.handleEvent(event),
+      });
+      if (preflight.skipped) {
+        logger.log(preflight.message);
+      } else if (preflight.success) {
+        deps.setNotice(preflight.message ?? "Validation passed");
+      }
       if (!preflight.success) {
         deps.setError(preflight.message);
         deps.setInput("");
         return;
       }
 
-      if (!quick) deps.setNotice("Generating commit message…");
+      if (!quick) {
+        deps.setNotice("Generating commit message…");
+        logger.log("commit · generating message…");
+      } else {
+        logger.log("commit · quick message…");
+      }
       try {
         const { sha, message } = await commitFromTui({
           quick,
@@ -341,7 +356,10 @@ export function createTuiCommandRegistry(): SlashCommandRegistry<TuiCommandDeps>
           model: deps.model,
           force: args.force,
         });
-        deps.setNotice(`Committed via ${raw.split(/\s+/)[0]} · ${sha.slice(0, 12)} · ${message.slice(0, 80)}`);
+        logger.log(`commit · ${sha.slice(0, 12)}`);
+        logger.log(message);
+        deps.setNotice(`Committed · ${sha.slice(0, 12)}`);
+        deps.setError(null);
       } catch (err) {
         deps.setError((err as Error).message);
       }
