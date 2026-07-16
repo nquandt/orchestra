@@ -12,34 +12,22 @@ import { execFileSync } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, renameSync, rmSync } from "node:fs";
 import { basename, dirname } from "node:path";
 import { stripGitCredentials } from "../logging.js";
-import { setupGitCredentials } from "./credentials.js";
+import {
+  authenticatedRemoteUrl,
+  configureOrchestraRepoGit,
+  orchestraGitInlineConfigArgs,
+  writeOrchestraCredentialStore,
+} from "./git-env.js";
 import { bootErr, bootLog } from "./log.js";
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
-
-/** Prefer PAT-in-URL for clone when available — credential.helper can miss on cold sandbox boot. */
-function authenticatedCloneUrl(cleanUrl: string): string {
-  const pat = process.env.GITHUB_PAT?.trim();
-  if (!pat) return cleanUrl;
-  try {
-    const u = new URL(cleanUrl);
-    if (u.hostname === "github.com") {
-      u.username = "x-access-token";
-      u.password = pat;
-      return u.toString();
-    }
-  } catch {
-    /* fall through */
-  }
-  return cleanUrl;
-}
 
 /** One ls-remote round trip: origin's HEAD branch (trunk) + whether `branch` exists. */
 function lsRemoteInfo(cloneUrl: string, branch: string): { trunk: string | null; branchExists: boolean } | null {
   try {
     const out = execFileSync(
       "git",
-      ["ls-remote", "--symref", cloneUrl, "HEAD", `refs/heads/${branch}`],
+      [...orchestraGitInlineConfigArgs(), "ls-remote", "--symref", cloneUrl, "HEAD", `refs/heads/${branch}`],
       { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] },
     );
     const trunkMatch = /^ref:\s+refs\/heads\/(\S+)\s+HEAD$/m.exec(out);
@@ -90,9 +78,9 @@ export async function prepareRepoAt(opts: PrepareRepoOptions): Promise<boolean> 
   const jobId = process.env.JOB_ID;
 
   const clean = stripGitCredentials(repoUrl);
-  // Re-apply credentials immediately before clone (env may not have been visible at first boot).
-  setupGitCredentials();
-  const cloneUrl = authenticatedCloneUrl(clean);
+  // Credential store for network git; PAT-in-URL is used when env provides a token.
+  writeOrchestraCredentialStore();
+  const cloneUrl = authenticatedRemoteUrl(clean);
 
   let trunk = primary ? process.env.REPO_BRANCH : undefined;
   let cloneBranch: string | null;
@@ -140,10 +128,11 @@ export async function prepareRepoAt(opts: PrepareRepoOptions): Promise<boolean> 
       const branchArgs = cloneBranch ? ["--branch", cloneBranch, "--single-branch"] : [];
       execFileSync(
         "git",
-        ["clone", ...branchArgs, ...depthArgs, cloneUrl, staging],
+        [...orchestraGitInlineConfigArgs(), "clone", ...branchArgs, ...depthArgs, cloneUrl, staging],
         { stdio: ["ignore", "ignore", "pipe"] },
       );
       moveDir(staging, repoDir);
+      configureOrchestraRepoGit(repoDir);
       cloned = true;
       break;
     } catch (err) {

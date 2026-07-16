@@ -33,6 +33,7 @@ public class DockerSandboxService : ISandboxService
             "-e", $"SHIM_SECRET={secret}",
             "-e", "SHIM_PORT=8765",
             "-e", $"JOB_ID={job.Id}",
+            "-e", "ORCHESTRA_WORKER_JOB=1",
             "-e", $"JOB_MODEL={job.Model}",
         };
 

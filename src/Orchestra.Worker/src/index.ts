@@ -1,6 +1,6 @@
 /**
  * Worker process entry. Absorbs the bootstrap that entrypoint.sh used to do —
- * concurrency lock, sandbox layout, git credentials, repo clone, large-prompt
+ * concurrency lock, sandbox layout, repo clone, large-prompt
  * spill, Foundry/pi config — then loads config and runs the worker.
  *
  * On any bootstrap failure it reports a startup error to Service Bus (the role
@@ -13,7 +13,6 @@ import { loadConfig, parseReposManifest } from "./config.js";
 import { WorkerContext } from "./context.js";
 import { reportStartupFailure } from "./emit-failure.js";
 import { runWorker } from "./worker.js";
-import { setupGitCredentials } from "./bootstrap/credentials.js";
 import { prepareRepo, prepareRepoAt } from "./bootstrap/repo.js";
 import { spillLargePrompt } from "./bootstrap/prompt-file.js";
 import { bootErr, bootLog, initBootstrapLog } from "./bootstrap/log.js";
@@ -67,7 +66,6 @@ async function bootstrap(): Promise<void> {
   process.env.ORCHESTRA_REPO_STAGING ||= "/tmp/orchestra-repo-staging";
 
   setupSandboxLayout();
-  setupGitCredentials();
 
   const manifest = parseReposManifest(process.env.ORCHESTRA_REPOS);
   if (manifest.length > 0) {

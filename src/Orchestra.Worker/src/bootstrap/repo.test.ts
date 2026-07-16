@@ -4,6 +4,7 @@ import { existsSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { prepareRepo } from "./repo.js";
+import { isolateWorkerEnv, type WorkerTestEnv } from "../test/worker-test-env.js";
 
 function sh(cwd: string, args: string[]): string {
   return execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
@@ -27,41 +28,14 @@ function setupOrigin(): string {
   return origin;
 }
 
-const ENV_KEYS = [
-  "REPO_URL",
-  "REPO_BRANCH",
-  "ORCHESTRA_WORK_BRANCH",
-  "ORCHESTRA_BRANCH",
-  "ORCHESTRA_REPO_DIR",
-  "ORCHESTRA_REPO_STAGING",
-  "ORCHESTRA_SCRATCH_DIR",
-  "JOB_ID",
-  "HOME",
-  "GIT_CONFIG_NOSYSTEM",
-] as const;
-const savedEnv = new Map<string, string | undefined>(ENV_KEYS.map((k) => [k, process.env[k]]));
-const GIT_CONFIG_KEYS = ["GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM"] as const;
-const savedGitConfig = new Map<string, string | undefined>(
-  GIT_CONFIG_KEYS.map((k) => [k, process.env[k]]),
-);
+let workerEnv: WorkerTestEnv;
 
 beforeEach(() => {
-  const root = mkdtempSync(join(tmpdir(), "repo-boot-home-"));
-  process.env.HOME = root;
-  process.env.GIT_CONFIG_NOSYSTEM = "1";
-  delete process.env.GIT_CONFIG_GLOBAL;
-  delete process.env.GIT_CONFIG_SYSTEM;
+  workerEnv = isolateWorkerEnv();
 });
 
 afterEach(() => {
-  for (const [k, v] of savedEnv) {
-    if (v === undefined) delete process.env[k];
-    else process.env[k] = v;
-  }
-  for (const [k, v] of savedGitConfig) {
-    if (v === undefined) delete process.env[k];
-    else process.env[k] = v;
-  }
+  workerEnv.restore();
 });
 
 function configureEnv(origin: string, workBranch: string): { repoDir: string } {
@@ -72,7 +46,6 @@ function configureEnv(origin: string, workBranch: string): { repoDir: string } {
   process.env.ORCHESTRA_WORK_BRANCH = workBranch;
   process.env.ORCHESTRA_REPO_DIR = repoDir;
   process.env.ORCHESTRA_REPO_STAGING = join(root, "staging");
-  process.env.ORCHESTRA_SCRATCH_DIR = join(root, ".orchestra");
   process.env.JOB_ID = "testjob";
   return { repoDir };
 }

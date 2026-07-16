@@ -89,6 +89,7 @@ public class AcaSandboxService : ISandboxService
         void AddEnv(string key, string value) => args.AddRange(["--env", $"{key}={value}"]);
 
         AddEnv("JOB_ID", job.Id);
+        AddEnv("ORCHESTRA_WORKER_JOB", "1");
         AddEnv("JOB_MODEL", job.Model);
 
         var promptValue = job.Prompt ?? "";

@@ -327,7 +327,7 @@ export async function pushBranchIfChanged(ctx: WorkerContext, reason = "session 
     return;
   }
 
-  // Use ~/.git-credentials (configured at bootstrap) — never embed PAT in remote URL.
+  // Use Orchestra's isolated credential store (configured at bootstrap).
   ensureCleanGitRemote(ctx);
   refreshRemoteRefs(ctx);
 
