@@ -60,3 +60,14 @@ workflows:
       - id: test
         run: dotnet test tests/Orchestra.Shared.Tests/Orchestra.Shared.Tests.csproj -c Debug --verbosity minimal
         needs: [dotnet]
+
+      # Smoke-test the API Dockerfile COPY layout (catches missing workspace packages
+      # that full-repo dotnet build / bun run build would not).
+      - id: docker-api
+        run: >-
+          docker build --platform linux/amd64
+          --build-arg GIT_SHA=$(git rev-parse --short HEAD 2>/dev/null || echo dev)
+          --build-arg BUILD_DATE=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+          -t orchestra-api:validate
+          -f src/Orchestra.Api/Dockerfile .
+        needs: [docker, test]

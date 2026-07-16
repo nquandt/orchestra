@@ -41,9 +41,10 @@ COPY src/Orchestra.Data/ src/Orchestra.Data/
 COPY src/Orchestra.Orchestration/ src/Orchestra.Orchestration/
 COPY src/Orchestra.Api/ src/Orchestra.Api/
 COPY src/Orchestra.ApiContract/ src/Orchestra.ApiContract/
-# Web imports @orchestra/agent-client/remote (→ harness/turn-outcome → agent types)
+# Web imports @orchestra/agent-client/remote (→ harness → pipeline for validation-directive)
 COPY src/Orchestra.Agent/ src/Orchestra.Agent/
 COPY src/Orchestra.Harness/ src/Orchestra.Harness/
+COPY src/Orchestra.Pipeline/ src/Orchestra.Pipeline/
 COPY src/Orchestra.AgentClient/ src/Orchestra.AgentClient/
 COPY src/Orchestra.Web/ src/Orchestra.Web/
 
