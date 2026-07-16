@@ -1,4 +1,4 @@
-# OpenSpec: Self-hosted libSQL datastore (sqld + Nelknet.LibSQL, no shim)
+# OpenSpec: Self-hosted libSQL datastore (sqld + official Turso .NET bindings, no shim)
 
 **Status:** 📝 Proposed / not started. Design record: [spec/spikes/s09-sql-over-http-overlay.md](../spikes/s09-sql-over-http-overlay.md).
 **Owner:** Orchestra data layer (`Orchestra.Data`)
@@ -9,10 +9,12 @@
 Replace the managed Azure SQL dependency with a **self-hosted, single-writer libSQL server
 (`sqld`)** running as one Azure Container App, its database file on an Azure Files (Standard HDD /
 SMB) share. The rest of Orchestra keeps talking **SQL through Dapper, unchanged**, by registering
-the **`Nelknet.LibSQL`** ADO.NET provider behind the existing `IDbConnectionFactory` seam.
-`LibSQLConnection` derives from `System.Data.Common.DbConnection` and connects to `sqld` remotely
-over HTTP (Hrana) with an auth token — so **there is no custom shim and no custom server to
-build**. The only real code work is the SQL **dialect port** (T-SQL → SQLite).
+the **official Turso .NET provider (`Turso.Data.Sqlite`)** behind the existing
+`IDbConnectionFactory` seam, in **remote mode** against `sqld`. It derives from
+`System.Data.Common.DbConnection` and connects over HTTP (Hrana) with an auth token — so **there
+is no custom shim and no custom server to build**. If the official binding can't cleanly drive
+`sqld`, we **fall back to `Nelknet.LibSQL`** (a libSQL-purpose-built ADO.NET provider). The only
+real code work is the SQL **dialect port** (T-SQL → SQLite).
 
 Target cost: **sub-$1/mo** at single-user volume vs the current flat ~$5/mo Basic DTU.
 
@@ -35,11 +37,17 @@ engine swap, not a rewrite.
 
 ## Client decision
 
-**`Nelknet.LibSQL`** (MIT, v0.2.x pre-1.0). `LibSQLConnection : DbConnection`, Dapper-compatible,
-supports remote `sqld` over HTTP with auth token, transactions, parameters, and embedded replicas.
-Chosen over the official `tursodatabase/turso` .NET binding because Nelknet is **purpose-built for
-libSQL** (the server we're actually running), whereas the official binding is oriented around the
-Rust engine + Turso Cloud. Both are pre-1.0; pin an explicit version.
+**Primary: official Turso .NET provider** (`Turso.Data.Sqlite` facade + `Turso.Raw`, from
+`tursodatabase/turso`). It derives from `DbConnection` (Dapper-compatible) and its managed HTTP
+pipeline can talk to a **remote libSQL/Turso database over Hrana** with `ExecuteReader/Scalar/
+NonQuery`, remote transactions, and ADO.NET batch execution. We point its **remote mode** at our
+self-hosted `sqld`. Preferred because it's the vendor-official, actively-developed binding and
+keeps a clean path toward the Turso-Rust engine later.
+
+**Fallback: `Nelknet.LibSQL`** (MIT, v0.2.x). Also `DbConnection`-based and Dapper-compatible, but
+**purpose-built for libSQL/`sqld`** — so if the official binding's remote mode doesn't cleanly
+drive our self-hosted `sqld` (it's oriented around Turso-Rust + Turso Cloud), Nelknet is the
+drop-in swap. Phase 0 decides. Both are pre-1.0; pin an explicit version either way.
 
 ## Goals
 
@@ -54,9 +62,10 @@ Rust engine + Turso Cloud. Both are pre-1.0; pin an explicit version.
 
 ## Non-goals
 
-- **No custom shim, no custom server.** `sqld` is the server; `Nelknet.LibSQL` is the client. We
-  build neither. (This supersedes the s09 "SQL-over-HTTP overlay" shim and the "build our own
-  Hrana server over embedded Turso-Rust" idea — both evaluated, both deferred; see above.)
+- **No custom shim, no custom server.** `sqld` is the server; an off-the-shelf ADO.NET provider
+  (official Turso binding, or Nelknet fallback) is the client. We build neither. (This supersedes
+  the s09 "SQL-over-HTTP overlay" shim and the "build our own Hrana server over embedded Turso-Rust"
+  idea — both evaluated, both deferred; see above.)
 - **No multi-writer / horizontal write scaling.** Single primary, forever, for this tier. Read
   scaling (embedded replicas) is a *future* additive step, not part of this spec.
 - **No bottomless/S3 replication.** Durability = Azure Files + share snapshots (see Risks).
@@ -71,7 +80,8 @@ Rust engine + Turso Cloud. Both are pre-1.0; pin an explicit version.
 ┌──────────────┐        ┌───────────────┐
 │  api (ACA)   │        │ processor(ACA)│
 │ Dapper +     │        │ Dapper +      │
-│ LibSQLConn   │        │ LibSQLConn    │   ← Nelknet.LibSQL, behind IDbConnectionFactory
+│ Turso.Data   │        │ Turso.Data    │   ← official Turso binding (remote), behind IDbConnectionFactory
+│ .Sqlite      │        │ .Sqlite       │      (Nelknet.LibSQL = fallback)
 └──────┬───────┘        └──────┬────────┘
        │  Hrana HTTP + auth token│
        └───────────┬────────────┘
@@ -99,25 +109,31 @@ Rust engine + Turso Cloud. Both are pre-1.0; pin an explicit version.
   We accept this for the cheap tier; the seam means the engine is replaceable without touching
   callers.
 
-## Component 2 — client wiring (`Nelknet.LibSQL`)
+## Component 2 — client wiring (official Turso binding, Nelknet fallback)
 
-- **Package:** `Nelknet.LibSQL` (MIT). Pin an explicit version (current: `0.2.11`).
-- `LibSQLConnection` derives from `DbConnection`, so **Dapper uses it directly** — repositories
+- **Package (primary):** `Turso.Data.Sqlite` (+ `Turso.Raw`), from `tursodatabase/turso`. Pin an
+  explicit pre-release version (current line: `0.7.0-pre.x`; targets net8/9/10).
+- Its connection type derives from `DbConnection`, so **Dapper uses it directly** — repositories
   are untouched.
-- **New factory:** `LibSqlConnectionFactory : IDbConnectionFactory` whose `CreateConnection()`
-  returns a `LibSQLConnection` from the configured connection string. Registered behind the
+- **New factory:** `TursoConnectionFactory : IDbConnectionFactory` whose `CreateConnection()`
+  returns the Turso connection from the configured connection string. Registered behind the
   `Data:Provider` flag alongside the existing SqlClient `DbConnectionFactory`.
-- **Connection string** (to our self-hosted `sqld`):
-  - `Data Source=https://orchestra-db.internal;Auth Token=<jwt>`
-  - Optional: `EnableStatementCaching=true;MaxCachedStatements=200`
-- **Transactions & parameters:** provided by the library (`BeginTransaction()`, `@param`). Verify
-  the repositories' transactional writes (e.g. `CompleteWithHandoffAsync`) commit/roll back
-  correctly through it.
+- **Connection string** (remote mode → our self-hosted `sqld`):
+  - Prod (internal TLS): `Data Source=libsql://orchestra-db.internal;Auth Token=<jwt>`
+  - Local/dev (plain HTTP): `Data Source=libsql://localhost:8080;Auth Token=<jwt>;Tls=False`
+- **Transactions & parameters:** the binding backs remote transactions + ADO.NET batch execution
+  over Hrana. Verify the repositories' transactional writes (e.g. `CompleteWithHandoffAsync`)
+  commit/roll back correctly through it.
 - **Type round-tripping:** confirm our Dapper type handlers (`RegisterDapperTypeHandlers`) surface
-  the same CLR types over `LibSQLConnection` as they did over SqlClient (dates as ISO-8601 TEXT,
-  enums-as-strings, bool/int). Adjust handlers if SQLite's dynamic typing needs it.
-- **Native dependency:** Nelknet P/Invokes libSQL's C API, so the api/processor container images
-  need the native lib present for their target RID — validate in the Docker build.
+  the same CLR types as SqlClient did (dates as ISO-8601 TEXT, enums-as-strings, bool/int). Adjust
+  handlers if SQLite's dynamic typing needs it.
+- **Native dependency:** the binding ships native runtime targets (with NativeAOT companion
+  packages available); confirm the native lib loads in the api/processor container images for their
+  target RID — validate in the Docker build.
+- **Fallback wiring:** if Phase 0 shows the official binding can't cleanly drive `sqld`, swap the
+  factory to a `LibSqlConnectionFactory` over **`Nelknet.LibSQL`** (`LibSQLConnection`, remote
+  `Data Source=https://orchestra-db.internal;Auth Token=<jwt>`). Same seam, same `Data:Provider`
+  flag — only the package + factory implementation change.
 
 ## Component 3 — dialect migration (T-SQL → SQLite)
 
@@ -148,13 +164,14 @@ Approach:
 
 ## Configuration & rollout (dual-run)
 
-- `Data:Provider = SqlServer | LibSql` (default `SqlServer` until cutover). Selects which
-  `IDbConnectionFactory` is registered in `Program.cs` (api + processor).
+- `Data:Provider = SqlServer | Turso` (default `SqlServer` until cutover). Selects which
+  `IDbConnectionFactory` is registered in `Program.cs` (api + processor). The `Turso` value maps to
+  the official-binding factory, or the Nelknet fallback factory if Phase 0 flips us to it.
 - `ConnectionStrings:orchestradb-v2` stays for the SqlServer path; add
-  `Data:LibSql:ConnectionString` (+ the JWT) for the libSQL path.
+  `Data:Turso:ConnectionString` (+ the JWT) for the libSQL-remote path.
 - **A/B verification:** run the same repository test suite (`tests/Orchestra.Shared.Tests`, which
   already has `TaskRepositoryListTests`, `JobEventRepositoryTests`, `SqlServerFixture`) against
-  both providers and diff results. Add a `LibSqlFixture` (spins a local `sqld` container) mirroring
+  both providers and diff results. Add a `TursoFixture` (spins a local `sqld` container) mirroring
   `SqlServerFixture`.
 
 ## Infra (bicep)
@@ -171,12 +188,14 @@ Approach:
 
 ## Phases
 
-- **Phase 0 — Spike (½ day):** run `sqld` locally in Docker; point **`Nelknet.LibSQL`** at it and
-  round-trip a Dapper `SELECT`/`INSERT`/transaction against a throwaway table. Confirm the native
-  lib loads in our container base image. Measure cold-start after scale-to-zero. *Exit:* Dapper
-  works through `LibSQLConnection` → `sqld`.
-- **Phase 1 — Client wiring:** add `LibSqlConnectionFactory : IDbConnectionFactory` + the
-  `Data:Provider` flag; register in api + processor. Unit-test against Dapper.
+- **Phase 0 — Spike (½ day):** run `sqld` locally in Docker; point the **official Turso .NET
+  binding** (remote mode) at it and round-trip a Dapper `SELECT`/`INSERT`/transaction against a
+  throwaway table. **If it can't cleanly drive `sqld`, retry with `Nelknet.LibSQL`** and pick the
+  winner. Confirm the native lib loads in our container base image. Measure cold-start after
+  scale-to-zero. *Exit:* Dapper round-trips to `sqld`, provider chosen.
+- **Phase 1 — Client wiring:** add the chosen `IDbConnectionFactory` (`TursoConnectionFactory` or
+  the Nelknet fallback) + the `Data:Provider` flag; register in api + processor. Unit-test against
+  Dapper.
 - **Phase 2 — Dialect:** author `Migrations/Sqlite/`, teach `DatabaseMigrator` the SQLite journal
   probe + startup-migration path, port the repository queries. Run both provider suites; diff.
 - **Phase 3 — Infra:** bicep for the `sqld` db service + Azure Files; deploy to a scratch RG; run
@@ -188,16 +207,20 @@ Approach:
 
 - Existing repository tests pass against **both** providers (dual fixture).
 - Transaction correctness: a multi-statement write (e.g. `CompleteWithHandoffAsync`) commits
-  atomically through the libSQL provider; a forced failure rolls back.
+  atomically through the chosen provider; a forced failure rolls back.
 - Crash/restart: kill the `sqld` container mid-write; verify WAL recovery, no corruption on the share.
 - Cold start: measured first-query latency after scale-to-zero is within tolerance (define a
   number in Phase 0; if not, pin `minReplicas: 1` and re-check the cost win).
 
 ## Risks / open questions
 
-- **Pre-1.0 client.** `Nelknet.LibSQL` is v0.2.x; API may change before v1. Pin the version.
-- **Native interop in-container.** Nelknet P/Invokes libSQL's C API — confirm the native library
-  is available/loadable in the api & processor container images (RID/base-image check, Phase 0).
+- **Pre-1.0/beta clients.** The official Turso binding is pre-release (`0.7.0-pre.x`); the Nelknet
+  fallback is v0.2.x. APIs may change before v1 — pin whichever we choose.
+- **Official-binding vs `sqld` pairing.** The official binding is oriented around Turso-Rust +
+  Turso Cloud; Phase 0 must confirm its remote mode drives *our self-hosted* `sqld`. If not,
+  `Nelknet.LibSQL` (purpose-built for libSQL) is the fallback.
+- **Native interop in-container.** Both bindings carry native deps — confirm the native library
+  loads in the api & processor container images (RID/base-image check, Phase 0).
 - **Azure Files SMB + SQLite WAL crash-consistency** on ACA revision swaps/restarts. Single-writer
   removes the multi-writer hazard but not fsync semantics — validate in Phase 0/2.
 - **libSQL maintenance-mode** — mitigated by the seam (engine replaceable without touching callers;
