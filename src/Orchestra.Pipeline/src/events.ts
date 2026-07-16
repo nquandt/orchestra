@@ -4,7 +4,8 @@ export type PipelineEventType =
   | "pipeline.step.start"
   | "pipeline.step.output"
   | "pipeline.step.end"
-  | "pipeline.skipped";
+  | "pipeline.skipped"
+  | "pipeline.discovered";
 
 export interface PipelineEvent {
   type: PipelineEventType;

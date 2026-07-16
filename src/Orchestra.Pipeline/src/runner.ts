@@ -9,6 +9,13 @@ import { orderSteps, stepCapabilityNeeds, stepDependencyIds } from "./dag.ts";
 import { emitPipelineEvent } from "./events.ts";
 import { PipelineError } from "./errors.ts";
 import { executeStep, skippedStep, type StepExecutionResult } from "./executor.ts";
+import { discoverRepo } from "./discover.ts";
+import {
+  buildDiscoveredPipelineSpec,
+  DISCOVERY_FALLBACK_MESSAGE,
+  DISCOVERY_FALLBACK_REASON,
+  hasDiscoveredWorkflow,
+} from "./discovered-spec.ts";
 import { tryLoadPipelineSpec } from "./load.ts";
 import { provisionCapabilities } from "./provision.ts";
 import { resolveWorkflowForTrigger } from "./resolve.ts";
@@ -137,6 +144,10 @@ function skipNoPipelineContract(
     ? `dry-run: ${NO_PIPELINE_CONTRACT_MESSAGE}`
     : NO_PIPELINE_CONTRACT_MESSAGE;
   return skippedResult(workflowName, context, message);
+}
+
+function discoveryFallbackNotice(dryRun: boolean): string {
+  return dryRun ? `dry-run: ${DISCOVERY_FALLBACK_MESSAGE}` : DISCOVERY_FALLBACK_MESSAGE;
 }
 
 async function runWorkflowSteps(
@@ -299,9 +310,24 @@ export async function runPipeline(options: RunPipelineOptions = {}): Promise<Run
   const started = Date.now();
 
   try {
-    const spec = await tryLoadPipelineSpec(repoDir);
+    let spec = await tryLoadPipelineSpec(repoDir);
+    let usedDiscovery = false;
     if (!spec) {
-      return skipNoPipelineContract(options, requestedWorkflow, context, !!options.dryRun);
+      const discovery = discoverRepo(repoDir);
+      if (hasDiscoveredWorkflow(discovery)) {
+        spec = buildDiscoveredPipelineSpec(discovery);
+        usedDiscovery = true;
+        emitPipelineEvent(options.onEvent, {
+          type: "pipeline.discovered",
+          workflow: requestedWorkflow,
+          context,
+          trigger: options.trigger,
+          reason: DISCOVERY_FALLBACK_REASON,
+        });
+        logStep(discoveryFallbackNotice(!!options.dryRun));
+      } else {
+        return skipNoPipelineContract(options, requestedWorkflow, context, !!options.dryRun);
+      }
     }
 
     const resolution = resolveWorkflowForTrigger(
@@ -329,6 +355,8 @@ export async function runPipeline(options: RunPipelineOptions = {}): Promise<Run
       return skippedResult(resolution.workflowName, context, reason, resolution.mode);
     }
 
+    const effectiveMode = usedDiscovery ? "warn" : resolution.mode;
+
     const workflowName = resolution.workflowName;
     const workflow = resolution.workflow;
     const contextDef = getContextDefinition(spec, context);
@@ -347,8 +375,8 @@ export async function runPipeline(options: RunPipelineOptions = {}): Promise<Run
         exitCode: 0,
         workflow: workflowName,
         context,
-        mode: resolution.mode,
-        message: formatDryRunMessage(plan),
+        mode: effectiveMode,
+        message: `${usedDiscovery ? `${discoveryFallbackNotice(true)}\n` : ""}${formatDryRunMessage(plan)}`,
       };
     }
 
@@ -398,14 +426,15 @@ export async function runPipeline(options: RunPipelineOptions = {}): Promise<Run
         durationMs,
         failedStep: outcome.failedStep,
       });
+      const failMessage = `Workflow "${workflowName}" failed at step "${outcome.failedStep}"`;
       return {
         success: false,
         exitCode: 1,
         workflow: workflowName,
         context,
-        mode: resolution.mode,
+        mode: effectiveMode,
         failedStep: outcome.failedStep,
-        message: `Workflow "${workflowName}" failed at step "${outcome.failedStep}"`,
+        message: usedDiscovery ? `${DISCOVERY_FALLBACK_MESSAGE}\n${failMessage}` : failMessage,
       };
     }
 
@@ -418,13 +447,14 @@ export async function runPipeline(options: RunPipelineOptions = {}): Promise<Run
       durationMs,
     });
 
+    const successMessage = `Workflow "${workflowName}" completed successfully (${context})`;
     return {
       success: true,
       exitCode: 0,
       workflow: workflowName,
       context,
-      mode: resolution.mode,
-      message: `Workflow "${workflowName}" completed successfully (${context})`,
+      mode: effectiveMode,
+      message: usedDiscovery ? `${DISCOVERY_FALLBACK_MESSAGE}\n${successMessage}` : successMessage,
     };
   } catch (err) {
     if (err instanceof PipelineError) {

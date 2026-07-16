@@ -7,13 +7,14 @@
  * the old `report_failure` shell function played) and exits non-zero.
  */
 
-import { lstatSync, mkdirSync, rmdirSync, rmSync, symlinkSync, unlinkSync } from "node:fs";
-import { dirname } from "node:path";
+import { lstatSync, mkdirSync, rmdirSync, rmSync, symlinkSync, unlinkSync, existsSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { loadConfig, parseReposManifest } from "./config.js";
 import { WorkerContext } from "./context.js";
 import { reportStartupFailure } from "./emit-failure.js";
 import { runWorker } from "./worker.js";
 import { prepareRepo, prepareRepoAt } from "./bootstrap/repo.js";
+import { bootstrapToolchain } from "./bootstrap/toolchain.js";
 import { spillLargePrompt } from "./bootstrap/prompt-file.js";
 import { bootErr, bootLog, initBootstrapLog } from "./bootstrap/log.js";
 
@@ -85,6 +86,12 @@ async function bootstrap(): Promise<void> {
   }
 
   spillLargePrompt();
+
+  const repoDir = process.env.ORCHESTRA_REPO_DIR || "/sandbox/repo";
+  const scratchDir = process.env.ORCHESTRA_SCRATCH_DIR || "/sandbox/.orchestra";
+  if (existsSync(join(repoDir, ".git"))) {
+    await bootstrapToolchain(repoDir, scratchDir);
+  }
 }
 
 async function main(): Promise<void> {

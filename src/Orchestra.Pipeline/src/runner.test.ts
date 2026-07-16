@@ -3,6 +3,7 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { buildDryRunPlan, NO_PIPELINE_CONTRACT_MESSAGE, NO_PIPELINE_CONTRACT_REASON, runPipeline } from "./runner.ts";
+import { DISCOVERY_FALLBACK_MESSAGE } from "./discovered-spec.ts";
 import { orderSteps, stepCapabilityNeeds, stepDependencyIds } from "./dag.ts";
 import { normalizeWorkflowSteps } from "./schema.ts";
 
@@ -109,6 +110,25 @@ ${stepsYaml}
     expect(result.message).toContain('failed at step "fail"');
   });
 
+  test("uses discovered workflow when yaml is missing but repo has markers", async () => {
+    repoDir = await mkdtemp(join(tmpdir(), "orca-pipeline-"));
+    await writeFile(join(repoDir, "package.json"), JSON.stringify({ scripts: { build: "echo build" } }));
+    await writeFile(join(repoDir, "package-lock.json"), "{}");
+    const events: Array<{ type: string; reason?: string }> = [];
+    const result = await runPipeline({
+      workflow: "validate",
+      repoDir,
+      context: "sandbox",
+      dryRun: true,
+      onEvent: (event) => events.push(event),
+    });
+    expect(result.skipped).toBeFalsy();
+    expect(result.success).toBe(true);
+    expect(result.message).toContain(DISCOVERY_FALLBACK_MESSAGE);
+    expect(result.message).toContain("[run] install-js");
+    expect(events.some((e) => e.type === "pipeline.discovered")).toBe(true);
+  });
+
   test("skips when no pipeline contract exists", async () => {
     repoDir = await mkdtemp(join(tmpdir(), "orca-pipeline-"));
     const events: Array<{ type: string; reason?: string }> = [];
@@ -127,15 +147,16 @@ ${stepsYaml}
     expect(events[0]?.reason).toBe(NO_PIPELINE_CONTRACT_REASON);
   });
 
-  test("skips instead of running scripts/validate.sh when yaml is missing", async () => {
+  test("runs scripts/validate.sh via discovery when yaml is missing", async () => {
     repoDir = await mkdtemp(join(tmpdir(), "orca-pipeline-"));
     const scriptsDir = join(repoDir, "scripts");
     await mkdir(scriptsDir, { recursive: true });
-    await writeFile(join(scriptsDir, "validate.sh"), "#!/usr/bin/env bash\nexit 1\n");
+    await writeFile(join(scriptsDir, "validate.sh"), "#!/usr/bin/env bash\nexit 1\n", { mode: 0o755 });
 
     const result = await runPipeline({ workflow: "validate", repoDir, context: "sandbox" });
-    expect(result.skipped).toBe(true);
-    expect(result.success).toBe(true);
-    expect(result.message).toBe(NO_PIPELINE_CONTRACT_MESSAGE);
+    expect(result.skipped).toBeFalsy();
+    expect(result.success).toBe(false);
+    expect(result.message).toContain(DISCOVERY_FALLBACK_MESSAGE);
+    expect(result.failedStep).toBe("validate-sh");
   });
 });

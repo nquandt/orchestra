@@ -7,6 +7,7 @@
  */
 
 import { runPipeline } from "./runner.ts";
+import { discoverRepo, formatDiscoverySummary } from "./discover.ts";
 import type { PipelineContext } from "./types.ts";
 
 function usage(): void {
@@ -15,6 +16,7 @@ function usage(): void {
 Usage:
   orchestra-pipeline run [workflow] [--context sandbox|ci|auto] [--repo-dir PATH] [--dry-run]
   orchestra-pipeline dry-run [workflow] [--context sandbox|ci|auto] [--repo-dir PATH]
+  orchestra-pipeline discover [--repo-dir PATH]
 
 Defaults: workflow=validate, context=auto, repo-dir=cwd
 
@@ -68,9 +70,15 @@ function parseArgs(argv: string[]): {
 async function main(): Promise<number> {
   const { command, workflow, context, repoDir, dryRun, help } = parseArgs(process.argv.slice(2));
 
-  if (help || !command || (command !== "run" && command !== "dry-run")) {
+  if (help || !command || (command !== "run" && command !== "dry-run" && command !== "discover")) {
     usage();
     return help ? 0 : 1;
+  }
+
+  if (command === "discover") {
+    const root = repoDir ?? process.cwd();
+    console.log(formatDiscoverySummary(discoverRepo(root)));
+    return 0;
   }
 
   const result = await runPipeline({ workflow, context, repoDir, dryRun });

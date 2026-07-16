@@ -72,6 +72,7 @@
       "name": "@orchestra/harness",
       "dependencies": {
         "@orchestra/agent": "workspace:*",
+        "@orchestra/pipeline": "workspace:*",
       },
       "devDependencies": {
         "@types/bun": "latest",

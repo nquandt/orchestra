@@ -1,6 +1,10 @@
 import { defineCommand, defineGroup, option } from "@bunli/core";
 import { z } from "zod";
-import { runPipeline } from "@orchestra/pipeline";
+import {
+  discoverRepo,
+  formatDiscoverySummary,
+  runPipeline,
+} from "@orchestra/pipeline";
 import type { PipelineContext } from "@orchestra/pipeline";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -105,8 +109,21 @@ const validate = defineCommand({
   },
 });
 
+const discover = defineCommand({
+  name: "discover",
+  description: "Show discovered toolchain markers and inferred capabilities",
+  options: {
+    "repo-dir": option(z.string().optional(), { description: "Repo root (default: cwd)" }),
+  },
+  handler: async ({ flags }) => {
+    const repoDir = flags["repo-dir"] ?? process.cwd();
+    const summary = formatDiscoverySummary(discoverRepo(repoDir));
+    console.log(summary);
+  },
+});
+
 export default defineGroup({
   name: "pipeline",
   description: "Run .orchestra/pipeline.yaml workflows (validate, deploy, …)",
-  commands: [run, dryRun, validate],
+  commands: [run, dryRun, validate, discover],
 });

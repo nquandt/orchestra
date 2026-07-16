@@ -5,6 +5,7 @@ import {
   agentValidateDryRunCommand,
   orcaCliSelf,
 } from "./orca-cli-self.js";
+import { discoverRepo, formatDiscoverySummary, hasDiscoveredWorkflow } from "@orchestra/pipeline";
 
 export type ValidationProfile = "worker" | "local-tui";
 
@@ -27,7 +28,29 @@ export const AGENT_VALIDATE_COMMAND = "orca pipeline validate --context sandbox"
  */
 export function validationDirective(profile: ValidationProfile, repoDir?: string): string {
   if (repoDir !== undefined && !hasPipelineContract(repoDir)) {
-    return "";
+    const discovery = discoverRepo(repoDir);
+    if (!hasDiscoveredWorkflow(discovery)) return "";
+    const validateCmd = agentValidateCommand();
+    const dryRunCmd = agentValidateDryRunCommand();
+    const self = orcaCliSelf();
+    const invokeNote =
+      self === "orca"
+        ? "Uses `orca` on PATH (sandboxes, global install)."
+        : `Uses \`${self}\` from the repo launcher (ORCA_CLI_SELF).`;
+    const tuiNote =
+      profile === "local-tui"
+        ? "In the local TUI, the user may run `/validate` — you cannot invoke slash commands; use the orca command below."
+        : "Pre-push validation also runs automatically before git push (warn mode for discovered workflows).";
+    return [
+      "WORKSPACE VALIDATION (no .orchestra/pipeline.yaml — discovered toolchain):",
+      formatDiscoverySummary(discovery),
+      `- Run: \`${validateCmd}\` (${invokeNote})`,
+      `- Dry-run: \`${dryRunCmd}\``,
+      "- Sandbox ships bun by default; npm/dotnet/python are provisioned at bootstrap when discovery finds them.",
+      "- Prefer repo package.json scripts (e.g. npm run build) over assuming npm is always on PATH.",
+      "- After substantive edits, run validation and fix failures before declaring work complete",
+      `- ${tuiNote}`,
+    ].join("\n");
   }
   const validateCmd = agentValidateCommand();
   const dryRunCmd = agentValidateDryRunCommand();

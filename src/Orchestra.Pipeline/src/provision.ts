@@ -28,6 +28,8 @@ function requiredCapabilities(spec: PipelineSpec, provided: Set<string>): string
   for (const name of provided) {
     names.add(name);
   }
+  // npm ships with the node distribution — provisioning node satisfies npm.
+  if (names.has("node")) names.delete("npm");
   return [...names].filter((name) => {
     const command = capabilityCommand(name);
     return command ? !commandExists(command) : false;
@@ -43,9 +45,42 @@ function dotnetInstallScript(toolsDir: string, version?: string): string {
   ].join(" && ");
 }
 
+function nodeInstallScript(toolsDir: string, version?: string): string {
+  const major = (version ?? "22").split(".")[0] ?? "22";
+  const installDir = join(toolsDir, "node");
+  return [
+    `ARCH="$(uname -m)"`,
+    `case "$ARCH" in`,
+    `  x86_64|amd64) NODE_ARCH=x64 ;;`,
+    `  aarch64|arm64) NODE_ARCH=arm64 ;;`,
+    `  *) echo "unsupported arch: $ARCH" >&2; exit 1 ;;`,
+    `esac`,
+    `NODE_VERSION="${major}"`,
+    `curl -fsSL "https://nodejs.org/dist/v${major}.0.0/node-v${major}.0.0-linux-$NODE_ARCH.tar.xz" -o /tmp/node.tar.xz`,
+    `mkdir -p "${installDir}"`,
+    `tar -xJf /tmp/node.tar.xz -C "${installDir}" --strip-components=1`,
+  ].join("\n");
+}
+
+function pythonInstallScript(): string {
+  return [
+    `if command -v python3 >/dev/null 2>&1; then exit 0; fi`,
+    `if command -v apt-get >/dev/null 2>&1; then`,
+    `  apt-get update && apt-get install -y --no-install-recommends python3 python3-pip`,
+    `else`,
+    `  echo "python3 not found and apt-get unavailable" >&2`,
+    `  exit 1`,
+    `fi`,
+  ].join("\n");
+}
+
 export function applyProvisionedPath(toolsDir: string, env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   const dotnetRoot = join(toolsDir, "dotnet");
+  const nodeBin = join(toolsDir, "node", "bin");
   const pathParts = [env.PATH ?? process.env.PATH ?? ""];
+  if (existsSync(nodeBin)) {
+    pathParts.unshift(nodeBin);
+  }
   if (existsSync(dotnetRoot)) {
     pathParts.unshift(dotnetRoot);
   }
@@ -79,6 +114,20 @@ export async function provisionCapabilities(options: ProvisionOptions): Promise<
 
     if (capability === "dotnet") {
       await runShell(dotnetInstallScript(toolsDir, version), env);
+      await Bun.write(marker, new Date().toISOString());
+      env = applyProvisionedPath(toolsDir, env);
+      continue;
+    }
+
+    if (capability === "node") {
+      await runShell(nodeInstallScript(toolsDir, version), env);
+      await Bun.write(marker, new Date().toISOString());
+      env = applyProvisionedPath(toolsDir, env);
+      continue;
+    }
+
+    if (capability === "python") {
+      await runShell(pythonInstallScript(), env);
       await Bun.write(marker, new Date().toISOString());
       env = applyProvisionedPath(toolsDir, env);
       continue;

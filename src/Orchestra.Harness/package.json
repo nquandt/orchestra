@@ -14,7 +14,8 @@
     "test": "bun test"
   },
   "dependencies": {
-    "@orchestra/agent": "workspace:*"
+    "@orchestra/agent": "workspace:*",
+    "@orchestra/pipeline": "workspace:*"
   },
   "devDependencies": {
     "@types/bun": "latest",

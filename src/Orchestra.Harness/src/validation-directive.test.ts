@@ -49,7 +49,21 @@ describe("validationDirective", () => {
     expect(text).toContain("orca pipeline validate");
   });
 
-  test("returns empty string when repo has no pipeline contract", async () => {
+  test("returns discovery guidance when repo has markers but no pipeline contract", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "orca-harness-"));
+    try {
+      await writeFile(join(dir, "package.json"), JSON.stringify({ name: "demo", scripts: { build: "echo ok" } }));
+      await writeFile(join(dir, "package-lock.json"), "{}");
+      const text = validationDirective("worker", dir);
+      expect(text).toContain("discovered toolchain");
+      expect(text).toContain("orca pipeline validate --context sandbox");
+      expect(text).toContain("package.json");
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("returns empty string when repo has no pipeline contract and no discovery markers", async () => {
     const dir = await mkdtemp(join(tmpdir(), "orca-harness-"));
     try {
       expect(validationDirective("worker", dir)).toBe("");

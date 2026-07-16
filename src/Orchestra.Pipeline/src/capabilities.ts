@@ -3,8 +3,10 @@ const COMMAND_FOR_CAPABILITY: Record<string, string> = {
   dotnet: "dotnet",
   docker: "docker",
   node: "node",
+  npm: "npm",
   go: "go",
   python: "python3",
+  rust: "cargo",
 };
 
 /** `path` overrides the lookup PATH — pass the provisioned env's PATH so
