@@ -4,6 +4,7 @@
 // types inside Program.cs (see ADR-13 / ADR-14).
 
 record CreateJobRequest(string RepoUrl, string Prompt, string? Branch, string? Model, string? ProjectId, string? CredentialName, string? Title = null, string? RoleId = null, string? Description = null, string? SessionKind = null);
+record ContinueJobRequest(string? Prompt = null, string? Model = null);
 // RepoUrl is the CLI back-compat path; the web sends RepoIds (registry ids, ≤1 until
 // multi-repo lands) or neither for a repo-less session (web-portal-agent.md Phase W3).
 record CreateSessionRequest(string? RepoUrl = null, string? Branch = null, string? Prompt = null, string? Model = null, string? ProjectId = null, string? CredentialName = null, string? Title = null, string[]? RepoIds = null);

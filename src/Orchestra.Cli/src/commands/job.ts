@@ -190,8 +190,34 @@ const cancel = defineCommand({
   },
 });
 
+const continueCmd = defineCommand({
+  name: "continue",
+  description: "Start a new job continuing from a completed/failed job on the same branch — usage: orca job continue <id>",
+  options: {
+    prompt: option(z.string().optional(), { description: "Additional instructions for the continuation" }),
+    model: option(z.string().optional(), { description: "Model override" }),
+    ...baseOptions,
+  },
+  handler: async ({ flags, positional }) => {
+    const cfg = await resolveConfig(flags);
+    const id = requirePositional(positional, 0, "id");
+
+    const result = await request(cfg.apiUrl, `/api/jobs/${id}/continue`, {
+      method: "POST",
+      token: cfg.token,
+      body: {
+        prompt: flags.prompt,
+        model: flags.model,
+      },
+    });
+    print(result);
+    const newId = result.job?.id ?? result.id;
+    if (newId) success(`Continuation job started: ${newId} (from ${id})`);
+  },
+});
+
 export default defineGroup({
   name: "job",
   description: "Manage jobs (list, status, events, inspect, cancel)",
-  commands: [list, events, reconcile, refreshPr, prComment, inspect, status, create, wait, cancel],
+  commands: [list, events, reconcile, refreshPr, prComment, inspect, status, create, continueCmd, wait, cancel],
 });

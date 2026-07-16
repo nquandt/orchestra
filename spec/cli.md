@@ -195,9 +195,23 @@ orca job list             List jobs (includes commit + PR URL columns)
 orca job status <id>      Get full job record
 orca job events <id>      Persisted event log (git, handoff, pr.*, lifecycle)
 orca job inspect <id>     Git/PR diagnostics — why auto-PR did or did not run
+orca job continue <id>    Start a new job on the same branch with prior-run context
 orca job wait <id>        Poll until terminal status
 orca job cancel <id>      Cancel a running job
 ```
+
+#### `orca job continue`
+
+Continue incomplete work from a **completed, failed, or cancelled** autonomous job. Creates a new sandbox on the source job's work branch (`orchestra/<jobId>` or the pushed branch) and injects prior-run context (summary, PR, last assistant message, original task) into the prompt.
+
+```bash
+orca job continue e3c241922e85 \
+  --prompt "Finish splitting App.css — delete the empty App.css and verify npm run build -w web"
+
+# Output: new job id; watch with orca job wait <new-id>
+```
+
+Does **not** work on running jobs (use Job View follow-up or `orca agent tui --attach` for remote sessions). See [openspecs/job-continuation.md](openspecs/job-continuation.md).
 
 `orca job inspect` calls `GET /api/jobs/{id}/diagnostics` and reports blockers such as
 `handoff_has_mergeable_changes_false`, `no_git_commit_sha`, or `pr_create_failed`.

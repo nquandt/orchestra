@@ -26,6 +26,7 @@
 | [agent-clients.md](agent-clients.md) | `@orchestra/agent-client` — local/remote session API for TUI and Tauri |
 | [agent-tui.md](agent-tui.md) | `orca agent` interactive TUI — commands, layout, keyboard |
 | [behaviors/README.md](behaviors/README.md) | **Behavior catalog** — expected behaviors, test tiers, how to add tests |
+| [pipeline-contract.md](pipeline-contract.md) | **Pipeline setup guide** — `.orchestra/pipeline.yaml` best practices for repo owners (sandbox vs CI, generated artifacts, agent integration) |
 | [sandbox-docker.md](sandbox-docker.md) | Docker in sandboxes — worker dind, pipeline `docker` capability, tiers/egress constraints |
 | [agent-context.md](agent-context.md) | Context limits — rolling memory, prompt composition, continuation policy |
 | [command-pattern.md](command-pattern.md) | `/command (args)` grammar — shared parser, TUI slash commands, CLI dispatch |

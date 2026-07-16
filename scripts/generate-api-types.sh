@@ -7,8 +7,7 @@
 #      checked into src/Orchestra.ApiContract/api-types.ts (@orchestra/api-contract).
 #
 # Idempotent: running twice back-to-back produces no diff in the generated paths.
-# The pipeline's `validate` workflow runs this and fails the build on drift
-# (see .orchestra/pipeline.yaml, step "openapi-contract").
+# Drift enforcement: scripts/check-api-contract.sh (sandbox sync vs. CI committed check).
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"

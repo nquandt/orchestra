@@ -117,6 +117,9 @@ public class DockerSandboxService : ISandboxService
             envArgs.AddRange(["-e", $"JOB_WAITING_HUMAN_TIMEOUT_MS={_config["Orchestra:JobWaitingHumanTimeoutMs"] ?? "86400000"}"]);
             envArgs.AddRange(["-e", $"WORKER_TIMEOUT_MS={_config["Orchestra:WorkerTimeoutMs"] ?? OrchestraDefaults.WorkerTimeoutMs.ToString()}"]);
             envArgs.AddRange(["-e", $"PROMPT_TIMEOUT_MS={_config["Orchestra:PromptTimeoutMs"] ?? OrchestraDefaults.PromptTimeoutMs.ToString()}"]);
+
+            if (JobContinuation.UsesPresetWorkBranch(job))
+                envArgs.AddRange(["-e", $"ORCHESTRA_WORK_BRANCH={job.WorkBranch}"]);
         }
 
         var args = new List<string>

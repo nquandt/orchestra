@@ -195,6 +195,10 @@ public class AcaSandboxService : ISandboxService
             AddEnv("JOB_WAITING_HUMAN_TIMEOUT_MS", _config["Orchestra:JobWaitingHumanTimeoutMs"] ?? "86400000");
             AddEnv("WORKER_TIMEOUT_MS", _config["Orchestra:WorkerTimeoutMs"] ?? OrchestraDefaults.WorkerTimeoutMs.ToString());
             AddEnv("PROMPT_TIMEOUT_MS", _config["Orchestra:PromptTimeoutMs"] ?? OrchestraDefaults.PromptTimeoutMs.ToString());
+
+            // Job continuation: clone an existing work branch instead of orchestra/{jobId}.
+            if (JobContinuation.UsesPresetWorkBranch(job))
+                AddEnv("ORCHESTRA_WORK_BRANCH", job.WorkBranch!);
         }
 
         // Persist job identity for the worker entrypoint.

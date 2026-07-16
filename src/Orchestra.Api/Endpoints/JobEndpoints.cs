@@ -171,6 +171,81 @@ public static class JobEndpoints
             .Produces<CreatedJobResponse>(StatusCodes.Status201Created)
             .Produces<ErrorResponse>(StatusCodes.Status400BadRequest);
 
+        app.MapPost("/api/jobs/{id}/continue", async (
+            string id,
+            ContinueJobRequest? req,
+            JobRepository jobs,
+            JobEventRepository jobEvents,
+            TaskRepository tasks,
+            JobProjectService jobProjects,
+            JobProvisioningService provisioner) =>
+        {
+            var source = await jobs.GetByIdAsync(id);
+            if (source is null) return Results.NotFound();
+
+            var (ok, error) = JobContinuation.CanContinue(source);
+            if (!ok) return Results.BadRequest(new ErrorResponse(error!));
+
+            var events = (await jobEvents.GetByJobIdAsync(id)).ToList();
+            JobLifecycle.HydrateGitFromEvents(source, events);
+
+            var workBranch = JobContinuation.ResolveWorkBranch(source);
+            AgentTask? task = null;
+            if (!string.IsNullOrEmpty(source.TaskId))
+                task = await tasks.GetByIdAsync(source.TaskId);
+
+            var prompt = JobContinuation.BuildPrompt(source, task, events, req?.Prompt);
+            var continued = JobContinuation.CreateContinuedJob(source, prompt, req?.Model, workBranch);
+            await jobs.CreateAsync(continued);
+            await jobProjects.EnsureProjectForJobAsync(continued);
+
+            if (task is not null)
+            {
+                task.Status = TaskStatuses.Assigned;
+                task.AssignedJobId = continued.Id;
+                task.CompletedAt = null;
+                task.StartedAt ??= DateTime.UtcNow;
+                await tasks.UpdateAsync(task);
+            }
+
+            var eventsScope = app.ServiceProvider.GetRequiredService<IServiceScopeFactory>();
+            _ = Task.Run(async () =>
+            {
+                using var s = eventsScope.CreateScope();
+                var repo = s.ServiceProvider.GetRequiredService<JobEventRepository>();
+                await repo.AppendAsync(new JobEvent
+                {
+                    Id = Guid.NewGuid().ToString("N")[..12],
+                    JobId = continued.Id,
+                    EventType = "job.created",
+                    Data = JsonSerializer.Serialize(new
+                    {
+                        jobId = continued.Id,
+                        continuedFrom = source.Id,
+                        workBranch,
+                        taskId = continued.TaskId,
+                    }),
+                    CreatedAt = DateTime.UtcNow,
+                });
+            });
+
+            provisioner.StartProvisioning(continued.Id);
+
+            var responseTask = task ?? new AgentTask
+            {
+                Title = $"Continue job {source.Id}",
+                Status = TaskStatuses.Assigned,
+                ProjectId = continued.ProjectId,
+            };
+
+            return Results.Created(
+                $"/api/jobs/{continued.Id}",
+                new CreatedJobResponse(continued, responseTask));
+        })
+            .Produces<CreatedJobResponse>(StatusCodes.Status201Created)
+            .Produces<ErrorResponse>(StatusCodes.Status400BadRequest)
+            .Produces(StatusCodes.Status404NotFound);
+
         app.MapDelete("/api/jobs/{id}", async (
             string id,
             JobRepository jobs,

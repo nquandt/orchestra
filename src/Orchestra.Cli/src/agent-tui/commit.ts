@@ -22,6 +22,26 @@ export async function runCommitPreflightValidation(opts: {
 
   const repoDir = opts.cwd ?? process.cwd();
   const pipelinePath = join(repoDir, ".orchestra", "pipeline.yaml");
+  const contractScript = join(repoDir, "scripts", "generate-api-types.sh");
+  if (existsSync(contractScript)) {
+    const { spawnSync } = await import("node:child_process");
+    const regen = spawnSync(contractScript, {
+      cwd: repoDir,
+      shell: true,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    if (regen.status !== 0) {
+      const detail = (regen.stderr || regen.stdout || "").trim();
+      return {
+        success: false,
+        message: detail
+          ? `API contract regeneration failed: ${detail}`
+          : `API contract regeneration failed (exit ${regen.status ?? "unknown"})`,
+      };
+    }
+  }
+
   if (!existsSync(pipelinePath)) {
     return {
       success: true,
