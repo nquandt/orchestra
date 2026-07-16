@@ -1,4 +1,4 @@
-# OpenSpec: SQL-over-HTTP datastore — self-hosted libSQL/SQLite on a file share
+# OpenSpec: SQL-over-HTTP datastore — self-hosted libSQL/SQLite + official Turso .NET bindings
 
 **Status:** 📝 Proposed / not started. Design record: [spec/spikes/s09-sql-over-http-overlay.md](../spikes/s09-sql-over-http-overlay.md).
 **Owner:** Orchestra data layer (`Orchestra.Data`)
@@ -7,10 +7,12 @@
 ## Summary
 
 Replace the managed Azure SQL dependency with a **self-hosted, single-writer SQLite-family
-database** running as one Azure Container App, its data file on an Azure Files (Standard HDD /
-SMB) share. The rest of Orchestra keeps talking **SQL through Dapper**, unchanged, via a thin
-**ADO.NET shim** behind the existing `IDbConnectionFactory` seam. The engine is **libSQL
-(`sqld`)** or, if it disappoints, a ~small .NET wrapper around `Microsoft.Data.Sqlite`.
+database** (libSQL `sqld`) running as one Azure Container App, its data file on an Azure Files
+(Standard HDD / SMB) share. The rest of Orchestra keeps talking **SQL through Dapper, unchanged**,
+by registering the **official Turso .NET binding (`TursoConnection`)** behind the existing
+`IDbConnectionFactory` seam. `TursoConnection` derives from `System.Data.Common.DbConnection` and
+speaks to `sqld` over the **Hrana HTTP `/v2/pipeline`** protocol — so **no custom ADO shim is
+needed** (this is the key change from the s09 exploration, which assumed we'd hand-write one).
 
 Target cost: **sub-$1/mo** at single-user volume vs the current flat ~$5/mo Basic DTU.
 
@@ -21,17 +23,18 @@ managed Postgres/Neon → cluster) with dialect being the only real switching co
 ## Goals
 
 1. **Keep the code we already wrote.** Dapper repositories, the repository pattern, and the DI
-   graph are untouched. Only the *transport* behind `IDbConnectionFactory` changes.
-2. **Single-writer DB service** in ACA: one replica, owns the file, exposes SQL over HTTP.
+   graph are untouched. We swap only which `IDbConnection` implementation the factory returns.
+2. **Single-writer DB service** in ACA: one `sqld` replica, owns the file, exposes SQL over HTTP.
 3. **Storage on Azure Files** (Standard HDD, SMB) — no S3, no external SaaS, all in Azure.
-4. **Dialect migration** of the 13 DbUp scripts and the T-SQL-specific queries to the
-   libSQL/SQLite flavor, with the old SQL Server path kept runnable side-by-side for A/B
-   verification.
+4. **Dialect migration** of the 13 DbUp scripts and the T-SQL-specific queries to the SQLite
+   flavor, with the old SQL Server path kept runnable side-by-side for A/B verification.
 5. **Reversible + forward-compatible.** A config flag flips between the SQL Server factory and
-   the HTTP factory. Nothing in the callers knows which is live.
+   the Turso factory. Nothing in the callers knows which is live.
 
 ## Non-goals
 
+- **No custom ADO.NET shim.** The official Turso binding is a real `DbConnection`; we consume it,
+  we don't reimplement it. (Superseded design; see "What changed from s09" below.)
 - **No multi-writer / horizontal write scaling.** Single primary, forever, for this tier. Read
   scaling (embedded replicas) is a *future* additive step, not part of this spec.
 - **No bottomless/S3 replication.** Durability = Azure Files + share snapshots (see Risks).
@@ -40,23 +43,32 @@ managed Postgres/Neon → cluster) with dialect being the only real switching co
 - **Not a general-purpose product yet.** Build it embedded-but-clean inside `Orchestra.Data`;
   extract to a reusable package only when a second project proves the shape (s09 §governance).
 
+## What changed from s09
+
+The s09 spike assumed we'd write an `HttpDbConnection : DbConnection` shim and a
+transactions-over-HTTP protocol by hand. That entire component is **eliminated**: the official
+`tursodatabase/turso` .NET binding already implements `DbConnection`/`DbCommand`/`DbDataReader`
+(Dapper-compatible) and the Hrana remote protocol (including transactions). The remaining work is
+hosting `sqld`, the SQL **dialect** port, and wiring/config. The seam-not-shim principle still
+holds — we just found the shim pre-built.
+
 ## Architecture
 
 ```
 ┌──────────────┐        ┌───────────────┐
 │  api (ACA)   │        │ processor(ACA)│
 │ Dapper +     │        │ Dapper +      │
-│ HttpDbConn   │        │ HttpDbConn    │   ← the shim, behind IDbConnectionFactory
+│ TursoConn    │        │ TursoConn     │   ← official Turso binding, behind IDbConnectionFactory
 └──────┬───────┘        └──────┬────────┘
-       │   HTTP (SQL over HTTP)│
-       └───────────┬───────────┘
+       │  Hrana HTTP /v2/pipeline│
+       └───────────┬────────────┘
                    ▼
         ┌───────────────────────────┐
-        │  orchestra-db (ACA)        │  minReplicas 0–1, maxReplicas 1,
-        │  libSQL sqld  (or .NET     │  Single revision mode, JWT/MI auth
-        │  Microsoft.Data.Sqlite)    │
+        │  orchestra-db (ACA)        │  libSQL sqld; minReplicas 0–1, maxReplicas 1,
+        │  ghcr.io/tursodatabase/    │  Single revision mode, JWT/MI auth.
+        │  libsql-server:<pinned>    │  Runs DbUp-SQLite at startup against the local file.
         └───────────┬────────────────┘
-                    │ SMB mount → /var/lib/sqld  (sqld) or /data (.NET)
+                    │ SMB mount → /var/lib/sqld
                     ▼
         ┌───────────────────────────┐
         │  Azure Files (Std HDD/SMB) │  orchestra.db + -wal  (+ snapshots for backup)
@@ -65,66 +77,37 @@ managed Postgres/Neon → cluster) with dialect being the only real switching co
 
 ## Component 1 — the DB service (`orchestra-db`)
 
-Two candidate implementations; the shim's upper half is identical for both, so this choice is
-**deferrable and reversible**.
+- **Engine: libSQL `sqld`**, image `ghcr.io/tursodatabase/libsql-server:<pinned>`. Stores the DB
+  at `/var/lib/sqld`; we mount the Azure Files share there. Speaks Hrana over HTTP/WebSocket with
+  JWT auth.
+- **Single replica** (`maxReplicas: 1`, **Single** revision mode) — `sqld` is single-writer-primary,
+  so this is required, not just chosen. `minReplicas: 0` for scale-to-zero (see cold-start risk).
+- **Auth:** JWT / managed identity between api/processor and the db service (internal ingress).
+- Note: `sqld` is in maintenance mode upstream (Turso's focus moved to the Rust rewrite). We accept
+  this for the cheap tier; the seam means the engine is replaceable later without touching callers.
 
-### Option A (preferred first attempt): libSQL `sqld`
-- Image `ghcr.io/tursodatabase/libsql-server:latest`; stores DB at `/var/lib/sqld`.
-- Speaks libSQL's **Hrana** protocol over HTTP/WebSocket, JWT auth.
-- Pro: proven server, batched-transaction protocol already exists, zero DB code to write.
-- Con: libSQL is in **maintenance mode** (Turso's focus moved to the Rust rewrite — s09 §prior
-  art); .NET client is second-class; backup isn't Azure-native.
+## Component 2 — client wiring (official Turso .NET binding)
 
-### Option B (fallback): thin .NET service over `Microsoft.Data.Sqlite`
-- A minimal ASP.NET Core app: one endpoint (`POST /sql`) that accepts `{ sql, params, txId? }`,
-  runs it against a **WAL-mode** SQLite file on the mount, returns rows as JSON.
-- Pro: 100% .NET + Azure-native, we own the protocol, no dependency on a winding-down engine,
-  Azure Files snapshot backup fits naturally.
-- Con: we write (and test) the server and its transaction/session handling ourselves.
+- **Package:** `Turso` (official `tursodatabase/turso` .NET binding). Pin an explicit
+  pre-release version (current: `0.7.0-pre.18`; targets net8/9/10).
+- `TursoConnection` derives from `System.Data.Common.DbConnection`, so **Dapper uses it directly**
+  — repositories are untouched.
+- **New factory:** `TursoConnectionFactory : IDbConnectionFactory` whose `CreateConnection()`
+  returns a `TursoConnection` built from the configured connection string. Registered behind the
+  `Data:Provider` flag alongside the existing SqlClient `DbConnectionFactory`.
+- **Connection string** (to our self-hosted `sqld`):
+  - Prod (internal TLS): `Data Source=libsql://orchestra-db.internal;Auth Token=<jwt>`
+  - Local/dev (plain HTTP): `Data Source=libsql://localhost:8080;Auth Token=<jwt>;Tls=False`
+- **Transactions:** provided by the binding (Hrana). Verify Dapper's `IDbTransaction` usage in the
+  repositories (e.g. `CompleteWithHandoffAsync`) commits/rolls back correctly through it.
+- **Type round-tripping:** confirm our Dapper type handlers (`RegisterDapperTypeHandlers`) surface
+  the same CLR types over `TursoConnection` as they did over SqlClient (dates as ISO-8601 TEXT,
+  enums-as-strings, bool/int). Adjust handlers if SQLite's dynamic typing needs it.
+- **Fallback (not planned, recorded):** if the official binding can't cleanly drive `sqld`, the
+  community `Nelknet.LibSQL.Data` provider is a drop-in alternative (also `DbConnection`-based,
+  purpose-built for libSQL, supports remote + embedded replica). Phase 0 decides.
 
-### Option C (noted alternative — may eliminate the shim entirely): embedded replicas
-- If libSQL's **.NET embedded-replica** support is viable: each app keeps a *local* SQLite file
-  synced to the `sqld` primary, and points **`Microsoft.Data.Sqlite` (a real ADO provider Dapper
-  already supports)** at that local file. Writes forward to the primary; reads are local.
-- Pro: **no custom ADO shim, no remote-transaction protocol** — the biggest chunk of Component 2
-  disappears. Keeps single-writer-primary.
-- Con: per-replica local file (ephemeral ACA disk, re-syncs on cold start), forwarded-write
-  latency, ties us to the libSQL .NET embedded client's maturity.
-
-**Decision rule:** Phase 0 spike evaluates A and C in an afternoon. If C's .NET embedded-replica
-path is solid, take it (least code). Else build B and the shim (Component 2). Adopt A only if its
-.NET client cleanly backs the shim *and* we accept the maintenance-mode risk.
-
-## Component 2 — the ADO.NET shim (`HttpDbConnection`)
-
-Only needed for Options A/B (not C). Dapper needs a real ADO.NET surface. Implement the minimal
-`System.Data.Common` subset Dapper actually calls, split into two halves:
-
-- **ADO adapter (stable, backend-agnostic):** `HttpDbConnection : DbConnection`,
-  `HttpDbCommand : DbCommand`, `HttpDbDataReader : DbDataReader`, `HttpDbParameter`,
-  `HttpDbParameterCollection`, `HttpDbTransaction`. This is what Dapper binds to; it never
-  changes when the backend changes.
-- **Transport (pluggable, backend-specific):** serializes `(sql, parameters, txId?)` to the wire
-  (Hrana for A, our JSON for B) and rehydrates rows into the reader.
-
-Requirements:
-- `CreateConnection()` returns an `HttpDbConnection`; register it as the `IDbConnectionFactory`
-  implementation behind a config flag (keep `DbConnectionFactory`/SqlClient path intact).
-- **Parameters ship out-of-band** (never string-concatenated) — injection posture unchanged.
-- Must round-trip our Dapper type handlers (`RegisterDapperTypeHandlers`) — the reader must
-  surface the same CLR types the SqlClient path did (dates, enums-as-strings, etc.).
-- Async: implement `ExecuteReaderAsync` / `ExecuteNonQueryAsync` / `ExecuteScalarAsync` so Dapper's
-  async calls don't sync-over-async.
-
-### Transactions over HTTP
-SQL transactions are stateful; HTTP is not. Two supported patterns:
-- **Batched unit-of-work (default):** send a whole `BEGIN…COMMIT` batch in one request. Our
-  writes are mostly single-statement or small units, so this covers the common case (s09 §6).
-- **Session/`txId` (only if needed):** `BeginTransaction` allocates a server-side transaction id
-  the shim threads onto subsequent commands until commit/rollback. Adds server state + timeout
-  handling; implement only if a real multi-statement transaction needs it.
-
-## Component 3 — dialect migration (T-SQL → libSQL/SQLite)
+## Component 3 — dialect migration (T-SQL → SQLite)
 
 Concrete inventory in the current code (grepped): **13 DbUp scripts + 5 repositories**, ~89
 SQL-Server-specific constructs. Known items to port:
@@ -144,43 +127,49 @@ Approach:
 - New migration set under `Migrations/Sqlite/` (parallel to `Migrations/SqlServer/`), embedded as
   resources exactly like today. `DatabaseMigrator` gains a dialect switch (or a second class) and
   a SQLite journal probe (`sqlite_master` instead of `sys.tables`).
-- Keep DbUp: it has SQLite support, so the **migration *pattern* is preserved** — only the script
-  dialect and the existence-probes change. The `SchemaVersions` journal concept carries over.
-- Audit the 5 repositories for the `TOP` / `OFFSET…FETCH` / any `ISNULL` usages and rewrite to the
-  portable forms above. `SELECT *` stays fine.
+- **Migrations run at the `orchestra-db` container's own startup**, using **DbUp's SQLite provider
+  (`Microsoft.Data.Sqlite`) against the local file** it owns — *not* remotely through Hrana. This
+  keeps DbUp on a first-class local SQLite connection and avoids any "DbUp over the remote
+  protocol" question. The `SchemaVersions` journal concept carries over unchanged.
+- Audit the 5 repositories for `TOP` / `OFFSET…FETCH` / `ISNULL` and rewrite to the portable
+  forms above. `SELECT *` stays fine.
 
 ## Configuration & rollout (dual-run)
 
-- `Data:Provider = SqlServer | HttpSqlite` (default `SqlServer` until cutover). Selects which
+- `Data:Provider = SqlServer | Turso` (default `SqlServer` until cutover). Selects which
   `IDbConnectionFactory` is registered in `Program.cs` (api + processor).
-- `ConnectionStrings:orchestradb-v2` stays for the SqlServer path; add `Data:HttpEndpoint` +
-  auth for the HTTP path.
-- **A/B verification:** run the same repository test suite (`tests/Orchestra.Shared.Tests`,
-  which already has `TaskRepositoryListTests`, `JobEventRepositoryTests`, `SqlServerFixture`)
-  against both providers and diff results. Add a `SqliteFixture` mirroring `SqlServerFixture`.
+- `ConnectionStrings:orchestradb-v2` stays for the SqlServer path; add `Data:Turso:ConnectionString`
+  (+ the JWT/MI) for the Turso path.
+- **A/B verification:** run the same repository test suite (`tests/Orchestra.Shared.Tests`, which
+  already has `TaskRepositoryListTests`, `JobEventRepositoryTests`, `SqlServerFixture`) against
+  both providers and diff results. Add a `TursoFixture` (spins a local `sqld` container, or an
+  in-process libSQL) mirroring `SqlServerFixture`.
 
 ## Infra (bicep)
 
-- New module `infra/db-service/` (or extend `container-apps`): the `orchestra-db` container app,
-  `minReplicas: 0`/`maxReplicas: 1`, **Single** revision mode, HTTP scaler, MI auth.
+- New module `infra/db-service/` (or extend `container-apps`): the `orchestra-db` container app
+  running `libsql-server`, `minReplicas: 0`/`maxReplicas: 1`, **Single** revision mode, internal
+  ingress + HTTP scaler, MI/JWT auth.
 - Azure Files: storage account + file share; mount into the container app’s environment
-  (`Microsoft.App/managedEnvironments/storages`) and reference the volume in the app template.
-- Grant api/processor network access to the db service (internal ingress) + the token/MI it
-  expects.
+  (`Microsoft.App/managedEnvironments/storages`) and reference the volume in the app template at
+  `/var/lib/sqld`.
+- Grant api/processor network access to the db service + the JWT/token they present.
 - Retire the `sql`/`sql-roles` modules **only after** cutover is verified — keep both deployable
   during migration.
 
 ## Phases
 
-- **Phase 0 — Spike (½ day):** stand up `sqld` (Option A) and test Option C's .NET embedded
-  replica against Dapper with a throwaway table. Decide A/B/C. Measure cold-start after
-  scale-to-zero. *Exit:* a Dapper `SELECT`/`INSERT` round-trips through the chosen path.
-- **Phase 1 — Shim (or embedded provider):** implement the ADO adapter + transport (skip if C),
-  behind `IDbConnectionFactory` + the `Data:Provider` flag. Unit-test against Dapper directly.
+- **Phase 0 — Spike (½ day):** run `sqld` locally in Docker; point the **official Turso .NET
+  binding** at it and round-trip a Dapper `SELECT`/`INSERT`/transaction against a throwaway table.
+  Confirm the official binding drives `sqld` cleanly; if not, retest with `Nelknet.LibSQL.Data`.
+  Measure cold-start after scale-to-zero. *Exit:* Dapper works through `TursoConnection` → `sqld`,
+  provider chosen.
+- **Phase 1 — Client wiring:** add `TursoConnectionFactory : IDbConnectionFactory` + the
+  `Data:Provider` flag; register in api + processor. Unit-test against Dapper.
 - **Phase 2 — Dialect:** author `Migrations/Sqlite/`, teach `DatabaseMigrator` the SQLite journal
-  probe, port repository queries. Run both provider suites; diff.
-- **Phase 3 — Infra:** bicep for the db service + Azure Files; deploy to a scratch RG; run the
-  test suite against the live service.
+  probe + startup-migration path, port the repository queries. Run both provider suites; diff.
+- **Phase 3 — Infra:** bicep for the `sqld` db service + Azure Files; deploy to a scratch RG; run
+  the test suite against the live service.
 - **Phase 4 — Cutover:** flip `Data:Provider` in one environment, migrate/seed data, soak, then
   retire the SQL modules. Keep the flag for rollback.
 
@@ -188,18 +177,21 @@ Approach:
 
 - Existing repository tests pass against **both** providers (dual fixture).
 - Transaction correctness: a multi-statement write (e.g. `CompleteWithHandoffAsync`) commits
-  atomically over the chosen transaction pattern; a forced failure rolls back.
-- Crash/restart: kill the db container mid-write; verify WAL recovery, no corruption on the share.
+  atomically through the Turso binding; a forced failure rolls back.
+- Crash/restart: kill the `sqld` container mid-write; verify WAL recovery, no corruption on the share.
 - Cold start: measured first-query latency after scale-to-zero is within tolerance (define a
   number in Phase 0; if not, pin `minReplicas: 1` and re-check the cost win).
 
 ## Risks / open questions
 
+- **Beta bindings.** The official Turso .NET binding is pre-1.0 (`0.7.0-pre.18`); API may change
+  before v1. Pin the version; `Nelknet.LibSQL.Data` is the recorded fallback.
+- **Official binding vs `sqld` pairing.** The official binding is built around Turso Database (the
+  Rust rewrite) but speaks Hrana to a libSQL server — Phase 0 must confirm it drives *our* `sqld`,
+  not just Turso Cloud.
 - **Azure Files SMB + SQLite WAL crash-consistency** on ACA revision swaps/restarts. Single-writer
   removes the multi-writer hazard but not fsync semantics — validate in Phase 0/2.
-- **libSQL maintenance-mode** (Option A) — mitigated by keeping the transport pluggable and Option
-  B as a fully-owned fallback.
-- **.NET embedded-replica maturity** (Option C) — the thing that decides whether we avoid the shim.
+- **libSQL maintenance-mode** — mitigated by the seam (engine replaceable without touching callers).
 - **Cold-start economics** — if we must run `minReplicas: 1`, the DB service ≈ Basic SQL cost and
   the main win becomes architectural optionality, not dollars (s09 §9). Decide with real numbers.
 - **Backup/restore** — Azure Files snapshots as the baseline; consider Litestream-style replication
