@@ -1,5 +1,31 @@
 import { describe, expect, test } from "bun:test";
-import { validationDirective } from "./validation-directive.js";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
+import { hasPipelineContract, validationDirective } from "./validation-directive.js";
+
+describe("hasPipelineContract", () => {
+  test("returns false when .orchestra/pipeline.yaml is missing", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "orca-harness-"));
+    try {
+      expect(hasPipelineContract(dir)).toBe(false);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("returns true when pipeline.yaml exists", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "orca-harness-"));
+    try {
+      const orchestraDir = join(dir, ".orchestra");
+      await mkdir(orchestraDir, { recursive: true });
+      await writeFile(join(orchestraDir, "pipeline.yaml"), "version: 1\nworkflows: {}\n");
+      expect(hasPipelineContract(dir)).toBe(true);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+});
 
 describe("validationDirective", () => {
   test("worker profile mentions pre-push gate and orca pipeline", () => {
@@ -21,5 +47,15 @@ describe("validationDirective", () => {
     const text = validationDirective("local-tui");
     expect(text).toContain("/validate");
     expect(text).toContain("orca pipeline validate");
+  });
+
+  test("returns empty string when repo has no pipeline contract", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "orca-harness-"));
+    try {
+      expect(validationDirective("worker", dir)).toBe("");
+      expect(validationDirective("local-tui", dir)).toBe("");
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 });

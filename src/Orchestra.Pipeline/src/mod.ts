@@ -3,7 +3,7 @@
  * @module
  */
 
-export { buildDryRunPlan, runPipeline } from "./runner.ts";
+export { buildDryRunPlan, runPipeline, NO_PIPELINE_CONTRACT_MESSAGE, NO_PIPELINE_CONTRACT_REASON } from "./runner.ts";
 export { loadPipelineSpec, tryLoadPipelineSpec, discoverPipelineFile, discoverValidateScript } from "./load.ts";
 export type { PipelineContext, PipelineTrigger, PrePushMode, RunPipelineOptions, RunPipelineResult } from "./types.ts";
 export type { PipelineSpec, WorkflowDef, StepDef, ResolvedStep } from "./schema.ts";

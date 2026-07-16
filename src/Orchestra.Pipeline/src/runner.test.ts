@@ -2,10 +2,9 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { buildDryRunPlan } from "./runner.ts";
+import { buildDryRunPlan, NO_PIPELINE_CONTRACT_MESSAGE, NO_PIPELINE_CONTRACT_REASON, runPipeline } from "./runner.ts";
 import { orderSteps, stepCapabilityNeeds, stepDependencyIds } from "./dag.ts";
 import { normalizeWorkflowSteps } from "./schema.ts";
-import { runPipeline } from "./runner.ts";
 
 describe("orderSteps", () => {
   test("orders steps by step-id needs", () => {
@@ -108,5 +107,35 @@ ${stepsYaml}
     expect(result.success).toBe(false);
     expect(result.exitCode).toBe(1);
     expect(result.message).toContain('failed at step "fail"');
+  });
+
+  test("skips when no pipeline contract exists", async () => {
+    repoDir = await mkdtemp(join(tmpdir(), "orca-pipeline-"));
+    const events: Array<{ type: string; reason?: string }> = [];
+    const result = await runPipeline({
+      workflow: "validate",
+      repoDir,
+      context: "sandbox",
+      onEvent: (event) => events.push(event),
+    });
+    expect(result.success).toBe(true);
+    expect(result.skipped).toBe(true);
+    expect(result.exitCode).toBe(0);
+    expect(result.message).toBe(NO_PIPELINE_CONTRACT_MESSAGE);
+    expect(events).toHaveLength(1);
+    expect(events[0]?.type).toBe("pipeline.skipped");
+    expect(events[0]?.reason).toBe(NO_PIPELINE_CONTRACT_REASON);
+  });
+
+  test("skips instead of running scripts/validate.sh when yaml is missing", async () => {
+    repoDir = await mkdtemp(join(tmpdir(), "orca-pipeline-"));
+    const scriptsDir = join(repoDir, "scripts");
+    await mkdir(scriptsDir, { recursive: true });
+    await writeFile(join(scriptsDir, "validate.sh"), "#!/usr/bin/env bash\nexit 1\n");
+
+    const result = await runPipeline({ workflow: "validate", repoDir, context: "sandbox" });
+    expect(result.skipped).toBe(true);
+    expect(result.success).toBe(true);
+    expect(result.message).toBe(NO_PIPELINE_CONTRACT_MESSAGE);
   });
 });

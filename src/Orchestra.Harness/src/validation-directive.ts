@@ -1,3 +1,5 @@
+import { existsSync } from "node:fs";
+import { join } from "node:path";
 import {
   agentValidateCommand,
   agentValidateDryRunCommand,
@@ -6,6 +8,16 @@ import {
 
 export type ValidationProfile = "worker" | "local-tui";
 
+const CONTRACT_NAMES = ["pipeline.yaml", "validate.yaml"] as const;
+
+/** True when the repo has a committed Orchestra pipeline contract. */
+export function hasPipelineContract(repoDir: string): boolean {
+  for (const name of CONTRACT_NAMES) {
+    if (existsSync(join(repoDir, ".orchestra", name))) return true;
+  }
+  return false;
+}
+
 /** @deprecated Use `agentValidateCommand()` — resolves `ORCA_CLI_SELF` at runtime. */
 export const AGENT_VALIDATE_COMMAND = "orca pipeline validate --context sandbox";
 
@@ -13,7 +25,10 @@ export const AGENT_VALIDATE_COMMAND = "orca pipeline validate --context sandbox"
  * Platform validation guidance — injected for every session, regardless of AGENTS.md.
  * Customer repos only need `.orchestra/pipeline.yaml`; no AGENTS.md required.
  */
-export function validationDirective(profile: ValidationProfile): string {
+export function validationDirective(profile: ValidationProfile, repoDir?: string): string {
+  if (repoDir !== undefined && !hasPipelineContract(repoDir)) {
+    return "";
+  }
   const validateCmd = agentValidateCommand();
   const dryRunCmd = agentValidateDryRunCommand();
   const self = orcaCliSelf();

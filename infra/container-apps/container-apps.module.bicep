@@ -140,7 +140,19 @@ var processorEnv = [
   { name: 'ConnectionStrings__orchestradb-v2', secretRef: 'connectionstrings--orchestradb-v2' }
 ]
 
-var processorEnvFinal = empty(apiUrl) ? processorEnv : concat(processorEnv, [
+// Processor provisions sandboxes for task.schedule (ADR-15) — needs the same
+// Foundry + KV secrets as the API so AcaSandboxService can inject FOUNDRY_*.
+var processorEnvWithFoundry = concat(processorEnv, [
+  { name: 'Foundry__ResourceId', value: foundryResource }
+  { name: 'Foundry__ProjectId', value: foundryProject }
+  { name: 'ConnectionStrings__keyvault', secretRef: 'connectionstrings--keyvault' }
+])
+
+var processorEnvWithWorkerMi = empty(workerMiClientId) ? processorEnvWithFoundry : concat(processorEnvWithFoundry, [
+  { name: 'Sandbox__WorkerMiClientId', value: workerMiClientId }
+])
+
+var processorEnvFinal = empty(apiUrl) ? processorEnvWithWorkerMi : concat(processorEnvWithWorkerMi, [
   { name: 'Orchestra__ApiUrl', value: apiUrl }
   { name: 'Orchestra__PublicUrl', value: apiUrl }
 ])
@@ -229,6 +241,7 @@ resource processor 'Microsoft.App/containerApps@2024-08-02-preview' = {
         }
       ]
       secrets: [
+        { name: 'connectionstrings--keyvault', value: keyVaultUri }
         { name: 'connectionstrings--messaging', value: serviceBusEndpoint }
         { name: 'connectionstrings--orchestradb-v2', value: dbConnSecret }
       ]

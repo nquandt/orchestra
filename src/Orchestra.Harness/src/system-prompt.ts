@@ -40,8 +40,9 @@ export function resolveWorkerSystemPrompt(cwd: string, mode: HarnessMode): strin
   const parts: string[] = [
     `You are Orchestra's coding agent. Working directory: ${cwd}.`,
     WORKER_DIRECTIVE,
-    validationDirective("worker"),
   ];
+  const validation = validationDirective("worker", cwd);
+  if (validation) parts.push(validation);
   if (mode === "autonomous") {
     parts.push(
       "AUTONOMOUS: Do not ask clarifying questions — make reasonable decisions and deliver the requested work.",
@@ -56,8 +57,9 @@ export function resolveLocalTuiSystemPrompt(cwd: string, mode: HarnessMode): str
   const parts: string[] = [
     `You are Orchestra's coding agent. Working directory: ${cwd}.`,
     INTERACTIVE_DIRECTIVE,
-    validationDirective("local-tui"),
   ];
+  const validation = validationDirective("local-tui", cwd);
+  if (validation) parts.push(validation);
   if (mode === "autonomous") {
     parts.push(
       "AUTONOMOUS: Do not ask clarifying questions — make reasonable decisions and deliver the requested work.",

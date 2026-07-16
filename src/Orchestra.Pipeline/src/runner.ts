@@ -9,7 +9,7 @@ import { orderSteps, stepCapabilityNeeds, stepDependencyIds } from "./dag.ts";
 import { emitPipelineEvent } from "./events.ts";
 import { PipelineError } from "./errors.ts";
 import { executeStep, skippedStep, type StepExecutionResult } from "./executor.ts";
-import { discoverValidateScript, tryLoadPipelineSpec } from "./load.ts";
+import { tryLoadPipelineSpec } from "./load.ts";
 import { provisionCapabilities } from "./provision.ts";
 import { resolveWorkflowForTrigger } from "./resolve.ts";
 import { normalizeWorkflowSteps, type ResolvedStep } from "./schema.ts";
@@ -17,6 +17,12 @@ import type { PipelineContext, PrePushMode, RunPipelineOptions, RunPipelineResul
 
 const DEFAULT_WORKFLOW = "validate";
 const DEFAULT_REPO_DIR = process.cwd();
+
+/** Emitted on `pipeline.skipped` when the repo has no `.orchestra/pipeline.yaml`. */
+export const NO_PIPELINE_CONTRACT_REASON = "no-orchestra-pipeline";
+
+export const NO_PIPELINE_CONTRACT_MESSAGE =
+  "No .orchestra/pipeline.yaml — validation skipped (cannot verify deterministically before push)";
 
 export interface DryRunStepPlan {
   stepId: string;
@@ -114,32 +120,23 @@ function formatDryRunMessage(plan: DryRunPlan): string {
   return lines.join("\n");
 }
 
-async function runValidateScript(repoDir: string, context: Exclude<PipelineContext, "auto">): Promise<RunPipelineResult> {
-  const script = discoverValidateScript(repoDir);
-  if (!script) {
-    throw new PipelineError(`No pipeline contract found under ${repoDir}`, 3);
-  }
-
-  const proc = Bun.spawn(["bash", script], {
-    cwd: repoDir,
-    env: {
-      ...process.env,
-      ORCHESTRA_PIPELINE_CONTEXT: context,
-    },
-    stdout: "inherit",
-    stderr: "inherit",
-  });
-  const exitCode = await proc.exited;
-  return {
-    success: exitCode === 0,
-    exitCode,
-    workflow: DEFAULT_WORKFLOW,
+function skipNoPipelineContract(
+  options: RunPipelineOptions,
+  workflowName: string,
+  context: Exclude<PipelineContext, "auto">,
+  dryRun: boolean,
+): RunPipelineResult {
+  emitPipelineEvent(options.onEvent, {
+    type: "pipeline.skipped",
+    workflow: workflowName,
     context,
-    message:
-      exitCode === 0
-        ? `scripts/validate.sh completed successfully (${context})`
-        : `scripts/validate.sh failed with exit code ${exitCode}`,
-  };
+    trigger: options.trigger,
+    reason: NO_PIPELINE_CONTRACT_REASON,
+  });
+  const message = dryRun
+    ? `dry-run: ${NO_PIPELINE_CONTRACT_MESSAGE}`
+    : NO_PIPELINE_CONTRACT_MESSAGE;
+  return skippedResult(workflowName, context, message);
 }
 
 async function runWorkflowSteps(
@@ -304,10 +301,7 @@ export async function runPipeline(options: RunPipelineOptions = {}): Promise<Run
   try {
     const spec = await tryLoadPipelineSpec(repoDir);
     if (!spec) {
-      if (options.dryRun) {
-        return skippedResult(requestedWorkflow, context, "dry-run: no pipeline contract found");
-      }
-      return await runValidateScript(repoDir, context);
+      return skipNoPipelineContract(options, requestedWorkflow, context, !!options.dryRun);
     }
 
     const resolution = resolveWorkflowForTrigger(
@@ -434,9 +428,6 @@ export async function runPipeline(options: RunPipelineOptions = {}): Promise<Run
     };
   } catch (err) {
     if (err instanceof PipelineError) {
-      if (err.exitCode === 3 && discoverValidateScript(repoDir)) {
-        return await runValidateScript(repoDir, context);
-      }
       return {
         success: false,
         exitCode: err.exitCode,

@@ -42,6 +42,7 @@ COMMANDS:
   commit        Stage and commit local changes (human dev workflow)
   cmd           Run a slash-style command string (e.g. orca cmd "/job list")
   project       Manage projects
+  repo          Manage registered git repositories
   git           Git helpers (branch, push, pr)
   whoami        Show current agent identity and context
   version       Show CLI version
@@ -159,6 +160,31 @@ orca task list --tree                   # Show dependency tree
 **Status filter:** hits `GET /api/tasks?status=…` (server-side). Status values are case-insensitive (`completed` = `Completed`). The Task Board does **not** use this filter — it loads all tasks and groups by column in the browser. If an agent reports "no completed tasks" but the board shows many, inspect the API filter first (see ADR-10 in [decisions.md](decisions.md)).
 
 **Project scope:** In sandboxes, `ORCA_PROJECT_ID` is injected — `orca task list` only returns tasks for that project unless `--project-id` overrides.
+
+---
+
+### `orca project` — Project Management
+
+```
+orca project list         List Orchestra projects (id, name, branch, model, mode, linked repos)
+orca project show         Show the active project for this directory
+orca project set <ref>    Bind this repo to a project by name or id (.orchestra/project.json)
+orca project unset        Remove the local project binding
+```
+
+Calls `GET /api/projects`. Each row includes `repoIds` — registry repo IDs linked via `ProjectRepos`.
+
+**Local project context:** `orca project set my-project-name` writes `.orchestra/project.json` at the git repo root. Commands that accept `--project-id` (e.g. `orca task create`, `orca task list`) use it automatically when `ORCA_PROJECT_ID` is not set. Resolution order: `--project-id` flag → `ORCA_PROJECT_ID` env (sandboxes) → `.orchestra/project.json` (walk-up from cwd).
+
+---
+
+### `orca repo` — Repository Registry
+
+```
+orca repo list              List registered git repositories (id, name, url, provider, branch)
+```
+
+Calls `GET /api/repos`. Read-only listing for agents that need to discover clone targets without the web portal.
 
 ---
 

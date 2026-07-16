@@ -18,7 +18,7 @@ export {
   agentValidateCommand,
   agentValidateDryRunCommand,
 } from "./orca-cli-self.js";
-export { validationDirective, AGENT_VALIDATE_COMMAND } from "./validation-directive.js";
+export { validationDirective, hasPipelineContract, AGENT_VALIDATE_COMMAND } from "./validation-directive.js";
 export type { ValidationProfile } from "./validation-directive.js";
 export { resolveSystemPrompt, resolveWorkerSystemPrompt, resolveLocalTuiSystemPrompt } from "./system-prompt.js";
 export type { SystemPromptProfile } from "./system-prompt.js";

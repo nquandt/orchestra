@@ -10,7 +10,9 @@ const create = defineCommand({
   options: {
     title: option(z.string(), { description: "Task title" }),
     description: option(z.string().default(""), { description: "Task description (prompt for the agent)" }),
-    "project-id": option(z.string().optional(), { description: "Project ID (default: $ORCA_PROJECT_ID)" }),
+    "project-id": option(z.string().optional(), {
+      description: "Project ID (default: $ORCA_PROJECT_ID, else .orchestra/project.json)",
+    }),
     role: option(z.string().optional(), { description: "Role to execute this task (engineer, architect, reviewer, etc.)" }),
     mode: option(z.string().default("wait-for-human"), { description: "Execution mode: auto-continue or wait-for-human" }),
     "depends-on": option(z.string().optional(), { description: "Comma-separated task IDs this depends on" }),
@@ -58,7 +60,9 @@ const list = defineCommand({
     status: option(z.string().optional(), { description: "Filter by status (pending, ready, assigned, completed, failed)" }),
     role: option(z.string().optional(), { description: "Filter by role" }),
     label: option(z.string().optional(), { description: "Filter by label (key=value)" }),
-    "project-id": option(z.string().optional(), { description: "Project ID (default: $ORCA_PROJECT_ID)" }),
+    "project-id": option(z.string().optional(), {
+      description: "Project ID (default: $ORCA_PROJECT_ID, else .orchestra/project.json)",
+    }),
     tree: option(z.boolean().default(false), { description: "Show as dependency tree", argumentKind: "flag" }),
     ...baseOptions,
   },
@@ -329,7 +333,9 @@ const refreshPr = defineCommand({
   options: {
     status: option(z.string().optional(), { description: "Filter by task status (e.g. InReview)" }),
     role: option(z.string().optional(), { description: "Filter by role" }),
-    "project-id": option(z.string().optional(), { description: "Project ID (default: $ORCA_PROJECT_ID)" }),
+    "project-id": option(z.string().optional(), {
+      description: "Project ID (default: $ORCA_PROJECT_ID, else .orchestra/project.json)",
+    }),
     ...baseOptions,
   },
   handler: async ({ flags }) => {

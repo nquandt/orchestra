@@ -6,7 +6,7 @@
  *   ORCA_TOKEN      — Auth token for API calls
  *   ORCA_JOB_ID     — Current job ID
  *   ORCA_TASK_ID    — Current task ID (if task-driven)
- *   ORCA_PROJECT_ID — Current project ID
+ *   ORCA_PROJECT_ID — Current project ID (overrides .orchestra/project.json)
  *   ORCA_ROLE       — Agent role (engineer, architect, etc.)
  */
 
@@ -14,6 +14,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type { Config } from "../types.ts";
+import { readLocalProject } from "./local-project.ts";
 
 /** Default Foundry deployment when --model is omitted (keep in sync with Orchestra.Shared/OrchestraDefaults.cs). */
 export const DEFAULT_MODEL = "gpt-5.4-nano";
@@ -67,7 +68,7 @@ export function getConfig(flags: Record<string, unknown> = {}): Config {
     token: token || process.env.ORCA_TOKEN || "",
     jobId: process.env.ORCA_JOB_ID || "",
     taskId: process.env.ORCA_TASK_ID || "",
-    projectId: process.env.ORCA_PROJECT_ID || "",
+    projectId: process.env.ORCA_PROJECT_ID || readLocalProject()?.projectId || "",
     role: process.env.ORCA_ROLE || "",
   };
 }

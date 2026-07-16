@@ -35,6 +35,7 @@ Thumbs.db
 # Temp
 /tmp/
 *.log
+.orchestra/project.json
 .azure
 infra/baseline/what-if-*.txt
 infra/baseline/*-20*.json

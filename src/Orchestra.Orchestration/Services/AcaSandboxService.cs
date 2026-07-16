@@ -102,6 +102,12 @@ public class AcaSandboxService : ISandboxService
             AddEnv("SERVICE_BUS_CONNECTION", sbConn);
 
         var foundryResource = _config["Foundry:ResourceId"];
+        if (string.IsNullOrEmpty(foundryResource))
+        {
+            _logger.LogWarning(
+                "Job {JobId}: Foundry:ResourceId not configured — sandbox will not receive FOUNDRY_* env vars",
+                job.Id);
+        }
         if (!string.IsNullOrEmpty(foundryResource))
         {
             AddEnv("FOUNDRY_RESOURCE_ID", foundryResource);

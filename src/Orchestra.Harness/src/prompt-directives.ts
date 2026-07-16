@@ -65,7 +65,9 @@ function taskNotesDirective(taskId: string | undefined): string {
 
 /** Build the full prompt: directives joined with the user's prompt. */
 export function buildPrompt(cfg: HarnessConfig, userPrompt: string): string {
-  const parts = [pathsDirective(cfg), validationDirective("worker")];
+  const parts = [pathsDirective(cfg)];
+  const validation = validationDirective("worker", cfg.cwd);
+  if (validation) parts.push(validation);
   const repos = reposDirective(cfg);
   if (repos) parts.push(repos);
   if (cfg.mode === "autonomous") parts.push(autonomousDirective(cfg));

@@ -1,6 +1,7 @@
 import { execSync } from "node:child_process";
 import { defineCommand } from "@bunli/core";
 import { getConfig } from "../lib/config.ts";
+import { resolveProjectContext } from "../lib/local-project.ts";
 import { getCachedAccount, resolveToken } from "../lib/auth.ts";
 import { print } from "../lib/output.ts";
 import { baseOptions } from "../lib/options.ts";
@@ -12,13 +13,21 @@ export default defineCommand({
   handler: async ({ flags }) => {
     const cfg = getConfig(flags);
 
+    const projectCtx = resolveProjectContext();
     const identity: Record<string, string> = {
       jobId: cfg.jobId || "(not set)",
       taskId: cfg.taskId || "(not set)",
       projectId: cfg.projectId || "(not set)",
+      projectSource:
+        projectCtx.source === "env"
+          ? "ORCA_PROJECT_ID env"
+          : projectCtx.source === "local"
+            ? `.orchestra/project.json`
+            : "(not set)",
       role: cfg.role || "(not set)",
       apiUrl: cfg.apiUrl || "(not set)",
     };
+    if (projectCtx.projectName) identity.projectName = projectCtx.projectName;
 
     if (cfg.token) {
       identity.auth = "(token from ORCA_TOKEN — worker context)";
