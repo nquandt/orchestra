@@ -1,7 +1,7 @@
 # S-09: SQL-over-HTTP Overlay (single-writer DB service on a shared file store)
 
 **Date:** 2026-07-15
-**Status:** 📝 Draft / exploration — not yet prototyped. Captured for safekeeping.
+**Status:** 🧪 Phase 0 spike run 2026-07-15 — **both candidate .NET clients fail to drive self-hosted `sqld` through Dapper.** See "Phase 0 results" below.
 **Question:** Can we run our own tiny .NET "database service" in Azure Container Apps that
 (a) owns a single SQLite (or file-backed) database on a shared file store, (b) exposes it
 to the rest of Orchestra over **HTTP instead of a raw SQL Server TCP connection**, and
@@ -9,6 +9,72 @@ to the rest of Orchestra over **HTTP instead of a raw SQL Server TCP connection*
 transport underneath `IDbConnection`? Goal: collapse to a cheap single-reader/single-writer
 now, without foreclosing a future move back to managed SQL *or* forward to a horizontally
 scaled compute layer (à la Neon / Turso / SurrealDB).
+
+---
+
+## 0. Phase 0 results (spike run 2026-07-15)
+
+Ran the Phase 0 spike from the OpenSpec: `sqld` in Docker (`ghcr.io/tursodatabase/libsql-server:latest`,
+primary mode, HTTP :8080, no auth), then a throwaway .NET 10 console app doing Dapper
+`SELECT`/`INSERT`/transaction round-trips. **Result: neither the primary nor the fallback client
+cleanly drives self-hosted `sqld` via Dapper.**
+
+**The server side is fine.** `sqld` came up, `/health` OK, and the Hrana `/v2/pipeline` HTTP endpoint
+executed SQL correctly. No problem hosting the engine.
+
+**Client 1 — official Turso binding (`Turso.Data.Sqlite` 0.7.0-pre.10) — DISQUALIFIED: embedded-only.**
+It has **no remote mode**. `Data Source` is treated as a *local file path*: `http://localhost:8080`
+throws `I/O error (open): invalid filename`, and `Data Source=localhost:8080` silently created a local
+file named `localhost` (SELECT 1 "worked" against that empty local db, not against `sqld`). Its assembly
+contains zero `hrana`/`http`/`remote`/`libsql://` strings; the connection-string builder exposes only
+local knobs (`Mode`, `Cache`, `Vfs`, `EncryptionKey`…), no URL/auth-token. This confirms the spec's own
+engine note: the Turso-Rust line is embedded/in-process only. **The OpenSpec's *primary* client choice is
+not viable for self-hosted `sqld`** — it can only be a client to Turso Cloud or an embedded file, neither
+of which is this design.
+
+**Client 2 — `Nelknet.LibSQL.Data` 0.2.11 (the fallback) — connects remotely, but Dapper fails on two
+bugs:**
+1. **Parameter prefixing.** Nelknet matches SQL placeholders *literally* — a parameter must be named
+   `@Name`, but Dapper names its parameters `Name` (no prefix). Every Dapper call with parameters throws
+   `Missing value for SQL parameter @Name`. Raw ADO with `@`-prefixed names and positional `?` both work.
+   *Fixable* with a ~30-line `DbConnection`/`DbCommand` decorator that prepends `@` to parameter names
+   before execution (verified — the decorator made the parameterized `INSERT` succeed).
+2. **`DbDataReader.GetFieldType` is broken (blocking).** On the remote/Hrana reader, `GetFieldType(i)`
+   throws `Reader is closed` **unconditionally** — before *and* after `Read()` — even though `HasRows`,
+   `GetName`, `GetValue`, `GetInt64`, `GetString` all work and rows come back correctly. Dapper calls
+   `GetFieldType` in `GetColumnHash` at the start of *every* materialization, so **no Dapper `Query<T>`
+   (or even `Query` dynamic) works at all**. This is not fixable by the parameter decorator; it would
+   require wrapping the reader and *reimplementing column type inference* — i.e. a real shim, exactly what
+   the OpenSpec set out to avoid. `Nelknet.LibSQL.Data` 0.2.11 is the latest published version.
+
+**Reproduction** lived in a throwaway console project (Dapper + the two clients) against the local
+`sqld` container; not committed. Container: `docker run -d -p 8080:8080 -e SQLD_NODE=primary
+ghcr.io/tursodatabase/libsql-server:latest`.
+
+### Phase 0 verdict
+
+The OpenSpec's core premise — *"keep all our Dapper code, swap only the `IDbConnection` implementation,
+no custom shim"* — **does not hold today** for self-hosted `sqld`:
+
+- the **official** binding can't talk to `sqld` at all (embedded-only), and
+- the **fallback** binding can talk to `sqld` but can't satisfy Dapper without a non-trivial
+  reader-and-parameter shim (defeating the "no shim" non-goal).
+
+Options from here (decision needed before investing more):
+- **(A) Write the shim anyway.** Accept a small ADO shim over Nelknet (or straight over Hrana): fix
+  `GetFieldType` by inferring types from values, plus the `@`-prefix normalizer. This is the s09 §2
+  "custom `HttpDbConnection`" idea after all — the OpenSpec's "no shim" claim was optimistic. Effort is
+  modest but it's now *our* code to maintain against a pre-1.0 provider / maintenance-mode engine.
+- **(B) File/upstream the Nelknet `GetFieldType` bug** and wait — it's a genuine, small provider bug; a
+  fix would make Nelknet + a tiny param decorator viable. Timeline not in our control.
+- **(C) Drop libSQL for the cheap tier and keep Basic DTU SQL (~$5/mo).** Per s09 §9 this was already the
+  pragmatic resting point; the spike strengthens it — the ~$4/mo saving costs us a bespoke shim over an
+  unstable stack. The architectural-optionality argument for the seam still stands and is cheap to keep
+  (the `IDbConnectionFactory` seam already exists) without adopting libSQL now.
+
+**Recommendation: (C) for now**, keep the `IDbConnectionFactory` seam, and revisit libSQL if either the
+Nelknet reader bug is fixed upstream **or** Turso ships a real server daemon with a working remote .NET
+provider. The dialect-port work (§5) was never reached — no point until a client can drive `sqld`.
 
 ---
 
