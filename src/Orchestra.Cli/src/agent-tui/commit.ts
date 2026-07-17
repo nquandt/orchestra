@@ -10,33 +10,9 @@ import {
   stageAllChanges,
 } from "../lib/git-commit.js";
 
-/** Regenerate OpenAPI / API contract artifacts when the repo defines a script. */
-export async function regenerateApiContractIfConfigured(cwd?: string): Promise<{ success: boolean; message?: string }> {
-  const { existsSync } = await import("node:fs");
-  const { join } = await import("node:path");
-
-  const repoDir = cwd ?? process.cwd();
-  const contractScript = join(repoDir, "scripts", "generate-api-types.sh");
-  if (!existsSync(contractScript)) return { success: true };
-
-  const { spawnSync } = await import("node:child_process");
-  const regen = spawnSync(contractScript, {
-    cwd: repoDir,
-    shell: true,
-    encoding: "utf8",
-    stdio: ["ignore", "pipe", "pipe"],
-  });
-  if (regen.status !== 0) {
-    const detail = (regen.stderr || regen.stdout || "").trim();
-    return {
-      success: false,
-      message: detail
-        ? `API contract regeneration failed: ${detail}`
-        : `API contract regeneration failed (exit ${regen.status ?? "unknown"})`,
-    };
-  }
-
-  return { success: true };
+/** Let OpenTUI/React paint enqueued transcript/notice updates before heavy work. */
+export function yieldForTui(): Promise<void> {
+  return new Promise((resolve) => setImmediate(resolve));
 }
 
 export async function runCommitPreflightValidation(opts: {
@@ -45,16 +21,12 @@ export async function runCommitPreflightValidation(opts: {
 }): Promise<{ success: boolean; message: string; skipped?: boolean }> {
   // Pipeline contract for TUI commit gating.
   // If a pipeline.yaml exists, run the validate workflow before staging/committing.
-  // Keep this intentionally lightweight: if pipeline doesn't exist, skip.
+  // Repo-specific checks (codegen, contract drift, etc.) belong in pipeline steps — not here.
   const { existsSync } = await import("node:fs");
   const { join } = await import("node:path");
 
   const repoDir = opts.cwd ?? process.cwd();
   const pipelinePath = join(repoDir, ".orchestra", "pipeline.yaml");
-  const contract = await regenerateApiContractIfConfigured(repoDir);
-  if (!contract.success) {
-    return { success: false, message: contract.message ?? "API contract regeneration failed" };
-  }
 
   if (!existsSync(pipelinePath)) {
     return {
@@ -64,7 +36,6 @@ export async function runCommitPreflightValidation(opts: {
     };
   }
 
-  // Import lazily to avoid overhead when no pipeline exists.
   const { runPipeline } = await import("@orchestra/pipeline");
 
   const result = await runPipeline({

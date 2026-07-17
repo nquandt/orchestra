@@ -214,7 +214,8 @@ CI `pull_request` triggers ignore `mode`; they always run when the workflow is i
 | Surface | Behavior |
 |---------|----------|
 | `/validate` | Runs `validate` workflow in `sandbox` context; on failure, injects a resolve prompt into the active session. |
-| `/commit` | Runs the same preflight, then stages and commits. Regenerates API contract first (Orchestra) so generated files land in the commit. |
+| `/commit` | Runs pipeline `validate` preflight when `.orchestra/pipeline.yaml` exists, then stages and commits. Repo-specific codegen/drift checks belong in pipeline steps (e.g. Orchestra's `openapi-contract`). |
+| `/commit no-validate` | Operator escape hatch — no pipeline preflight; stage + commit message + `git commit` only. |
 | Worker end-of-session | Runs pre-push `validate` while the session is still alive; on failure, retries up to `ORCHESTRA_VALIDATION_MAX_ATTEMPTS` (default 3) with failure output as a follow-up turn. |
 
 **Implications for repo owners:**

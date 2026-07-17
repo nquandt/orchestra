@@ -54,4 +54,13 @@ export const runPipeline = mock(async (opts?: {
 
 mock.module("@orchestra/pipeline", () => ({
   runPipeline,
+  formatDiscoverySummary: () => "",
+  discoverRepo: () => ({
+    repoDir: process.cwd(),
+    markers: [],
+    capabilities: new Set<string>(),
+    packageManager: "npm" as const,
+    jsRoot: null,
+  }),
+  hasDiscoveredWorkflow: () => false,
 }));

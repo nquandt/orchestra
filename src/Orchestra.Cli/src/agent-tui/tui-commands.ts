@@ -5,7 +5,7 @@ import type { HarnessEvent } from "@orchestra/agent-client";
 import { runPipeline } from "@orchestra/pipeline";
 import { SlashCommandRegistry } from "../lib/command-pattern.ts";
 import { copyToClipboard } from "./clipboard.js";
-import { commitFromTui, regenerateApiContractIfConfigured, runCommitPreflightValidation } from "./commit.js";
+import { commitFromTui, runCommitPreflightValidation, yieldForTui } from "./commit.js";
 import { latestAssistantText, rawTranscript, simplifiedTranscript } from "./transcript-export.js";
 import { ValidateTuiLogger } from "./validate-tui.js";
 import { printDetachHint, remoteCommandAllowed, REMOTE_CONNECTING_HINT } from "./remote-ui.js";
@@ -333,15 +333,11 @@ export function createTuiCommandRegistry(): SlashCommandRegistry<TuiCommandDeps>
       if (noValidate) {
         deps.setNotice("Skipping validation before commit…");
         logger.log("commit · skipping preflight validation (operator override)");
-        const contract = await regenerateApiContractIfConfigured(repoDir);
-        if (!contract.success) {
-          deps.setError(contract.message ?? "API contract regeneration failed");
-          deps.setInput("");
-          return;
-        }
+        await yieldForTui();
       } else {
         deps.setNotice("Running validation before commit…");
         logger.log("commit · preflight validation…");
+        await yieldForTui();
         const preflight = await runCommitPreflightValidation({
           cwd: repoDir,
           onEvent: (event) => logger.handleEvent(event),
@@ -361,8 +357,10 @@ export function createTuiCommandRegistry(): SlashCommandRegistry<TuiCommandDeps>
       if (!quick) {
         deps.setNotice("Generating commit message…");
         logger.log("commit · generating message…");
+        await yieldForTui();
       } else {
         logger.log("commit · quick message…");
+        await yieldForTui();
       }
       try {
         const { sha, message } = await commitFromTui({

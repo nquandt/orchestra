@@ -22,12 +22,53 @@ src/Orchestra.Worker/        → Sandbox worker image (thin adapter over @orches
 src/Orchestra.Agent/         → Coding agent SDK/CLI (Azure Foundry provider, tool loop)
 src/Orchestra.Harness/       → Session runtime (@orchestra/harness) — shared by Worker + local CLI
 src/Orchestra.AgentClient/   → UI-agnostic client (@orchestra/agent-client) — TUI, Tauri, --remote
+src/Orchestra.Cli/           → `orca` CLI + agent TUI (`/commit`, `/validate`, …)
+src/Orchestra.Pipeline/      → `@orchestra/pipeline` — `.orchestra/pipeline.yaml` runner (JSR)
 src/Orchestra.ServiceDefaults/ → OTEL, health checks (used by Api + Processor)
 infra/main.bicep             → Unified Azure infrastructure (Bicep)
 deploy.sh                    → Cloud deploy script (Bicep + images + Entra)
 docker-compose.yaml + dev.sh → Local dev stack
 spec/                        → Architecture specs
 ```
+
+---
+
+## Orca tooling vs Orchestra repo (dogfood)
+
+This monorepo builds **two related things**. Keep them separate when adding features:
+
+| Layer | What | Where | Owns repo-specific rules? |
+|-------|------|-------|----------------------------|
+| **Orchestra platform** | Cloud API, worker, web, SQL, sandboxes | `src/Orchestra.*` | No — platform code is generic |
+| **Orca tooling** | CLI + agent TUI + pipeline runner (ships to any repo) | `src/Orchestra.Cli`, `Orchestra.Pipeline`, `Orchestra.Agent`, `Orchestra.Harness`, `Orchestra.AgentClient` | No — reads each repo's contract |
+| **Orchestra repo (dogfood)** | This repository's own quality bar | `.orchestra/pipeline.yaml`, `scripts/*.sh` | **Yes** — codegen, drift gates, docker smoke, etc. |
+
+**Orchestra dogfoods orca.** We run the same CLI and pipeline runner as external consumers; our `.orchestra/pipeline.yaml` is just one (opinionated) contract.
+
+### Pipeline contract (generic runner, per-repo steps)
+
+- **`orca pipeline validate`** — runs the repo's `validate` workflow steps only (never installs toolchains).
+- **`orca pipeline provision`** — installs missing capabilities (dotnet, node, python) into the sandbox tools dir; worker bootstrap calls this deterministically before validation.
+- **Repo-specific checks** (OpenAPI drift, Testcontainers, docker smoke) belong as **steps in `.orchestra/pipeline.yaml`**, not hardcoded in orca commands.
+
+Orchestra dogfood example: `openapi-contract` runs `./scripts/check-api-contract.sh` inside the pipeline — not inside `/commit`.
+
+See [`spec/pipeline-contract.md`](spec/pipeline-contract.md).
+
+### TUI `/commit` (UX helper — not Orchestra-specific)
+
+`/commit` streamlines local commits in `orca agent` TUI. Implementation: `src/Orchestra.Cli/src/agent-tui/commit.ts`, `tui-commands.ts`.
+
+| Command | Behavior |
+|---------|----------|
+| **`/commit`** | If `.orchestra/pipeline.yaml` exists → run `validate` workflow, then `git add -A` + commit message + `git commit`. If no contract → commit only. |
+| **`/commit no-validate`** | Operator escape hatch (interactive TUI only): **skip all pipeline preflight** — just stage, generate message, commit. |
+| **`/commit q`** | Quick heuristic message (no LLM call for the message). |
+| **`/commitf`** | `--force` / `--no-verify` on the git commit. |
+
+**Do not** bake Orchestra-only logic (e.g. `generate-api-types.sh`, dotnet build) into `/commit`. If dogfood needs it, add a pipeline step.
+
+Worker sandboxes **do not** tell the agent to run `/commit` or `orca pipeline validate` — startup + pre-push validation are platform-managed (`validation-directive.ts`).
 
 ---
 
@@ -159,7 +200,7 @@ Local agent sessions are logged under `~/.orca/sessions/<id>/` (`session.log`, `
 dotnet test tests/Orchestra.Shared.Tests/Orchestra.Shared.Tests.csproj
 ```
 
-**Dogfood validation (this repo):** `.orchestra/pipeline.yaml` runs `./scripts/test-ts.sh` + `dotnet build/test`. Locally: `./scripts/validate.sh` or `orca pipeline validate` (assumes bun/dotnet/docker on PATH). In sandboxes the worker runs `orca pipeline provision` at bootstrap, then validate at startup and pre-push. See [`spec/pipeline-contract.md`](spec/pipeline-contract.md) (setup guide), `spec/spikes/s07-agent-pre-push-validation.md`, and `spec/behaviors/README.md`.
+**Dogfood validation (this repo):** `.orchestra/pipeline.yaml` defines Orchestra's quality bar (see **Orca tooling vs Orchestra repo** above). Locally: `./scripts/validate.sh` or `orca pipeline validate`. Sandboxes: `orca pipeline provision` at bootstrap, then validate at startup and pre-push. See [`spec/pipeline-contract.md`](spec/pipeline-contract.md), `spec/spikes/s07-agent-pre-push-validation.md`, and `spec/behaviors/README.md`.
 
 **TODO:** Several repository tests still use hand-rolled **SQLite** schemas (e.g. `TaskRepositoryListTests`). Refactor these onto `SqlServerFixture` over time — one real schema via migrations is simpler to maintain than duplicating table DDL per test file.
 

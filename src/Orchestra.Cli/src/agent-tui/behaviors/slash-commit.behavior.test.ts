@@ -13,7 +13,7 @@ const commitFromTui = mock(async () => ({
 }));
 
 mock.module("../commit.js", () => ({
-  regenerateApiContractIfConfigured: async () => ({ success: true }),
+  yieldForTui: async () => {},
   runCommitPreflightValidation: async (opts?: {
     cwd?: string;
     onEvent?: (event: {
