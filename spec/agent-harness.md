@@ -100,7 +100,7 @@ interface HarnessSink {
 
 - Git clone, branch, auto-commit/push (`git-handoff.ts`)
 - Service Bus connection and command subscription
-- Bootstrap / entrypoint (`bootstrap/`) — clone, capability provisioning into `ORCHESTRA_SCRATCH_DIR/tools`, then **startup validation** (`runStartupValidation`) before the agent's first turn
+- Bootstrap / entrypoint (`bootstrap/`) — clone, **`orca pipeline provision`** via `bootstrapToolchain()` into `ORCHESTRA_SCRATCH_DIR/tools`, then **startup validation** (`runStartupValidation`) before the agent's first turn
 - Pre-push validation (`runPrePushValidation`) and in-session fix injection (`ValidatingFollowUpSource`)
 - `WORKER_TIMEOUT_MS` hard cap
 - `toHarnessConfig()` — maps env vars to `HarnessConfig`

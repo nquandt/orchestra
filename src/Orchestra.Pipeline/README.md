@@ -1,10 +1,30 @@
 # @orchestra/pipeline
 
-Portable runner for [`.orchestra/pipeline.yaml`](../../spec/spikes/s07-agent-pre-push-validation.md) — same contract for agent sandboxes, GitHub Actions (`bunx`), and future Orchestra Pipelines.
+Portable runner for [`.orchestra/pipeline.yaml`](../../spec/pipeline-contract.md) — same contract for agent sandboxes, GitHub Actions (`bunx`), and future Orchestra Pipelines.
 
 **Repo owners:** setup best practices in [`spec/pipeline-contract.md`](../../spec/pipeline-contract.md).
 
 **Status:** `0.1.0` — executes `.orchestra/pipeline.yaml` workflows locally, in CI, and from `orca pipeline run`.
+
+## Commands
+
+| Command | Purpose |
+|---------|---------|
+| `run [workflow]` | Execute a workflow (default: `validate`) |
+| `validate` | Shorthand for `run validate` |
+| `provision` | Install missing capabilities into the sandbox tools dir (dotnet, node, python) |
+| `dry-run [workflow]` | Show planned steps without executing |
+| `discover` | Show inferred toolchain markers |
+
+**Provision and validate are separate.** `validate` / `run` never install toolchains — they only execute contract steps. In sandbox context they pick up tools already installed under `ORCHESTRA_SCRATCH_DIR/tools` via `PATH`.
+
+```bash
+# Worker sandboxes: bootstrap calls provision before validate automatically.
+orca pipeline provision --context sandbox   # manual / local sandbox simulation
+orca pipeline validate --context sandbox
+orca pipeline run validate --context ci
+orca pipeline dry-run validate --context sandbox
+```
 
 ## Development
 

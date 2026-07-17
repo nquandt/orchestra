@@ -24,7 +24,13 @@ export {
 } from "./discovered-spec.ts";
 export { loadPipelineSpec, tryLoadPipelineSpec, discoverPipelineFile, discoverValidateScript } from "./load.ts";
 export { getContextDefinition, getProvidedCapabilities, resolveContext } from "./context.ts";
-export { provisionCapabilities, applyProvisionedPath, resolveSandboxToolsDir } from "./provision.ts";
+export {
+  provisionCapabilities,
+  provisionPipeline,
+  applyProvisionedPath,
+  resolveSandboxToolsDir,
+} from "./provision.ts";
+export type { ProvisionPipelineOptions, ProvisionPipelineResult } from "./provision.ts";
 export type { PipelineContext, PipelineTrigger, PrePushMode, RunPipelineOptions, RunPipelineResult } from "./types.ts";
 export type { PipelineSpec, WorkflowDef, StepDef, ResolvedStep } from "./schema.ts";
 export type { DryRunPlan, DryRunStepPlan } from "./runner.ts";

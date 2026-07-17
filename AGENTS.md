@@ -159,7 +159,7 @@ Local agent sessions are logged under `~/.orca/sessions/<id>/` (`session.log`, `
 dotnet test tests/Orchestra.Shared.Tests/Orchestra.Shared.Tests.csproj
 ```
 
-**Dogfood validation (this repo):** `.orchestra/pipeline.yaml` runs `./scripts/test-ts.sh` + `dotnet build/test`. Locally: `orca pipeline validate --context sandbox`. Worker pre-push gate uses the same contract. See [`spec/pipeline-contract.md`](spec/pipeline-contract.md) (setup guide), `spec/spikes/s07-agent-pre-push-validation.md`, and `spec/behaviors/README.md`.
+**Dogfood validation (this repo):** `.orchestra/pipeline.yaml` runs `./scripts/test-ts.sh` + `dotnet build/test`. Locally: `./scripts/validate.sh` or `orca pipeline validate` (assumes bun/dotnet/docker on PATH). In sandboxes the worker runs `orca pipeline provision` at bootstrap, then validate at startup and pre-push. See [`spec/pipeline-contract.md`](spec/pipeline-contract.md) (setup guide), `spec/spikes/s07-agent-pre-push-validation.md`, and `spec/behaviors/README.md`.
 
 **TODO:** Several repository tests still use hand-rolled **SQLite** schemas (e.g. `TaskRepositoryListTests`). Refactor these onto `SqlServerFixture` over time — one real schema via migrations is simpler to maintain than duplicating table DDL per test file.
 

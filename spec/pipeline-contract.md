@@ -274,9 +274,32 @@ Use dry-run to confirm which steps run or skip before pushing a contract change.
 
 ## Capability provisioning
 
-The runner provisions missing tools in sandboxes (dotnet, bun) into a tools directory and prepends `PATH`. In CI, assume preinstalled toolchains via your workflow setup steps.
+**Provisioning and validation are separate commands.** `orca pipeline validate` (and `run`) only execute workflow steps — they never download or install toolchains. Missing capabilities cause steps to be **skipped** (with a log line), not auto-installed.
 
-Declare only capabilities you actually use in `needs:`. Phantom capabilities slow provisioning.
+| Command | What it does |
+|---------|----------------|
+| `orca pipeline provision` | Installs missing capabilities (dotnet, node, python) into `ORCHESTRA_SCRATCH_DIR/tools` (default `/sandbox/.orchestra/tools`) and prepends `PATH` |
+| `orca pipeline validate` | Runs the `validate` workflow steps only |
+
+### Who runs provision?
+
+| Environment | Provision | Validate |
+|-------------|-----------|----------|
+| **Cloud worker sandbox** | Worker bootstrap (`bootstrapToolchain`) before the agent's first turn | Startup validation + pre-push gate |
+| **Local dev (tools on PATH)** | Not needed | `./scripts/validate.sh` or `orca pipeline validate` |
+| **Local sandbox simulation** | `orca pipeline provision --context sandbox` once | `orca pipeline validate --context sandbox` |
+| **CI (GitHub Actions)** | Workflow setup steps (`setup-dotnet`, `setup-bun`, …) | `./scripts/validate.sh` with `--context ci` |
+
+In sandbox context, validate **does** pick up tools already installed under the scratch tools directory (via `PATH`) — it just never installs them itself.
+
+Declare only capabilities you actually use in `needs:`. Phantom capabilities slow bootstrap provisioning.
+
+```bash
+# Local sandbox-style run (after provision, or when dotnet/bun already on PATH)
+orca pipeline provision --context sandbox   # optional — installs dotnet/node/python if missing
+orca pipeline validate --context sandbox
+orca pipeline dry-run validate --context sandbox
+```
 
 ---
 

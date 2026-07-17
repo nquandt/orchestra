@@ -24,7 +24,7 @@ export const AGENT_VALIDATE_COMMAND = "orca pipeline validate --context sandbox"
 
 function workerValidationDirective(): string {
   return `WORKSPACE VALIDATION (Orchestra-managed — do NOT run orca pipeline validate yourself):
-- At job start Orchestra runs the repo's \`.orchestra/pipeline.yaml\` \`validate\` workflow on a clean checkout (capability provisioning happens before that).
+- At job start Orchestra provisions missing capabilities via \`orca pipeline provision\`, then runs the repo's \`.orchestra/pipeline.yaml\` \`validate\` workflow on a clean checkout.
 - After you finish repo edits, Orchestra runs validation again automatically before git push (strict mode blocks push on failure).
 - If validation fails, Orchestra injects the failure report into your session — fix the underlying problem; do not disable or skip validation steps.`;
 }
@@ -33,7 +33,7 @@ function discoveredWorkerValidationDirective(discoverySummary: string): string {
   return [
     "WORKSPACE VALIDATION (discovered toolchain — Orchestra-managed, do NOT run orca pipeline validate yourself):",
     discoverySummary,
-    "- Orchestra provisions missing capabilities at bootstrap and runs discovered validation at job start and before push.",
+    "- Orchestra provisions missing capabilities at bootstrap (\`orca pipeline provision\`) and runs discovered validation at job start and before push.",
     "- Prefer repo package.json scripts (e.g. npm run build) over assuming npm is always on PATH.",
     "- Fix validation failures only when Orchestra injects a failure report into your session.",
   ].join("\n");
@@ -60,7 +60,7 @@ function discoveredLocalTuiValidationDirective(
     discoverySummary,
     `- Run: \`${validateCmd}\` (${invokeNote})`,
     `- Dry-run: \`${dryRunCmd}\``,
-    "- Sandbox ships bun by default; npm/dotnet/python are provisioned at bootstrap when discovery finds them.",
+    "- Cloud sandboxes provision npm/dotnet/python at bootstrap; locally run \`orca pipeline provision --context sandbox\` if those tools are missing from PATH.",
     "- Prefer repo package.json scripts (e.g. npm run build) over assuming npm is always on PATH.",
     "- After substantive edits, run validation and fix failures before declaring work complete",
     "- In the local TUI, the user may run `/validate` — you cannot invoke slash commands; use the orca command below.",

@@ -16,8 +16,6 @@ export interface RunPipelineOptions {
   trigger?: PipelineTrigger;
   /** Changed repo paths for pre-push path filters. */
   changedPaths?: string[];
-  /** Lazy-install capabilities under this directory (sandbox worker). */
-  toolsDir?: string;
   /** Pipeline lifecycle events (`pipeline.*`). */
   onEvent?: import("./events.ts").PipelineEventHandler;
 }

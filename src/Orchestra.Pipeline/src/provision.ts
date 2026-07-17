@@ -1,16 +1,22 @@
 import { existsSync } from "node:fs";
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
+import { capabilityCommand, commandExists } from "./capabilities.ts";
+import { getContextDefinition, getProvidedCapabilities, resolveContext } from "./context.ts";
+import { discoverRepo } from "./discover.ts";
+import { buildDiscoveredPipelineSpec } from "./discovered-spec.ts";
+import { PipelineError } from "./errors.ts";
+import { discoverPipelineFile, loadPipelineSpec } from "./load.ts";
+import type { PipelineSpec } from "./schema.ts";
+import type { PipelineContext } from "./types.ts";
 
 const DEFAULT_SCRATCH_DIR = "/sandbox/.orchestra";
 
-/** Shared tools install dir for worker bootstrap, startup/pre-push gates, and sandbox CLI runs. */
+/** Shared tools install dir for worker bootstrap and `orca pipeline provision`. */
 export function resolveSandboxToolsDir(env: NodeJS.ProcessEnv = process.env): string {
   const scratch = env.ORCHESTRA_SCRATCH_DIR?.trim() || DEFAULT_SCRATCH_DIR;
   return join(scratch, "tools");
 }
-import { capabilityCommand, commandExists } from "./capabilities.ts";
-import type { PipelineSpec } from "./schema.ts";
 
 export interface ProvisionOptions {
   spec: PipelineSpec;
@@ -145,4 +151,93 @@ export async function provisionCapabilities(options: ProvisionOptions): Promise<
   }
 
   return env;
+}
+
+export interface ProvisionPipelineOptions {
+  repoDir?: string;
+  context?: PipelineContext;
+  toolsDir?: string;
+  onLog?: (message: string) => void;
+}
+
+export interface ProvisionPipelineResult {
+  success: boolean;
+  exitCode: number;
+  skipped: boolean;
+  message?: string;
+  env: NodeJS.ProcessEnv;
+}
+
+/**
+ * Install missing pipeline capabilities (dotnet, node, python) into the sandbox tools dir.
+ * Does not run workflow steps — use `runPipeline` for validate/build/test.
+ */
+export async function provisionPipeline(
+  options: ProvisionPipelineOptions = {},
+): Promise<ProvisionPipelineResult> {
+  const repoDir = options.repoDir ?? process.cwd();
+  const context = resolveContext(options.context ?? "sandbox", process.env);
+  const toolsDir = options.toolsDir ?? resolveSandboxToolsDir(process.env);
+
+  const contractPath = discoverPipelineFile(repoDir);
+  let spec: PipelineSpec;
+  let label: string;
+  let provided: Set<string>;
+
+  if (contractPath) {
+    try {
+      spec = await loadPipelineSpec(repoDir);
+    } catch (err) {
+      if (err instanceof PipelineError) {
+        return {
+          success: true,
+          exitCode: 0,
+          skipped: true,
+          message: `Pipeline contract at ${contractPath} could not be loaded — skipping provision`,
+          env: process.env,
+        };
+      }
+      throw err;
+    }
+    label = "pipeline contract";
+    provided = getProvidedCapabilities(getContextDefinition(spec, context));
+  } else {
+    const discovery = discoverRepo(repoDir);
+    if (discovery.markers.length === 0) {
+      return {
+        success: true,
+        exitCode: 0,
+        skipped: true,
+        message: "No pipeline contract or discovery markers — nothing to provision",
+        env: process.env,
+      };
+    }
+    spec = buildDiscoveredPipelineSpec(discovery);
+    label = "discovered toolchain";
+    provided = discovery.capabilities;
+  }
+
+  if (provided.size === 0) {
+    return {
+      success: true,
+      exitCode: 0,
+      skipped: true,
+      message: "No capabilities to provision",
+      env: process.env,
+    };
+  }
+
+  try {
+    const env = await provisionCapabilities({ spec, provided, toolsDir, onLog: options.onLog });
+    return {
+      success: true,
+      exitCode: 0,
+      skipped: false,
+      message: `Provisioned capabilities for ${label} (context=${context})`,
+      env,
+    };
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    return { success: false, exitCode: 1, skipped: false, message, env: process.env };
+  }
 }

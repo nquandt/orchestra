@@ -79,4 +79,4 @@ This layering is why one session runtime serves both the laptop and the cloud sa
 
 ## Validation loop (dogfood)
 
-`.orchestra/pipeline.yaml` is the single validation contract: `orca pipeline validate` locally, worker pre-push gate in sandboxes, and GitHub Actions in CI all run the same steps. Repo owners: see [pipeline-contract.md](pipeline-contract.md) for setup best practices. Behavior expectations for the agent stack live in [behaviors/README.md](behaviors/README.md) with deterministic `ScriptedProvider` tests.
+`.orchestra/pipeline.yaml` is the single validation contract: `orca pipeline validate` locally, worker pre-push gate in sandboxes, and GitHub Actions in CI all run the same steps. Capability installation is separate: `orca pipeline provision` (worker bootstrap in sandboxes). Repo owners: see [pipeline-contract.md](pipeline-contract.md) for setup best practices. Behavior expectations for the agent stack live in [behaviors/README.md](behaviors/README.md) with deterministic `ScriptedProvider` tests.

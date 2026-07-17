@@ -44,6 +44,7 @@ COMMANDS:
   project       Manage projects
   repo          Manage registered git repositories
   git           Git helpers (branch, push, pr)
+  pipeline      Run .orchestra/pipeline.yaml (validate, provision, dry-run)
   whoami        Show current agent identity and context
   version       Show CLI version
 
@@ -493,6 +494,36 @@ Exit codes: `0` clean, `2` needs-human / validation, `3` rate-limit, `1` error.
 ### `orca agent login`
 
 Interactive Foundry credential setup. Writes `~/.orca/azure-foundry.config.json` (same shape as `@orchestra/agent` config).
+
+---
+
+### `orca pipeline` — Pipeline contract runner
+
+Runs workflows from `.orchestra/pipeline.yaml`. Same contract for local dev, worker sandboxes, and CI. See [pipeline-contract.md](pipeline-contract.md).
+
+```
+orca pipeline validate              Run validate workflow (default context: auto)
+orca pipeline run [workflow]        Run a named workflow
+orca pipeline provision             Install missing capabilities (dotnet, node, python)
+orca pipeline dry-run [workflow]    Show planned steps without executing
+orca pipeline discover              Show inferred toolchain markers
+```
+
+| Flag | Description |
+|------|-------------|
+| `--context sandbox\|ci\|auto` | Execution context (default: `auto`) |
+| `--repo-dir PATH` | Repo root (default: cwd) |
+| `--tools-dir PATH` | Provision install dir (default: `ORCHESTRA_SCRATCH_DIR/tools`) — **`provision` only** |
+| `--dry-run` | Resolve only; do not execute steps (`run` / `validate`) |
+
+**Provision vs validate:** `validate` and `run` never install toolchains — they only execute contract steps. In sandbox context they read tools already installed under the scratch tools directory via `PATH`. Cloud workers call `provision` at bootstrap (`bootstrapToolchain`); locally run `orca pipeline provision --context sandbox` once if dotnet/node/python are missing from PATH.
+
+```bash
+./scripts/validate.sh                              # thin wrapper → orca pipeline run validate
+orca pipeline validate                             # local (tools on PATH)
+orca pipeline provision --context sandbox          # install dotnet/node/python if missing
+orca pipeline validate --context sandbox           # after provision or in worker sandbox
+```
 
 ---
 

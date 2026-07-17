@@ -17,7 +17,7 @@ import {
   hasDiscoveredWorkflow,
 } from "./discovered-spec.ts";
 import { tryLoadPipelineSpec } from "./load.ts";
-import { provisionCapabilities } from "./provision.ts";
+import { applyProvisionedPath, resolveSandboxToolsDir } from "./provision.ts";
 import { resolveWorkflowForTrigger } from "./resolve.ts";
 import { normalizeWorkflowSteps, type ResolvedStep } from "./schema.ts";
 import type { PipelineContext, PrePushMode, RunPipelineOptions, RunPipelineResult } from "./types.ts";
@@ -385,21 +385,13 @@ export async function runPipeline(options: RunPipelineOptions = {}): Promise<Run
       workflow: workflowName,
       context,
       trigger: options.trigger,
-      executor: options.toolsDir ? "sandbox" : "local",
+      executor: context === "sandbox" ? "sandbox" : "local",
     });
 
     let env = buildContextEnv(process.env, contextDef);
-    if (options.toolsDir) {
-      env = await provisionCapabilities({
-        spec,
-        provided,
-        toolsDir: options.toolsDir,
-        onLog: (message) => logStep(`[provision] ${message}`),
-      });
-      env = {
-        ...env,
-        ...(contextDef.env ?? {}),
-      };
+    // Pick up tools installed by `orca pipeline provision` / worker bootstrap — never install here.
+    if (context === "sandbox") {
+      env = applyProvisionedPath(resolveSandboxToolsDir(process.env), env);
     }
 
     logStep(`[pipeline] workflow=${workflowName} context=${context} repo=${repoDir}`);

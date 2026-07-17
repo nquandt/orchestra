@@ -3,7 +3,6 @@
  */
 
 import {
-  resolveSandboxToolsDir,
   runPipeline,
   type PipelineEvent,
   type PipelineTrigger,
@@ -122,7 +121,6 @@ async function runValidationPipeline(
     repoDir: ctx.cfg.repoDir,
     trigger: options.trigger,
     changedPaths: options.changedPaths,
-    toolsDir: resolveSandboxToolsDir(process.env),
     onEvent: (event) => {
       if (event.type === "pipeline.step.output" && event.stepId && event.output) {
         const lines = stepOutputs.get(event.stepId) ?? [];

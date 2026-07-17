@@ -4,10 +4,12 @@
  *
  *   orchestra-pipeline run [workflow] [--context sandbox|ci|auto] [--dry-run]
  *   orchestra-pipeline dry-run [workflow] [--context ...]
+ *   orchestra-pipeline provision [--context sandbox|ci] [--repo-dir PATH] [--tools-dir PATH]
  */
 
 import { runPipeline } from "./runner.ts";
 import { discoverRepo, formatDiscoverySummary } from "./discover.ts";
+import { provisionPipeline } from "./provision.ts";
 import type { PipelineContext } from "./types.ts";
 
 function usage(): void {
@@ -16,6 +18,7 @@ function usage(): void {
 Usage:
   orchestra-pipeline run [workflow] [--context sandbox|ci|auto] [--repo-dir PATH] [--dry-run]
   orchestra-pipeline dry-run [workflow] [--context sandbox|ci|auto] [--repo-dir PATH]
+  orchestra-pipeline provision [--context sandbox|ci] [--repo-dir PATH] [--tools-dir PATH]
   orchestra-pipeline discover [--repo-dir PATH]
 
 Defaults: workflow=validate, context=auto, repo-dir=cwd
@@ -23,6 +26,7 @@ Defaults: workflow=validate, context=auto, repo-dir=cwd
 Examples:
   orchestra-pipeline run validate --context ci
   orchestra-pipeline dry-run validate --context sandbox
+  orchestra-pipeline provision --context sandbox
 `);
 }
 
@@ -31,6 +35,7 @@ function parseArgs(argv: string[]): {
   workflow: string;
   context?: PipelineContext;
   repoDir?: string;
+  toolsDir?: string;
   dryRun: boolean;
   help: boolean;
 } {
@@ -43,6 +48,7 @@ function parseArgs(argv: string[]): {
   let workflow = "validate";
   let context: PipelineContext | undefined;
   let repoDir: string | undefined;
+  let toolsDir: string | undefined;
   let dryRun = command === "dry-run";
   let help = false;
 
@@ -58,19 +64,24 @@ function parseArgs(argv: string[]): {
     else if (a === "--dry-run") dryRun = true;
     else if (a === "--context") context = args[++i] as PipelineContext;
     else if (a === "--repo-dir") repoDir = args[++i];
+    else if (a === "--tools-dir") toolsDir = args[++i];
     else {
       console.error(`Unknown argument: ${a}`);
       help = true;
     }
   }
 
-  return { command, workflow, context, repoDir, dryRun, help };
+  return { command, workflow, context, repoDir, toolsDir, dryRun, help };
 }
 
 async function main(): Promise<number> {
-  const { command, workflow, context, repoDir, dryRun, help } = parseArgs(process.argv.slice(2));
+  const { command, workflow, context, repoDir, toolsDir, dryRun, help } = parseArgs(process.argv.slice(2));
 
-  if (help || !command || (command !== "run" && command !== "dry-run" && command !== "discover")) {
+  if (
+    help ||
+    !command ||
+    (command !== "run" && command !== "dry-run" && command !== "discover" && command !== "provision")
+  ) {
     usage();
     return help ? 0 : 1;
   }
@@ -79,6 +90,20 @@ async function main(): Promise<number> {
     const root = repoDir ?? process.cwd();
     console.log(formatDiscoverySummary(discoverRepo(root)));
     return 0;
+  }
+
+  if (command === "provision") {
+    const result = await provisionPipeline({
+      context: context ?? "sandbox",
+      repoDir,
+      toolsDir,
+      onLog: (message) => console.error(`[provision] ${message}`),
+    });
+    if (result.message) {
+      if (result.success) console.log(result.message);
+      else console.error(result.message);
+    }
+    return result.exitCode;
   }
 
   const result = await runPipeline({ workflow, context, repoDir, dryRun });

@@ -3,6 +3,7 @@ import { z } from "zod";
 import {
   discoverRepo,
   formatDiscoverySummary,
+  provisionPipeline,
   resolveSandboxToolsDir,
   runPipeline,
 } from "@orchestra/pipeline";
@@ -12,36 +13,12 @@ const contextOption = option(z.enum(["sandbox", "ci", "auto"]).optional(), {
   description: "Execution context (default: auto)",
 });
 
-const toolsDirOption = option(z.string().optional(), {
-  description:
-    "Provision missing capabilities (e.g. dotnet) into this directory. Defaults to a temp dir in the sandbox context; pass --no-provision to disable.",
-});
-
-const noProvisionOption = option(z.boolean().optional(), {
-  description: "Skip capability provisioning (steps with missing capabilities are skipped)",
-});
-
-/** Sandbox context provisions by default into ORCHESTRA_SCRATCH_DIR/tools — same path as
- * worker bootstrap and pre-push gate. Local/auto runs stay non-provisioning unless asked. */
-function resolveToolsDir(flags: {
-  context?: string;
-  "tools-dir"?: string;
-  "no-provision"?: boolean;
-}): string | undefined {
-  if (flags["no-provision"]) return undefined;
-  if (flags["tools-dir"]) return flags["tools-dir"];
-  if (flags.context === "sandbox") return resolveSandboxToolsDir();
-  return undefined;
-}
-
 const run = defineCommand({
   name: "run",
   description: "Run a pipeline workflow from .orchestra/pipeline.yaml — usage: orca pipeline run [workflow]",
   options: {
     context: contextOption,
     "repo-dir": option(z.string().optional(), { description: "Repo root (default: cwd)" }),
-    "tools-dir": toolsDirOption,
-    "no-provision": noProvisionOption,
     ...({ "dry-run": option(z.boolean().optional(), { description: "Resolve only; do not execute steps" }) } as const),
   },
   handler: async ({ flags, positional }) => {
@@ -50,7 +27,6 @@ const run = defineCommand({
       workflow,
       context: flags.context as PipelineContext | undefined,
       repoDir: flags["repo-dir"],
-      toolsDir: resolveToolsDir(flags),
       dryRun: flags["dry-run"],
     });
     if (result.message) {
@@ -87,8 +63,6 @@ const validate = defineCommand({
   options: {
     context: contextOption,
     "repo-dir": option(z.string().optional(), { description: "Repo root (default: cwd)" }),
-    "tools-dir": toolsDirOption,
-    "no-provision": noProvisionOption,
     ...({ "dry-run": option(z.boolean().optional(), { description: "Resolve only; do not execute steps" }) } as const),
   },
   handler: async ({ flags }) => {
@@ -96,8 +70,35 @@ const validate = defineCommand({
       workflow: "validate",
       context: flags.context as PipelineContext | undefined,
       repoDir: flags["repo-dir"],
-      toolsDir: resolveToolsDir(flags),
       dryRun: flags["dry-run"],
+    });
+    if (result.message) {
+      if (result.success) console.log(result.message);
+      else console.error(result.message);
+    }
+    process.exit(result.exitCode);
+  },
+});
+
+const provision = defineCommand({
+  name: "provision",
+  description:
+    "Install missing pipeline capabilities (dotnet, node, python) into the sandbox tools directory — usage: orca pipeline provision",
+  options: {
+    context: option(z.enum(["sandbox", "ci"]).optional(), {
+      description: "Context whose capabilities to provision (default: sandbox)",
+    }),
+    "repo-dir": option(z.string().optional(), { description: "Repo root (default: cwd)" }),
+    "tools-dir": option(z.string().optional(), {
+      description: `Install directory (default: ${resolveSandboxToolsDir()})`,
+    }),
+  },
+  handler: async ({ flags }) => {
+    const result = await provisionPipeline({
+      context: (flags.context as PipelineContext | undefined) ?? "sandbox",
+      repoDir: flags["repo-dir"],
+      toolsDir: flags["tools-dir"],
+      onLog: (message) => console.error(`[provision] ${message}`),
     });
     if (result.message) {
       if (result.success) console.log(result.message);
@@ -123,5 +124,5 @@ const discover = defineCommand({
 export default defineGroup({
   name: "pipeline",
   description: "Run .orchestra/pipeline.yaml workflows (validate, deploy, …)",
-  commands: [run, dryRun, validate, discover],
+  commands: [run, dryRun, validate, provision, discover],
 });

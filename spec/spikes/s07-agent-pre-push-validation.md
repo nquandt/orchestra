@@ -40,7 +40,7 @@ Platform responsibilities:
 
 1. **Discover** the contract (`.orchestra/pipeline.yaml`, fallbacks)
 2. **Resolve** workflow + context + capabilities for the current trigger
-3. **Provision** missing capabilities on the runtime (lazy install in sandbox; preinstalled on CI runners)
+3. **Provision** missing capabilities on the runtime (`orca pipeline provision` at worker bootstrap; CI setup steps on runners) — **separate from validate**
 4. **Execute** steps through a shared runner library (`@orchestra/pipeline` — workspace + JSR publish; see CI distribution)
 5. **Report** unified events (`pipeline.step.start`, etc.) regardless of executor
 
@@ -378,12 +378,14 @@ How the strategy handles common repo shapes:
 
 **Do not** bake every SDK into the worker image. Default image stays lean (Bun, git, bash — today).
 
+**Provisioning is a separate step from validation.** Worker bootstrap calls `provisionPipeline()` (exposed as `orca pipeline provision`) after clone and before startup validation. The validate runner never installs toolchains — it only executes workflow steps and reads already-provisioned tools from `PATH`.
+
 At bootstrap, after clone:
 
-1. Parse resolved validation config → union of `capabilities`
-2. For each missing capability, run idempotent install into `/sandbox/.orchestra/tools/`
-3. Prepend `PATH` and set env (`DOTNET_ROOT`, `GOPATH`, etc.)
-4. Optionally run `dotnet restore` / `bun install` once to warm caches under scratch
+1. Parse resolved validation config → union of `capabilities` for the sandbox context
+2. `orca pipeline provision` — for each missing capability, run idempotent install into `/sandbox/.orchestra/tools/`
+3. Prepend `PATH` and set env (`DOTNET_ROOT`, etc.) on the worker process
+4. Then `runStartupValidation()` runs the `validate` workflow (no further provisioning)
 
 | Capability | Install strategy | Approx cold cost |
 |--------------|------------------|------------------|
@@ -408,8 +410,8 @@ The contract is designed so a first-party pipelines product is a **new executor*
 |---------|----------------------|---------------------|------------------------------|
 | Contract file | `.orchestra/pipeline.yaml` | same | same |
 | Step definitions | `workflows.*.steps` | same | same |
-| Capability model | `capabilities` + lazy install | runner image + setup | managed runner pools |
-| Entry point | `orca pipeline run` | same | same (native scheduler invokes runner) |
+| Capability model | `capabilities` + `orca pipeline provision` | runner image + setup | managed runner pools |
+| Entry point | `orca pipeline run` / `provision` | same | same (native scheduler invokes runner) |
 | Events | `pipeline.*` | same (via SB or webhook) | same — first-class in Orchestra UI |
 
 ### What changes per executor
@@ -430,8 +432,8 @@ interface PipelineExecutor {
   readonly context: string;
   readonly provides: Capability[];
 
-  provision(capabilities: Capability[]): Promise<void>;
-  run(workflow: Workflow, trigger: Trigger): Promise<RunResult>;
+  provision(capabilities: Capability[]): Promise<void>;  // orca pipeline provision / worker bootstrap
+  run(workflow: Workflow, trigger: Trigger): Promise<RunResult>;  // validate/run — no install
   stream: AsyncIterable<PipelineEvent>;
 }
 ```
@@ -592,11 +594,14 @@ All Testcontainers tests must use the attribute/collection so sandbox runs are h
 ## Hook point (code)
 
 ```
-worker.ts gracefulShutdown()
+worker bootstrap (index.ts)
+  ├─ bootstrapToolchain()          ← orca pipeline provision (deterministic)
+  └─ runStartupValidation()        ← validate workflow on clean checkout
+
+worker.ts gracefulShutdown() / ValidatingFollowUpSource
   ├─ pipelineRunner.load(".orchestra/pipeline.yaml")
   ├─ pipelineRunner.resolve("validate", trigger=pre-push)
-  ├─ sandboxExecutor.provision(capabilities)
-  ├─ sandboxExecutor.run()           ← L1 gate (Phase 2)
+  ├─ pipelineRunner.run()          ← validate only; no provision
   ├─ pushBranchIfChanged()           ← existing
   ├─ buildHandoffObject()
   ├─ watchRemoteCi()                 ← L3 optional (Phase 4)
