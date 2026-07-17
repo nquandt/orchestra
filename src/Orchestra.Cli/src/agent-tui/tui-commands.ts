@@ -6,6 +6,7 @@ import { runPipeline } from "@orchestra/pipeline";
 import { SlashCommandRegistry } from "../lib/command-pattern.ts";
 import { copyToClipboard } from "./clipboard.js";
 import { commitFromTui, runCommitPreflightValidation, yieldForTui } from "./commit.js";
+import { getConfig } from "../lib/config.ts";
 import { latestAssistantText, rawTranscript, simplifiedTranscript } from "./transcript-export.js";
 import { ValidateTuiLogger } from "./validate-tui.js";
 import { printDetachHint, remoteCommandAllowed, REMOTE_CONNECTING_HINT } from "./remote-ui.js";
@@ -363,10 +364,12 @@ export function createTuiCommandRegistry(): SlashCommandRegistry<TuiCommandDeps>
         await yieldForTui();
       }
       try {
+        const cfg = getConfig({});
+        const prefix = cfg.taskId ? `[orchestra:${cfg.taskId}]` : "[orchestra]";
         const { sha, message } = await commitFromTui({
           quick,
           transcript: state,
-          prefix: "[orchestra]",
+          prefix,
           sessionGoal: deps.prompt?.trim() || undefined,
           cwd: deps.cwd,
           model: deps.model,

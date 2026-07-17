@@ -1,4 +1,5 @@
 import type { PipelineEvent } from "@orchestra/pipeline";
+import { discoverPipelineFile } from "@orchestra/pipeline";
 import type { TranscriptState } from "@orchestra/agent-client";
 import {
   applyOrchestraPrefix,
@@ -22,17 +23,13 @@ export async function runCommitPreflightValidation(opts: {
   // Pipeline contract for TUI commit gating.
   // If a pipeline.yaml exists, run the validate workflow before staging/committing.
   // Repo-specific checks (codegen, contract drift, etc.) belong in pipeline steps — not here.
-  const { existsSync } = await import("node:fs");
-  const { join } = await import("node:path");
-
   const repoDir = opts.cwd ?? process.cwd();
-  const pipelinePath = join(repoDir, ".orchestra", "pipeline.yaml");
 
-  if (!existsSync(pipelinePath)) {
+  if (!discoverPipelineFile(repoDir)) {
     return {
       success: true,
       skipped: true,
-      message: "No .orchestra/pipeline.yaml — skipping validation",
+      message: "No .orchestra/pipeline contract — skipping validation",
     };
   }
 

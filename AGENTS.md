@@ -70,6 +70,29 @@ See [`spec/pipeline-contract.md`](spec/pipeline-contract.md).
 
 Worker sandboxes **do not** tell the agent to run `/commit` or `orca pipeline validate` — startup + pre-push validation are platform-managed (`validation-directive.ts`).
 
+### Audit checklist (orca vs dogfood)
+
+When adding TUI slash commands or `orca` subcommands, ask: **does this belong in generic tooling, or in `.orchestra/pipeline.yaml` / repo scripts?**
+
+| Surface | Runs pipeline? | Repo-specific scripts? | Verdict |
+|---------|----------------|------------------------|---------|
+| **`/validate`** | ✅ `validate` workflow only | ❌ | OK — generic runner |
+| **`/commit`** | ✅ unless `no-validate` | ❌ (fixed: removed hardcoded `generate-api-types.sh`) | OK |
+| **`/commit no-validate`** | ❌ | ❌ | OK — stage + message + commit only |
+| **`orca pipeline *`** | ✅ per subcommand | ❌ | OK |
+| **`orca commit`** | ❌ | ❌ | OK — manual message + git |
+| **`orca git push`** | ❌ | ❌ | OK — stage + commit + push (no validate gate) |
+| **`orca git pr`** | ❌ | ❌ | OK — API call; `[Orchestra]` default title is platform branding |
+| **`orca agent run` / `/continue` / `/copy` …** | ❌ | ❌ | OK — session UX only |
+| **Harness `validation-directive`** | Points agents at `orca pipeline validate` | ❌ | OK — no baked-in Orchestra paths |
+| **Worker startup / pre-push** | ✅ deterministic platform work | ❌ | OK — not agent-driven |
+
+**Acceptable platform defaults** (not dogfood leakage): `[orchestra]` commit prefix, `DEFAULT_MODEL` / Foundry deployment, `DEFAULT_LOCAL_API_URL`, `.orchestra/` config dirs.
+
+**Anti-pattern (fixed):** calling Orchestra-only scripts (`generate-api-types.sh`, etc.) from `/commit` instead of a pipeline step.
+
+**Before adding preflight to a command:** prefer extending `pipeline.yaml`; use operator flags like `no-validate` only for explicit escape hatches.
+
 ---
 
 ## Deployments
