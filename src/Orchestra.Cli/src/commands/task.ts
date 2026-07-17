@@ -112,6 +112,9 @@ const update = defineCommand({
     role: option(z.string().optional(), { description: "New role (engineer, architect, etc.)" }),
     mode: option(z.string().optional(), { description: "Execution mode: auto-continue or wait-for-human" }),
     priority: option(z.coerce.number().optional(), { description: "Priority (lower = higher priority)" }),
+    "project-id": option(z.string().optional(), {
+      description: "Move task to project (id or name via API); only Pending/Ready/Failed tasks",
+    }),
     ...baseOptions,
   },
   handler: async ({ flags, positional }) => {
@@ -125,9 +128,10 @@ const update = defineCommand({
     if (flags.role !== undefined) body.roleId = flags.role;
     if (flags.mode !== undefined) body.mode = flags.mode;
     if (flags.priority !== undefined) body.priority = flags.priority;
+    if (flags["project-id"] !== undefined) body.projectId = flags["project-id"];
 
     if (Object.keys(body).length === 0) {
-      error("Provide at least one field to update (--status, --title, --description, --role, --mode, --priority).", 2);
+      error("Provide at least one field to update (--status, --title, --description, --role, --mode, --priority, --project-id).", 2);
     }
 
     const result = await request(cfg.apiUrl, `/api/tasks/${id}`, {

@@ -94,6 +94,9 @@ export async function createJob(req: {
   branch?: string;
   model?: string;
   credentialName?: string;
+  projectId?: string;
+  title?: string;
+  description?: string;
 }): Promise<Job> {
   const res = await apiFetch('/api/jobs', {
     method: 'POST',
@@ -566,6 +569,12 @@ export interface JobEventDto {
 
   // In some backends, the server may return a different shape (e.g. eventType vs type).
   // Keep this interface minimal and tolerant; callers should defensively parse evt.data.
+}
+
+export async function fetchJobEventLog(jobId: string): Promise<JobEventDto[]> {
+  const res = await apiFetch(`/api/jobs/${jobId}/event-log`);
+  if (!res.ok) return [];
+  return res.json();
 }
 
 export async function fetchEvents(params?: {

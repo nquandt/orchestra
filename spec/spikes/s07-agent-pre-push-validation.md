@@ -378,14 +378,14 @@ How the strategy handles common repo shapes:
 
 **Do not** bake every SDK into the worker image. Default image stays lean (Bun, git, bash — today).
 
-**Provisioning is a separate step from validation.** Worker bootstrap calls `provisionPipeline()` (exposed as `orca pipeline provision`) after clone and before startup validation. The validate runner never installs toolchains — it only executes workflow steps and reads already-provisioned tools from `PATH`.
+**Provisioning is a separate step from validation.** Worker bootstrap calls `provisionPipeline()` (exposed as `orca pipeline provision`) after clone. The validate runner never installs toolchains — it only executes workflow steps and reads already-provisioned tools from `PATH`.
 
 At bootstrap, after clone:
 
 1. Parse resolved validation config → union of `capabilities` for the sandbox context
 2. `orca pipeline provision` — for each missing capability, run idempotent install into `/sandbox/.orchestra/tools/`
 3. Prepend `PATH` and set env (`DOTNET_ROOT`, etc.) on the worker process
-4. Then `runStartupValidation()` runs the `validate` workflow (no further provisioning)
+4. Agent harness starts immediately — **no validate gate on a clean checkout** (jobs on `main` should not burn minutes proving the baseline; pre-push validation still blocks push after edits)
 
 | Capability | Install strategy | Approx cold cost |
 |--------------|------------------|------------------|
@@ -595,8 +595,7 @@ All Testcontainers tests must use the attribute/collection so sandbox runs are h
 
 ```
 worker bootstrap (index.ts)
-  ├─ bootstrapToolchain()          ← orca pipeline provision (deterministic)
-  └─ runStartupValidation()        ← validate workflow on clean checkout
+  └─ bootstrapToolchain()          ← orca pipeline provision (deterministic)
 
 worker.ts gracefulShutdown() / ValidatingFollowUpSource
   ├─ pipelineRunner.load(".orchestra/pipeline.yaml")

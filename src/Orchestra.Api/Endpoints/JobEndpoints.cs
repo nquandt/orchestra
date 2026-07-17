@@ -249,17 +249,16 @@ public static class JobEndpoints
         app.MapDelete("/api/jobs/{id}", async (
             string id,
             JobRepository jobs,
+            JobEventRepository jobEvents,
+            TaskRepository tasks,
             ISandboxService sandbox,
             JobEventPublisher eventPublisher,
+            ILogger<Program> logger,
             [FromServices] ServiceBusClient? sbClient) =>
         {
             var job = await jobs.GetByIdAsync(id);
             if (job is null) return Results.NotFound();
 
-            // Route cancellation through Processor via job-events so DB task sync + sandbox cleanup
-            // happen in one place (consistent with worker-terminal paths).
-
-            // Best-effort fast worker stop: send cancel command when job is accepting input.
             var shouldSendCancelCommand = job.Status is JobStatuses.Running or JobStatuses.Paused or JobStatuses.WaitingHuman;
             if (shouldSendCancelCommand && sbClient is not null)
             {
@@ -274,13 +273,49 @@ public static class JobEndpoints
                     ]);
                     await sender.CloseAsync();
                 }
-                catch { /* best-effort only */ }
+                catch (Exception ex)
+                {
+                    logger.LogDebug(ex, "Best-effort cancel command failed for job {JobId}", id);
+                }
             }
 
+            // Do not rely on Processor queue depth for operator cancel — persist terminal
+            // state immediately so tasks can be re-run and the UI reflects reality.
+            if (job.Status is not (JobStatuses.Completed or JobStatuses.Failed or JobStatuses.Cancelled))
+            {
+                job.Status = JobStatuses.Cancelled;
+                job.CompletedAt = DateTime.UtcNow;
+                await jobs.UpdateAsync(job);
+
+                await jobEvents.AppendAsync(new JobEvent
+                {
+                    JobId = job.Id,
+                    EventType = "job.cancelled",
+                    Data = JsonSerializer.Serialize(new { jobId = job.Id, source = "api" }),
+                });
+
+                if (!string.IsNullOrEmpty(job.TaskId))
+                    await TaskLifecycle.SyncFromJobAsync(tasks, job, eventPublisher);
+            }
+
+            if (!string.IsNullOrEmpty(job.ContainerId))
+            {
+                try
+                {
+                    await sandbox.DeleteAsync(job.ContainerId);
+                }
+                catch (Exception ex)
+                {
+                    logger.LogWarning(ex, "Failed to delete sandbox {SandboxId} for cancelled job {JobId}",
+                        job.ContainerId, job.Id);
+                }
+            }
+
+            // Idempotent for Processor (already-cancelled jobs skip status update there).
             await eventPublisher.PublishAsync(
                 jobId: job.Id,
                 eventType: "job.cancelled",
-                data: new { jobId = job.Id },
+                data: new { jobId = job.Id, source = "api-bus" },
                 ct: default);
 
             return Results.Ok(job);

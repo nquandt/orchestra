@@ -14,7 +14,7 @@ import {
   postTaskNoteIfNeeded,
   writeHandoffFile,
 } from "./git-handoff.js";
-import { runPrePushValidation, runStartupValidation } from "./pipeline-pre-push.js";
+import { runPrePushValidation } from "./pipeline-pre-push.js";
 import { ValidatingFollowUpSource } from "./validation-retry.js";
 import { SbFollowUpSource, SbHarnessSink } from "./harness-adapter.js";
 import { RemoteSyncFollowUpSource } from "./remote-sync.js";
@@ -103,19 +103,6 @@ export async function runWorker(ctx: WorkerContext): Promise<void> {
         jobId: cfg.jobId,
         error: err,
         phase: "startup",
-      });
-      await cleanup(ctx, 1);
-      return;
-    }
-
-    const startup = await runStartupValidation(ctx);
-    if (startup.blocked) {
-      await ctx.emit("worker.error", {
-        type: "worker.error",
-        jobId: cfg.jobId,
-        error: startup.message ?? "Startup validation failed",
-        phase: "startup-validation",
-        failedStep: startup.failedStep,
       });
       await cleanup(ctx, 1);
       return;

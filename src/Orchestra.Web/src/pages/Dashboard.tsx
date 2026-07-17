@@ -1,7 +1,9 @@
 import { useState, useEffect } from 'react';
 import { useNavigate } from '@tanstack/react-router';
-import { fetchJobs, createJob, cancelJob, archiveJob, fetchCredentials, fetchModels, fetchDefaultBranch, DEFAULT_MODEL, type Job, type GitCredentialInfo, type Model } from '../services/api';
+import { fetchJobs, createJob, cancelJob, archiveJob, fetchCredentials, fetchModels, fetchDefaultBranch, fetchProjects, fetchRepos, DEFAULT_MODEL, type Job, type GitCredentialInfo, type Model, type Project, type Repo } from '../services/api';
 import { usePolling } from '../hooks/usePolling';
+
+const ROOT_PROJECT_ID = '000000000000';
 
 const TERMINAL_STATUSES = new Set(['Completed', 'Failed', 'Cancelled']);
 
@@ -134,7 +136,10 @@ function StatusBadge({ status, archived }: { status: string; archived?: boolean 
 }
 
 function NewJobForm({ onCreated }: { onCreated: () => void }) {
-  const [repoUrl, setRepoUrl] = useState('https://github.com/example-org/example-repo');
+  const [projectId, setProjectId] = useState('');
+  const [projects, setProjects] = useState<Project[]>([]);
+  const [repos, setRepos] = useState<Repo[]>([]);
+  const [repoUrl, setRepoUrl] = useState('');
   const [prompt, setPrompt] = useState('');
   const [branch, setBranch] = useState('');
   const [detectedBranch, setDetectedBranch] = useState<string | null>(null);
@@ -143,17 +148,68 @@ function NewJobForm({ onCreated }: { onCreated: () => void }) {
   const [credentials, setCredentials] = useState<GitCredentialInfo[]>([]);
   const [models, setModels] = useState<Model[]>([]);
   const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const scopedProjects = projects.filter((p) => p.id !== ROOT_PROJECT_ID);
+
+  const applyProjectDefaults = (
+    id: string,
+    projectList: Project[],
+    repoList: Repo[],
+    modelList: Model[],
+    resetRepoFields: boolean,
+  ) => {
+    const project = projectList.find((p) => p.id === id);
+    if (!project) return;
+
+    if (resetRepoFields) {
+      const linked = project.repoIds?.length
+        ? repoList.find((r) => r.id === project.repoIds[0])
+        : undefined;
+      if (linked) {
+        setRepoUrl(linked.url);
+        setBranch(linked.defaultBranch ?? project.branch ?? '');
+        setCredentialName(linked.credentialName ?? '');
+      } else if (project.repoUrl) {
+        setRepoUrl(project.repoUrl);
+        setBranch(project.branch ?? '');
+      }
+    }
+
+    if (project.defaultModel) {
+      setModel(project.defaultModel);
+    } else if (modelList.length > 0) {
+      const preferred = modelList.find((m) => m.id === DEFAULT_MODEL)
+        ?? modelList.find((m) => m.id.toLowerCase().includes('deepseek'));
+      setModel(preferred?.id ?? modelList[0].id);
+    }
+  };
+
+  const handleProjectChange = (id: string) => {
+    setProjectId(id);
+    if (id) applyProjectDefaults(id, projects, repos, models, true);
+  };
 
   useEffect(() => {
-    fetchCredentials().then(setCredentials);
-    fetchModels().then(ms => {
-      setModels(ms);
-      if (ms.length > 0 && !model) {
-        const preferred = ms.find(m => m.id === DEFAULT_MODEL)
-          ?? ms.find(m => m.id.toLowerCase().includes('deepseek'));
-        setModel(preferred?.id ?? ms[0].id);
-      }
-    });
+    Promise.all([fetchCredentials(), fetchModels(), fetchProjects(), fetchRepos()]).then(
+      ([creds, ms, projectList, repoList]) => {
+        setCredentials(creds);
+        setModels(ms);
+        setProjects(projectList);
+        setRepos(repoList);
+
+        const scoped = projectList.filter((p) => p.id !== ROOT_PROJECT_ID);
+        const initial = scoped.length === 1 ? scoped[0].id : scoped.find((p) => p.name.includes('orchestra'))?.id ?? '';
+        if (initial) {
+          setProjectId(initial);
+          applyProjectDefaults(initial, projectList, repoList, ms, true);
+        } else if (ms.length > 0) {
+          const preferred = ms.find((m) => m.id === DEFAULT_MODEL)
+            ?? ms.find((m) => m.id.toLowerCase().includes('deepseek'));
+          setModel(preferred?.id ?? ms[0].id);
+        }
+      },
+    );
   }, []);
 
   // Auto-select credential based on repo URL type
@@ -188,7 +244,12 @@ function NewJobForm({ onCreated }: { onCreated: () => void }) {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (scopedProjects.length > 0 && !projectId) {
+      setError('Select a project so the linked task is repo-scoped (not Unscoped).');
+      return;
+    }
     setSubmitting(true);
+    setError(null);
     try {
       await createJob({
         repoUrl,
@@ -196,8 +257,13 @@ function NewJobForm({ onCreated }: { onCreated: () => void }) {
         branch: branch.trim() || undefined,
         model,
         credentialName: credentialName || undefined,
+        projectId: projectId || undefined,
+        title: prompt.trim().slice(0, 80) || 'Ad-hoc job',
+        description: prompt,
       });
       onCreated();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to create job');
     } finally {
       setSubmitting(false);
     }
@@ -205,9 +271,36 @@ function NewJobForm({ onCreated }: { onCreated: () => void }) {
 
   return (
     <form onSubmit={handleSubmit} style={{ marginBottom: '1.5rem', padding: '1rem', border: '1px solid #444', borderRadius: '8px' }}>
+      {error && <div style={{ color: '#f85149', marginBottom: '0.5rem', fontSize: '0.85rem' }}>{error}</div>}
+      {scopedProjects.length > 0 ? (
+        <div style={{ marginBottom: '0.5rem' }}>
+          <label>Project</label>
+          <select
+            value={projectId}
+            onChange={(e) => handleProjectChange(e.target.value)}
+            style={input}
+            required
+          >
+            <option value="">Select a project…</option>
+            {scopedProjects.map((p) => (
+              <option key={p.id} value={p.id}>{p.name}</option>
+            ))}
+          </select>
+        </div>
+      ) : (
+        <div style={{ marginBottom: '0.75rem', color: '#f59e0b', fontSize: '0.85rem' }}>
+          No repo-backed projects yet — <a href="/projects" style={{ color: '#58a6ff' }}>create one on Projects</a> to avoid Unscoped ad-hoc tasks.
+        </div>
+      )}
       <div style={{ marginBottom: '0.5rem' }}>
         <label>Repo URL</label>
-        <input value={repoUrl} onChange={(e) => setRepoUrl(e.target.value)} placeholder="https://dev.azure.com/org/project/_git/repo" style={input} required />
+        <input
+          value={repoUrl}
+          onChange={(e) => setRepoUrl(e.target.value)}
+          placeholder="https://github.com/org/repo"
+          style={input}
+          required
+        />
       </div>
       <div style={{ display: 'flex', gap: '0.5rem', marginBottom: '0.5rem' }}>
         <div style={{ flex: 1 }}>

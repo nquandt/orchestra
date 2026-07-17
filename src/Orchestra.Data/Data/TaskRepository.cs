@@ -87,6 +87,7 @@ public class TaskRepository
         using var conn = _factory.CreateConnection();
         await conn.ExecuteAsync("""
             UPDATE Tasks SET
+                ProjectId = @ProjectId,
                 Title = @Title,
                 Status = @Status,
                 AssignedJobId = @AssignedJobId,

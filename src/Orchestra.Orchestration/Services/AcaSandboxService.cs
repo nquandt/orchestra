@@ -270,6 +270,34 @@ public class AcaSandboxService : ISandboxService
         await RunAcaAsync(["sandbox", "delete", "--id", sandboxId, "--yes"], ct);
     }
 
+    public async Task<string?> TryGetLifecycleStateAsync(string sandboxId, CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(sandboxId)) return null;
+        await EnsureConfiguredAsync(ct);
+        var result = await RunAcaAsync(["sandbox", "show", "--id", sandboxId, "-o", "json"], ct);
+        if (result.ExitCode != 0) return null;
+
+        try
+        {
+            using var json = JsonDocument.Parse(result.StdOut);
+            var root = json.RootElement;
+            foreach (var key in new[] { "state", "status", "lifecycleState" })
+            {
+                if (root.TryGetProperty(key, out var prop))
+                {
+                    var value = prop.GetString();
+                    if (!string.IsNullOrWhiteSpace(value)) return value;
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            _logger.LogDebug(ex, "Could not parse sandbox show output for {Id}", sandboxId);
+        }
+
+        return null;
+    }
+
     private static async Task<(int ExitCode, string StdOut, string StdErr)> RunAcaAsync(
         IEnumerable<string> args, CancellationToken ct = default)
     {

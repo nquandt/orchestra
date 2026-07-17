@@ -1,5 +1,5 @@
 /**
- * Pipeline validation gates — startup baseline + pre-push (deterministic, not agent-driven).
+ * Pipeline validation gate — pre-push (deterministic, not agent-driven).
  */
 
 import {
@@ -86,6 +86,11 @@ function hasPushableChanges(ctx: WorkerContext): boolean {
 }
 
 async function emitPipelineEvent(ctx: WorkerContext, event: PipelineEvent): Promise<void> {
+  // Step output is captured locally for failure tails — persisting every line
+  // floods SQL/SB (1000+ events on Orchestra dogfood validate) and breaks the
+  // job feed's rehydration window.
+  if (event.type === "pipeline.step.output") return;
+
   await ctx.emit(event.type, {
     type: event.type,
     jobId: ctx.cfg.jobId,
@@ -155,55 +160,6 @@ function buildFailureResult(
   }
 
   return { ran: true, blocked: true, success: false, message, failedStep, failureOutput };
-}
-
-/**
- * Run baseline validation before the agent's first turn (sandbox context).
- * Fails the job when the repo's validate workflow does not pass on a clean checkout.
- */
-export async function runStartupValidation(ctx: WorkerContext): Promise<PrePushValidationResult> {
-  if (process.env.ORCHESTRA_SKIP_VALIDATION === "1") {
-    const message = "Startup validation skipped (ORCHESTRA_SKIP_VALIDATION=1)";
-    ctx.log(message);
-    await ctx.emit("pipeline.skipped", {
-      type: "pipeline.skipped",
-      jobId: ctx.cfg.jobId,
-      reason: "ORCHESTRA_SKIP_VALIDATION=1",
-    });
-    return { ran: false, blocked: false, success: true, message };
-  }
-
-  if (!existsSync(`${ctx.cfg.repoDir}/.git`)) {
-    const message = "Startup validation skipped (no git repository)";
-    ctx.log(message);
-    return { ran: false, blocked: false, success: true, message };
-  }
-
-  const workflow = process.env.ORCHESTRA_PIPELINE_WORKFLOW ?? "validate";
-  ctx.log(`Running startup validation (${workflow})...`);
-
-  const { result, stepOutputs } = await runValidationPipeline(ctx, {
-    workflow,
-    trigger: "manual",
-  });
-
-  if (result.skipped) {
-    ctx.log(result.message ?? "Startup validation skipped");
-    return { ran: false, blocked: false, success: true, message: result.message };
-  }
-
-  if (result.success) {
-    const message = result.message ?? "Startup validation passed";
-    ctx.log(message);
-    const passed = { ran: true, blocked: false, success: true, message };
-    ctx.lastValidation = passed;
-    return passed;
-  }
-
-  const failure = buildFailureResult(result, stepOutputs, "Startup validation", "always");
-  ctx.logError(`${failure.message} — job cannot start until the baseline passes`);
-  ctx.lastValidation = failure;
-  return failure;
 }
 
 /**

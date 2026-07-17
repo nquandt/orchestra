@@ -19,7 +19,7 @@ function applyProvisionedEnv(toolsDir: string, env: NodeJS.ProcessEnv): void {
  *
  * Provisions capabilities declared in `.orchestra/pipeline.yaml` (or inferred
  * from discovery when no contract exists). Validation runs separately and never
- * installs tools — see `runStartupValidation` / `runPrePushValidation`.
+ * installs tools — see `runPrePushValidation`.
  */
 export async function bootstrapToolchain(repoDir: string, scratchDir: string): Promise<void> {
   const contractPath = discoverPipelineFile(repoDir);

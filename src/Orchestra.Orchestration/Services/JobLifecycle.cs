@@ -229,6 +229,17 @@ public static partial class JobLifecycle
 
         var list = events as IList<JobEvent> ?? events.ToList();
         var completedEvt = list.LastOrDefault(e => e.EventType == "worker.completed");
+        var errorEvt = list.LastOrDefault(e => e.EventType is "worker.error" or "worker_error");
+
+        if (errorEvt is not null
+            && (completedEvt is null || errorEvt.CreatedAt >= completedEvt.CreatedAt))
+        {
+            job.Status = JobStatuses.Failed;
+            job.ErrorMessage = ParseLastWorkerError(list) ?? "Worker error";
+            job.CompletedAt = errorEvt.CreatedAt;
+            return true;
+        }
+
         if (completedEvt is null)
             return false;
 
@@ -237,6 +248,28 @@ public static partial class JobLifecycle
         job.CompletedAt = completedEvt.CreatedAt;
         job.ErrorMessage = errorMessage;
         ApplyHandoff(job, completedEvt.Data);
+        return true;
+    }
+
+    /// <summary>
+    /// Marks active jobs failed when their sandbox VM/container is no longer running
+    /// and the worker never emitted a terminal lifecycle event.
+    /// </summary>
+    public static bool ReconcileSandboxStopped(Job job, string? sandboxLifecycleState)
+    {
+        if (string.IsNullOrWhiteSpace(job.ContainerId)) return false;
+        if (!JobStatuses.Active.Any(s => JobStatuses.Is(job.Status, s))) return false;
+        if (string.IsNullOrWhiteSpace(sandboxLifecycleState)) return false;
+
+        if (!sandboxLifecycleState.Contains("stop", StringComparison.OrdinalIgnoreCase)
+            && !sandboxLifecycleState.Contains("termin", StringComparison.OrdinalIgnoreCase)
+            && !sandboxLifecycleState.Equals("exited", StringComparison.OrdinalIgnoreCase))
+            return false;
+
+        job.Status = JobStatuses.Failed;
+        job.ErrorMessage =
+            "Sandbox stopped before the worker reported completion (platform stop, resource limit, or worker crash during startup validation).";
+        job.CompletedAt = DateTime.UtcNow;
         return true;
     }
 

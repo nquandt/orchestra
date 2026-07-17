@@ -165,6 +165,15 @@ public class DockerSandboxService : ISandboxService
         await RunDockerAsync(["rm", "-f", "-v", containerId], ct);
     }
 
+    public async Task<string?> TryGetLifecycleStateAsync(string containerId, CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(containerId)) return null;
+        var result = await RunDockerAsync(["inspect", "-f", "{{.State.Status}}", containerId], ct);
+        if (result.ExitCode != 0) return null;
+        var status = result.StdOut.Trim();
+        return string.IsNullOrWhiteSpace(status) ? null : status;
+    }
+
     private static async Task<(int ExitCode, string StdOut, string StdErr)> RunDockerAsync(
         IEnumerable<string> args, CancellationToken ct)
     {

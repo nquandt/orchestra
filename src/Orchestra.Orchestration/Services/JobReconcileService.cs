@@ -8,12 +8,17 @@ namespace Orchestra.Orchestration.Services;
 /// </summary>
 public class JobReconcileService
 {
+    private readonly ISandboxService _sandbox;
+
+    public JobReconcileService(ISandboxService sandbox) => _sandbox = sandbox;
+
     public record Result(bool Reconciled, Job Job, PullRequestResult? PullRequest = null);
 
     public async Task<Result> TryReconcileAsync(
         Job job,
         IEnumerable<JobEvent> events,
-        JobRepository jobs)
+        JobRepository jobs,
+        CancellationToken ct = default)
     {
         var reconciled = false;
 
@@ -28,6 +33,16 @@ public class JobReconcileService
             await jobs.CompleteWithHandoffAsync(job);
             reconciled = true;
         }
+        else if (JobStatuses.Active.Any(s => JobStatuses.Is(job.Status, s))
+                 && !string.IsNullOrEmpty(job.ContainerId))
+        {
+            var sandboxState = await _sandbox.TryGetLifecycleStateAsync(job.ContainerId, ct);
+            if (JobLifecycle.ReconcileSandboxStopped(job, sandboxState))
+            {
+                await jobs.UpdateAsync(job);
+                reconciled = true;
+            }
+        }
 
         return new Result(reconciled, job);
     }
@@ -41,7 +56,7 @@ public class JobReconcileService
         TaskRepository? tasks = null,
         CancellationToken ct = default)
     {
-        var result = await TryReconcileAsync(job, events, jobs);
+        var result = await TryReconcileAsync(job, events, jobs, ct);
         if (result.Job.Status != JobStatuses.Completed || !string.IsNullOrEmpty(result.Job.PrUrl))
             return result;
 

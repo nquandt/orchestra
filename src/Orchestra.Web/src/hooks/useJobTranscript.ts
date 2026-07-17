@@ -6,7 +6,7 @@ import {
   describeJobLifecycleEvent,
   type TranscriptState,
 } from '@orchestra/agent-client/remote';
-import { fetchEvents, subscribeToEvents } from '../services/api';
+import { fetchJobEventLog, subscribeToEvents } from '../services/api';
 
 type RawEvent = Record<string, unknown>;
 
@@ -67,7 +67,7 @@ export function useJobTranscript(jobId: string, onHitl?: (evt: RawEvent) => void
 
   const applyEventRecord = (evt: RawEvent, opts: { rehydrating: boolean }): void => {
     const t = String(evt.type ?? evt.eventType ?? '');
-    if (!t || ['job.created', 'job.running', 'sandbox.created', 'stream_end'].includes(t)) return;
+    if (!t || ['job.created', 'stream_end'].includes(t)) return;
 
     if (t === 'extension_ui_request') {
       const req = evt as { method?: string; request?: { type?: string } };
@@ -80,6 +80,40 @@ export function useJobTranscript(jobId: string, onHitl?: (evt: RawEvent) => void
       const text = String(evt.message ?? '');
       if (!text || text.includes('→ emit:')) return;
       pushLog(text, evt.level === 'error' ? 'error' : 'info');
+      return;
+    }
+
+    if (t === 'pipeline.step.output') return;
+
+    if (t === 'pipeline.step.start') {
+      const stepId = String(evt.stepId ?? 'step');
+      pushLog(`▶ validate: ${stepId}`, 'info');
+      return;
+    }
+
+    if (t === 'pipeline.step.end') {
+      const stepId = String(evt.stepId ?? 'step');
+      const ok = evt.success !== false;
+      pushLog(`${ok ? '✓' : '✗'} validate: ${stepId}`, ok ? 'info' : 'error');
+      return;
+    }
+
+    if (t === 'pipeline.run.start') {
+      pushLog('▶ pipeline validate (startup)', 'info');
+      return;
+    }
+
+    if (t === 'pipeline.run.end') {
+      const ok = evt.success !== false;
+      pushLog(`${ok ? '✓' : '✗'} pipeline validate`, ok ? 'info' : 'error');
+      return;
+    }
+
+    if (t === 'sandbox.created' || t === 'job.running') {
+      if (opts.rehydrating) {
+        const line = describeJobLifecycleEvent(evt);
+        if (line) pushLog(line, 'info');
+      }
       return;
     }
 
@@ -108,7 +142,7 @@ export function useJobTranscript(jobId: string, onHitl?: (evt: RawEvent) => void
     }
 
     const line = describeJobLifecycleEvent(evt);
-    if (line && !opts.rehydrating) pushLog(line);
+    if (line) pushLog(line, 'info');
   };
 
   const addEvent = (evt: RawEvent, sseId: string | undefined, opts: { rehydrating: boolean }): void => {
@@ -139,9 +173,9 @@ export function useJobTranscript(jobId: string, onHitl?: (evt: RawEvent) => void
     completedTurns.current.clear();
     setTranscript(stateRef.current);
 
-    fetchEvents({ jobId, limit: 500 }).then((historyItems) => {
+    fetchJobEventLog(jobId).then((historyItems) => {
       if (cancelled) return;
-      for (const item of [...historyItems].reverse()) {
+      for (const item of historyItems) {
         try {
           const evt = JSON.parse(item.data) as RawEvent;
           if (!evt.type) evt.type = item.eventType;
@@ -150,7 +184,7 @@ export function useJobTranscript(jobId: string, onHitl?: (evt: RawEvent) => void
       }
       setTranscript(stateRef.current);
 
-      const lastId = historyItems[0]?.id; // newest-first
+      const lastId = historyItems.at(-1)?.id;
       subscribeToEvents(
         jobId,
         (data: unknown) => {

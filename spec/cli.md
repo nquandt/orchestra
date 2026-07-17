@@ -143,9 +143,10 @@ Update task fields via `PATCH /api/tasks/{id}`. Status values are case-insensiti
 orca task update t-0044 --status ready              # Reopen a completed/failed/in-review task
 orca task update t-0044 --status ready --title "Re-run chapter review"
 orca task update t-0044 --role engineer --priority 50
+orca task update t-0044 --project-id 47fb11198781  # Move off Unscoped (Ready/Failed/Pending only)
 ```
 
-Moving to `ready` clears `completedAt` and `assignedJobId` so the task can be run again with `orca task run`.
+Moving to `ready` clears `completedAt` and `assignedJobId` so the task can be run again with `orca task run`. Reassigning `projectId` is allowed only while the task is **Pending**, **Ready**, or **Failed** (API rejects Assigned/InReview/etc.).
 
 #### `orca task list`
 
