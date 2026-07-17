@@ -268,7 +268,7 @@ public static partial class JobLifecycle
 
         job.Status = JobStatuses.Failed;
         job.ErrorMessage =
-            "Sandbox stopped before the worker reported completion (platform stop, resource limit, or worker crash during startup validation).";
+            "Sandbox stopped before the worker reported completion (platform idle suspend, resource limit, or worker crash).";
         job.CompletedAt = DateTime.UtcNow;
         return true;
     }

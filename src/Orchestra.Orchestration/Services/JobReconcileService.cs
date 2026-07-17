@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Orchestra.Data;
 using Orchestra.Domain.Models;
 
@@ -18,6 +19,8 @@ public class JobReconcileService
         Job job,
         IEnumerable<JobEvent> events,
         JobRepository jobs,
+        TaskRepository? tasks = null,
+        JobEventRepository? jobEvents = null,
         CancellationToken ct = default)
     {
         var reconciled = false;
@@ -40,6 +43,28 @@ public class JobReconcileService
             if (JobLifecycle.ReconcileSandboxStopped(job, sandboxState))
             {
                 await jobs.UpdateAsync(job);
+                if (jobEvents != null)
+                {
+                    await jobEvents.AppendAsync(new JobEvent
+                    {
+                        Id = Guid.NewGuid().ToString("N")[..12],
+                        JobId = job.Id,
+                        EventType = "worker.error",
+                        Data = JsonSerializer.Serialize(new
+                        {
+                            type = "worker.error",
+                            jobId = job.Id,
+                            error = job.ErrorMessage,
+                            phase = "sandbox-stopped",
+                            sandboxState,
+                        }),
+                        CreatedAt = DateTime.UtcNow,
+                    });
+                }
+
+                if (tasks != null)
+                    await TaskLifecycle.SyncFromJobAsync(tasks, job);
+
                 reconciled = true;
             }
         }
@@ -56,7 +81,7 @@ public class JobReconcileService
         TaskRepository? tasks = null,
         CancellationToken ct = default)
     {
-        var result = await TryReconcileAsync(job, events, jobs, ct);
+        var result = await TryReconcileAsync(job, events, jobs, tasks, jobEvents, ct);
         if (result.Job.Status != JobStatuses.Completed || !string.IsNullOrEmpty(result.Job.PrUrl))
             return result;
 

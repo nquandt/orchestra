@@ -14,12 +14,27 @@ public static class JobEndpoints
 {
     public static void Map(IEndpointRouteBuilder app)
     {
-        app.MapGet("/api/jobs", async (JobRepository jobs, bool includeArchived = false, bool includeSessions = false) =>
+        app.MapGet("/api/jobs", async (
+            JobRepository jobs,
+            JobEventRepository jobEvents,
+            TaskRepository tasks,
+            JobReconcileService reconcile,
+            bool includeArchived = false,
+            bool includeSessions = false) =>
         {
-            var list = await jobs.ListOrderedAsync(includeArchived: includeArchived);
-            // Interactive remote sessions live under /api/sessions — keep job
-            // dashboards to autonomous runs unless explicitly asked.
-            return includeSessions ? list : list.Where(j => !JobSessionKinds.IsRemote(j));
+            var list = (await jobs.ListOrderedAsync(includeArchived: includeArchived)).ToList();
+            if (!includeSessions)
+                list = list.Where(j => !JobSessionKinds.IsRemote(j)).ToList();
+
+            foreach (var job in list.Where(j =>
+                         !string.IsNullOrEmpty(j.ContainerId)
+                         && JobStatuses.Active.Any(s => JobStatuses.Is(j.Status, s))))
+            {
+                var events = await jobEvents.GetByJobIdAsync(job.Id);
+                await reconcile.TryReconcileAsync(job, events, jobs, tasks, jobEvents);
+            }
+
+            return Results.Ok((IEnumerable<Job>)list);
         })
             .Produces<IEnumerable<Job>>();
 
@@ -27,12 +42,13 @@ public static class JobEndpoints
             string id,
             JobRepository jobs,
             JobEventRepository jobEvents,
+            TaskRepository tasks,
             JobReconcileService reconcile) =>
         {
             var job = await jobs.GetByIdAsync(id);
             if (job is null) return Results.NotFound();
 
-            await reconcile.TryReconcileAsync(job, await jobEvents.GetByJobIdAsync(id), jobs);
+            await reconcile.TryReconcileAsync(job, await jobEvents.GetByJobIdAsync(id), jobs, tasks, jobEvents);
             return Results.Ok(job);
         })
             .Produces<Job>()
@@ -75,13 +91,14 @@ public static class JobEndpoints
             string id,
             JobRepository jobs,
             JobEventRepository jobEvents,
+            TaskRepository tasks,
             JobReconcileService reconcile) =>
         {
             var job = await jobs.GetByIdAsync(id);
             if (job is null) return Results.NotFound();
 
             var allEvents = await jobEvents.GetByJobIdAsync(id);
-            await reconcile.TryReconcileAsync(job, allEvents, jobs);
+            await reconcile.TryReconcileAsync(job, allEvents, jobs, tasks, jobEvents);
 
             var events = allEvents;
             var diag = JobDiagnostics.Analyze(job, events);
@@ -417,7 +434,7 @@ public static class JobEndpoints
                 && job.Status is JobStatuses.Queued or JobStatuses.Provisioning or JobStatuses.Running)
             {
                 var events = await jobEvents.GetByJobIdAsync(id);
-                var healed = await reconcile.TryReconcileAsync(job, events, jobs);
+                var healed = await reconcile.TryReconcileAsync(job, events, jobs, tasks, jobEvents);
                 if (!healed.Reconciled && job.Status is JobStatuses.Queued or JobStatuses.Provisioning or JobStatuses.Running)
                     return Results.BadRequest(new ErrorResponse($"Job is still running (status={job.Status})"));
             }

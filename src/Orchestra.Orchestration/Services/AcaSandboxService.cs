@@ -274,7 +274,7 @@ public class AcaSandboxService : ISandboxService
     {
         if (string.IsNullOrWhiteSpace(sandboxId)) return null;
         await EnsureConfiguredAsync(ct);
-        var result = await RunAcaAsync(["sandbox", "show", "--id", sandboxId, "-o", "json"], ct);
+        var result = await RunAcaAsync(["sandbox", "get", "--id", sandboxId, "-o", "json"], ct);
         if (result.ExitCode != 0) return null;
 
         try
@@ -292,7 +292,7 @@ public class AcaSandboxService : ISandboxService
         }
         catch (Exception ex)
         {
-            _logger.LogDebug(ex, "Could not parse sandbox show output for {Id}", sandboxId);
+            _logger.LogDebug(ex, "Could not parse sandbox get output for {Id}", sandboxId);
         }
 
         return null;
