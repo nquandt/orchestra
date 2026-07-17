@@ -130,6 +130,7 @@ TaskEndpoints.Map(app);
 ProjectEndpoints.Map(app);
 RepoEndpoints.Map(app);
 EventEndpoints.Map(app);
+LogEndpoints.Map(app);
 CredentialEndpoints.Map(app);
 
 // --- SPA fallback (single registration — duplicate causes AmbiguousMatchException → 500) ---

@@ -66,6 +66,12 @@ var jdbcConn = 'jdbc:sqlserver://${sqlServerFqdn}:1433;database=orchestradb-v2;e
 var dbUri = 'mssql://${sqlServerFqdn}:1433/orchestradb-v2'
 var workerImage = '${acrServer}/orchestra-worker:latest'
 
+var loggingEnv = [
+  { name: 'Orchestra__Logging__Directory', value: '/var/log/orchestra' }
+  { name: 'Orchestra__Logging__MaxFileBytes', value: '52428800' }
+  { name: 'Orchestra__Logging__MaxRetainedFiles', value: '10' }
+]
+
 var apiEnv = [
   { name: 'AZURE_CLIENT_ID', value: managedIdentityClientId }
   { name: 'ASPNETCORE_FORWARDEDHEADERS_ENABLED', value: 'true' }
@@ -111,9 +117,12 @@ var apiEnvWithEntra = empty(entraTenantId) ? apiEnvWithUrl : concat(apiEnvWithUr
   { name: 'AzureAd__ClientId', value: entraClientId }
 ])
 
-var apiEnvFinal = empty(workerMiClientId) ? apiEnvWithEntra : concat(apiEnvWithEntra, [
-  { name: 'Sandbox__WorkerMiClientId', value: workerMiClientId }
-])
+var apiEnvFinal = empty(workerMiClientId)
+  ? concat(apiEnvWithEntra, loggingEnv, [{ name: 'Orchestra__Logging__ServiceName', value: 'orchestra-api' }])
+  : concat(apiEnvWithEntra, loggingEnv, [
+      { name: 'Sandbox__WorkerMiClientId', value: workerMiClientId }
+      { name: 'Orchestra__Logging__ServiceName', value: 'orchestra-api' }
+    ])
 
 var processorEnv = [
   { name: 'AZURE_CLIENT_ID', value: managedIdentityClientId }
@@ -152,10 +161,13 @@ var processorEnvWithWorkerMi = empty(workerMiClientId) ? processorEnvWithFoundry
   { name: 'Sandbox__WorkerMiClientId', value: workerMiClientId }
 ])
 
-var processorEnvFinal = empty(apiUrl) ? processorEnvWithWorkerMi : concat(processorEnvWithWorkerMi, [
-  { name: 'Orchestra__ApiUrl', value: apiUrl }
-  { name: 'Orchestra__PublicUrl', value: apiUrl }
-])
+var processorEnvFinal = empty(apiUrl)
+  ? concat(processorEnvWithWorkerMi, loggingEnv, [{ name: 'Orchestra__Logging__ServiceName', value: 'orchestra-processor' }])
+  : concat(processorEnvWithWorkerMi, loggingEnv, [
+      { name: 'Orchestra__ApiUrl', value: apiUrl }
+      { name: 'Orchestra__PublicUrl', value: apiUrl }
+      { name: 'Orchestra__Logging__ServiceName', value: 'orchestra-processor' }
+    ])
 
 var sharedSecrets = [
   { name: 'connectionstrings--keyvault', value: keyVaultUri }

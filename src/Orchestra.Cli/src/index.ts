@@ -18,8 +18,9 @@ import { assertKnownFlags } from "./lib/strict-args.ts";
 import commit from "./commands/commit.ts";
 import cmd from "./commands/cmd.ts";
 import config from "./commands/config.ts";
+import logs from "./commands/logs.ts";
 
-const commandTree = [task, job, project, repo, session, git, commit, cmd, config, whoami, login, logout, agent, pipeline];
+const commandTree = [task, job, project, repo, session, git, commit, cmd, config, logs, whoami, login, logout, agent, pipeline];
 
 // `orca agent --prompt` → `orca agent run --prompt` (backward compat).
 applyAgentArgvDefaults();
@@ -49,6 +50,7 @@ cli.command(git);
 cli.command(commit);
 cli.command(cmd);
 cli.command(config);
+cli.command(logs);
 cli.command(whoami);
 cli.command(login);
 cli.command(logout);

@@ -1,4 +1,5 @@
 using Microsoft.AspNetCore.Builder;
+using Orchestra.ServiceDefaults.Logging;
 using Microsoft.AspNetCore.Diagnostics.HealthChecks;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Diagnostics.HealthChecks;
@@ -20,6 +21,7 @@ public static class Extensions
 
     public static TBuilder AddServiceDefaults<TBuilder>(this TBuilder builder) where TBuilder : IHostApplicationBuilder
     {
+        builder.AddOrchestraRollingFileLogging();
         builder.ConfigureOpenTelemetry();
 
         builder.AddDefaultHealthChecks();

@@ -83,7 +83,10 @@ services:
       Orchestra__PublicUrl: http://host.docker.internal:5013
       AzureAd__TenantId: ${ORCHESTRA_ENTRA_TENANT_ID:-}
       AzureAd__ClientId: ${ORCHESTRA_ENTRA_APP_CLIENT_ID:-}
+      Orchestra__Logging__Directory: /var/log/orchestra
+      Orchestra__Logging__ServiceName: orchestra-api
     volumes:
+      - orchestra-logs:/var/log/orchestra
       - /var/run/docker.sock:/var/run/docker.sock
     depends_on:
       sql-init:
@@ -110,6 +113,10 @@ services:
       Sandbox__Provider: docker
       Orchestra__ApiUrl: http://api:8080
       Orchestra__PublicUrl: http://host.docker.internal:5013
+      Orchestra__Logging__Directory: /var/log/orchestra
+      Orchestra__Logging__ServiceName: orchestra-processor
+    volumes:
+      - orchestra-logs:/var/log/orchestra
     depends_on:
       sql-init:
         condition: service_completed_successfully
@@ -124,3 +131,6 @@ services:
 networks:
   sb-emulator:
     name: orchestra-sb-emulator
+
+volumes:
+  orchestra-logs:

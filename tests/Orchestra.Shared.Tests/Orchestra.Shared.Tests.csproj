@@ -23,6 +23,7 @@
     <ProjectReference Include="..\..\src\Orchestra.Domain\Orchestra.Domain.csproj" />
     <ProjectReference Include="..\..\src\Orchestra.Data\Orchestra.Data.csproj" />
     <ProjectReference Include="..\..\src\Orchestra.Orchestration\Orchestra.Orchestration.csproj" />
+    <ProjectReference Include="..\..\src\Orchestra.ServiceDefaults\Orchestra.ServiceDefaults.csproj" />
   </ItemGroup>
 
 </Project>
