@@ -5,7 +5,7 @@ import type { HarnessEvent } from "@orchestra/agent-client";
 import { runPipeline } from "@orchestra/pipeline";
 import { SlashCommandRegistry } from "../lib/command-pattern.ts";
 import { copyToClipboard } from "./clipboard.js";
-import { commitFromTui, runCommitPreflightValidation } from "./commit.js";
+import { commitFromTui, regenerateApiContractIfConfigured, runCommitPreflightValidation } from "./commit.js";
 import { latestAssistantText, rawTranscript, simplifiedTranscript } from "./transcript-export.js";
 import { ValidateTuiLogger } from "./validate-tui.js";
 import { printDetachHint, remoteCommandAllowed, REMOTE_CONNECTING_HINT } from "./remote-ui.js";
@@ -66,6 +66,8 @@ export interface TuiCommandDeps {
   refreshTranscript: () => void;
   /** Set when running `orca agent --remote`; drives connect-time command gating. */
   remotePhase?: RemoteConnectionPhase | null;
+  /** True only for keystrokes from the interactive TUI input loop (not agent/tool dispatch). */
+  interactiveHuman?: boolean;
 }
 
 const modelArgsSchema = z.object({
@@ -83,6 +85,7 @@ const prArgsSchema = z.object({
 const commitArgsSchema = z.object({
   force: z.boolean().optional().default(false),
   quick: z.boolean().optional().default(false),
+  noValidate: z.boolean().optional().default(false),
   variant: z.string().optional(),
 });
 
@@ -319,25 +322,40 @@ export function createTuiCommandRegistry(): SlashCommandRegistry<TuiCommandDeps>
       deps.setNotice(null);
       const session = requireLocalSession(deps, "commit");
       const state = session.getTranscript();
-      const quick =
-        args.quick || args.variant === "q" || args.variant === "quick" || args.variant === "Q";
+      const variant = args.variant?.trim().toLowerCase();
+      const quick = args.quick || variant === "q" || variant === "quick";
+      const noValidate =
+        deps.interactiveHuman === true &&
+        (args.noValidate || variant === "no-validate" || variant === "no validate");
       const repoDir = deps.cwd ?? process.cwd();
       const logger = new ValidateTuiLogger(deps.setTranscript);
-      deps.setNotice("Running validation before commit…");
-      logger.log("commit · preflight validation…");
-      const preflight = await runCommitPreflightValidation({
-        cwd: repoDir,
-        onEvent: (event) => logger.handleEvent(event),
-      });
-      if (preflight.skipped) {
-        logger.log(preflight.message);
-      } else if (preflight.success) {
-        deps.setNotice(preflight.message ?? "Validation passed");
-      }
-      if (!preflight.success) {
-        deps.setError(preflight.message);
-        deps.setInput("");
-        return;
+
+      if (noValidate) {
+        deps.setNotice("Skipping validation before commit…");
+        logger.log("commit · skipping preflight validation (operator override)");
+        const contract = await regenerateApiContractIfConfigured(repoDir);
+        if (!contract.success) {
+          deps.setError(contract.message ?? "API contract regeneration failed");
+          deps.setInput("");
+          return;
+        }
+      } else {
+        deps.setNotice("Running validation before commit…");
+        logger.log("commit · preflight validation…");
+        const preflight = await runCommitPreflightValidation({
+          cwd: repoDir,
+          onEvent: (event) => logger.handleEvent(event),
+        });
+        if (preflight.skipped) {
+          logger.log(preflight.message);
+        } else if (preflight.success) {
+          deps.setNotice(preflight.message ?? "Validation passed");
+        }
+        if (!preflight.success) {
+          deps.setError(preflight.message);
+          deps.setInput("");
+          return;
+        }
       }
 
       if (!quick) {

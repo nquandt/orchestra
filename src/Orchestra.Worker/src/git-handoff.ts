@@ -103,7 +103,115 @@ function extractTaskTitleFromPrompt(prompt: string): string | null {
   return null;
 }
 
+/** Turn `git diff --name-status` output into a markdown bullet list. */
+export function formatChangedFiles(nameStatus: string | null): string | null {
+  if (!nameStatus?.trim()) return null;
+  const lines = nameStatus
+    .trim()
+    .split("\n")
+    .map((line) => {
+      const tab = line.indexOf("\t");
+      if (tab < 0) return null;
+      const status = line.slice(0, tab);
+      const path = line.slice(tab + 1).trim();
+      if (!path) return null;
+      const label =
+        status === "A"
+          ? "Added"
+          : status.startsWith("M")
+            ? "Modified"
+            : status.startsWith("D")
+              ? "Deleted"
+              : status.startsWith("R")
+                ? "Renamed"
+                : "Changed";
+      return `- ${label} \`${path}\``;
+    })
+    .filter((line): line is string => line != null);
+  return lines.length > 0 ? lines.join("\n") : null;
+}
+
+/** Copy the harness's best assistant reply into worker context for git handoff. */
+export function syncAssistantSummary(ctx: WorkerContext): void {
+  const text = ctx.harness?.assistantSummary?.trim();
+  if (text) ctx.bestAssistantText = text;
+}
+
+function buildActivitySummary(
+  ctx: WorkerContext,
+  commitsAheadOfTrunk: number | null,
+): string {
+  const parts: string[] = [];
+  if (commitsAheadOfTrunk && commitsAheadOfTrunk > 0) {
+    parts.push(
+      `${commitsAheadOfTrunk} commit${commitsAheadOfTrunk === 1 ? "" : "s"} pushed to ${ctx.cfg.workBranch}`,
+    );
+  }
+  if (ctx.stats.filesWritten > 0) {
+    parts.push(`${ctx.stats.filesWritten} file${ctx.stats.filesWritten === 1 ? "" : "s"} written`);
+  }
+  if (ctx.stats.orcaTaskCreates > 0) {
+    parts.push(
+      `${ctx.stats.orcaTaskCreates} task${ctx.stats.orcaTaskCreates === 1 ? "" : "s"} created`,
+    );
+  }
+  return parts.join("; ");
+}
+
+export function composeHandoffSummaries(opts: {
+  agentSummary: string;
+  activitySummary: string;
+  taskTitle: string | null;
+  prDraft: PrDraft | null;
+  diffStat: string | null;
+  commitLog: string | null;
+  changedFiles: string | null;
+}): { summary: string; prDescription: string | null } {
+  const agentSummary = opts.agentSummary.trim();
+  const activitySummary = opts.activitySummary.trim();
+  const narrative =
+    agentSummary ||
+    (opts.taskTitle ? `Completed: ${opts.taskTitle}` : "") ||
+    "";
+
+  const summary =
+    narrative && activitySummary
+      ? `${narrative}\n\n_${activitySummary}_`
+      : narrative || activitySummary;
+
+  if (opts.prDraft?.body) {
+    return { summary, prDescription: opts.prDraft.body };
+  }
+
+  const changedFileList = formatChangedFiles(opts.changedFiles);
+  const prParts: string[] = [];
+
+  if (narrative) {
+    prParts.push(`## Summary\n${narrative}`);
+  } else if (opts.taskTitle) {
+    prParts.push(`## Summary\n${opts.taskTitle}`);
+  }
+
+  if (changedFileList) prParts.push(`## What changed\n${changedFileList}`);
+  if (opts.diffStat) prParts.push(`## Diff stat\n\`\`\`\n${opts.diffStat}\n\`\`\``);
+  if (opts.commitLog) prParts.push(`## Commits\n\`\`\`\n${opts.commitLog}\n\`\`\``);
+
+  if (prParts.length === 0 && activitySummary) {
+    prParts.push(`## Summary\n${activitySummary}`);
+  }
+
+  if (prParts.length > 0 && !prParts.some((p) => p.startsWith("## Test plan"))) {
+    prParts.push("## Test plan\n- [ ] Review changes and run relevant tests");
+  }
+
+  return {
+    summary,
+    prDescription: prParts.length > 0 ? prParts.join("\n\n") : null,
+  };
+}
+
 function buildCommitMessage(ctx: WorkerContext): string {
+  syncAssistantSummary(ctx);
   const prDraft = readPrDraft(ctx);
   const summary = stripNeedsHumanToken(ctx.bestAssistantText);
   const subject =
@@ -122,6 +230,7 @@ function buildCommitMessage(ctx: WorkerContext): string {
 }
 
 export function buildHandoffObject(ctx: WorkerContext): HandoffObject {
+  syncAssistantSummary(ctx);
   if (existsSync(`${ctx.cfg.repoDir}/.git`)) refreshRemoteRefs(ctx);
   const prDraft = readPrDraft(ctx);
   const trunkRef = gitTry(ctx, ["rev-parse", "--verify", `origin/${trunkBranch(ctx)}`]);
@@ -130,26 +239,20 @@ export function buildHandoffObject(ctx: WorkerContext): HandoffObject {
     : null;
   const diffStat = trunkRef ? gitTry(ctx, ["diff", "--stat", `${trunkRef}..HEAD`]) : null;
   const commitLog = trunkRef ? gitTry(ctx, ["log", "--oneline", `${trunkRef}..HEAD`]) : null;
+  const changedFiles = trunkRef ? gitTry(ctx, ["diff", "--name-status", `${trunkRef}..HEAD`]) : null;
+  const taskTitle = extractTaskTitleFromPrompt(ctx.cfg.prompt);
 
-  // Build a structured agent summary instead of just lastAssistantText.
-  const summaryParts: string[] = [];
-  if (commitsAheadOfTrunk && commitsAheadOfTrunk > 0) {
-    summaryParts.push(
-      `${commitsAheadOfTrunk} commit${commitsAheadOfTrunk === 1 ? "" : "s"} pushed to ${ctx.cfg.workBranch}`,
-    );
-  }
-  if (ctx.stats.filesWritten > 0) {
-    summaryParts.push(`${ctx.stats.filesWritten} file${ctx.stats.filesWritten === 1 ? "" : "s"} written`);
-  }
-  if (ctx.stats.orcaTaskCreates > 0) {
-    summaryParts.push(
-      `${ctx.stats.orcaTaskCreates} task${ctx.stats.orcaTaskCreates === 1 ? "" : "s"} created`,
-    );
-  }
-  const finalSummary =
-    summaryParts.length > 0
-      ? summaryParts.join("; ")
-      : stripNeedsHumanToken(ctx.bestAssistantText) || "";
+  const agentSummary = stripNeedsHumanToken(ctx.bestAssistantText);
+  const activitySummary = buildActivitySummary(ctx, commitsAheadOfTrunk);
+  const { summary, prDescription } = composeHandoffSummaries({
+    agentSummary,
+    activitySummary,
+    taskTitle,
+    prDraft,
+    diffStat,
+    commitLog,
+    changedFiles,
+  });
 
   return {
     jobId: ctx.cfg.jobId,
@@ -160,9 +263,9 @@ export function buildHandoffObject(ctx: WorkerContext): HandoffObject {
     // Any successful push is PR-eligible; commitsAheadOfTrunk can be 0 when
     // origin/main ref is missing/stale at handoff even though the branch pushed.
     hasMergeableChanges: ctx.lastPushedCommitSha != null,
-    summary: finalSummary,
+    summary,
     prTitle: prDraft?.title ?? extractTaskTitleFromPrompt(ctx.cfg.prompt),
-    prDescription: prDraft?.body || finalSummary || null,
+    prDescription,
     diffStat,
     commitLog,
     success: ctx.shutdownSuccess,

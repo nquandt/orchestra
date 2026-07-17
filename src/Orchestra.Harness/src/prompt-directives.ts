@@ -27,15 +27,28 @@ function reposDirective(cfg: HarnessConfig): string {
   ].join("\n");
 }
 
+function prDraftDirective(cfg: HarnessConfig): string {
+  const prPath = join(cfg.scratchDir, "pr.md");
+  return `PULL REQUEST DESCRIPTION (required when you edit repo files under ${cfg.cwd}):
+- Before your final turn, write ${prPath} with accurate, specific content:
+  # <concise title matching the work>
+  ## Summary
+  <what changed and why — reference concrete files/behaviors>
+  ## Test plan
+  - [ ] <how to verify>
+- Describe what you actually changed; Orchestra also attaches git diff stats when opening the PR.
+- Never commit ${prPath} — it lives in scratch only.`;
+}
+
 function autonomousDirective(cfg: HarnessConfig): string {
   return `ORCHESTRA AUTONOMOUS MODE — follow strictly:
 - Do NOT ask the user clarifying questions in prose. Make reasonable decisions and proceed.
 - When choosing file locations or similar ambiguities, pick the best option and implement it.
 - Repo edits (${cfg.cwd}): only for code/content deliverables the user wants in git. Orchestration scripts belong in ${cfg.scriptScratchDir}.
+- For file creation, refactors, or multi-file edits: use write or edit with complete file contents. Do NOT build files by awk/sed/grep heredocs — that breaks syntax.
 - Do NOT stop after exploration (ls, find, read, --help). Deliver what the user asked for: scripts written and executed, orca tasks created, edits made.
 - Do NOT end with an empty message while work remains. If the user asked for N tasks/scripts, produce them before stopping.
 - Do NOT run git commit, git push, or git checkout — Orchestra auto-commits and pushes repo file changes when the turn completes.
-- If you made repo code changes, optionally write a PR description to ${join(cfg.scratchDir, "pr.md")} (first line as # title, body below). Never commit that file.
 - If you are TRULY blocked and cannot proceed without a human decision, end your last message with exactly:
   [[[ORCHESTRA:NEEDS_HUMAN]]]
   Optionally include a short reason on the line above. Do not use this token unless genuinely blocked.`;
@@ -70,6 +83,7 @@ export function buildPrompt(cfg: HarnessConfig, userPrompt: string): string {
   if (validation) parts.push(validation);
   const repos = reposDirective(cfg);
   if (repos) parts.push(repos);
+  parts.push(prDraftDirective(cfg));
   if (cfg.mode === "autonomous") parts.push(autonomousDirective(cfg));
   const taskNotes = taskNotesDirective(cfg.taskId);
   if (taskNotes) parts.push(taskNotes);

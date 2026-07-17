@@ -28,11 +28,13 @@ describe("hasPipelineContract", () => {
 });
 
 describe("validationDirective", () => {
-  test("worker profile mentions pre-push gate and orca pipeline", () => {
-    delete process.env.ORCA_CLI_SELF;
+  test("worker profile describes Orchestra-managed validation without agent orca commands", () => {
     const text = validationDirective("worker");
-    expect(text).toContain("orca pipeline validate --context sandbox");
-    expect(text).toContain("Pre-push validation");
+    expect(text).toContain("Orchestra-managed");
+    expect(text).toContain("do NOT run orca pipeline validate yourself");
+    expect(text).toContain("At job start");
+    expect(text).toContain("before git push");
+    expect(text).not.toContain("Run: `orca pipeline validate");
   });
 
   test("uses ORCA_CLI_SELF when set by repo launcher", () => {
@@ -49,15 +51,28 @@ describe("validationDirective", () => {
     expect(text).toContain("orca pipeline validate");
   });
 
-  test("returns discovery guidance when repo has markers but no pipeline contract", async () => {
+  test("worker profile for discovered toolchain does not tell agent to run validate", async () => {
     const dir = await mkdtemp(join(tmpdir(), "orca-harness-"));
     try {
       await writeFile(join(dir, "package.json"), JSON.stringify({ name: "demo", scripts: { build: "echo ok" } }));
       await writeFile(join(dir, "package-lock.json"), "{}");
       const text = validationDirective("worker", dir);
       expect(text).toContain("discovered toolchain");
-      expect(text).toContain("orca pipeline validate --context sandbox");
+      expect(text).toContain("Orchestra-managed");
+      expect(text).not.toContain("Run: `orca pipeline validate");
       expect(text).toContain("package.json");
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("local-tui discovery profile still tells agent to run validate", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "orca-harness-"));
+    try {
+      await writeFile(join(dir, "package.json"), JSON.stringify({ name: "demo", scripts: { build: "echo ok" } }));
+      await writeFile(join(dir, "package-lock.json"), "{}");
+      const text = validationDirective("local-tui", dir);
+      expect(text).toContain("orca pipeline validate --context sandbox");
     } finally {
       await rm(dir, { recursive: true, force: true });
     }

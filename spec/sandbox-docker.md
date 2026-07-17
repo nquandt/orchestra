@@ -31,7 +31,7 @@ Components:
 
 - Spike probes: [s08](spikes/s08-docker-in-sandbox.md) — hello-world, Hub pull, compose, port binding, stop/resume.
 - **Acceptance (2026-07-08, passed):** the worker image built from this repo ran the FULL `validate` workflow inside a live ACA sandbox (2 CPU / 4 GB): dotnet provisioned on demand → restore → build → openapi-contract drift gate → test-ts → **Testcontainers SQL suite against the in-sandbox dockerd** (`mcr.microsoft.com/mssql/server` pulled and run in-VM, 74 tests, 34.5 s). Local privileged-dind path verified with the same image (`hello-world` + compose).
-- Bugs found and fixed by the acceptance run (all pre-existing): pipeline capability gate ignored provisioned tools (checked parent PATH); step execution used `bash -lc`, whose login-shell `/etc/profile` clobbered the provisioned PATH; `orca pipeline validate` never provisioned at all (no toolsDir — added `--tools-dir`/default-in-sandbox); worker image lacked libicu (dotnet aborts); `AuthEndpoints.Map` compile error masked by incremental builds.
+- Bugs found and fixed by the acceptance run (all pre-existing): pipeline capability gate ignored provisioned tools (checked parent PATH); step execution used `bash -lc`, whose login-shell `/etc/profile` clobbered the provisioned PATH; sandbox CLI and worker bootstrap now share `ORCHESTRA_SCRATCH_DIR/tools` via `resolveSandboxToolsDir()`; worker image lacked libicu (dotnet aborts); `AuthEndpoints.Map` compile error masked by incremental builds; API OpenAPI design-time build skips Service Bus registration when `GetDocument.Insider` is loaded (worker env inherits `SERVICE_BUS_CONNECTION`).
 
 ## Security notes
 

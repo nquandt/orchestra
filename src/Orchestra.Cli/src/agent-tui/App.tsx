@@ -272,6 +272,7 @@ export function AgentTuiApp({ prompt, cwd, model, autonomous, scratchDir, remote
       autonomous,
       scratchDir,
       remotePhase,
+      interactiveHuman: true,
       setInput,
       setError,
       setNotice,

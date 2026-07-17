@@ -1,6 +1,14 @@
 import { existsSync } from "node:fs";
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
+
+const DEFAULT_SCRATCH_DIR = "/sandbox/.orchestra";
+
+/** Shared tools install dir for worker bootstrap, startup/pre-push gates, and sandbox CLI runs. */
+export function resolveSandboxToolsDir(env: NodeJS.ProcessEnv = process.env): string {
+  const scratch = env.ORCHESTRA_SCRATCH_DIR?.trim() || DEFAULT_SCRATCH_DIR;
+  return join(scratch, "tools");
+}
 import { capabilityCommand, commandExists } from "./capabilities.ts";
 import type { PipelineSpec } from "./schema.ts";
 

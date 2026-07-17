@@ -13,6 +13,7 @@ import {
 import {
   announcedMoreWork,
   buildAutoContinueMessage,
+  buildStepLimitContinueMessage,
   recordToolDeliverable,
   shouldAutoContinuePrompt,
   type DeliverableContext,
@@ -57,6 +58,7 @@ export class AgentHarness {
   private lastAssistantText = "";
   private bestAssistantText = "";
   private lastTurnNeedsHuman = false;
+  private hitStepLimitThisTurn = false;
   private timedOut = false;
   private aborted = false;
   private turnRateLimitWaitMs = 0;
@@ -87,6 +89,11 @@ export class AgentHarness {
       lastAssistantText: this.lastAssistantText,
       lastTurnNeedsHuman: this.lastTurnNeedsHuman,
     };
+  }
+
+  /** Longest meaningful assistant reply this session — used for commit/PR text. */
+  get assistantSummary(): string {
+    return this.bestAssistantText;
   }
 
   private log(msg: string): void {
@@ -300,7 +307,13 @@ export class AgentHarness {
           await flushAllStreams(this.sink, this.stream);
           if (event.message?.role === "assistant") {
             this.lastAssistantText = extractAssistantText(event.message);
-            if (this.lastAssistantText?.trim()) this.bestAssistantText = this.lastAssistantText;
+            if (this.lastAssistantText?.trim()) {
+              const candidate = this.lastAssistantText.trim();
+              // Keep the longest assistant reply — final turns are often terse ("Done.").
+              if (candidate.length > this.bestAssistantText.length) {
+                this.bestAssistantText = candidate;
+              }
+            }
             await this.sink.emit({
               type: "message_end",
               turnId: this.currentTurnId,
@@ -367,8 +380,14 @@ export class AgentHarness {
           });
           this.lastTurnNeedsHuman = outcome.needsHuman || this.timedOut;
 
-          const hasError = event.isError || !!event.error;
-          if (hasError) {
+          const hitStepLimit = event.hitStepLimit === true;
+          const providerError = event.isError || (!!event.error && !hitStepLimit);
+          if (hitStepLimit && this.cfg.mode === "autonomous" && !outcome.needsHuman) {
+            this.hitStepLimitThisTurn = true;
+            this.log(
+              `Tool step limit reached (${this.cfg.maxSteps ?? 80} steps) — will auto-continue`,
+            );
+          } else if (providerError) {
             this.log(`Agent ended with error: ${event.error ?? "unknown"}`);
             this.lastTurnNeedsHuman = true;
           }
@@ -381,7 +400,11 @@ export class AgentHarness {
             this.toolCallsThisTurn === 0 && noDeliverables && announcedMoreWork(this.lastAssistantText);
 
           const autonomousExit =
-            this.cfg.mode === "autonomous" && !outcome.needsHuman && !hasError && !prematureStop;
+            this.cfg.mode === "autonomous"
+            && !outcome.needsHuman
+            && !providerError
+            && !hitStepLimit
+            && !prematureStop;
 
           await this.sink.emit({
             type: "agent_end",
@@ -390,10 +413,11 @@ export class AgentHarness {
             needsHuman: this.lastTurnNeedsHuman,
             autonomousExit,
             prematureStop,
+            hitStepLimit,
             reason: outcome.reason,
             source: outcome.source,
-            hasError,
-            error: hasError ? event.error : undefined,
+            hasError: providerError,
+            error: providerError ? event.error : hitStepLimit ? event.error : undefined,
           });
 
           await this.callbacks?.onAgentEnd?.({
@@ -448,6 +472,7 @@ export class AgentHarness {
       systemPrompt: resolveSystemPrompt(this.cfg.cwd, this.cfg.mode, profile),
       initialHistory: this.cfg.resumeHistory,
       initialMemory: this.cfg.resumeMemory,
+      maxSteps: this.cfg.maxSteps,
     });
     this.subscribeToSession();
 
@@ -477,22 +502,45 @@ export class AgentHarness {
     }
 
     let autoContinueAttempts = 0;
+    let stepLimitRetries = 0;
+    const stepLimitMax = this.cfg.stepLimitContinueMax ?? 3;
+
     while (
       this.cfg.mode === "autonomous" &&
       !this.lastTurnNeedsHuman &&
       !this.timedOut &&
-      !this.aborted &&
-      autoContinueAttempts < this.cfg.autoContinueMax &&
-      shouldAutoContinuePrompt(this.deliverableContext, this.cfg.initialPrompt)
+      !this.aborted
     ) {
-      autoContinueAttempts++;
-      const prematureStop =
-        this.toolCallsThisTurn === 0 && announcedMoreWork(this.lastAssistantText);
-      this.agentEnded = false;
-      this.lastAssistantText = "";
-      const followUpText = prematureStop
-        ? "Continue — carry out the steps you just described, then complete the request."
-        : buildAutoContinueMessage(this.cfg, this.cfg.initialPrompt);
+      let followUpText: string;
+      let reason: "step_limit" | "premature_stop" | "incomplete_deliverable";
+
+      if (this.hitStepLimitThisTurn && stepLimitRetries < stepLimitMax) {
+        stepLimitRetries++;
+        this.hitStepLimitThisTurn = false;
+        this.agentEnded = false;
+        this.lastAssistantText = "";
+        followUpText = buildStepLimitContinueMessage(
+          this.cfg,
+          this.cfg.initialPrompt,
+          this.cfg.maxSteps ?? 80,
+        );
+        reason = "step_limit";
+      } else if (
+        autoContinueAttempts < this.cfg.autoContinueMax &&
+        shouldAutoContinuePrompt(this.deliverableContext, this.cfg.initialPrompt)
+      ) {
+        autoContinueAttempts++;
+        const prematureStop =
+          this.toolCallsThisTurn === 0 && announcedMoreWork(this.lastAssistantText);
+        this.agentEnded = false;
+        this.lastAssistantText = "";
+        followUpText = prematureStop
+          ? "Continue — carry out the steps you just described, then complete the request."
+          : buildAutoContinueMessage(this.cfg, this.cfg.initialPrompt);
+        reason = prematureStop ? "premature_stop" : "incomplete_deliverable";
+      } else {
+        break;
+      }
 
       await this.sink.emit({
         type: "user.message",
@@ -502,8 +550,8 @@ export class AgentHarness {
       });
       await this.sink.emit({
         type: "harness.auto_continue",
-        attempt: autoContinueAttempts,
-        reason: prematureStop ? "premature_stop" : "incomplete_deliverable",
+        attempt: reason === "step_limit" ? stepLimitRetries : autoContinueAttempts,
+        reason,
         stats: { ...this.stats },
         timestamp: Date.now(),
       });
@@ -525,6 +573,7 @@ export class AgentHarness {
 
       this.agentEnded = false;
       this.lastTurnNeedsHuman = false;
+      this.hitStepLimitThisTurn = false;
       this.timedOut = false;
       this.lastAssistantText = "";
 

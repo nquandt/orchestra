@@ -21,7 +21,7 @@ describe("resolveWorkerSystemPrompt", () => {
     const prompt = resolveWorkerSystemPrompt(dir, "autonomous");
     expect(prompt).toContain("CLOUD WORKER SESSION");
     expect(prompt).toContain("WORKSPACE VALIDATION");
-    expect(prompt).toContain("orca pipeline validate --context sandbox");
+    expect(prompt).toContain("do NOT run orca pipeline validate yourself");
     expect(prompt).not.toContain("INTERACTIVE TUI");
     expect(prompt).not.toContain("/copy");
   });
@@ -30,8 +30,8 @@ describe("resolveWorkerSystemPrompt", () => {
     const dir = mkdtempSync(join(tmpdir(), "orca-prompt-"));
     writePipelineContract(dir);
     const prompt = resolveWorkerSystemPrompt(dir, "autonomous");
-    expect(prompt).toContain("orca pipeline validate --context sandbox");
-    expect(prompt).not.toContain("PROJECT CONTEXT (AGENTS.md)");
+    expect(prompt).toContain("do NOT run orca pipeline validate yourself");
+    expect(prompt).not.toContain("Run: `orca pipeline validate");
   });
 
   test("omits validation directive when repo has no pipeline contract", () => {

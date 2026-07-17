@@ -3,11 +3,10 @@ import { z } from "zod";
 import {
   discoverRepo,
   formatDiscoverySummary,
+  resolveSandboxToolsDir,
   runPipeline,
 } from "@orchestra/pipeline";
 import type { PipelineContext } from "@orchestra/pipeline";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 
 const contextOption = option(z.enum(["sandbox", "ci", "auto"]).optional(), {
   description: "Execution context (default: auto)",
@@ -22,9 +21,8 @@ const noProvisionOption = option(z.boolean().optional(), {
   description: "Skip capability provisioning (steps with missing capabilities are skipped)",
 });
 
-/** Sandbox context provisions by default: the worker pre-push gate does, and
- * `orca pipeline validate --context sandbox` (the documented agent command)
- * must behave the same. Local/auto runs stay non-provisioning unless asked. */
+/** Sandbox context provisions by default into ORCHESTRA_SCRATCH_DIR/tools — same path as
+ * worker bootstrap and pre-push gate. Local/auto runs stay non-provisioning unless asked. */
 function resolveToolsDir(flags: {
   context?: string;
   "tools-dir"?: string;
@@ -32,7 +30,7 @@ function resolveToolsDir(flags: {
 }): string | undefined {
   if (flags["no-provision"]) return undefined;
   if (flags["tools-dir"]) return flags["tools-dir"];
-  if (flags.context === "sandbox") return join(tmpdir(), "orca-tools");
+  if (flags.context === "sandbox") return resolveSandboxToolsDir();
   return undefined;
 }
 

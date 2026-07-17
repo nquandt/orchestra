@@ -1,4 +1,3 @@
-import { join } from "node:path";
 import {
   applyProvisionedPath,
   buildDiscoveredPipelineSpec,
@@ -9,6 +8,7 @@ import {
   getProvidedCapabilities,
   provisionCapabilities,
   resolveContext,
+  resolveSandboxToolsDir,
   tryLoadPipelineSpec,
 } from "@orchestra/pipeline";
 import { bootLog } from "./log.js";
@@ -27,7 +27,7 @@ async function provisionFromSpec(
   provided: Set<string>,
 ): Promise<void> {
   if (!spec || provided.size === 0) return;
-  const toolsDir = join(scratchDir, "tools");
+  const toolsDir = resolveSandboxToolsDir({ ...process.env, ORCHESTRA_SCRATCH_DIR: scratchDir });
   const env = await provisionCapabilities({
     spec,
     provided,

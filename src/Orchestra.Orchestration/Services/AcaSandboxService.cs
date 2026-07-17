@@ -90,6 +90,7 @@ public class AcaSandboxService : ISandboxService
 
         AddEnv("JOB_ID", job.Id);
         AddEnv("ORCHESTRA_WORKER_JOB", "1");
+        AddEnv("ORCHESTRA_SCRATCH_DIR", "/sandbox/.orchestra");
         AddEnv("JOB_MODEL", job.Model);
 
         var promptValue = job.Prompt ?? "";
@@ -138,6 +139,8 @@ public class AcaSandboxService : ISandboxService
         {
             AddEnv("REPO_URL", job.RepoUrl);
             AddEnv("REPO_BRANCH", job.Branch);
+            if (job.GetRepos().Count <= 1)
+                AddEnv("ORCHESTRA_REPO_DIR", "/sandbox/repo");
         }
 
         // Multi-repo job (web-portal-agent.md Phase W4): the worker clones each
@@ -203,6 +206,8 @@ public class AcaSandboxService : ISandboxService
 
         // Persist job identity for the worker entrypoint.
         AddEnv("ORCHESTRA_JOB_ID", job.Id);
+        if (!string.IsNullOrEmpty(job.CreatedBy))
+            AddEnv("JOB_CREATED_BY", job.CreatedBy);
 
         // Used by worker code / entrypoint to terminate deterministically if requested.
         AddEnv("ORCHESTRA_SANDBOX_ID", job.ContainerId ?? "");

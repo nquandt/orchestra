@@ -13,6 +13,7 @@ const commitFromTui = mock(async () => ({
 }));
 
 mock.module("../commit.js", () => ({
+  regenerateApiContractIfConfigured: async () => ({ success: true }),
   runCommitPreflightValidation: async (opts?: {
     cwd?: string;
     onEvent?: (event: {
@@ -72,6 +73,50 @@ describe("behavior: tui/slash-commit", () => {
     expect(logs.some((line) => line.includes("commit · deadbeef1234"))).toBe(true);
     expect(logs.some((line) => line.includes("[orchestra] Stream commit output in TUI"))).toBe(true);
     expect(logs.some((line) => line.includes("Shows validation logs and final message."))).toBe(true);
+  });
+
+  test("no-validate skips pipeline preflight for interactive human input", async () => {
+    commitFromTui.mockClear();
+    runPipeline.mockClear();
+
+    const harness = withActiveSession(
+      createTuiTestHarness({ interactiveHuman: true }),
+      {
+        getTranscript: () => ({ messages: [], status: "idle", currentTurnId: 0 }),
+      },
+    );
+
+    const result = await registry.dispatch("/commit no-validate", harness.deps, {
+      resolveAlias: resolveTuiAlias,
+    });
+
+    expect(result).toBe("handled");
+    expect(runPipeline).not.toHaveBeenCalled();
+    expect(commitFromTui).toHaveBeenCalled();
+    expect(harness.getError()).toBe("");
+    expect(harness.getNotice()).toBe("Committed · deadbeef1234");
+    expect(
+      harness
+        .getTranscript()
+        .messages.some((message) => message.content.includes("skipping preflight validation")),
+    ).toBe(true);
+  });
+
+  test("no-validate is ignored without interactiveHuman (validation still runs)", async () => {
+    commitFromTui.mockClear();
+    runPipeline.mockClear();
+
+    const harness = withActiveSession(createTuiTestHarness(), {
+      getTranscript: () => ({ messages: [], status: "idle", currentTurnId: 0 }),
+    });
+
+    const result = await registry.dispatch("/commit no-validate", harness.deps, {
+      resolveAlias: resolveTuiAlias,
+    });
+
+    expect(result).toBe("handled");
+    expect(runPipeline).toHaveBeenCalled();
+    expect(commitFromTui).toHaveBeenCalled();
   });
 
   test("validation failure blocks commit and streams stderr into transcript", async () => {

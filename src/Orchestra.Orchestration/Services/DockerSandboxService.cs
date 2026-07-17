@@ -34,8 +34,11 @@ public class DockerSandboxService : ISandboxService
             "-e", "SHIM_PORT=8765",
             "-e", $"JOB_ID={job.Id}",
             "-e", "ORCHESTRA_WORKER_JOB=1",
+            "-e", "ORCHESTRA_SCRATCH_DIR=/sandbox/.orchestra",
             "-e", $"JOB_MODEL={job.Model}",
         };
+        if (!string.IsNullOrEmpty(job.CreatedBy))
+            envArgs.AddRange(["-e", $"JOB_CREATED_BY={job.CreatedBy}"]);
 
         await OrcaSandboxEnv.InjectAsync(_config, job, (k, v) => envArgs.AddRange(["-e", $"{k}={v}"]), _logger, ct);
 
@@ -61,6 +64,8 @@ public class DockerSandboxService : ISandboxService
         {
             envArgs.AddRange(["-e", $"REPO_URL={job.RepoUrl}"]);
             envArgs.AddRange(["-e", $"REPO_BRANCH={job.Branch}"]);
+            if (job.GetRepos().Count <= 1)
+                envArgs.AddRange(["-e", "ORCHESTRA_REPO_DIR=/sandbox/repo"]);
         }
 
         var jobRepos = job.GetRepos();

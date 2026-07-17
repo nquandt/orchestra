@@ -93,7 +93,8 @@ export function buildAutoContinueMessage(cfg: HarnessConfig, userPrompt: string)
     parts.push(
       "You explored the codebase/content but have NOT made the actual changes yet.",
       "Now execute the edits, writes, or modifications needed to complete the request.",
-      `Use edit, write, or patch tools to make changes to repo files (${cfg.cwd}).`,
+      `Use write or edit tools for file changes in ${cfg.cwd} — write complete file contents.`,
+      "Do NOT slice or merge files with awk, sed, or grep heredocs; that corrupts syntax.",
       "Verify your changes are correct before ending.",
     );
   } else if (isScriptWork) {
@@ -109,5 +110,23 @@ export function buildAutoContinueMessage(cfg: HarnessConfig, userPrompt: string)
 
   parts.push("", "Original request:", userPrompt.slice(0, 2500));
 
+  return parts.join("\n");
+}
+
+/** Follow-up when a single turn exhausts the per-turn tool step budget. */
+export function buildStepLimitContinueMessage(
+  cfg: HarnessConfig,
+  userPrompt: string,
+  maxSteps: number,
+): string {
+  const parts = [
+    `You hit the per-turn tool step limit (${maxSteps} steps) before finishing.`,
+    "Continue exactly where you left off — do not restart exploration or repeat completed work.",
+    `Use write or edit tools for file changes in ${cfg.cwd}; avoid awk/sed line-slicing for whole files.`,
+    "Run project validation (build/tests) after fixes before ending.",
+    "",
+    "Original request:",
+    userPrompt.slice(0, 2500),
+  ];
   return parts.join("\n");
 }

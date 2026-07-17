@@ -45,6 +45,10 @@ export interface Config {
   jobAutonomousIdleMs: number;
   jobWaitingHumanTimeoutMs: number;
   jobAutoContinueMax: number;
+  /** Per-turn tool loop cap for @orchestra/agent (default 80; higher for continuation jobs). */
+  maxSteps: number;
+  /** Autonomous retries when a turn hits maxSteps (default 3). */
+  stepLimitContinueMax: number;
   autonomousMode: boolean;
   validationMaxAttempts: number;
   rateLimitMaxRetries: number;
@@ -78,6 +82,18 @@ function intEnv(name: string, fallback: number): number {
   const raw = process.env[name];
   const parsed = parseInt(raw ?? String(fallback), 10);
   return Number.isNaN(parsed) ? fallback : parsed;
+}
+
+const DEFAULT_MAX_TOOL_STEPS = 80;
+const CONTINUATION_MAX_TOOL_STEPS = 160;
+
+/** Per-turn tool budget — continuation jobs get a higher cap. */
+export function resolveMaxToolSteps(): number {
+  const explicit = process.env.JOB_MAX_TOOL_STEPS;
+  if (explicit?.trim()) return intEnv("JOB_MAX_TOOL_STEPS", DEFAULT_MAX_TOOL_STEPS);
+  const createdBy = process.env.JOB_CREATED_BY?.trim() ?? "";
+  if (createdBy.startsWith("continued-from:")) return CONTINUATION_MAX_TOOL_STEPS;
+  return DEFAULT_MAX_TOOL_STEPS;
 }
 
 /**
@@ -134,6 +150,8 @@ export function loadConfig(): Config {
     jobAutonomousIdleMs: intEnv("JOB_AUTONOMOUS_IDLE_MS", 5000),
     jobWaitingHumanTimeoutMs: intEnv("JOB_WAITING_HUMAN_TIMEOUT_MS", 86400000),
     jobAutoContinueMax: intEnv("JOB_AUTO_CONTINUE_MAX", 3),
+    maxSteps: resolveMaxToolSteps(),
+    stepLimitContinueMax: intEnv("JOB_STEP_LIMIT_CONTINUE_MAX", 3),
     autonomousMode: !remoteSession && process.env.ORCHESTRA_AUTONOMOUS !== "false",
     // In-session fix attempts when pre-push validation blocks (0 disables injection)
     validationMaxAttempts: intEnv("ORCHESTRA_VALIDATION_MAX_ATTEMPTS", 3),

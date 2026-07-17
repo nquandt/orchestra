@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { detectNeedsHuman, stripNeedsHumanToken, classifyTurnOutcome } from "../src/turn-outcome.js";
-import { announcedMoreWork, shouldAutoContinuePrompt } from "../src/deliverables.js";
+import { announcedMoreWork, shouldAutoContinuePrompt, buildStepLimitContinueMessage } from "../src/deliverables.js";
 import type { HarnessConfig, SessionStats } from "../src/types.js";
 
 const baseCfg: HarnessConfig = {
@@ -77,5 +77,13 @@ describe("deliverables", () => {
       lastTurnNeedsHuman: false,
     };
     expect(shouldAutoContinuePrompt(ctx, baseCfg.initialPrompt)).toBe(false);
+  });
+
+  test("buildStepLimitContinueMessage steers write tools and continuation", () => {
+    const msg = buildStepLimitContinueMessage(baseCfg, "refactor App.css", 80);
+    expect(msg).toContain("tool step limit (80 steps)");
+    expect(msg).toContain("write or edit");
+    expect(msg).toContain("refactor App.css");
+    expect(msg).toContain("avoid awk/sed");
   });
 });

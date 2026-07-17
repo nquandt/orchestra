@@ -2,13 +2,14 @@
 
 ## Trigger
 
-User runs `/commit` (or `/commit q`, `/commitf`) in the agent TUI.
+User runs `/commit` (or `/commit q`, `/commitf`) in the agent TUI. Operators may type `/commit no-validate` from the interactive input loop to skip pipeline preflight (not documented in `/help`, not available to agents or programmatic dispatch).
 
 ## Expected outcome
 
 ### Preflight validation
 
 - When `.orchestra/pipeline.yaml` exists, runs `runPipeline({ workflow: "validate", context: "sandbox" })` before staging/committing.
+- `/commit no-validate` skips pipeline validation only when `interactiveHuman` is set by the TUI input loop (`App.tsx`); otherwise validation runs normally. Not listed in `/help` so agents do not learn the escape hatch.
 - Pipeline step output is streamed into the transcript via `ValidateTuiLogger` (same as `/validate`).
 - When no pipeline file exists, logs a skip message in the transcript and continues.
 

@@ -15,6 +15,8 @@ export function toHarnessConfig(cfg: Config): HarnessConfig {
     waitingHumanTimeoutMs: cfg.jobWaitingHumanTimeoutMs,
     autonomousIdleMs: cfg.jobAutonomousIdleMs,
     autoContinueMax: cfg.jobAutoContinueMax,
+    maxSteps: cfg.maxSteps,
+    stepLimitContinueMax: cfg.stepLimitContinueMax,
     maxRuntimeMs: cfg.workerTimeoutMs,
     jobId: cfg.jobId,
     taskId: process.env.ORCA_TASK_ID,

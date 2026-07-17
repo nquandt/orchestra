@@ -100,9 +100,12 @@ interface HarnessSink {
 
 - Git clone, branch, auto-commit/push (`git-handoff.ts`)
 - Service Bus connection and command subscription
-- Bootstrap / entrypoint (`bootstrap/`)
+- Bootstrap / entrypoint (`bootstrap/`) — clone, capability provisioning into `ORCHESTRA_SCRATCH_DIR/tools`, then **startup validation** (`runStartupValidation`) before the agent's first turn
+- Pre-push validation (`runPrePushValidation`) and in-session fix injection (`ValidatingFollowUpSource`)
 - `WORKER_TIMEOUT_MS` hard cap
 - `toHarnessConfig()` — maps env vars to `HarnessConfig`
+
+Worker sessions **do not** instruct the agent to run `orca pipeline validate` — validation is deterministic platform work (see `validation-directive.ts` worker profile).
 
 ## Configuration
 
@@ -115,6 +118,16 @@ interface HarnessSink {
 - Rate-limit retry settings
 
 Worker sets autonomous defaults via `ORCHESTRA_AUTONOMOUS` and existing timeout env vars.
+
+### Step-limit auto-continue (autonomous)
+
+When a turn exhausts `maxSteps` (default **80**; **160** for `continued-from:*` jobs), `@orchestra/agent` emits `agent_end` with `hitStepLimit: true`. In autonomous mode the harness:
+
+1. Does **not** escalate to `WaitingHuman` (unless the agent emitted `NEEDS_HUMAN`)
+2. Injects a `harness.auto_continue` follow-up (`reason: step_limit`) steering write/edit tools
+3. Retries up to `stepLimitContinueMax` times (default **3**) before idle exit
+
+Interactive sessions are unchanged — the user can send a follow-up manually.
 
 ## Testing
 

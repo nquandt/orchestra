@@ -61,7 +61,7 @@ public class PullRequestService
 
         var description = descriptionOverride?.Trim();
         if (string.IsNullOrEmpty(description))
-            description = BuildDescription(job, workBranch);
+            description = PullRequestDescriptionBuilder.Compose(job, workBranch, ResolveDashboardBaseUrl());
 
         if (credential.Type.Equals("github", StringComparison.OrdinalIgnoreCase))
             return await CreateGitHubPullRequestAsync(job, credential, workBranch, targetBranch, title, description, ct);
@@ -122,46 +122,6 @@ public class PullRequestService
         }
 
         throw new InvalidOperationException($"Unsupported PR provider: {provider}");
-    }
-
-    private string BuildDescription(Job job, string workBranch)
-    {
-        var summary = job.PrDescription ?? job.ResultSummary ?? "_No summary captured._";
-        var baseUrl = ResolveDashboardBaseUrl();
-        var jobUrl = $"{baseUrl}/jobs/{job.Id}";
-        var dashboardUrl = $"{baseUrl}/";
-        var sha = string.IsNullOrEmpty(job.GitCommitSha) ? "_unknown_" : $"`{job.GitCommitSha}`";
-
-        var orchestraSection = baseUrl.Length > 0
-            ? $"""
-              ## Orchestra
-              - [View job `{job.Id}`]({jobUrl})
-              - [Open dashboard]({dashboardUrl})
-              """
-            : $"""
-              ## Orchestra
-              - Job: `{job.Id}` _(set `Orchestra:PublicUrl` to link back to the dashboard)_
-              """;
-
-        var footer = baseUrl.Length > 0
-            ? $"Created by [Orchestra]({dashboardUrl})"
-            : "*Created by Orchestra*";
-
-        return $"""
-            {orchestraSection}
-
-            ## Summary
-            {summary}
-
-            ## Branch
-            `{workBranch}` → `{job.Branch}`
-
-            ## Commit
-            {sha}
-
-            ---
-            {footer}
-            """;
     }
 
     /// <summary>

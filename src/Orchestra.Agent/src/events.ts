@@ -24,7 +24,7 @@ export type AgentEvent =
   | { type: "tool_execution_start"; toolCallId: string; toolName: string; args: Record<string, unknown> }
   | { type: "tool_execution_update"; toolCallId: string; output: string }
   | { type: "tool_execution_end"; toolCallId: string; toolName: string; result: string; isError: boolean }
-  | { type: "agent_end"; messages: Message[]; error?: string; isError: boolean };
+  | { type: "agent_end"; messages: Message[]; error?: string; isError: boolean; hitStepLimit?: boolean };
 
 export type AgentEventHandler = (event: AgentEvent) => void | Promise<void>;
 

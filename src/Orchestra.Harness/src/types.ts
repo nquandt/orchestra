@@ -26,6 +26,10 @@ export interface HarnessConfig {
   waitingHumanTimeoutMs: number;
   autonomousIdleMs: number;
   autoContinueMax: number;
+  /** Per-turn tool loop cap passed to @orchestra/agent (default 80). */
+  maxSteps?: number;
+  /** Autonomous retries when a turn hits maxSteps (default 3). */
+  stepLimitContinueMax?: number;
   rateLimit: HarnessRateLimitConfig;
   jobId?: string;
   taskId?: string;
@@ -77,7 +81,7 @@ export type HarnessEvent =
   | { type: "harness.model_changed"; model: string; timestamp: number }
   | { type: "harness.stopped"; reason: string; success: boolean; timestamp: number }
   | { type: "harness.error"; error: string; timestamp: number }
-  | { type: "harness.auto_continue"; attempt: number; reason: string; stats: SessionStats; timestamp: number }
+  | { type: "harness.auto_continue"; attempt: number; reason: "premature_stop" | "incomplete_deliverable" | "step_limit"; stats: SessionStats; timestamp: number }
   | { type: "harness.follow_up"; textLength: number; timestamp: number }
   | { type: "harness.prompt_timeout"; label: string; timeoutMs: number; timestamp: number }
   | { type: "harness.rate_limited"; attempt: number; delayMs: number; error: string; timestamp: number }
@@ -89,7 +93,7 @@ export type HarnessEvent =
   | { type: "tool_execution_update"; toolCallId: string; toolName: string; partialResult: string }
   | { type: "tool_execution_end"; turnId: number; toolCallId: string; toolName: string; result: string; isError: boolean; timestamp: number }
   | { type: "message_end"; turnId: number; message: Message }
-  | { type: "agent_end"; turnCount: number; messageCount: number; needsHuman: boolean; autonomousExit: boolean; prematureStop: boolean; reason: string | null; source: string; hasError: boolean; error?: string }
+  | { type: "agent_end"; turnCount: number; messageCount: number; needsHuman: boolean; autonomousExit: boolean; prematureStop: boolean; hitStepLimit?: boolean; reason: string | null; source: string; hasError: boolean; error?: string }
   | { type: "context_compose"; turnId: number; recentIncludedCount: number; thresholdUsed: number; estimatedInputTokens: number; contextWindow: number; timestamp: number }
   | { type: "context_compress_start"; turnId: number; timestamp: number }
   | { type: "context_compress_end"; turnId: number; newSummaryLength: number; messagesFolded: number; timestamp: number }

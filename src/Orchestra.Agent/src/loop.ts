@@ -207,6 +207,7 @@ export async function runTurn(state: LoopState, promptText: string): Promise<voi
     await emit(state, {
       type: "agent_end",
       messages: allMessages,
+      hitStepLimit,
       error: hasError
         ? lastAssistant?.errorMessage
         : hitStepLimit

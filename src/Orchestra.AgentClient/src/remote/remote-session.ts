@@ -27,6 +27,15 @@ import type {
   TranscriptState,
 } from "../transcript-types.js";
 
+const AUTO_CONTINUE_REASONS = ["premature_stop", "incomplete_deliverable", "step_limit"] as const;
+
+function parseAutoContinueReason(raw: unknown): (typeof AUTO_CONTINUE_REASONS)[number] {
+  const s = String(raw ?? "");
+  return (AUTO_CONTINUE_REASONS as readonly string[]).includes(s)
+    ? (s as (typeof AUTO_CONTINUE_REASONS)[number])
+    : "incomplete_deliverable";
+}
+
 export function createRemoteSession(opts: RemoteSessionOptions): RemoteSession {
   return new RemoteSession(opts);
 }
@@ -56,7 +65,7 @@ export function mapJobEventToHarnessEvent(evt: Record<string, unknown>): Harness
       return {
         type: "harness.auto_continue",
         attempt: Number(evt.attempt ?? 0),
-        reason: String(evt.reason ?? ""),
+        reason: parseAutoContinueReason(evt.reason),
         stats: (evt.stats ?? {}) as never,
         timestamp: Date.now(),
       };

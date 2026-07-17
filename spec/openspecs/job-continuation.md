@@ -52,6 +52,13 @@ Validation:
 
 When `job.WorkBranch` is preset and differs from `orchestra/{job.Id}`, provisioners set `ORCHESTRA_WORK_BRANCH`. Worker `prepareRepoAt()` clones the existing origin branch (same path as remote sessions).
 
+Continuation jobs (`createdBy: continued-from:{sourceId}`) also receive:
+- `JOB_CREATED_BY` env for worker detection
+- **160** max tool steps per turn (vs 80 default) via `JOB_MAX_TOOL_STEPS` / `resolveMaxToolSteps()`
+- Up to **3** autonomous step-limit retries (`harness.auto_continue` reason `step_limit`) before escalating to `WaitingHuman`
+
+Autonomous worker prompts steer file refactors toward **write/edit** tools (not awk/sed line-slicing).
+
 ## Related docs
 
 - [task-job-lifecycle.md](../task-job-lifecycle.md) — TJQ-02 (task re-run still uses new branch; continue is the same-branch exception)

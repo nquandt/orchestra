@@ -62,9 +62,12 @@ else
     builder.Services.AddSingleton<ISandboxService, DockerSandboxService>();
 
 // Service Bus — same Aspire client as Processor (supports connection string + MI formats).
+// Skip during ADR-14 OpenAPI design-time build: GetDocument loads this host in-process to
+// scan endpoints; worker sandboxes inherit SERVICE_BUS_CONNECTION from the environment, but
+// the doc generator must not require a live Service Bus client (same pattern as Key Vault/SQL).
 var sbConn = builder.Configuration.GetConnectionString("messaging")
     ?? builder.Configuration["SERVICE_BUS_CONNECTION"];
-if (!string.IsNullOrWhiteSpace(sbConn))
+if (!string.IsNullOrWhiteSpace(sbConn) && !isOpenApiDesignTimeBuild)
     builder.AddAzureServiceBusClient("messaging");
 
 builder.Services.AddSingleton<CredentialService>();
@@ -111,10 +114,13 @@ if (!isOpenApiDesignTimeBuild)
     DatabaseMigrator.Migrate(connStr, startupLogger);
     startupLogger.LogInformation("Database migrations complete");
 }
-var sbClient = app.Services.GetService<ServiceBusClient>();
-startupLogger.LogInformation(
-    "Service Bus publisher {Status} (lazy PR refresh, steer/cancel)",
-    sbClient is null ? "disabled" : "enabled");
+if (!isOpenApiDesignTimeBuild)
+{
+    var sbClient = app.Services.GetService<ServiceBusClient>();
+    startupLogger.LogInformation(
+        "Service Bus publisher {Status} (lazy PR refresh, steer/cancel)",
+        sbClient is null ? "disabled" : "enabled");
+}
 
 AuthEndpoints.MapAuthAndHealth(app);
 AuthEndpoints.MapModels(app);
