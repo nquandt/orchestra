@@ -42,6 +42,8 @@ export function TaskBoard() {
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
   const [filterRole, setFilterRole] = useState('');
   const [filterStatus, setFilterStatus] = useState('');
+  const [filterProjectId, setFilterProjectId] = useState('');
+  const [projects, setProjects] = useState<Project[]>([]);
   const [refreshingPr, setRefreshingPr] = useState(false);
   const [refreshMessage, setRefreshMessage] = useState<string | null>(null);
   const location = useLocation();
@@ -50,8 +52,9 @@ export function TaskBoard() {
     const filters: Record<string, string> = {};
     if (filterRole) filters.roleId = filterRole;
     if (filterStatus) filters.status = filterStatus;
+    if (filterProjectId) filters.projectId = filterProjectId;
     setTasks(await fetchTasks(Object.keys(filters).length ? filters : undefined));
-  }, [filterRole, filterStatus]);
+  }, [filterRole, filterStatus, filterProjectId]);
 
   const refreshPrStatus = useCallback(async () => {
     setRefreshingPr(true);
@@ -60,6 +63,7 @@ export function TaskBoard() {
       const filters: Record<string, string> = {};
       if (filterRole) filters.roleId = filterRole;
       if (filterStatus) filters.status = filterStatus;
+      if (filterProjectId) filters.projectId = filterProjectId;
       const { enqueued } = await refreshTasksPrStatus(
         Object.keys(filters).length ? filters : undefined,
       );
@@ -75,6 +79,10 @@ export function TaskBoard() {
       setRefreshingPr(false);
     }
   }, [filterRole, filterStatus, loadTasks]);
+
+  useEffect(() => {
+    fetchProjects().then((list) => setProjects(list)).catch(() => undefined);
+  }, []);
 
   // Load tasks on mount and periodically (paused while the tab is hidden)
   usePolling(loadTasks, 5000, [loadTasks]);
@@ -124,6 +132,14 @@ export function TaskBoard() {
             </option>
           ))}
         </select>
+        {projects.length > 0 && (
+          <select value={filterProjectId} onChange={(e) => setFilterProjectId(e.target.value)} style={selectStyle}>
+            <option value="">All Projects</option>
+            {projects.map((p) => (
+              <option key={p.id} value={p.id}>{p.name} ({p.id})</option>
+            ))}
+          </select>
+        )}
         <span style={{ color: '#8b949e', fontSize: '0.85rem', alignSelf: 'center' }}>
           {tasks.length} task{tasks.length !== 1 ? 's' : ''}
         </span>
