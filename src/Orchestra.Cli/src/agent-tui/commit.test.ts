@@ -4,12 +4,14 @@ import type { TranscriptState } from "@orchestra/agent-client";
 
 describe("summarizeCommitSubject", () => {
   test("uses last assistant line", () => {
-    const state = {
+    const state: TranscriptState = {
       messages: [
         { role: "user", content: "Do thing", timestamp: Date.now(), id: "1" },
         { role: "assistant", content: "Implement foo\nMore", timestamp: Date.now(), id: "2" },
       ],
-    } satisfies TranscriptState;
+      status: "idle",
+      currentTurnId: 0,
+    };
 
     expect(summarizeCommitSubject({ transcript: state, sessionGoal: "" })).toContain("Implement foo");
   });

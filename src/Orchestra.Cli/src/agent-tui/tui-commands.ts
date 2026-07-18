@@ -13,7 +13,7 @@ import { printDetachHint, remoteCommandAllowed, REMOTE_CONNECTING_HINT } from ".
 import type { RemoteConnectionPhase } from "@orchestra/agent-client";
 
 export const TUI_HELP_TEXT =
-  "/model <id> switch model · /models list deployments · /continue resume task · /new start fresh session · /copy last assistant reply · /copys simplified chat · /copya full transcript · /commit AI message · /commit q quick · /commitf force · /validate run workspace validation (auto-fix on failure) · /pr open pull request (remote sessions) · /end end remote session · /help commands · /exit quit (remote: detach, session keeps running)";
+  "/model <id> switch model · /models list deployments · /continue resume task · /new start fresh session · /copy last assistant reply · /copys simplified chat · /copya full transcript · /commit AI message (no preflight validate) · /commit q quick · /commit validate preflight · /commitf force · /validate run workspace validation (auto-fix on failure) · /pr open pull request (remote sessions) · /end end remote session · /help commands · /exit quit (remote: detach, session keeps running)";
 
 /** TUI session: local harness or remote sandbox relay. */
 export type TuiSession = RunnableSession | RemoteSession;
@@ -325,15 +325,17 @@ export function createTuiCommandRegistry(): SlashCommandRegistry<TuiCommandDeps>
       const state = session.getTranscript();
       const variant = args.variant?.trim().toLowerCase();
       const quick = args.quick || variant === "q" || variant === "quick";
-      const noValidate =
-        deps.interactiveHuman === true &&
-        (args.noValidate || variant === "no-validate" || variant === "no validate");
+      // In interactive TUI, skip validation by default (harness runs it at agent_end)
+      // User can force validation with /commit validate
+      // In interactive TUI, skip validation by default (harness runs it at agent_end)
+      // Only validate if user explicitly requests it
+      const shouldValidate = variant === "validate" || variant === "v";
       const repoDir = deps.cwd ?? process.cwd();
       const logger = new ValidateTuiLogger(deps.setTranscript);
 
-      if (noValidate) {
-        deps.setNotice("Skipping validation before commit…");
-        logger.log("commit · skipping preflight validation (operator override)");
+      if (deps.interactiveHuman === true && !shouldValidate) {
+        logger.log("commit · skipping preflight (validates at agent_end)");
+        deps.setNotice("Skipping preflight (validates at agent_end)…");
         await yieldForTui();
       } else {
         deps.setNotice("Running validation before commit…");

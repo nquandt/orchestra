@@ -33,7 +33,9 @@ describe("behavior: agent/grep-tool-loop", () => {
       tools: buildTools(),
       maxSteps: 10,
     });
-    session.subscribe((event) => events.push(event));
+    session.subscribe((event) => {
+      events.push(event);
+    });
 
     await session.prompt("find orchestra in sample.txt");
 

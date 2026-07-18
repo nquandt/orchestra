@@ -5,9 +5,10 @@ import { writeTool } from "./write.js";
 import { editTool } from "./edit.js";
 import { globTool } from "./glob.js";
 import { grepTool } from "./grep.js";
+import { gitCommitTool } from "./git-commit.js";
 
 export function buildTools(): ToolDefinition[] {
-  return [bashTool, readTool, writeTool, editTool, globTool, grepTool];
+  return [bashTool, readTool, writeTool, editTool, globTool, grepTool, gitCommitTool];
 }
 
-export { bashTool, readTool, writeTool, editTool, globTool, grepTool };
+export { bashTool, readTool, writeTool, editTool, globTool, grepTool, gitCommitTool };

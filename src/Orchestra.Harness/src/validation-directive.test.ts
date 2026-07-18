@@ -40,15 +40,17 @@ describe("validationDirective", () => {
   test("uses ORCA_CLI_SELF when set by repo launcher", () => {
     process.env.ORCA_CLI_SELF = "./orca";
     const text = validationDirective("local-tui");
-    expect(text).toContain("./orca pipeline validate --context sandbox");
-    expect(text).not.toContain("or `./orca");
+    expect(text).toContain("CONSTRAINT: Do NOT run");
+    expect(text).toContain("/validate");
+    expect(text).not.toContain("Run: `orca pipeline validate");
     delete process.env.ORCA_CLI_SELF;
   });
 
   test("local-tui profile mentions /validate for users", () => {
     const text = validationDirective("local-tui");
     expect(text).toContain("/validate");
-    expect(text).toContain("orca pipeline validate");
+    expect(text).toContain("CONSTRAINT: Do NOT run");
+    expect(text).not.toContain("Run: `orca pipeline validate");
   });
 
   test("worker profile for discovered toolchain does not tell agent to run validate", async () => {
@@ -66,13 +68,16 @@ describe("validationDirective", () => {
     }
   });
 
-  test("local-tui discovery profile still tells agent to run validate", async () => {
+  test("local-tui discovery profile tells agent NOT to run validation itself", async () => {
     const dir = await mkdtemp(join(tmpdir(), "orca-harness-"));
     try {
       await writeFile(join(dir, "package.json"), JSON.stringify({ name: "demo", scripts: { build: "echo ok" } }));
       await writeFile(join(dir, "package-lock.json"), "{}");
       const text = validationDirective("local-tui", dir);
-      expect(text).toContain("orca pipeline validate --context sandbox");
+      expect(text).toContain("CONSTRAINT: Do NOT run");
+      expect(text).toContain("/validate");
+      expect(text).toContain("discovered toolchain");
+      expect(text).not.toContain("Run: `orca pipeline validate");
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
