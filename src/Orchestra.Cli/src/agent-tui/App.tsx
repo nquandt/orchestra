@@ -158,19 +158,12 @@ export function AgentTuiApp({ prompt, cwd, model, autonomous, scratchDir, remote
        } else {
          setRemotePhase(session.connectionPhase);
        }
-+
+
       // Seed history once from transcript user messages.
       if (!seededHistoryRef.current && historyRef.current.entries().length === 0) {
         seededHistoryRef.current = true;
         const seed = extractSeedHistoryFromTranscript(session.getTranscript().messages);
         for (const s of seed) historyRef.current.push(s);
-      }
-     });
-      setTranscript(session.getTranscript());
-      if (isLocalSession(session)) {
-        if (session.sessionDir) setSessionDir(session.sessionDir);
-      } else {
-        setRemotePhase(session.connectionPhase);
       }
     });
     void session.start().then(() => {
