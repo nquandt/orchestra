@@ -14,6 +14,7 @@ export interface AgentSession {
   abort(): Promise<void>;
   subscribe(handler: AgentEventHandler): () => void;
   setModel(model: ModelInfo): void;
+  setSystemPrompt(systemPrompt: string): void;
   readonly model: ModelInfo;
 }
 
@@ -79,6 +80,9 @@ export function createSession(opts: CreateSessionOptions): AgentSession {
     },
     setModel(model: ModelInfo) {
       state.model = model;
+    },
+    setSystemPrompt(systemPrompt: string) {
+      state.systemPrompt = systemPrompt;
     },
   };
 }

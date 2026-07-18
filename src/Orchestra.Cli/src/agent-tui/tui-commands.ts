@@ -241,11 +241,17 @@ export function createTuiCommandRegistry(): SlashCommandRegistry<TuiCommandDeps>
 
   registry.register({
     name: "models",
-    description: "List available model deployments",
+    description: "List available model deployments and agent definitions",
     handler: async (deps) => {
       const session = requireLocalSession(deps, "models");
       const models = await session.listModels();
-      deps.setNotice(models.length ? `Models: ${models.join(", ")}` : "No models found");
+      const agents = session.listAgentDefinitions();
+      const parts: string[] = [];
+      parts.push(models.length ? `Models: ${models.join(", ")}` : "No models found");
+      if (agents.length) {
+        parts.push(`Agents: ${agents.map((a) => `${a.id} (${a.model})`).join(", ")}`);
+      }
+      deps.setNotice(parts.join("  ·  "));
       deps.setError(null);
       deps.setInput("");
     },
@@ -253,13 +259,13 @@ export function createTuiCommandRegistry(): SlashCommandRegistry<TuiCommandDeps>
 
   registry.register({
     name: "model",
-    description: "Switch model deployment",
+    description: "Switch model deployment or agent definition",
     argsSchema: modelArgsSchema,
     positionalField: "modelId",
     handler: async (deps, args) => {
       const modelId = args.modelId?.trim() ?? "";
       if (!modelId) {
-        deps.setNotice("Usage: /model <deployment-id>  (try /models to list)");
+        deps.setNotice("Usage: /model <deployment-id | agent-id>  (try /models to list both)");
         deps.setInput("");
         return;
       }
@@ -269,7 +275,7 @@ export function createTuiCommandRegistry(): SlashCommandRegistry<TuiCommandDeps>
       deps.setNotice(`Switched to ${label}`);
       deps.setError(null);
       deps.setInput("");
-      // Update the active model state so future sessions use this model
+      // Update the active model state so future sessions use this model or agent
       deps.setActiveModel?.(modelId);
     },
   });

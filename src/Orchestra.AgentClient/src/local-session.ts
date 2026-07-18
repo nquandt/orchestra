@@ -7,6 +7,7 @@ import {
   QueueFollowUpSource,
   type HarnessConfig,
   type HarnessEvent,
+  type AgentDefinition,
 } from "@orchestra/harness";
 import { reduceHarnessEvent, applyHarnessEvents } from "./event-reducer.js";
 import { rehydrateHistoryFromEvents } from "./resume.js";
@@ -23,6 +24,8 @@ export interface RunnableSession extends AgentSessionClient {
   start(): Promise<void>;
   listModels(): Promise<string[]>;
   setModel(modelId: string): Promise<string>;
+  /** Agent definitions discovered from `.orchestra/agents/` (repo) and `~/.orchestra/agents/` (user). */
+  listAgentDefinitions(): AgentDefinition[];
   readonly sessionId?: string;
   readonly sessionDir?: string;
   /** Reload persisted transcript (if available) into the in-memory transcript. */
@@ -106,6 +109,11 @@ class LocalSession implements RunnableSession {
   async setModel(modelId: string): Promise<string> {
     if (!this.harness) throw new Error("Session not started");
     return this.harness.setModel(modelId);
+  }
+
+  listAgentDefinitions(): AgentDefinition[] {
+    if (!this.harness) throw new Error("Session not started");
+    return this.harness.listAgentDefinitions();
   }
 
   async abort(): Promise<void> {

@@ -61,4 +61,39 @@ describe("behavior: tui/slash-model", () => {
 
     expect(harness.getNotice()).toContain("Usage: /model");
   });
+
+  test("/model <agent-id> resolves through the same setModel call as a raw deployment", async () => {
+    const registry = createTuiCommandRegistry();
+    let requested = "";
+    const harness = withActiveSession(createTuiTestHarness(), {
+      setModel: async (id: string) => {
+        requested = id;
+        return "Architect (OpenAI/gpt-5-high)";
+      },
+    });
+
+    const result = await registry.dispatch("/model architect", harness.deps, {
+      resolveAlias: resolveTuiAlias,
+    });
+
+    expect(result).toBe("handled");
+    expect(requested).toBe("architect");
+    expect(harness.getNotice()).toBe("Switched to Architect (OpenAI/gpt-5-high)");
+  });
+
+  test("/models lists both deployments and agent definitions", async () => {
+    const registry = createTuiCommandRegistry();
+    const harness = withActiveSession(createTuiTestHarness(), {
+      listModels: async () => ["gpt-5-nano", "gpt-5-high"],
+      listAgentDefinitions: () => [
+        { id: "architect", name: "Architect", model: "gpt-5-high", overridePrompt: false, systemPrompt: "x", scope: "repo", sourcePath: "architect.md" },
+      ],
+    });
+
+    const result = await registry.dispatch("/models", harness.deps, { resolveAlias: resolveTuiAlias });
+
+    expect(result).toBe("handled");
+    expect(harness.getNotice()).toContain("Models: gpt-5-nano, gpt-5-high");
+    expect(harness.getNotice()).toContain("Agents: architect (gpt-5-high)");
+  });
 });

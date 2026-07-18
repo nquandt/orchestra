@@ -34,6 +34,7 @@
 | [events-feed-ui.md](events-feed-ui.md) | Global events activity feed UI spec |
 | [ui-navigation.md](ui-navigation.md) | Web UI routing architecture, version display, navigation patterns |
 | [cli.md](cli.md) | `orca` CLI spec — agent-facing command interface for task management, git, and dogfooding |
+| [openspecs/agent-definitions.md](openspecs/agent-definitions.md) | OpenSpec for agent definitions — file-defined model+prompt bundles selectable from `/model` |
 | [openspecs/experimental-ast-aware-edit-tool.md](openspecs/experimental-ast-aware-edit-tool.md) | OpenSpec for an experimental AST-aware edit tool for the agent runtime |
 | [openspecs/ripgrep-search-tool.md](openspecs/ripgrep-search-tool.md) | OpenSpec for evaluating ripgrep as a future replacement for grep |
 | [openspecs/remote-sessions.md](openspecs/remote-sessions.md) | OpenSpec for `orca agent tui --remote` — interactive sessions on cloud sandboxes, branch-mediated sync |

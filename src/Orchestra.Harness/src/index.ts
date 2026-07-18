@@ -23,6 +23,17 @@ export type { ValidationProfile } from "./validation-directive.js";
 export { resolveSystemPrompt, resolveWorkerSystemPrompt, resolveLocalTuiSystemPrompt } from "./system-prompt.js";
 export type { SystemPromptProfile } from "./system-prompt.js";
 export {
+  loadAgentDefinitions,
+  resolveAgentDefinition,
+  applyAgentDefinitionPrompt,
+  parseAgentDefinitionFile,
+} from "./agent-definitions.js";
+export type {
+  AgentDefinition,
+  AgentDefinitionWarning,
+  LoadAgentDefinitionsResult,
+} from "./agent-definitions.js";
+export {
   classifyTurnOutcome,
   detectNeedsHuman,
   stripNeedsHumanToken,

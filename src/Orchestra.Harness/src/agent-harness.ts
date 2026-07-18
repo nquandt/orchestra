@@ -22,6 +22,13 @@ import { QueueFollowUpSource } from "./follow-up-queue.js";
 import { buildPrompt, resolveIdleTimeoutMs } from "./prompt-directives.js";
 import { resolveSystemPrompt } from "./system-prompt.js";
 import {
+  applyAgentDefinitionPrompt,
+  loadAgentDefinitions,
+  resolveAgentDefinition,
+  type AgentDefinition,
+  type AgentDefinitionWarning,
+} from "./agent-definitions.js";
+import {
   createStreamState,
   flushAllStreams,
   scheduleTextFlush,
@@ -64,6 +71,9 @@ export class AgentHarness {
   private turnRateLimitWaitMs = 0;
   private currentToolArgs: Record<string, unknown> = {};
   private client?: ModelProvider;
+  private agentDefsCache?: { definitions: AgentDefinition[]; warnings: AgentDefinitionWarning[] };
+  /** Base (profile) system prompt, before any agent-definition append/override. */
+  private baseSystemPrompt = "";
 
   private stats: SessionStats = {
     orcaTaskCreates: 0,
@@ -117,16 +127,62 @@ export class AgentHarness {
     return this.client.listModels();
   }
 
-  async setModel(modelId: string): Promise<string> {
-    if (!this.session || !this.client) throw new Error("Session not started");
-    const models = await this.client.listModels();
-    const model = models.find((m) => m.id === modelId);
-    if (!model) {
-      throw new Error(`Unknown model "${modelId}". Available: ${models.map((m) => m.id).join(", ")}`);
+  /** Agent definitions discovered from `.orchestra/agents/` (repo) and `~/.orchestra/agents/` (user). */
+  listAgentDefinitions(): AgentDefinition[] {
+    return this.loadAgentDefs().definitions;
+  }
+
+  private loadAgentDefs(): { definitions: AgentDefinition[]; warnings: AgentDefinitionWarning[] } {
+    if (!this.agentDefsCache) {
+      this.agentDefsCache = loadAgentDefinitions(this.cfg.cwd);
+      for (const w of this.agentDefsCache.warnings) {
+        this.log(`agent definition skipped (${w.filePath}): ${w.message}`);
+      }
     }
+    return this.agentDefsCache;
+  }
+
+  /**
+   * Resolve `idOrAgentId` at usage time (spec/openspecs/agent-definitions.md — Q-05):
+   * checked against agent definitions first, then raw deployments. No load-time
+   * validation of an agent definition's `model` field — only here.
+   */
+  private async resolveModelOrAgent(
+    idOrAgentId: string,
+  ): Promise<{ model: ModelInfo; agentDef?: AgentDefinition }> {
+    if (!this.client) throw new Error("Session not started");
+    const { definitions } = this.loadAgentDefs();
+    const agentDef = resolveAgentDefinition(definitions, idOrAgentId);
+    const models = await this.client.listModels();
+    if (agentDef) {
+      const model = models.find((m) => m.id === agentDef.model);
+      if (!model) {
+        throw new Error(
+          `Agent "${agentDef.id}" (${agentDef.sourcePath}) references unknown model "${agentDef.model}". ` +
+            `Available: ${models.map((m) => m.id).join(", ")}`,
+        );
+      }
+      return { model, agentDef };
+    }
+    const model = models.find((m) => m.id === idOrAgentId);
+    if (!model) {
+      const agentIds = definitions.map((d) => d.id).join(", ") || "none";
+      throw new Error(
+        `Unknown model or agent "${idOrAgentId}". Available models: ${models.map((m) => m.id).join(", ")}; agents: ${agentIds}`,
+      );
+    }
+    return { model };
+  }
+
+  async setModel(idOrAgentId: string): Promise<string> {
+    if (!this.session || !this.client) throw new Error("Session not started");
+    const { model, agentDef } = await this.resolveModelOrAgent(idOrAgentId);
     this.session.setModel(model);
-    this.cfg.requestedModel = modelId;
-    const label = `${model.publisher}/${model.id}`;
+    this.session.setSystemPrompt(
+      agentDef ? applyAgentDefinitionPrompt(this.baseSystemPrompt, agentDef) : this.baseSystemPrompt,
+    );
+    this.cfg.requestedModel = idOrAgentId;
+    const label = agentDef ? `${agentDef.name} (${model.publisher}/${model.id})` : `${model.publisher}/${model.id}`;
     await this.sink.emit({
       type: "harness.model_changed",
       model: label,
@@ -458,18 +514,29 @@ export class AgentHarness {
         },
       });
 
-    const model =
-      this.injectedModel ??
-      (await resolveModel(this.cfg.requestedModel, client)).model;
     this.client = client;
-    const isResume = (this.cfg.resumeHistory?.length ?? 0) > 0;
     const profile = this.cfg.runtime === "local-tui" ? "local-tui" : "worker";
+    this.baseSystemPrompt = resolveSystemPrompt(this.cfg.cwd, this.cfg.mode, profile);
+
+    let model: ModelInfo;
+    let systemPrompt = this.baseSystemPrompt;
+    if (this.injectedModel) {
+      model = this.injectedModel;
+    } else if (this.cfg.requestedModel) {
+      const resolved = await this.resolveModelOrAgent(this.cfg.requestedModel);
+      model = resolved.model;
+      if (resolved.agentDef) systemPrompt = applyAgentDefinitionPrompt(this.baseSystemPrompt, resolved.agentDef);
+    } else {
+      model = (await resolveModel(undefined, client)).model;
+    }
+
+    const isResume = (this.cfg.resumeHistory?.length ?? 0) > 0;
     this.session = createSession({
       cwd: this.cfg.cwd,
       model,
       client,
       tools: buildTools(),
-      systemPrompt: resolveSystemPrompt(this.cfg.cwd, this.cfg.mode, profile),
+      systemPrompt,
       initialHistory: this.cfg.resumeHistory,
       initialMemory: this.cfg.resumeMemory,
       maxSteps: this.cfg.maxSteps,
