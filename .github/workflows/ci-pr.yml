@@ -29,6 +29,9 @@ jobs:
         with:
           bun-version: 'latest'
 
+      - name: Install JS workspace (orca + @orchestra/pipeline)
+        run: bun install --frozen-lockfile
+
       - name: Validate (pipeline contract)
         run: ./scripts/validate.sh
 
