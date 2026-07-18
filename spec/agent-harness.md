@@ -98,7 +98,7 @@ interface HarnessSink {
 
 ## What stays in Worker (not harness)
 
-- Git clone, branch, auto-commit/push (`git-handoff.ts`)
+- Git clone, branch, auto-commit/push (`git-handoff.ts`) — **push at `agent_end` before shutdown validate** (durability; see [sandbox-validation-architecture.md](sandbox-validation-architecture.md))
 - Service Bus connection and command subscription
 - Bootstrap / entrypoint (`bootstrap/`) — clone, **`orca pipeline provision`** via `bootstrapToolchain()` into `ORCHESTRA_SCRATCH_DIR/tools` (no validate gate before the agent's first turn)
 - Pre-push validation (`runPrePushValidation`) and in-session fix injection (`ValidatingFollowUpSource`)

@@ -95,6 +95,20 @@ Mirror [`deploy.env.example`](../deploy.env.example) / [`deploy.local.env`](../d
 
 ## 3. CI behavior
 
+### Pull request validate job
+
+[`ci-pr.yml`](../.github/workflows/ci-pr.yml) runs `./scripts/validate.sh` on every PR (non-draft). That script prefers `./orca pipeline validate` from the repo root, which requires the Bun workspace packages (`@orchestra/pipeline`, CLI deps).
+
+**Required order:**
+
+1. `actions/setup-dotnet@v4` + `oven-sh/setup-bun@v2`
+2. **`bun install --frozen-lockfile`** (repo root — resolves `./orca` workspace imports)
+3. `./scripts/validate.sh`
+
+`validate.sh` also self-heals locally when `@orchestra/pipeline` is missing (runs `bun install`), but CI must install explicitly — otherwise PR checks fail with `Cannot find module '@orchestra/pipeline'`.
+
+See [sandbox-validation-architecture.md](sandbox-validation-architecture.md) for how CI validate differs from sandbox pre-push validate (context `ci` vs `sandbox`, future ACR shim in sandboxes only).
+
 ### Push to `main`
 
 | Paths changed | Deploy target |
@@ -155,3 +169,4 @@ Add **`Bicep what-if`** as a required branch protection check before merging inf
 - [`deploy.sh`](../deploy.sh)
 - [`infra/README.md`](../infra/README.md)
 - [`spec/infra.md`](infra.md)
+- [sandbox-validation-architecture.md](sandbox-validation-architecture.md)

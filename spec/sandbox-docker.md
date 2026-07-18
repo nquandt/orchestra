@@ -37,3 +37,21 @@ Components:
 
 - Cloud: unchanged trust model — the agent was already root inside its microVM; dockerd adds no new boundary crossing. Egress policy remains the containment mechanism.
 - Local: `--privileged` grants the worker container root-equivalent on the developer machine's Docker VM. This is the standard dind trade-off; local workers execute the developer's own repos. Do not reuse the local mode for untrusted multi-tenant work.
+
+---
+
+## Planned: ACR remote builds (platform shim)
+
+Local `docker build` during pre-push validate is slow and disk-heavy on default M-tier sandboxes (see job `ca5e911ec5aa` — ~11 min shutdown validate, mostly `docker-api`).
+
+**Direction:** Orchestra intercepts `docker build` in sandboxes and routes smoke builds to **`az acr build --no-push`** (**verify** intent). Steps that need a runnable image for Testcontainers or `docker run` use **produce** (ephemeral push → pull → retag locally). Consumer pipeline YAML stays unchanged.
+
+Full design: [sandbox-validation-architecture.md](sandbox-validation-architecture.md).
+
+---
+
+## Related
+
+- [sandbox-validation-architecture.md](sandbox-validation-architecture.md) — push-before-validate, ACR verify/produce, sizing, observability
+- [spikes/s08-docker-in-sandbox.md](spikes/s08-docker-in-sandbox.md) — original spike
+- [pipeline-contract.md](pipeline-contract.md) — declaring `docker` capability in `.orchestra/pipeline.yaml`
