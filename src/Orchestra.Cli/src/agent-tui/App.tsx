@@ -10,6 +10,7 @@ import type { TranscriptState } from "@orchestra/agent-client";
 import { dispatchTuiCommand, isLocalSession, type TuiSession } from "./tui-commands.js";
 import { isRemoteConnecting, isRemoteReady, printDetachHint, remoteConnectionLabel, remoteInputEnabled } from "./remote-ui.js";
 import { isVagueFollowUp, ORCA_HOME, type RemoteConnectionPhase } from "@orchestra/agent-client";
+import { createRingInputHistory, extractSeedHistoryFromTranscript } from "./input-history.js";
 import { resolveToken } from "../lib/auth.ts";
 import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -84,6 +85,10 @@ export function AgentTuiApp({ prompt, cwd, model, autonomous, scratchDir, remote
     currentTurnId: 0,
   });
   const [input, setInput] = useState("");
+  const historyRef = useRef(createRingInputHistory({ capacity: 50 }));
+  const seededHistoryRef = useRef(false);
+  const inHistoryNavRef = useRef(false);
+  const cancelOpRef = useRef<{ cancel: (() => void) | null; label: string | null }>({ cancel: null, label: null });
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [sessionDir, setSessionDir] = useState<string | null>(null);
@@ -147,11 +152,18 @@ export function AgentTuiApp({ prompt, cwd, model, autonomous, scratchDir, remote
       return;
     }
     session.subscribe((_event: HarnessEvent) => {
-      setTranscript(session.getTranscript());
-      if (isLocalSession(session)) {
-        if (session.sessionDir) setSessionDir(session.sessionDir);
-      } else {
-        setRemotePhase(session.connectionPhase);
+       setTranscript(session.getTranscript());
+       if (isLocalSession(session)) {
+         if (session.sessionDir) setSessionDir(session.sessionDir);
+       } else {
+         setRemotePhase(session.connectionPhase);
+       }
+
+      // Seed history once from transcript user messages.
+      if (!seededHistoryRef.current && historyRef.current.entries().length === 0) {
+        seededHistoryRef.current = true;
+        const seed = extractSeedHistoryFromTranscript(session.getTranscript().messages);
+        for (const s of seed) historyRef.current.push(s);
       }
     });
     void session.start().then(() => {
@@ -225,6 +237,29 @@ export function AgentTuiApp({ prompt, cwd, model, autonomous, scratchDir, remote
       return;
     }
 
+    // If a cancelable slash op is running, Esc cancels it.
+    if (key.name === "escape") {
+      // Cancel in-flight slash operations only.
+      if (cancelOpRef.current.cancel) {
+        cancelOpRef.current.cancel();
+        return;
+      }
+    }
+
+    // Navigate input history (Up/Down arrows) when input is focused.
+    if ((key.name === "up" || key.name === "down") && canSubmit) {
+      inHistoryNavRef.current = true;
+      if (key.name === "up") {
+        const prev = historyRef.current.up();
+        if (prev !== null) setInput(prev);
+      } else {
+        const next = historyRef.current.down();
+        if (next !== null) setInput(next);
+        else setInput("");
+      }
+      return;
+    }
+
     // Scroll transcript while typing (PgUp/PgDn, Ctrl+U/Ctrl+D).
     if (key.name === "pageup" || (key.ctrl && key.name === "u")) {
       scrollTranscriptBy(scrollRef, -4);
@@ -261,6 +296,12 @@ export function AgentTuiApp({ prompt, cwd, model, autonomous, scratchDir, remote
   const submit = async () => {
     const text = input.trim();
     if (!text || !sessionRef.current || !canSubmit) return;
+
+    // Add submitted follow-ups to history (dedupe consecutive). Slash commands are
+    // excluded.
+    if (!text.startsWith("/")) {
+      historyRef.current.push(text);
+    }
 
     const commandResult = await dispatchTuiCommand(text, {
       sessionRef,
