@@ -51,6 +51,8 @@ export function resolveTuiAlias(name: string, argv: string[]): { name: string; a
 export interface TuiCommandDeps {
   sessionRef: { current: TuiSession | null };
   sessionIdRef: { current: string | null };
+  /** Allows the TUI input loop to cancel in-flight long-running ops (phase 1). */
+  cancelHandle?: { cancel: () => void };
   runtime: { exit: () => void };
   prompt?: string;
   cwd?: string;
@@ -111,6 +113,16 @@ function requireRemoteSession(deps: TuiCommandDeps, command: string): RemoteSess
   }
   return session;
 }
+
+export type TuiCancelHandle = {
+  /** Cancels in-flight long-running TUI ops like /commit preflight and /validate */
+  cancel: () => void;
+};
+
+export type CancelableTuiOpContext = {
+  /** Set by the TUI input loop when a cancelable op starts */
+  cancelHandle?: { cancel: () => void };
+};
 
 export function createTuiCommandRegistry(): SlashCommandRegistry<TuiCommandDeps> {
   const registry = new SlashCommandRegistry<TuiCommandDeps>();
@@ -275,39 +287,56 @@ export function createTuiCommandRegistry(): SlashCommandRegistry<TuiCommandDeps>
         throw new Error("/validate is not available in remote sessions");
       }
       deps.setError(null);
-      deps.setNotice("Running validation…");
+      deps.setNotice("Running validation… (Esc to cancel)");
       const logger = new ValidateTuiLogger(deps.setTranscript);
       logger.begin();
 
-      const result = await runPipeline({
-        workflow: "validate",
-        repoDir: deps.cwd ?? process.cwd(),
-        context: "sandbox",
-        onEvent: (event) => logger.handleEvent(event),
-      });
+      // Allow the input loop (Esc) to cancel in-flight /validate.
+      const abort = new AbortController();
+      deps.cancelHandle = { cancel: () => abort.abort() };
 
-      if (result.success) {
-        deps.setNotice(result.message ?? `Validation passed (${result.workflow}, ${result.context})`);
-        deps.setError(null);
-        return;
+      let result: any;
+      try {
+        result = await runPipeline({
+          workflow: "validate",
+          repoDir: deps.cwd ?? process.cwd(),
+          context: "sandbox",
+          onEvent: (event) => logger.handleEvent(event),
+          signal: abort.signal as any,
+        } as any);
+
+        if (result.success) {
+          deps.setNotice(result.message ?? `Validation passed (${result.workflow}, ${result.context})`);
+          deps.setError(null);
+          return;
+        }
+
+        const report = logger.buildReport(result);
+        deps.setError(result.message ?? `Validation failed (exit ${result.exitCode})`);
+
+        const session = deps.sessionRef.current;
+        if (!session) {
+          deps.setNotice("Validation failed — no active session to auto-resolve");
+          return;
+        }
+
+        const resolvePrompt = buildValidateResolvePrompt({
+          report,
+          sessionGoal: deps.prompt?.trim() ?? "",
+        });
+        await session.submitFollowUp(resolvePrompt);
+        deps.refreshTranscript();
+        deps.setNotice("Validation failed — sent resolve prompt to agent");
+      } catch (err) {
+        if ((err as any)?.name === "AbortError") {
+          deps.setNotice("Cancelled /validate");
+          deps.setError(null);
+          return;
+        }
+        throw err;
+      } finally {
+        deps.cancelHandle = undefined;
       }
-
-      const report = logger.buildReport(result);
-      deps.setError(result.message ?? `Validation failed (exit ${result.exitCode})`);
-
-      const session = deps.sessionRef.current;
-      if (!session) {
-        deps.setNotice("Validation failed — no active session to auto-resolve");
-        return;
-      }
-
-      const resolvePrompt = buildValidateResolvePrompt({
-        report,
-        sessionGoal: deps.prompt?.trim() ?? "",
-      });
-      await session.submitFollowUp(resolvePrompt);
-      deps.refreshTranscript();
-      deps.setNotice("Validation failed — sent resolve prompt to agent");
     },
   });
 
@@ -331,39 +360,51 @@ export function createTuiCommandRegistry(): SlashCommandRegistry<TuiCommandDeps>
       const repoDir = deps.cwd ?? process.cwd();
       const logger = new ValidateTuiLogger(deps.setTranscript);
 
-      if (noValidate) {
-        deps.setNotice("Skipping validation before commit…");
-        logger.log("commit · skipping preflight validation (operator override)");
-        await yieldForTui();
-      } else {
-        deps.setNotice("Running validation before commit…");
-        logger.log("commit · preflight validation…");
-        await yieldForTui();
-        const preflight = await runCommitPreflightValidation({
-          cwd: repoDir,
-          onEvent: (event) => logger.handleEvent(event),
-        });
-        if (preflight.skipped) {
-          logger.log(preflight.message);
-        } else if (preflight.success) {
-          deps.setNotice(preflight.message ?? "Validation passed");
-        }
-        if (!preflight.success) {
-          deps.setError(preflight.message);
-          deps.setInput("");
-          return;
-        }
-      }
+      // Allow the input loop (Esc) to cancel in-flight /commit.
+      const abort = new AbortController();
+      deps.cancelHandle = { cancel: () => abort.abort() };
 
-      if (!quick) {
-        deps.setNotice("Generating commit message…");
-        logger.log("commit · generating message…");
-        await yieldForTui();
-      } else {
-        logger.log("commit · quick message…");
-        await yieldForTui();
-      }
       try {
+        if (noValidate) {
+          deps.setNotice("Skipping validation before commit… (Esc to cancel)");
+          logger.log("commit · skipping preflight validation (operator override)");
+          await yieldForTui();
+        } else {
+          deps.setNotice("Running validation before commit… (Esc to cancel)");
+          logger.log("commit · preflight validation…");
+          await yieldForTui();
+          // runCommitPreflightValidation doesn't currently accept AbortSignal.
+          // We at least stop before staging/AI by checking abort after it resolves.
+          const preflight = await runCommitPreflightValidation({
+            cwd: repoDir,
+            onEvent: (event) => logger.handleEvent(event),
+          });
+
+          if (preflight.skipped) {
+            logger.log(preflight.message);
+          } else if (preflight.success) {
+            deps.setNotice(preflight.message ?? "Validation passed");
+          }
+          if (!preflight.success) {
+            deps.setError(preflight.message);
+            deps.setInput("");
+            return;
+          }
+          if (abort.signal.aborted) throw new DOMException("Aborted", "AbortError");
+        }
+
+        if (!quick) {
+          deps.setNotice("Generating commit message… (Esc to cancel)");
+          logger.log("commit · generating message…");
+          await yieldForTui();
+        } else {
+          logger.log("commit · quick message…");
+          deps.setNotice("Generating commit message… (Esc to cancel)");
+          await yieldForTui();
+        }
+
+        if (abort.signal.aborted) throw new DOMException("Aborted", "AbortError");
+
         const cfg = getConfig({});
         const prefix = cfg.taskId ? `[orchestra:${cfg.taskId}]` : "[orchestra]";
         const { sha, message } = await commitFromTui({
@@ -380,7 +421,14 @@ export function createTuiCommandRegistry(): SlashCommandRegistry<TuiCommandDeps>
         deps.setNotice(`Committed · ${sha.slice(0, 12)}`);
         deps.setError(null);
       } catch (err) {
+        if ((err as any)?.name === "AbortError") {
+          deps.setNotice("Cancelled /commit");
+          deps.setError(null);
+          return;
+        }
         deps.setError((err as Error).message);
+      } finally {
+        deps.cancelHandle = undefined;
       }
     },
   });
