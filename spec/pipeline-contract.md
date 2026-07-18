@@ -13,7 +13,7 @@ Orchestra agents edit your repo and push on completion. Prompt-only guidance ("r
 | Executor | When it runs | Context |
 |----------|--------------|---------|
 | Agent TUI `/validate`, `/commit` | During session | `sandbox` |
-| Worker pre-push gate | Before `git push` at job end | `sandbox` |
+| Worker pre-push gate | After agent work; **push may already have run** at `agent_end` (durability) | `sandbox` |
 | GitHub Actions / ADO | On pull request | `ci` |
 | Local dev | `orca pipeline validate` | `sandbox` or `ci` |
 
@@ -354,6 +354,7 @@ ORCHESTRA_PIPELINE_CONTEXT=ci ./scripts/validate.sh   # CI semantics
 ## Further reading
 
 - [s07-agent-pre-push-validation.md](spikes/s07-agent-pre-push-validation.md) — tiered enforcement (L0–L3), discovery chain, event schema
+- [sandbox-validation-architecture.md](sandbox-validation-architecture.md) — push-before-validate, ACR shim, observability, rollout
 - [task-job-lifecycle.md](task-job-lifecycle.md) — in-session validation retry and `ORCHESTRA_VALIDATION_MAX_ATTEMPTS`
 - [sandbox-docker.md](sandbox-docker.md) — running docker in sandboxes for parity with CI
 - [decisions.md](decisions.md) ADR-14 — generated TypeScript API contract

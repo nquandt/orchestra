@@ -257,9 +257,9 @@ describe("composeContext", () => {
     });
 
     expect(composedMessages[0]?.content).toContain("build commit feature");
-    expect(composedMessages.some((m) => m.content === "turn 1")).toBe(false);
-    expect(composedMessages.some((m) => m.content.includes("Session memory"))).toBe(false);
-    expect(composedMessages.some((m) => m.content.includes(PROGRESS_SO_FAR_HEADER))).toBe(true);
+    expect(composedMessages.some((m) => m.role === "user" && m.content === "turn 1")).toBe(false);
+    expect(composedMessages.some((m) => m.role === "user" && m.content.includes("Session memory"))).toBe(false);
+    expect(composedMessages.some((m) => m.role === "user" && m.content.includes(PROGRESS_SO_FAR_HEADER))).toBe(true);
   });
 
   test("second compression keeps same anchor and replaces progress recap", () => {

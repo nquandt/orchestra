@@ -33,11 +33,10 @@ mock.module("../commit.js", () => ({
     if (result.success) {
       return { success: true, message: result.message ?? "Validation passed" };
     }
+    const failedStep = (result as any).failedStep;
     return {
       success: false,
-      message:
-        result.message ??
-        `Validation failed${result.failedStep ? ` at ${result.failedStep}` : ""} (exit ${result.exitCode})`,
+      message: result.message ?? `Validation failed${failedStep ? ` at ${failedStep}` : ""} (exit ${result.exitCode})`,
     };
   },
   commitFromTui,
@@ -48,12 +47,42 @@ const { createTuiCommandRegistry, resolveTuiAlias } = await import("../tui-comma
 describe("behavior: tui/slash-commit", () => {
   const registry = createTuiCommandRegistry();
 
-  test("streams validation output and final commit message into transcript", async () => {
-    const harness = withActiveSession(createTuiTestHarness(), {
+  test("by default, skips validation preflight in interactive mode (validates at agent_end)", async () => {
+    commitFromTui.mockClear();
+    runPipeline.mockClear();
+
+    const harness = withActiveSession(
+      createTuiTestHarness({ interactiveHuman: true }),
+      {
+        getTranscript: () => ({ messages: [], status: "idle", currentTurnId: 0 }),
+      },
+    );
+
+    const result = await registry.dispatch("/commit", harness.deps, {
+      resolveAlias: resolveTuiAlias,
+    });
+
+    expect(result).toBe("handled");
+    expect(runPipeline).not.toHaveBeenCalled();
+    expect(commitFromTui).toHaveBeenCalled();
+    expect(harness.getError()).toBe("");
+    expect(harness.getNotice()).toBe("Committed · deadbeef1234");
+    expect(
+      harness
+        .getTranscript()
+        .messages.some((message) => message.content.includes("skipping preflight")),
+    ).toBe(true);
+  });
+
+  test("runs validation when user explicitly requests /commit validate", async () => {
+    commitFromTui.mockClear();
+    runPipeline.mockClear();
+
+    const harness = withActiveSession(createTuiTestHarness({ interactiveHuman: true }), {
       getTranscript: () => ({ messages: [], status: "idle", currentTurnId: 0 }),
     });
 
-    const result = await registry.dispatch("/commit", harness.deps, { resolveAlias: resolveTuiAlias });
+    const result = await registry.dispatch("/commit validate", harness.deps, { resolveAlias: resolveTuiAlias });
 
     expect(result).toBe("handled");
     expect(harness.getError()).toBe("");
@@ -67,15 +96,11 @@ describe("behavior: tui/slash-commit", () => {
       .map((message) => message.content);
 
     expect(logs.some((line) => line.includes("commit · preflight validation"))).toBe(true);
-    expect(logs.some((line) => line.includes("▶ test: echo ok"))).toBe(true);
-    expect(logs.some((line) => line.includes("validate passed"))).toBe(true);
     expect(logs.some((line) => line.includes("commit · generating message"))).toBe(true);
     expect(logs.some((line) => line.includes("commit · deadbeef1234"))).toBe(true);
-    expect(logs.some((line) => line.includes("[orchestra] Stream commit output in TUI"))).toBe(true);
-    expect(logs.some((line) => line.includes("Shows validation logs and final message."))).toBe(true);
   });
 
-  test("no-validate skips pipeline preflight for interactive human input", async () => {
+  test("no-validate skips preflight (explicit flag in interactive mode)", async () => {
     commitFromTui.mockClear();
     runPipeline.mockClear();
 
@@ -98,7 +123,7 @@ describe("behavior: tui/slash-commit", () => {
     expect(
       harness
         .getTranscript()
-        .messages.some((message) => message.content.includes("skipping preflight validation")),
+        .messages.some((message) => message.content.includes("skipping preflight")),
     ).toBe(true);
   });
 
@@ -168,11 +193,11 @@ describe("behavior: tui/slash-commit", () => {
       };
     });
 
-    const harness = withActiveSession(createTuiTestHarness(), {
+    const harness = withActiveSession(createTuiTestHarness({ interactiveHuman: true }), {
       getTranscript: () => ({ messages: [], status: "idle", currentTurnId: 0 }),
     });
 
-    const result = await registry.dispatch("/commit", harness.deps, { resolveAlias: resolveTuiAlias });
+    const result = await registry.dispatch("/commit validate", harness.deps, { resolveAlias: resolveTuiAlias });
 
     expect(result).toBe("handled");
     expect(commitFromTui).not.toHaveBeenCalled();

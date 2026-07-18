@@ -10,6 +10,7 @@ import type { WorkerContext } from "./context.js";
 import { redactSecrets, stripGitCredentials } from "./logging.js";
 import { isOrchestrationOnlyPrompt } from "@orchestra/harness";
 import { stripNeedsHumanToken } from "@orchestra/harness";
+import { generateCommitMessage } from "./commit-strategy.js";
 import type { HandoffObject, PrDraft } from "./types.js";
 
 /** Run git in a specific dir, redacting secrets from any thrown error. */
@@ -210,7 +211,42 @@ export function composeHandoffSummaries(opts: {
   };
 }
 
-function buildCommitMessage(ctx: WorkerContext): string {
+/**
+ * Build a commit message, preferring AI-generated from diff (new strategy),
+ * falling back to prompt/summary based (legacy strategy).
+ *
+ * The new strategy invokes a temporary agent session to analyze the diff
+ * and generate a clear, descriptive message. This keeps the main session
+ * context clean and produces better commit messages.
+ *
+ * If generation fails or is disabled, falls back to the legacy approach
+ * of using the job prompt and agent's last summary.
+ */
+async function buildCommitMessage(ctx: WorkerContext): Promise<string> {
+  // Try the new AI-generated strategy first
+  try {
+    const generated = await generateCommitMessage(ctx);
+    // Add a newline + diff stat if available (for context in the commit log)
+    const trunkRef = gitTry(ctx, ["rev-parse", "--verify", `origin/${trunkBranch(ctx)}`]);
+    if (trunkRef) {
+      const diffStat = gitTry(ctx, ["diff", "--stat", `${trunkRef}..HEAD`]);
+      if (diffStat) {
+        return `${generated}\n\n${diffStat}`;
+      }
+    }
+    return generated;
+  } catch (err) {
+    // Fall back to legacy strategy if generation fails
+    ctx.log(`buildCommitMessage: generation failed, using fallback (${err instanceof Error ? err.message : String(err)})`);
+    return buildLegacyCommitMessage(ctx);
+  }
+}
+
+/**
+ * Legacy commit message builder (used as fallback).
+ * Constructs the message from job prompt and agent summary.
+ */
+function buildLegacyCommitMessage(ctx: WorkerContext): string {
   syncAssistantSummary(ctx);
   const prDraft = readPrDraft(ctx);
   const summary = stripNeedsHumanToken(ctx.bestAssistantText);
@@ -375,7 +411,7 @@ async function pushManifestRepos(ctx: WorkerContext, reason: string): Promise<vo
 
       const status = gitTryAt(dir, ["status", "--porcelain"]) ?? "";
       if (status) {
-        const message = buildCommitMessage(ctx);
+        const message = await buildCommitMessage(ctx);
         ctx.log(`Repo ${repo.name}: committing ${status.split("\n").length} changed file(s) (${reason})`);
         gitAt(dir, ["add", "-A"]);
         gitAt(dir, ["commit", "-m", message]);
@@ -447,7 +483,7 @@ export async function pushBranchIfChanged(ctx: WorkerContext, reason = "session 
     }
 
     if (status) {
-      const message = buildCommitMessage(ctx);
+      const message = await buildCommitMessage(ctx);
       ctx.log(`Committing ${status.split("\n").length} changed file(s) before push (${reason})`);
       git(ctx, ["add", "-A"]);
       git(ctx, ["commit", "-m", message]);

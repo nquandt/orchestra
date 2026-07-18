@@ -108,6 +108,7 @@ async function emitPipelineEvent(ctx: WorkerContext, event: PipelineEvent): Prom
     failedStep: event.failedStep,
     stream: event.stream,
     output: event.output,
+    elapsedMs: event.elapsedMs,
   });
 }
 

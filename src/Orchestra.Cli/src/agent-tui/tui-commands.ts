@@ -13,7 +13,7 @@ import { printDetachHint, remoteCommandAllowed, REMOTE_CONNECTING_HINT } from ".
 import type { RemoteConnectionPhase } from "@orchestra/agent-client";
 
 export const TUI_HELP_TEXT =
-  "/model <id> switch model · /models list deployments · /continue resume task · /new start fresh session · /copy last assistant reply · /copys simplified chat · /copya full transcript · /commit AI message · /commit q quick · /commitf force · /validate run workspace validation (auto-fix on failure) · /pr open pull request (remote sessions) · /end end remote session · /help commands · /exit quit (remote: detach, session keeps running)";
+  "/model <id> switch model · /models list deployments · /continue resume task · /new start fresh session · /copy last assistant reply · /copys simplified chat · /copya full transcript · /commit AI message (no preflight validate) · /commit q quick · /commit validate preflight · /commitf force · /validate run workspace validation (auto-fix on failure) · /pr open pull request (remote sessions) · /end end remote session · /help commands · /exit quit (remote: detach, session keeps running)";
 
 /** TUI session: local harness or remote sandbox relay. */
 export type TuiSession = RunnableSession | RemoteSession;
@@ -354,9 +354,10 @@ export function createTuiCommandRegistry(): SlashCommandRegistry<TuiCommandDeps>
       const state = session.getTranscript();
       const variant = args.variant?.trim().toLowerCase();
       const quick = args.quick || variant === "q" || variant === "quick";
-      const noValidate =
-        deps.interactiveHuman === true &&
-        (args.noValidate || variant === "no-validate" || variant === "no validate");
+      // In interactive TUI, skip validation by default (harness runs it at agent_end)
+      // User can force validation with /commit validate
+      const shouldValidate = variant === "validate" || variant === "v";
+      const noValidate = args.noValidate || (deps.interactiveHuman === true && !shouldValidate);
       const repoDir = deps.cwd ?? process.cwd();
       const logger = new ValidateTuiLogger(deps.setTranscript);
 
@@ -366,15 +367,13 @@ export function createTuiCommandRegistry(): SlashCommandRegistry<TuiCommandDeps>
 
       try {
         if (noValidate) {
-          deps.setNotice("Skipping validation before commit… (Esc to cancel)");
-          logger.log("commit · skipping preflight validation (operator override)");
+          logger.log("commit · skipping preflight (validates at agent_end or operator override)");
+          deps.setNotice("Skipping preflight…");
           await yieldForTui();
         } else {
           deps.setNotice("Running validation before commit… (Esc to cancel)");
           logger.log("commit · preflight validation…");
           await yieldForTui();
-          // runCommitPreflightValidation doesn't currently accept AbortSignal.
-          // We at least stop before staging/AI by checking abort after it resolves.
           const preflight = await runCommitPreflightValidation({
             cwd: repoDir,
             onEvent: (event) => logger.handleEvent(event),

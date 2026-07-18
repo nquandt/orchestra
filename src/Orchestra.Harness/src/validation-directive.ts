@@ -40,13 +40,12 @@ function discoveredWorkerValidationDirective(discoverySummary: string): string {
 }
 
 function localTuiValidationDirective(validateCmd: string, dryRunCmd: string, invokeNote: string): string {
-  return `WORKSPACE VALIDATION (run before finishing code turns with repo edits):
-- Discover contract at \`.orchestra/pipeline.yaml\` in the working repo (workflow: \`validate\`)
-- Run: \`${validateCmd}\` (${invokeNote})
-- Dry-run: \`${dryRunCmd}\`
-- \`./scripts/validate.sh\` is an optional CI wrapper only — prefer \`orca pipeline\`
-- After substantive edits, run validation and fix failures before declaring work complete
-- In the local TUI, the user may run \`/validate\` — you cannot invoke slash commands; use the orca command below.`;
+  return `WORKSPACE VALIDATION (user-initiated only via /validate command):
+- CONSTRAINT: Do NOT run \`orca pipeline validate\`, \`./orca pipeline validate\`, or any validation commands yourself.
+- The user controls validation via the \`/validate\` command in the TUI. You cannot invoke slash commands.
+- If the user asks you to validate or wants validation output: ask them to run \`/validate\` in the TUI.
+- \`./scripts/validate.sh\` is an optional CI wrapper only — do not run it.
+- Trust that the user will validate when ready. Your job is to make code changes, not manage validation.`;
 }
 
 function discoveredLocalTuiValidationDirective(
@@ -56,14 +55,13 @@ function discoveredLocalTuiValidationDirective(
   invokeNote: string,
 ): string {
   return [
-    "WORKSPACE VALIDATION (no .orchestra/pipeline.yaml — discovered toolchain):",
+    "WORKSPACE VALIDATION (no .orchestra/pipeline.yaml — discovered toolchain, user-initiated only):",
     discoverySummary,
-    `- Run: \`${validateCmd}\` (${invokeNote})`,
-    `- Dry-run: \`${dryRunCmd}\``,
-    "- Cloud sandboxes provision npm/dotnet/python at bootstrap; locally run \`orca pipeline provision --context sandbox\` if those tools are missing from PATH.",
+    "- CONSTRAINT: Do NOT run validation commands yourself (orca pipeline validate or equivalent scripts).",
+    "- The user controls validation via the /validate command in the TUI.",
+    "- If the user asks you to validate: tell them to run /validate in the TUI.",
+    "- Cloud sandboxes provision npm/dotnet/python at bootstrap; locally run orca pipeline provision --context sandbox if those tools are missing from PATH.",
     "- Prefer repo package.json scripts (e.g. npm run build) over assuming npm is always on PATH.",
-    "- After substantive edits, run validation and fix failures before declaring work complete",
-    "- In the local TUI, the user may run `/validate` — you cannot invoke slash commands; use the orca command below.",
   ].join("\n");
 }
 

@@ -1,6 +1,12 @@
 # OpenSpec: Self-hosted libSQL datastore (sqld + official Turso .NET bindings, no shim)
 
-**Status:** 📝 Proposed / not started. Design record: [spec/spikes/s09-sql-over-http-overlay.md](../spikes/s09-sql-over-http-overlay.md).
+**Status:** ⛔ SUPERSEDED (2026-07-15) by [datastore-service.md](./datastore-service.md). The Phase 0
+spike (s09 §0) disproved this plan's core premise: the official Turso .NET binding is embedded-only (no
+remote mode) and the `Nelknet.LibSQL` fallback breaks Dapper (`GetFieldType` throws unconditionally). We
+moved the network seam up to the **repository** layer and run the real repositories inside a small service
+over `Microsoft.Data.Sqlite` instead of swapping the `IDbConnection` client. Kept below for history.
+
+**Status (original):** 📝 Proposed / not started. Design record: [spec/spikes/s09-sql-over-http-overlay.md](../spikes/s09-sql-over-http-overlay.md).
 **Owner:** Orchestra data layer (`Orchestra.Data`)
 **Date:** 2026-07-15
 

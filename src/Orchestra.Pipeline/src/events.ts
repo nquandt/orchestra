@@ -4,6 +4,7 @@ export type PipelineEventType =
   | "pipeline.step.start"
   | "pipeline.step.output"
   | "pipeline.step.end"
+  | "pipeline.step.heartbeat"
   | "pipeline.skipped"
   | "pipeline.discovered";
 
@@ -23,6 +24,8 @@ export interface PipelineEvent {
   failedStep?: string;
   stream?: "stdout" | "stderr";
   output?: string;
+  /** Elapsed duration in milliseconds for heartbeat events (signals ongoing activity). */
+  elapsedMs?: number;
 }
 
 export type PipelineEventHandler = (event: PipelineEvent) => void;

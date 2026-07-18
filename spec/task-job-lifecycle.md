@@ -130,7 +130,7 @@ Implementation: Processor calls `TaskLifecycle.SyncFromJobAsync` when `job.TaskI
 
 Before a validation failure ever becomes a *job* failure, the worker retries in-session. When the agent reaches full completion (the harness idle wait expires with no follow-up), the worker runs the pre-push validation gate (`.orchestra/pipeline.yaml` `validate`) **while the session is still alive**:
 
-- **Pass / warn / skipped** → session ends; shutdown reuses the result (no double run) and pushes
+- **Pass / warn / skipped** → session ends; shutdown **reuses that result** (no duplicate validate run). **Git push already ran at `agent_end`** for durability — see [sandbox-validation-architecture.md](sandbox-validation-architecture.md).
 - **Strict-mode failure** → the failure report (failed step, output tail) is injected back into the conversation as a follow-up turn — same idea as TUI `/validate` — and the agent gets to fix it. The **full** workflow re-runs at the next completion.
 - Budget: `ORCHESTRA_VALIDATION_MAX_ATTEMPTS` (default 3). Exhausted → `validation.exhausted` event, job fails, and the failure→task loop below escalates to a human with the last validation report.
 - Never injected when the agent escalated to a human (`NEEDS_HUMAN`/HITL) — those follow the WaitingHuman path instead.

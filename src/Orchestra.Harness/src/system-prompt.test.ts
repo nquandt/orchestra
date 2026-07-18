@@ -60,7 +60,8 @@ describe("resolveLocalTuiSystemPrompt", () => {
     expect(prompt).toContain("/continue");
     expect(prompt).toContain("/validate");
     expect(prompt).toContain("WORKSPACE VALIDATION");
-    expect(prompt).toContain("orca pipeline validate --context sandbox");
+    expect(prompt).toContain("CONSTRAINT: Do NOT run");
+    expect(prompt).not.toContain("Run: `orca pipeline validate");
   });
 });
 

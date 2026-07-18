@@ -49,6 +49,11 @@ workflows:
         run: dotnet build src/Orchestra.Api/Orchestra.Api.csproj -c Debug --no-restore
         needs: [dotnet]
 
+      # TypeScript type safety for all workspace packages
+      - id: typecheck-ts
+        run: ./scripts/typecheck-ts.sh
+        needs: [bun]
+
       # ADR-14: regenerate + drift gate. Sandbox: sync only (uncommitted OK for /commit).
       # CI: ORCHESTRA_CONTRACT_CHECK_COMMITTED requires committed artifacts to match.
       - id: openapi-contract
@@ -57,7 +62,7 @@ workflows:
 
       - id: test-ts
         run: ./scripts/test-ts.sh
-        needs: [bun]
+        needs: [bun, typecheck-ts]
 
       - id: test
         run: dotnet test tests/Orchestra.Shared.Tests/Orchestra.Shared.Tests.csproj -c Debug --verbosity minimal

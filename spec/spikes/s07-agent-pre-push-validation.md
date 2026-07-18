@@ -4,6 +4,8 @@
 **Status:** 🟢 Strategy agreed — ready for phased implementation  
 **Motivation:** PR #16 shipped compile errors (`Program.cs` brace bug, JS object syntax in C#). GitHub Actions caught them after push; the job had already completed.
 
+> **Implementation note (2026-07-17):** The worker **pushes at `agent_end` before shutdown pre-push validate** so commits survive validation failure or sandbox exit. Validation still gates job success and auto-PR. Startup validate on a clean checkout was removed. Docker in sandboxes is implemented (S-08). Canonical architecture: [sandbox-validation-architecture.md](../sandbox-validation-architecture.md). This spike's "validate before push" hook ordering is **superseded** for durability — see that doc.
+
 ---
 
 ## Problem
