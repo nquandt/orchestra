@@ -1,4 +1,5 @@
 import type { ResolvedStep } from "./schema.ts";
+import { StepHeartbeat, type HeartbeatConfig } from "./step-heartbeat.ts";
 
 export interface StepExecutionResult {
   stepId: string;
@@ -13,6 +14,8 @@ export interface StepExecutionOptions {
   repoDir: string;
   env: NodeJS.ProcessEnv;
   onOutput?: (chunk: string, stream: "stdout" | "stderr") => void;
+  onHeartbeat?: (elapsedMs: number) => void;
+  heartbeatConfig?: HeartbeatConfig;
 }
 
 async function streamLines(
@@ -68,21 +71,31 @@ export async function executeStep(
     timeout: step.timeout ? step.timeout * 1000 : undefined,
   });
 
-  await Promise.all([
-    streamLines(proc.stdout, "stdout", options.onOutput),
-    streamLines(proc.stderr, "stderr", options.onOutput),
-  ]);
+  const heartbeat = new StepHeartbeat(
+    (elapsedMs) => options.onHeartbeat?.(elapsedMs),
+    options.heartbeatConfig,
+  );
+  heartbeat.start();
 
-  const exitCode = await proc.exited;
-  const durationMs = Math.round(performance.now() - started);
+  try {
+    await Promise.all([
+      streamLines(proc.stdout, "stdout", options.onOutput),
+      streamLines(proc.stderr, "stderr", options.onOutput),
+    ]);
 
-  return {
-    stepId: step.id,
-    success: exitCode === 0,
-    exitCode,
-    skipped: false,
-    durationMs,
-  };
+    const exitCode = await proc.exited;
+    const durationMs = Math.round(performance.now() - started);
+
+    return {
+      stepId: step.id,
+      success: exitCode === 0,
+      exitCode,
+      skipped: false,
+      durationMs,
+    };
+  } finally {
+    heartbeat.stop();
+  }
 }
 
 export function skippedStep(

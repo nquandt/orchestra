@@ -253,6 +253,16 @@ async function runWorkflowSteps(
           output: chunk,
         });
       },
+      onHeartbeat: (elapsedMs) => {
+        emitPipelineEvent(onEvent, {
+          type: "pipeline.step.heartbeat",
+          workflow: workflowName,
+          context,
+          trigger,
+          stepId: step.id,
+          elapsedMs,
+        });
+      },
     });
     results.push(result);
     const duration = Date.now() - started;

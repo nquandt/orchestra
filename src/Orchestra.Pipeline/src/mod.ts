@@ -36,3 +36,5 @@ export type { PipelineSpec, WorkflowDef, StepDef, ResolvedStep } from "./schema.
 export type { DryRunPlan, DryRunStepPlan } from "./runner.ts";
 export type { PipelineEvent, PipelineEventHandler, PipelineEventType } from "./events.ts";
 export { pathMatches, resolveWorkflowForPaths } from "./paths.ts";
+export { StepHeartbeat } from "./step-heartbeat.ts";
+export type { HeartbeatConfig } from "./step-heartbeat.ts";
