@@ -178,12 +178,24 @@ Container App env vars are defined in [`infra/main.bicep`](infra/main.bicep) / [
 ### Quick start
 
 ```bash
-./setup.sh                   # bun install, dotnet build, worker image
-cp .env.example .env         # Foundry credentials
-./dev.sh                     # docker compose up (API :5013)
+cp .env.example .env         # optional: Foundry credentials for real agent turns
+./dev.sh                     # build + up + deterministic seed (API :5013)
+bash scripts/verify-local-stack.sh   # full regression — expect 42 passed, 0 failed
 ```
 
-Open http://localhost:5013
+Open http://localhost:5013 (the API serves the SPA; there is no separate web service).
+
+`./dev.sh` builds every image including the `orchestra-worker` sandbox image, brings the stack up, and
+waits for `scripts/seed-local-stack.sh` to create the fixed principals — `local-owner` (owner of the
+default team), `local-admin`, `local-member`, and `local-outsider`, who is deliberately on **no team**.
+Authenticate as any of them with `-H "X-Local-Dev-Subject: local-owner"`.
+
+Without `FOUNDRY_*` the whole lifecycle still runs — sandboxes provision, workers attach, events flow —
+but the agent cannot complete a turn, and the regression reports those assertions as SKIP rather than
+PASS. What a green run does and does not prove is the divergence register in
+[`spec/openspecs/local-stack.md`](spec/openspecs/local-stack.md); read it before trusting one.
+
+`./setup.sh` is still there for the non-Docker path (bun install + dotnet build).
 
 ### Local coding agent
 
@@ -206,7 +218,7 @@ Local agent sessions are logged under `~/.orca/sessions/<id>/` (`session.log`, `
 |--------|-------|
 | API/Processor code | `docker compose up -d --build api processor` |
 | React frontend | Rebuild API container or use Vite hot-reload (see below) |
-| Worker image | `docker build -t orchestra-worker -f src/Orchestra.Worker/Dockerfile .` |
+| Worker image | `docker compose build worker-image` (build context is the REPO ROOT — passing `src` fails) |
 | Harness / AgentClient / CLI TUI | `cd src/Orchestra.Cli && bun run typecheck`; `bun test` in Harness + AgentClient |
 
 ### Tests
@@ -248,7 +260,9 @@ Get the key: `az cognitiveservices account keys list -n <resource-name> -g <reso
 |---------|-------|
 | "No API key found" | `.env` missing or worker image needs rebuild |
 | Worker exits immediately | `docker logs orchestra-worker-<jobid>` |
-| Job stuck "Provisioning" | Docker running? Worker image built? |
+| Job stuck "Provisioning" | Docker running? Worker image built? Does the API container have a `docker` client (`docker compose exec api docker --version`)? It needs `INSTALL_DOCKER_CLI=true`, which compose passes and `deploy.sh` deliberately does not. |
+| Sandbox starts but the agent gets 401 on every call | `Orchestra__JobToken__SigningKey` must be set and **identical** on `api` and `processor`. The Processor provisions most jobs, so it mints the tokens the API validates. |
+| Worker cannot reach `api` or `servicebus-emulator` | Worker containers run on the host daemon, so they need `Sandbox__Docker__Network` to join the compose network. |
 | Aspire times out | Use `./dev.sh` and check `docker compose logs api` |
 | Agent says no completed tasks but Task Board shows many | Task Board loads all tasks client-side; `orca task list --status completed` uses SQL `WHERE Status = 'Completed'`. If DB rows store enum ordinals (`'5'` not `'Completed'`), the filter returns `[]`. Migration `009_status_strings.sql` fixes this; status fields are plain strings (`TaskStatuses`/`JobStatuses`), not C# enums. Deploy API after Shared changes. See ADR-10 in `spec/decisions.md`. |
 | Cannot connect to cloud SQL from laptop | SQL is Entra-only + firewall blocks non-Azure IPs. Run `./deploy.sh --db-access` (requires `az login`), then use printed connection string. See `spec/infra.md`. |

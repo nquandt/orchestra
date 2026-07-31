@@ -1,28 +1,30 @@
 # HANDOFF — Orchestra: current state and the road to product-ready
 
 **Date:** 2026-07-31
-**Status:** access control phases 1–6 shipped (plus phase 8's CLI half). **16 commits on `main`, none pushed** — deliberately, see §4.
+**Status:** access control phases 1–6 shipped (plus phase 8's CLI half), **and the local stack now runs end to end**. **19 commits on `main`, none pushed** — deliberately, see §4.
 **This is the front door.** Start here. Everything else is linked from it.
 
 | Document | Covers |
 |---|---|
+| [`handoffs/HANDOFF-local-stack.md`](handoffs/HANDOFF-local-stack.md) | **Most recent.** The local stack, the four bugs running it found, and what an Azure gate must still cover |
 | [`handoffs/HANDOFF-access-control-phase7.md`](handoffs/HANDOFF-access-control-phase7.md) | Access-control brief — what phases 1–6 built, what 7 inherits, the traps |
 | [`handoffs/HANDOFF-access-control.md`](handoffs/HANDOFF-access-control.md) | Plan of record for phases 7–8: invariants, closed decisions, product calls |
 | [`handoffs/archive/`](handoffs/archive/) | Delivered briefs (access control 4–6, web portal). Their "things that will bite you" sections are still accurate |
-| [`spec/README.md`](spec/README.md) · [`spec/roadmap.md`](spec/roadmap.md) · [`spec/decisions.md`](spec/decisions.md) | Document map · sequencing · ADRs (**16** access control, **17** `AccessScope` plumbing, **18** phase-6 row-level rules) |
+| [`spec/README.md`](spec/README.md) · [`spec/roadmap.md`](spec/roadmap.md) · [`spec/decisions.md`](spec/decisions.md) | Document map · sequencing · ADRs (**16** access control, **17** `AccessScope` plumbing, **18** phase-6 row-level rules, **19** local stack + agent job binding) |
 
 ---
 
 ## 1. Where the system actually is
 
-Orchestra is **built and iterating**. The platform, agent stack, CLI, and web portal were deployed and verified live on 2026-07-15. Since then, six phases of access control landed locally and **none of it has been deployed or run as a whole system.**
+Orchestra is **built and iterating**. The platform, agent stack, CLI, and web portal were deployed and verified live on 2026-07-15. Since then, six phases of access control landed locally. **None of it has been deployed**, but as of 2026-07-31 it has been **run as a whole system** against the local stack — which is how the four bugs in §1 "The gap that was here" were found.
 
 Framing that still governs every boundary decision: Orchestra is **three products that must stay separable** — a coding agent (`@orchestra/agent` + harness), a work-graph platform (API/Processor/tasks), and a tool (`orca`) that composes them.
 
 ### Green as of this handoff
 
 - `dotnet build Orchestra.slnx` clean.
-- **224/224** `Orchestra.Shared.Tests`, including Docker-backed integration tests against the real baseline.
+- **226/226** `Orchestra.Shared.Tests`, including Docker-backed integration tests against the real baseline.
+- **42/0/2** `scripts/verify-local-stack.sh` against the full compose stack from a cold database.
 - CLI 70/70. Web `typecheck` and `bundle` clean. `api-types.ts` regenerated and verified.
 - **One pre-existing failure**: `src/Orchestra.Worker/src/bootstrap/git-env.test.ts` (Windows backslash escaping). Confirmed against a clean tree.
 - Two-user session-sharing walkthrough passes **26/26** against a live API on an empty database (`scripts/verify-access-control-phase6.sh`).
@@ -31,11 +33,22 @@ Framing that still governs every boundary decision: Orchestra is **three product
 
 Every repository read and write takes an `AccessScope` first — an unscoped query does not compile. Two tenants on one database cannot see each other. **Within** a tenant, a human's remote session is private by default and an agent's job is team-visible (keyed on the actor, because a session is just a `Jobs` row); colleagues get **404** for what they cannot read and **403** for what they can read but may not do; sessions are shared explicitly as `viewer` or `collaborator`; and the global event feed is filtered per event rather than per tenant.
 
-### The honest gap
+### The gap that was here — now closed locally
 
-**The system has never been run end to end since the schema changed.** What is verified is the authorization boundary, at the API and at the data layer. What is *not* verified is the path that constitutes the product: a human creates a session → a sandbox provisions → a worker attaches → an agent takes a turn → events flow through Service Bus → the Processor writes back → the human reads the transcript. That path crosses every component, and access control touched every component.
+This section used to read "the system has never been run end to end since the schema changed." It has
+now been run. `./dev.sh` stands up the full stack and `scripts/verify-local-stack.sh` passes
+**42/0/2** from a cold database, covering the job lifecycle, the session lifecycle, and governance —
+not just the authorization boundary.
 
-This is the single largest risk in the repository right now, and §2 item 1 is about closing it.
+**Running it found four bugs that had compiled and passed all 224 tests**, including one that made
+every request 500 without an Azure account and one that stopped an agent reading its own job (a
+regression from phases 5–6 that would have broken every autonomous job on deploy). All four are fixed;
+see [`handoffs/HANDOFF-local-stack.md`](handoffs/HANDOFF-local-stack.md) §2.
+
+**What is still unproven** is bounded and written down: the divergence register in
+[`spec/openspecs/local-stack.md`](spec/openspecs/local-stack.md). The two entries that matter most are
+**real identity** and **cross-tenant isolation at the endpoint layer** — neither is drivable locally,
+and both are on the Azure-gate list in the handoff's §5.
 
 ---
 
@@ -45,13 +58,18 @@ Ordered by what I would actually do next. A recommendation, not a decree.
 
 ### Tier 1 — prove what is already built
 
-1. **Stand up the local stack and run a full regression.** Spec: [`spec/openspecs/local-stack.md`](spec/openspecs/local-stack.md) (Proposed).
+1. ~~**Stand up the local stack and run a full regression.**~~ **Done** — [`spec/openspecs/local-stack.md`](spec/openspecs/local-stack.md) is 🟢 Delivered and LQ-01…05 are resolved. `./dev.sh` + `bash scripts/verify-local-stack.sh` → 42/0/2.
 
-   `docker-compose.yaml` already stands up SQL Server, the Azure Service Bus emulator, Azurite, the API, and the Processor — but it was **last touched 2026-07-17**, before any access-control work, and nothing in CI runs it. It is missing the phase-4 job-token signing key, the phase-6 local-dev auth flag, the web service, and a worker-image build. Nothing fails when it goes stale, which is why it did.
+   **What remains from it, and it is the important half: the stack is not in CI (LQ-03).** The spec's
+   goal 5 is explicitly marked not met. Until the regression runs automatically, the silent drift that
+   made this work necessary can happen again, and the only thing preventing it is someone remembering
+   to run the script. Plausible split: sections 0–1 and 4 on every PR, full lifecycle nightly.
 
-   Making it work, seeding it deterministically, and writing `scripts/verify-local-stack.sh` is what turns "the tests pass" into "the product works". **The spec has five open questions** (LQ-01…05) worth answering during the work — most importantly whether local identity stays header-based or moves to a real OIDC container, which is also how debt **D-6** gets paid.
-
-   *Alternative considered:* deploying to a second Azure resource group. That is the only way to test ACA Sandboxes, managed identity, Key Vault, and Foundry together, and it is worth doing as a **final gate** — but as the primary loop it is slow, costs money per iteration, and puts a deploy between a change and a result.
+1b. **A second Azure resource group as the final gate (LQ-04).** Now worth doing, because the local
+   stack has absorbed everything it can and the remainder is enumerated rather than guessed. The
+   must-cover list is in [`handoffs/HANDOFF-local-stack.md`](handoffs/HANDOFF-local-stack.md) §5 —
+   headed by real identity and cross-tenant isolation at the endpoint layer, which are the two I would
+   not deploy without.
 
 2. **Access control phase 8 — the web half.** Phases 1–6 are enforced but invisible: nothing in the portal shows visibility, shares, teams, or grants. Share dialog and visibility badge in `SessionView.tsx`, team and grant management, agent admin with spend dashboards and audit views, 403/404 handling in `services/api.ts`. `api-types.ts` already carries every DTO this needs, so there is no server work in front of it.
 
@@ -86,7 +104,9 @@ Ordered by what I would actually do next. A recommendation, not a decree.
 - **A session is a `Jobs` row** (`SessionKind='remote'`). There is no sessions table. This is why visibility defaults key on `ActorType` rather than row type.
 - **Row-level rules live only in `ScopeSql`.** A repository must never add one locally — six copies would drift, and the drift is invisible until it leaks.
 - **Every read predicate must collapse to the tenant predicate for a `System` scope.** Get it wrong and nothing throws: background work silently stops seeing rows it must act on, and it presents as jobs hanging for no reason.
-- **`AccessScope.TeamIds` is advisory; the `TeamMembers` table is authoritative.** SQL predicates run `EXISTS` against the table and ignore the scope's list.
+- **`AccessScope.TeamIds` is advisory; the `TeamMembers` table is authoritative.** SQL predicates run `EXISTS` against the table and ignore the scope's list. **But the checks that do *not* run in SQL must read it** — omitting it is what made team-scoped spend limits silently inert.
+- **An agent's scope carries no teams**, so it reaches its own job only through `AccessScope.BoundJobId`, set from the token's signed `job_id` claim. Remove that branch from `ScopeSql.JobRead` and every sandbox 404s on a human-started job.
+- **A governance cap of `0` means "none allowed", not "unset".** `NULL` is unset. Testing `is > 0` on those nullable columns made the strictest setting the most permissive.
 - **`AccessScope.Of(entity)` is only safe on a *loaded* entity** and throws on a constructed one. That throw is load-bearing.
 - **The Processor and worker have no `HttpContext`** — the whole reason `AccessScope` is a parameter rather than ambient state. Do not "simplify" it.
 - **DbUp journals by script name**, so `001_baseline.sql` only applies to an empty database. See §4.

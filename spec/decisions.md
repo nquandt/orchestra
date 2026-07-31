@@ -411,3 +411,31 @@ The API always knows its tenant — it comes from a validated token claim. Nothi
 - *Keying job visibility defaults on `SessionKind`* — a session is a `Jobs` row, so this reads naturally and is wrong: it would give a person's transcript and an agent's the same default when the two want opposite ones. Keyed on `ActorType` per ADR-16 decision 7. The C# property is nullable specifically so "unspecified" is representable; a non-null default silently disabled the rule during implementation and every human session was team-visible until a test caught it.
 - *Letting a team admin manage a member's session shares* — administratively tempting, but a remote session is a person's working transcript and the authority to expose it is not an administrative one. Creator-only.
 - *A `collaborator` share implying project read* — see AQ-02. It requires project read instead, checked at grant time and again at every use, because project access can be revoked after the share is issued.
+
+---
+
+### ADR-19: The local stack is the regression loop, and an agent's token grants read of its own job
+
+**Status:** 🟢 Accepted (2026-07-31). Delivers [openspecs/local-stack.md](openspecs/local-stack.md). Amends ADR-18 decision 1.
+
+**Context:** Six phases of access control were committed, unit-tested, and verified at the authorization boundary — and had never been run as a whole system. `docker-compose.yaml` had drifted for two weeks past every one of those phases, and nothing failed when it did, because nothing ran it. Standing it up surfaced two things that are decisions rather than details.
+
+**Decisions:**
+
+1. **The local stack is a maintained artifact with an enumerated divergence register, not a convenience.** "Works locally" means something only if the gap between local and production is written down, so the register in the spec is normative: an unlisted divergence is the spec over-promising. The register is also what makes the Azure gate specifiable rather than aspirational — the must-cover list is derived from it, not guessed. Its most important entry is the one that cannot be fixed: a stack recreated from empty on every run can **never** reproduce the deployed-database migration problem that forces a production reset.
+
+2. **Local identity stays the Development-only header seam; debt D-6 remains phase 7's.** A containerised OIDC provider was the obvious answer and is the wrong one. Production authenticates through `AddMicrosoftIdentityWebApi`, whose issuer validation and metadata discovery are Entra-specific, so a local OIDC container becomes either a fiction (Keycloak impersonating Entra's discovery document) or a *third* Development-only authentication scheme — a second gated credential path, proving a path production does not run. It would also pre-commit the broker that ADR-16 decision 13 defers to a real funnel. The claim-mapping half is already exercised, because the header handler emits exactly the claims `EntraTenantIdentityResolver` reads. D-6 is paid when phase 7's WorkOS AuthKit resolver lets the walkthrough run against a real broker's test users.
+
+3. **An agent's job-bound token conveys read of that one job, expressed as `AccessScope.BoundJobId` and a branch in `ScopeSql.JobRead`.** Agents hold authority through `AgentGrants` rather than team membership (ADR-16 decision 4), so an agent scope carries no teams — which left it unable to read the job it was minted for, because a human-created job defaults to `private` (decision 7) and private is creator-plus-shares. Every sandbox running `orca job status` against a human-started job got a 404.
+
+   This is a **read of one row justified by the credential itself**: the `job_id` claim is signed by the API that minted it, so "may I read job X" was already settled at mint time, and a sandbox cannot assert an arbitrary job id (decision 10). It is null for humans and for `System` scopes, so the branch compares `Id` to `NULL` and is inert for every other caller. It lives in the predicate helper rather than in `JobEndpoints` for ADR-18 decision 1's reason — `JobEventRead` inherits it by delegation, which is exactly the drift a per-repository rule would have caused.
+
+4. **A governance limit of `0` means "none allowed"; `NULL` means "no limit".** The columns are nullable, so `NULL` already carries "unset" and `0` is the value an operator sets to freeze a misbehaving agent without deleting its identity. Testing `is > 0` made the strictest setting the most permissive — a control that failed open exactly as it was tightened.
+
+**Consequence worth flagging:** four bugs were found by execution, all of which compiled and passed 224 tests, and three were in code that six phases of review had already passed over. Two of them — an inert team-scoped cap and a missing predicate branch — share a failure signature: **a control that never fires looks identical to a control that is working.** Neither an exception nor a failing test can distinguish them; only an assertion that the refusal actually happened can. That is the argument for the regression script asserting refusals rather than successes wherever it can, and for `SKIP` never silently becoming `PASS`.
+
+**Rejected:**
+
+- *Adding a tenant header to the local-dev auth seam* so two tenants could be driven locally — it is the exact shape of the mistake ADR-16 decision 2 forbids (tenancy read from a request), and defensible only by an argument a reader would have to reconstruct. Cross-tenant isolation stays covered at the data layer, where the predicate lives, and at the Azure gate.
+- *Installing the docker CLI into the deployed API and Processor images* — production uses ACA Sandboxes and has no docker socket, so this would add a container-escape tool to the deployed image for no benefit. It is a compose-only build arg, defaulted off.
+- *Weakening any phase-6 rule to make the stack run.* Nothing here relaxes a rule: the identity fix declines to route to a validator that cannot succeed, and the job-binding branch grants one row on the strength of a signed claim.
