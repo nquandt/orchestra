@@ -1,5 +1,32 @@
 name: orchestra-local
 
+# Orchestra local stack — spec/openspecs/local-stack.md.
+#
+# One command yields a working Orchestra with no Azure account and no secrets:
+#   ./dev.sh                       (build + up, including the worker image)
+#   bash scripts/verify-local-stack.sh
+#
+# Topology note: everything sits on ONE network (`orchestra-local`), including the Service Bus
+# emulator. Worker sandboxes are started against the host daemon by DockerSandboxService and join
+# this same network via Sandbox__Docker__Network, which is what lets a worker resolve `api` and
+# `servicebus-emulator` by name. Splitting the emulator onto its own network — as this file did
+# before — left workers unable to reach it at all.
+#
+# Divergences from production are enumerated in spec/openspecs/local-stack.md, not here.
+
+x-db-connection: &db-connection
+  "Server=sqlserver,1433;User Id=sa;Password=${MSSQL_SA_PASSWORD:-Orchestra_Local_Dev1!};TrustServerCertificate=True;Database=orchestradb-v2"
+
+x-sb-connection: &sb-connection
+  "${SB_EMULATOR_CONN:-Endpoint=sb://servicebus-emulator;SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=SAS_KEY_VALUE;UseDevelopmentEmulator=true;}"
+
+# Local-only, deliberately fixed and committed. This is NOT a secret: it signs job tokens for a
+# throwaway database on one machine. Production takes it from Key Vault as `job-token-signing-key`
+# (deploy.sh --job-token-key) and both apps fail fast without it. Fixed rather than generated so a
+# token minted before a `compose restart` still validates afterwards.
+x-job-token-key: &job-token-key
+  "${ORCHESTRA_JOB_TOKEN_SIGNING_KEY:-bG9jYWwtZGV2LW9ubHktam9iLXRva2VuLXNpZ25pbmcta2V5LW5vdC1hLXNlY3JldA==}"
+
 services:
   sqlserver:
     image: mcr.microsoft.com/mssql/server:2022-latest
@@ -33,8 +60,6 @@ services:
     environment:
       ACCEPT_EULA: ${ACCEPT_EULA:-Y}
       MSSQL_SA_PASSWORD: ${MSSQL_SA_PASSWORD:-Orchestra_Local_Dev1!}
-    networks:
-      sb-emulator:
 
   servicebus-emulator:
     image: mcr.microsoft.com/azure-messaging/servicebus-emulator:latest
@@ -51,10 +76,6 @@ services:
       - ./docker/servicebus/Config.json:/ServiceBus_Emulator/ConfigFiles/Config.json:ro
     depends_on:
       - sqledge
-    networks:
-      sb-emulator:
-        aliases:
-          - servicebus-emulator
 
   azurite:
     image: mcr.microsoft.com/azure-storage/azurite:latest
@@ -62,10 +83,39 @@ services:
     ports:
       - "10000:10000"
 
+  # One fixture repository over git://, so the job lifecycle can be exercised with no network and no
+  # credentials. See docker/git-fixture/entrypoint.sh for why it is unauthenticated.
+  git-fixture:
+    image: alpine/git:latest
+    hostname: git-fixture
+    entrypoint: ["/bin/sh", "/entrypoint.sh"]
+    volumes:
+      - ./docker/git-fixture/entrypoint.sh:/entrypoint.sh:ro
+      - git-fixture-data:/srv/git
+    healthcheck:
+      test: ["CMD-SHELL", "git ls-remote git://localhost/fixture.git >/dev/null 2>&1 || exit 1"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 5s
+
+  # Builds the sandbox image that DockerSandboxService runs (Worker__Image: orchestra-worker), then
+  # exits. Before this existed, compose referred to an image it never built, so a fresh clone could
+  # `compose up` successfully and still fail every provision.
+  worker-image:
+    image: orchestra-worker
+    build:
+      context: .
+      dockerfile: src/Orchestra.Worker/Dockerfile
+    command: ["/bin/true"]
+    restart: "no"
+
   api:
     build:
       context: .
       dockerfile: src/Orchestra.Api/Dockerfile
+      args:
+        INSTALL_DOCKER_CLI: "true"
     ports:
       - "5013:8080"
     env_file:
@@ -74,17 +124,81 @@ services:
     environment:
       ASPNETCORE_ENVIRONMENT: Development
       ASPNETCORE_URLS: http://+:8080
-      ConnectionStrings__orchestradb-v2: "Server=sqlserver,1433;User Id=sa;Password=${MSSQL_SA_PASSWORD:-Orchestra_Local_Dev1!};TrustServerCertificate=True;Database=orchestradb-v2"
-      ConnectionStrings__messaging: "${SB_EMULATOR_CONN:-Endpoint=sb://servicebus-emulator;SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=SAS_KEY_VALUE;UseDevelopmentEmulator=true;}"
+      ConnectionStrings__orchestradb-v2: *db-connection
+      ConnectionStrings__messaging: *sb-connection
       ConnectionStrings__sessions: "DefaultEndpointsProtocol=http;AccountName=devstoreaccount1;AccountKey=Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw==;BlobEndpoint=http://azurite:10000/devstoreaccount1;"
       Sandbox__Provider: docker
       Worker__Image: orchestra-worker
-      Orchestra__ApiUrl: http://host.docker.internal:5013
-      Orchestra__PublicUrl: http://host.docker.internal:5013
+      # Worker containers join this network so `api` and `servicebus-emulator` resolve inside them.
+      Sandbox__Docker__Network: orchestra-local
+      # Reachable from a worker on the compose network. PublicUrl stays host-facing: it is what a
+      # human's browser follows.
+      Orchestra__ApiUrl: http://api:8080
+      Orchestra__PublicUrl: http://localhost:5013
+      # Phase 4. Without it the API mints no job tokens, sandboxes start with no ORCA_TOKEN, and the
+      # agent cannot call back — the whole point of the lifecycle regression.
+      Orchestra__JobToken__SigningKey: *job-token-key
+      # Phase 6, debt D-6. Header authentication so two humans can be driven without Entra.
+      # LocalDevAuthGate additionally requires Development, and a conformance test pins both.
+      Orchestra__LocalDev__AuthEnabled: "true"
+      # Azure AI Foundry — per-developer input from .env. Absent means agent turns cannot run; every
+      # other section of the regression still does.
+      Foundry__ResourceId: ${FOUNDRY_RESOURCE_ID:-}
+      Foundry__ProjectId: ${FOUNDRY_PROJECT_ID:-}
+      Foundry__AuthType: ${FOUNDRY_AUTH_TYPE:-api-key}
+      Foundry__ApiKey: ${FOUNDRY_API_KEY:-}
       AzureAd__TenantId: ${ORCHESTRA_ENTRA_TENANT_ID:-}
       AzureAd__ClientId: ${ORCHESTRA_ENTRA_APP_CLIENT_ID:-}
       Orchestra__Logging__Directory: /var/log/orchestra
       Orchestra__Logging__ServiceName: orchestra-api
+    volumes:
+      - orchestra-logs:/var/log/orchestra
+      - /var/run/docker.sock:/var/run/docker.sock
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:8080/health || exit 1"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+      start_period: 20s
+    depends_on:
+      sql-init:
+        condition: service_completed_successfully
+      servicebus-emulator:
+        condition: service_started
+      worker-image:
+        condition: service_completed_successfully
+      git-fixture:
+        condition: service_healthy
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+
+  processor:
+    build:
+      context: src
+      dockerfile: Orchestra.Processor/Dockerfile
+      args:
+        INSTALL_DOCKER_CLI: "true"
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      ASPNETCORE_ENVIRONMENT: Development
+      ConnectionStrings__orchestradb-v2: *db-connection
+      ConnectionStrings__messaging: *sb-connection
+      Sandbox__Provider: docker
+      Worker__Image: orchestra-worker
+      Sandbox__Docker__Network: orchestra-local
+      Orchestra__ApiUrl: http://api:8080
+      Orchestra__PublicUrl: http://localhost:5013
+      # MUST match the API's. The Processor provisions most jobs, so it mints the tokens the API then
+      # validates; a mismatch presents as every agent call returning 401.
+      Orchestra__JobToken__SigningKey: *job-token-key
+      Foundry__ResourceId: ${FOUNDRY_RESOURCE_ID:-}
+      Foundry__ProjectId: ${FOUNDRY_PROJECT_ID:-}
+      Foundry__AuthType: ${FOUNDRY_AUTH_TYPE:-api-key}
+      Foundry__ApiKey: ${FOUNDRY_API_KEY:-}
+      Orchestra__Logging__Directory: /var/log/orchestra
+      Orchestra__Logging__ServiceName: orchestra-processor
     volumes:
       - orchestra-logs:/var/log/orchestra
       - /var/run/docker.sock:/var/run/docker.sock
@@ -93,44 +207,30 @@ services:
         condition: service_completed_successfully
       servicebus-emulator:
         condition: service_started
-    networks:
-      - default
-      - sb-emulator
-    extra_hosts:
-      - "host.docker.internal:host-gateway"
-
-  processor:
-    build:
-      context: src
-      dockerfile: Orchestra.Processor/Dockerfile
-    env_file:
-      - path: .env
-        required: false
-    environment:
-      ASPNETCORE_ENVIRONMENT: Development
-      ConnectionStrings__orchestradb-v2: "Server=sqlserver,1433;User Id=sa;Password=${MSSQL_SA_PASSWORD:-Orchestra_Local_Dev1!};TrustServerCertificate=True;Database=orchestradb-v2"
-      ConnectionStrings__messaging: "${SB_EMULATOR_CONN:-Endpoint=sb://servicebus-emulator;SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=SAS_KEY_VALUE;UseDevelopmentEmulator=true;}"
-      Sandbox__Provider: docker
-      Orchestra__ApiUrl: http://api:8080
-      Orchestra__PublicUrl: http://host.docker.internal:5013
-      Orchestra__Logging__Directory: /var/log/orchestra
-      Orchestra__Logging__ServiceName: orchestra-processor
-    volumes:
-      - orchestra-logs:/var/log/orchestra
-    depends_on:
-      sql-init:
-        condition: service_completed_successfully
-      servicebus-emulator:
-        condition: service_started
       api:
-        condition: service_started
-    networks:
-      - default
-      - sb-emulator
+        condition: service_healthy
+
+  # Deterministic principals, created through the product's own paths (see the script). Runs after
+  # the API is healthy rather than before it accepts traffic, because JIT provisioning IS the
+  # creation path — recorded as a divergence in the spec.
+  seed:
+    image: alpine:3.20
+    depends_on:
+      api:
+        condition: service_healthy
+    volumes:
+      - ./scripts:/scripts:ro
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - apk add --no-cache bash curl jq >/dev/null && bash /scripts/seed-local-stack.sh
+    environment:
+      API: http://api:8080
+    restart: "no"
 
 networks:
-  sb-emulator:
-    name: orchestra-sb-emulator
+  default:
+    name: orchestra-local
 
 volumes:
   orchestra-logs:
+  git-fixture-data:

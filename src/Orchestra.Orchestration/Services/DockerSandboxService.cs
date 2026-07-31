@@ -140,6 +140,16 @@ public class DockerSandboxService : ISandboxService
             "--name", containerName,
             "-p", $"{port}:8765",
         };
+
+        // Worker containers are started against the HOST daemon (the API talks to a mounted
+        // docker.sock), so by default they land on the default bridge and cannot resolve the compose
+        // service names in ORCA_API_URL / SERVICE_BUS_CONNECTION. Joining the compose network makes
+        // those names resolve, which is the local analogue of a cloud sandbox reaching the API and
+        // Service Bus by real DNS. Unset in production, where ACA sandboxes are used instead.
+        var network = _config["Sandbox:Docker:Network"];
+        if (!string.IsNullOrWhiteSpace(network))
+            args.AddRange(["--network", network]);
+
         args.AddRange(envArgs);
         args.AddRange([imageName, "/opt/orchestra/entrypoint.sh"]);
 

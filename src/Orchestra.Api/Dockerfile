@@ -62,6 +62,28 @@ RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certifi
     && curl -fsSL https://aka.ms/aca-cli-install | sh \
     && rm -rf /var/lib/apt/lists/*
 
+# Local stack only. DockerSandboxService shells out to `docker` to run worker containers against the
+# host daemon; without the client binary every local provision fails at Process.Start with
+# "No such file or directory", which is why the compose stack has never provisioned a sandbox.
+#
+# Deliberately opt-in and defaulted off: production uses AcaSandboxService and has no docker socket,
+# so shipping a client that can reach one would add a container-escape tool to the deployed image for
+# no benefit. deploy.sh never passes this, so the deployed image is unchanged.
+ARG INSTALL_DOCKER_CLI=false
+RUN if [ "$INSTALL_DOCKER_CLI" = "true" ]; then \
+      set -eux; \
+      case "$(dpkg --print-architecture)" in \
+        amd64) DOCKER_ARCH=x86_64 ;; \
+        arm64) DOCKER_ARCH=aarch64 ;; \
+        *) echo "unsupported arch for docker CLI" >&2; exit 1 ;; \
+      esac; \
+      apt-get update && apt-get install -y --no-install-recommends curl ca-certificates; \
+      curl -fsSL "https://download.docker.com/linux/static/stable/${DOCKER_ARCH}/docker-27.3.1.tgz" \
+        | tar xz -C /usr/local/bin --strip-components=1 docker/docker; \
+      rm -rf /var/lib/apt/lists/*; \
+      docker --version; \
+    fi
+
 WORKDIR /app
 COPY --from=build /app/publish .
 COPY src/Orchestra.Api/entrypoint.sh /entrypoint.sh

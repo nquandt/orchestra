@@ -17,14 +17,27 @@ if [ ! -f .env ]; then
   log "No .env at repo root — copy .env.example for Foundry credentials"
 fi
 
-log "Building compose services..."
+log "Building compose services (including the orchestra-worker sandbox image)..."
+# The worker image is now a compose service (`worker-image`) rather than a separate docker build.
+# The old line here passed `src` as the build context; that Dockerfile requires the REPO ROOT, so it
+# had been failing since it was written — which is one reason no sandbox ever provisioned locally.
 docker compose build
-
-log "Building worker image (orchestra-worker)..."
-docker build -t orchestra-worker -f src/Orchestra.Worker/Dockerfile src
 
 log "Starting stack..."
 docker compose up -d
 
+log "Waiting for the API to become healthy..."
+for _ in $(seq 1 60); do
+  status=$(docker compose ps --format json api 2>/dev/null | grep -o '"Health":"[a-z]*"' | head -1)
+  case "$status" in
+    *healthy*) break ;;
+  esac
+  sleep 2
+done
+
+log "Seed:"
+docker compose logs --no-log-prefix seed 2>/dev/null | sed 's/^/    /'
+
 log "Local dashboard: http://localhost:5013"
-log "Logs: docker compose logs -f api processor"
+log "Regression:      bash scripts/verify-local-stack.sh"
+log "Logs:            docker compose logs -f api processor"
