@@ -84,6 +84,31 @@ public class PrincipalRepository
             """, new { TenantId = tenantId, PrincipalId = principalId, LastSeenAt = DateTime.UtcNow });
     }
 
+    /// <summary>
+    /// The teams a principal belongs to, with the role held in each.
+    ///
+    /// <para>Lives here rather than on <c>TeamRepository</c> for the same reason nothing else in this
+    /// file takes a scope: this runs <i>while</i> the scope is being constructed. <c>RequestScope</c>
+    /// calls it to populate <see cref="AccessScope.TeamIds"/>, so requiring a scope would be circular
+    /// in exactly the way <c>GetUserByIdpSubjectAsync</c> would be. It returns memberships of the named
+    /// tenant only, and the tenant predicate leads.</para>
+    ///
+    /// <para>Note this is <i>not</i> what the SQL read predicates use — those run an <c>EXISTS</c>
+    /// against <c>TeamMembers</c> directly so they cannot read a stale snapshot. This result feeds the
+    /// checks that happen outside SQL: write-team resolution, <c>GET /api/me</c>, and the endpoint role
+    /// gates.</para>
+    /// </summary>
+    public async Task<IReadOnlyList<TeamMember>> ListTeamMembershipsAsync(string tenantId, string principalId)
+    {
+        using var conn = _factory.CreateConnection();
+        var rows = await conn.QueryAsync<TeamMember>("""
+            SELECT TeamId, PrincipalId, TenantId, Role, CreatedAt
+            FROM TeamMembers
+            WHERE TenantId = @TenantId AND PrincipalId = @PrincipalId
+            """, new { TenantId = tenantId, PrincipalId = principalId });
+        return rows.ToList();
+    }
+
     /// <summary>Row shape for the Principal+User join; Dapper does not map reliably to ValueTuple.</summary>
     private sealed class UserPrincipalRow
     {

@@ -1,3 +1,4 @@
+using Orchestra.Data;
 using Orchestra.Domain.Models;
 
 namespace Orchestra.Api.Identity;
@@ -26,13 +27,15 @@ public sealed class RequestScope : IRequestScope
 {
     private readonly ICurrentPrincipal _principal;
     private readonly IAgentJobContext _agent;
+    private readonly PrincipalRepository _principals;
     private AccessScope? _cached;
     private bool _resolved;
 
-    public RequestScope(ICurrentPrincipal principal, IAgentJobContext agent)
+    public RequestScope(ICurrentPrincipal principal, IAgentJobContext agent, PrincipalRepository principals)
     {
         _principal = principal;
         _agent = agent;
+        _principals = principals;
     }
 
     public async Task<AccessScope?> GetAsync(CancellationToken ct = default)
@@ -44,18 +47,29 @@ public sealed class RequestScope : IRequestScope
         // statement about tenancy than anything the human path can produce.
         var agent = _agent.Current;
         if (agent is not null)
+        {
+            // An agent's reach comes from AgentGrants, not from team membership — agents are
+            // deliberately not children of the hierarchy they act on (ADR-16 decision 4). Its scope
+            // therefore carries no teams, and the read predicates resolve its access through the
+            // AgentGrants branch instead.
             return _cached = AccessScope.ForPrincipal(agent.TenantId, agent.AgentPrincipalId);
+        }
 
         var info = await _principal.GetAsync(ct);
         if (info is null) return _cached = null;
 
-        // Team membership lands in phase 6 along with the endpoint permission rules; until then a
-        // principal scope carries no teams, which is the restrictive reading rather than the permissive
-        // one. Writes therefore need an explicit team — see AccessScope.ResolveWriteTeamId.
+        var memberships = await _principals.ListTeamMembershipsAsync(info.Tenant.Id, info.Principal.Id);
+        var teamIds = memberships.Select(m => m.TeamId).ToArray();
+
+        // New rows land in the caller's first team when they have one, and fall back to the tenant's
+        // default team otherwise — which is what keeps a brand-new principal, provisioned just-in-time
+        // and not yet on any team, able to create anything at all. ResolveWriteTeamId throws rather
+        // than guessing if neither exists, because an un-teamed row is unreachable through team-scoped
+        // reads and failing at the write beats creating a row nobody can see.
         return _cached = AccessScope.ForPrincipal(
             info.Tenant.Id,
             info.Principal.Id,
-            teamIds: [],
-            writeTeamId: info.Tenant.DefaultTeamId);
+            teamIds: teamIds,
+            writeTeamId: teamIds.FirstOrDefault() ?? info.Tenant.DefaultTeamId);
     }
 }

@@ -58,6 +58,9 @@ builder.Services.AddScoped<TenantRepository>();
 builder.Services.AddScoped<PrincipalRepository>();
 builder.Services.AddScoped<AuditRepository>();
 builder.Services.AddScoped<AgentIdentityRepository>();
+builder.Services.AddScoped<TeamRepository>();
+builder.Services.AddScoped<SessionShareRepository>();
+builder.Services.AddScoped<ProjectGrantRepository>();
 // Resolves an id to its tenant for background work that has no request (phase 5). Singleton because
 // it depends only on the connection factory and holds no per-request state.
 builder.Services.AddSingleton<ISystemScopeFactory, SystemScopeFactory>();
