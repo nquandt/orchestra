@@ -1,7 +1,7 @@
 # HANDOFF — Orchestra: current state and the road to product-ready
 
 **Date:** 2026-07-31
-**Status:** access control phases 1–6 shipped (plus phase 8's CLI half), **and the local stack now runs end to end**. **19 commits on `main`, none pushed** — deliberately, see §4.
+**Status:** access control phases 1–6 shipped (plus phase 8's CLI half), **and the local stack now runs end to end**. **21 commits on `main`, none pushed** — deliberately, see §4.
 **This is the front door.** Start here. Everything else is linked from it.
 
 | Document | Covers |

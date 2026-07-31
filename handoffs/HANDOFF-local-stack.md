@@ -4,7 +4,7 @@
 **Date:** 2026-07-31
 **Spec of record:** [`spec/openspecs/local-stack.md`](../spec/openspecs/local-stack.md) — now 🟢 Delivered, and its **divergence register is the definition of what a green run means**
 **Predecessors:** [`HANDOFF-access-control-phase7.md`](HANDOFF-access-control-phase7.md) — still live; phase 7 is unstarted and its §3 still applies in full
-**State:** 19 commits on `main`, **none pushed**. See §5.
+**State:** 21 commits on `main`, **none pushed**. See §5.
 
 > The headline: the stack now runs, and running it found **four bugs that had compiled and passed
 > all 224 tests**. One made every request return 500 without an Azure account. One stopped an agent
