@@ -124,7 +124,6 @@ export async function runWorker(ctx: WorkerContext): Promise<void> {
       await reconcileAgentIdentities(
         cfg.repoDir,
         process.env.REPO_URL,
-        process.env.ORCHESTRA_COMMIT_SHA,
         { log: (msg) => ctx.log(msg), logError: (msg, err) => ctx.logError(msg, err) },
       );
     }

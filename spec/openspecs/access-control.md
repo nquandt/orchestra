@@ -154,13 +154,17 @@ Tenant lifecycle is **provisioning, not administration**. There is deliberately 
 Principals(Id PK, TenantId, Kind, DisplayName, Enabled, CreatedAt)
     Kind ∈ user | agent | system
 
-Users(PrincipalId PK/FK, IdpSubject UNIQUE, Email, LastSeenAt)
-AgentIdentities(PrincipalId PK/FK, Slug, OwnerTeamId NULL, Source, SourceRef,
+Users(PrincipalId PK/FK, TenantId, IdpSubject, Email, LastSeenAt)
+    UNIQUE(TenantId, IdpSubject)
+AgentIdentities(PrincipalId PK/FK, TenantId, Slug, OwnerTeamId NULL, Source, SourceRef,
                 CapabilitiesJson, Enabled)
     Source ∈ declared | managed
+    UNIQUE(TenantId, Slug)
 ```
 
-`Users.IdpSubject` is the `oid` claim for Entra; rows are just-in-time provisioned on first authenticated request. `AgentIdentities.OwnerTeamId` is nullable — **null means tenant-owned**, which is how a security-audit agent spanning every project is expressed without belonging to any team.
+`Users.IdpSubject` is the `oid` claim for Entra; rows are just-in-time provisioned on first authenticated request.
+
+`Users` carries its own `TenantId` and the subject is unique **per tenant**, not globally. An earlier draft wrote `IdpSubject UNIQUE` with no tenant column on `Users`, which would have prevented the same person existing in two tenants — the exact un-multi-tenantable trap this document warns about two sections later. The same reasoning applies to `AgentIdentities.Slug`. `AgentIdentities.OwnerTeamId` is nullable — **null means tenant-owned**, which is how a security-audit agent spanning every project is expressed without belonging to any team.
 
 The unification is the point: because grants key on `PrincipalId` rather than `UserId`, the query that decides whether a person may read a project is the same query that decides it for an agent.
 
@@ -345,6 +349,16 @@ Short token lifetimes collide with [session-attach.md](session-attach.md)'s deta
 - **Renewal re-resolves capabilities from the current identity.** Revoking an agent's capability or disabling its identity therefore takes effect within one TTL on every running job, without a revocation list. That makes the short TTL a feature rather than a tax — it is the revocation mechanism.
 
 Human user tokens and the API's own managed-identity paths are unchanged; this replaces only the worker credential.
+
+### Signing key
+
+Job tokens are HS256, signed with a symmetric key held in Key Vault as `job-token-signing-key` and read into configuration as `Orchestra:JobToken:SigningKey`. A symmetric key is sufficient because both minting and validation happen inside Orchestra's own trust boundary — the API mints, the API validates — so there is no third party needing a public key and no key distribution to stand up.
+
+Three operational properties follow, and all three are load-bearing:
+
+- **The key is created once and never rotated as a side effect of deploying.** Rotation invalidates every unexpired agent token simultaneously: running jobs lose API access mid-flight and *cannot recover*, because renewal requires presenting a currently-valid token. `deploy.sh` therefore generates the secret only when absent. Rotating deliberately means accepting that running jobs lose their credentials, so it belongs in a quiet window.
+- **A deployed environment without the key fails to start.** The alternative is worse than a crash: the API would come up healthy and hand every sandbox no credential, so agents would fail with scattered authorization errors far from the cause. Local development warns instead and runs without agent tokens.
+- **Auth wiring must be configured after Key Vault is loaded.** The key is a vault secret read eagerly when the token validation scheme is built, so registering authentication before the vault provider would make every deployed environment believe it had no key — silently, since that is also the valid local-development state.
 
 ## Governance
 

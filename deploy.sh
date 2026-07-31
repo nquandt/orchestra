@@ -17,6 +17,7 @@ set -euo pipefail
 #   ./deploy.sh --processor  # Processor image
 #   ./deploy.sh --entra      # Entra app role + Azure CLI pre-auth
 #   ./deploy.sh --db-access  # add your IP to SQL firewall + print AAD connection string
+#   ./deploy.sh --job-token-key # create the agent job-token signing key if absent (never rotates)
 #
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -64,6 +65,7 @@ ensure_aca_config() {
 }
 
 DO_INFRA=false; DO_WORKER=false; DO_API=false; DO_PROCESSOR=false; DO_ENTRA=false; DO_DB_ACCESS=false; DO_ALL=false
+DO_JOB_TOKEN_KEY=false
 DOCKER_FORCE_NO_CACHE=false
 DOCKER_ALLOW_API_CACHE=false
 if [ $# -eq 0 ]; then DO_ALL=true; fi
@@ -76,6 +78,7 @@ for arg in "$@"; do
     --processor)  DO_PROCESSOR=true ;;
     --entra)      DO_ENTRA=true ;;
     --db-access)  DO_DB_ACCESS=true ;;
+    --job-token-key) DO_JOB_TOKEN_KEY=true ;;
     --no-cache)   DOCKER_FORCE_NO_CACHE=true ;;
     --cache)      DOCKER_ALLOW_API_CACHE=true ;;
     --help|-h)
@@ -296,6 +299,48 @@ step_roles() {
   log "Sandbox roles assigned"
 }
 
+discover_kv() {
+  [ -n "${KV_NAME:-}" ] && return 0
+  KV_NAME=$(az keyvault list -g "$RG" --query "[0].name" -o tsv 2>/dev/null || true)
+  [ -n "$KV_NAME" ] || die "Could not find a Key Vault in $RG — run ./deploy.sh --infra first"
+}
+
+# Job-bound agent tokens (spec/openspecs/access-control.md).
+#
+# Created here rather than in Bicep, and ONLY when absent. Rotating this key invalidates every
+# unexpired agent token at once: running jobs lose API access mid-flight and cannot renew, because
+# renewal requires presenting a currently-valid token. Bicep's newGuid() would rotate on every
+# deployment, so the key is generated once and left alone.
+#
+# To rotate deliberately, delete the secret and redeploy during a quiet window — expect running
+# jobs to lose their credentials.
+JOB_TOKEN_KEY_ENSURED=false
+step_job_token_key() {
+  $JOB_TOKEN_KEY_ENSURED && return 0
+  require_deploy_config
+  discover_kv
+  log "=== Job token signing key ==="
+  JOB_TOKEN_KEY_ENSURED=true
+
+  if az keyvault secret show --vault-name "$KV_NAME" --name job-token-signing-key -o none 2>/dev/null; then
+    log "job-token-signing-key already present — leaving it alone (rotating it would break running jobs)"
+    return 0
+  fi
+
+  local KEY
+  # 48 bytes base64 -> comfortably over the 32-byte minimum HMAC-SHA256 requires.
+  KEY=$(openssl rand -base64 48 2>/dev/null | tr -d '\n') || die "openssl is required to generate the job token signing key"
+  [ ${#KEY} -ge 32 ] || die "Generated signing key is too short — refusing to continue"
+
+  az keyvault secret set \
+    --vault-name "$KV_NAME" \
+    --name job-token-signing-key \
+    --value "$KEY" \
+    -o none || die "Failed to set job-token-signing-key in $KV_NAME"
+
+  log "Generated job-token-signing-key in $KV_NAME (first deploy only)"
+}
+
 step_db_access() {
   require_deploy_config
   discover_db_env
@@ -361,6 +406,10 @@ except: pass" 2>/dev/null || true)
 
 step_api() {
   require_deploy_config
+  # The API fails fast at startup without this secret, so ensure it before rolling a revision —
+  # otherwise an image-only deploy (./deploy.sh --api, the common CI path) would ship a revision
+  # that cannot boot.
+  step_job_token_key
   log "=== API image ==="
   discover_acr
   az acr login --name "$ACR_NAME"
@@ -380,6 +429,8 @@ step_api() {
 
 step_processor() {
   require_deploy_config
+  # Same as the API: the Processor provisions jobs and refuses to start without the signing key.
+  step_job_token_key
   log "=== Processor image ==="
   discover_acr
   az acr login --name "$ACR_NAME"
@@ -504,6 +555,9 @@ maybe_step_entra() {
 if $DO_ALL; then
   step_infra
   step_roles
+  # Must precede step_api: the API reads Key Vault at startup, so the signing key has to
+  # exist before the new revision boots or it comes up unable to mint job tokens.
+  step_job_token_key
   step_worker
   step_api
   step_processor
@@ -512,6 +566,8 @@ if $DO_ALL; then
 else
   $DO_INFRA      && step_infra
   $DO_INFRA      && step_roles
+  $DO_INFRA      && step_job_token_key
+  $DO_JOB_TOKEN_KEY && step_job_token_key
   $DO_DB_ACCESS  && step_db_access
   $DO_WORKER     && step_worker
   $DO_API        && step_api

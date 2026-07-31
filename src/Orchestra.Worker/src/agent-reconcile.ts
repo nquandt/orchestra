@@ -10,6 +10,24 @@
  */
 
 import { loadAgentDefinitions } from "@orchestra/harness";
+import { execFileSync } from "node:child_process";
+
+/**
+ * The commit actually checked out, which is what the declarations were read at.
+ * Best-effort: provenance is worth recording but never worth failing a job over.
+ */
+export function resolveCommitSha(repoDir: string): string | undefined {
+  try {
+    const sha = execFileSync("git", ["rev-parse", "HEAD"], {
+      cwd: repoDir,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+    }).trim();
+    return sha || undefined;
+  } catch {
+    return undefined;
+  }
+}
 
 export interface ReconcileDeps {
   log: (msg: string) => void;
@@ -74,12 +92,13 @@ export function collectDeclarations(repoDir: string): DeclarationPayload[] {
 export async function reconcileAgentIdentities(
   repoDir: string,
   repoUrl: string,
-  commitSha: string | undefined,
   deps: ReconcileDeps,
 ): Promise<void> {
   const apiUrl = process.env.ORCA_API_URL;
   const token = process.env.ORCA_TOKEN;
   if (!apiUrl || !token || !repoUrl) return;
+
+  const commitSha = resolveCommitSha(repoDir);
 
   let declarations: DeclarationPayload[];
   try {

@@ -26,10 +26,6 @@ var shouldRegisterKeyVault = !string.IsNullOrEmpty(kvUri);
 
 builder.AddServiceDefaults();
 
-// --- Authentication & Authorization ---
-builder.AddOrchestraAuth();
-
-// Database: SQL Server required (Aspire Docker container locally, connection string in Azure).
 // Exception: the ADR-14 build-time OpenAPI document generator (Microsoft.Extensions.ApiDescription.Server)
 // loads this assembly and constructs the host in-process to inspect endpoint metadata, but never calls
 // app.Run() — so no real DB connection is ever opened. Detect that tool (it loads GetDocument.Insider
@@ -39,6 +35,13 @@ var isOpenApiDesignTimeBuild = AppDomain.CurrentDomain.GetAssemblies()
 
 if (shouldRegisterKeyVault && !isOpenApiDesignTimeBuild)
     builder.Configuration.AddAzureKeyVault(new Uri(kvUri), new DefaultAzureCredential());
+
+// --- Authentication & Authorization ---
+// MUST come after Key Vault registration: the job-token signing key is a Key Vault secret, and
+// AddOrchestraAuth reads it eagerly to configure the token validation scheme. Registering auth
+// first would read the key before the vault was loaded, so every deployed environment would come
+// up believing it had no signing key — minting no agent tokens, with nothing failing loudly.
+builder.AddOrchestraAuth(isDeployedEnvironment: shouldRegisterKeyVault && !isOpenApiDesignTimeBuild);
 
 var connStr = isOpenApiDesignTimeBuild
     ? "Server=.;Database=OrchestraDesignTime;Trusted_Connection=True;Encrypt=False;"

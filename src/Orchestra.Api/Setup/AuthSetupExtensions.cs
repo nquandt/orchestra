@@ -24,9 +24,37 @@ public static class AuthSetupExtensions
     /// </summary>
     public const string SelectorScheme = "OrchestraSelector";
 
-    public static void AddOrchestraAuth(this WebApplicationBuilder builder)
+    /// <param name="isDeployedEnvironment">
+    /// True when running against real infrastructure (Key Vault is configured). A deployed
+    /// environment without a job-token signing key cannot mint agent tokens at all, so it fails
+    /// fast here rather than starting up and silently handing every sandbox no credential.
+    /// </param>
+    public static void AddOrchestraAuth(this WebApplicationBuilder builder, bool isDeployedEnvironment = false)
     {
         var jobTokenOptions = JobTokenOptions.FromConfiguration(builder.Configuration);
+
+        if (!jobTokenOptions.IsConfigured && isDeployedEnvironment)
+        {
+            // Same fail-fast posture as the SQL connection string: a required secret being absent is
+            // a deployment error, and the symptom otherwise ("agents can't call the API") is far
+            // harder to diagnose than a refusal to start.
+            throw new InvalidOperationException(
+                "Job token signing key required. Agents authenticate with job-bound tokens signed by this key; " +
+                "without it no sandbox receives an API credential. Create it with: " +
+                "./deploy.sh --job-token-key  (or: az keyvault secret set --vault-name <vault> " +
+                "--name job-token-signing-key --value \"$(openssl rand -base64 48)\"). " +
+                "Rotating an existing key invalidates every unexpired agent token.");
+        }
+
+        if (!jobTokenOptions.IsConfigured)
+        {
+            // Local development: minting is skipped and sandboxes run without an API credential.
+            // Set Orchestra:JobToken:SigningKey in .env to exercise the agent path locally.
+            Console.WriteLine(
+                "[orchestra] WARNING: Orchestra:JobToken:SigningKey is not configured — " +
+                "job-bound agent tokens will not be minted and sandboxes will start without ORCA_TOKEN.");
+        }
+
         builder.Services.AddSingleton(jobTokenOptions);
 
         var auth = builder.Services.AddAuthentication(SelectorScheme);

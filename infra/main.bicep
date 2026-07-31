@@ -216,3 +216,9 @@ output workerMiClientId string = resolvedWorkerMiClientId
 output workerMiPrincipalId string = resolvedWorkerMiPrincipalId
 output apiFqdn string = container_apps.outputs.apiFqdn
 output sqlServerFqdn string = sql.outputs.sqlServerFqdn
+
+// Needed by deploy.sh to provision the job-token signing key (see step_job_token_key).
+// The secret is created there rather than here because Bicep has no way to generate a value once
+// and keep it stable across deployments — newGuid() would rotate it on every run, invalidating
+// every in-flight agent token.
+output keyVaultName string = keyvault.outputs.name

@@ -59,6 +59,25 @@ builder.Services.AddSingleton<JobPullRequestService>();
 var schedulerOptions = new SchedulerOptions();
 builder.Configuration.GetSection("Scheduler").Bind(schedulerOptions);
 builder.Services.AddSingleton(schedulerOptions);
+// Agent governance (phase 4). The Processor provisions jobs through the same JobProvisioner as the
+// API, so it mints job-bound tokens too and needs the same dependencies — without these, the first
+// scheduled job fails at DI resolution rather than at build time.
+builder.Services.AddScoped<AgentIdentityRepository>();
+
+var jobTokenOptions = JobTokenOptions.FromConfiguration(builder.Configuration);
+if (!jobTokenOptions.IsConfigured && !string.IsNullOrEmpty(kvUri))
+{
+    // The Processor provisions most jobs, so a missing key here means most sandboxes start with no
+    // API credential. Same fail-fast posture as the API rather than a warning nobody reads.
+    throw new InvalidOperationException(
+        "Job token signing key required. Agents authenticate with job-bound tokens signed by this key; " +
+        "without it no sandbox receives an API credential. Create it with: ./deploy.sh --job-token-key. " +
+        "Rotating an existing key invalidates every unexpired agent token.");
+}
+builder.Services.AddSingleton(jobTokenOptions);
+builder.Services.AddSingleton<JobTokenService>();
+builder.Services.AddScoped<JobCapabilityResolver>();
+
 builder.Services.AddScoped<JobProvisioner>();
 builder.Services.AddScoped<TaskSchedulerService>();
 
