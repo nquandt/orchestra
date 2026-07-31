@@ -57,7 +57,10 @@ export type Job = Schemas['Job'] & {
   model: string;
   status: string;
   createdAt: string;
+  costUsd: number;
 };
+
+export type JobUsageTotals = Required<Schemas['JobUsageTotals']>;
 
 export interface Model {
   id: string;
@@ -66,6 +69,14 @@ export interface Model {
 }
 
 export const DEFAULT_MODEL = 'gpt-5.4-nano';
+
+/** $0 shows as "$0.00"; sub-cent costs still show ("<$0.01") instead of rounding to $0.00. */
+export function formatCost(usd: number | string | undefined | null): string {
+  const n = Number(usd ?? 0);
+  if (n === 0) return '$0.00';
+  if (n < 0.01) return '<$0.01';
+  return `$${n.toFixed(2)}`;
+}
 
 // ---------------------------------------------------------------------------
 // Jobs
@@ -260,6 +271,12 @@ export async function fetchProjects(): Promise<Project[]> {
   return res.json();
 }
 
+/** Total cost/tokens across every job in this project (rolled up from all its tasks). */
+export async function fetchProjectUsage(id: string): Promise<JobUsageTotals> {
+  const res = await apiFetch(`/api/projects/${id}/usage`);
+  return res.json();
+}
+
 export async function createProject(req: {
   name: string;
   repoIds?: string[];
@@ -407,6 +424,12 @@ export async function refreshTasksPrStatus(filters?: {
 
 export async function fetchTask(id: string): Promise<AgentTask> {
   const res = await apiFetch(`/api/tasks/${id}`);
+  return res.json();
+}
+
+/** Total cost/tokens across every job (session) this task has run, past and present. */
+export async function fetchTaskUsage(id: string): Promise<JobUsageTotals> {
+  const res = await apiFetch(`/api/tasks/${id}/usage`);
   return res.json();
 }
 

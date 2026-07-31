@@ -27,6 +27,14 @@ public static class ProjectEndpoints
             .Produces<ProjectDto>()
             .Produces(StatusCodes.Status404NotFound);
 
+        app.MapGet("/api/projects/{id}/usage", async (string id, ProjectRepository projects, JobRepository jobs) =>
+        {
+            if (await projects.GetByIdAsync(id) is null) return Results.NotFound();
+            return Results.Ok(await jobs.GetUsageTotalsByProjectIdAsync(id));
+        })
+            .Produces<JobUsageTotals>()
+            .Produces(StatusCodes.Status404NotFound);
+
         app.MapGet("/api/repos/default-branch", async (
             string repoUrl,
             JobProjectService jobProjects,

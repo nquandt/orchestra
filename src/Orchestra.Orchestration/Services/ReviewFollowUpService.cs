@@ -16,8 +16,6 @@ namespace Orchestra.Orchestration.Services;
 /// </summary>
 public static class ReviewFollowUp
 {
-    public const string SystemCreatedBy = "system:review-loop";
-
     public static bool ShouldCreate(AgentTask task, Job job, IEnumerable<AgentTask> existingChildren)
     {
         if (string.IsNullOrEmpty(job.TaskId)) return false;
@@ -25,11 +23,12 @@ public static class ReviewFollowUp
 
         // Never review a review: reviewer-role tasks and loop-created tasks don't fan out again.
         if (RoleRegistry.ReviewerId.Equals(task.RoleId?.Trim(), StringComparison.OrdinalIgnoreCase)) return false;
-        if (task.CreatedBy == SystemCreatedBy) return false;
+        if (task.ActorType == ActorTypes.System && task.ActorId == SystemActors.ReviewLoop) return false;
 
         // One open review task per engineer task — no duplicates on event redelivery.
         return !existingChildren.Any(c =>
-            c.CreatedBy == SystemCreatedBy
+            c.ActorType == ActorTypes.System
+            && c.ActorId == SystemActors.ReviewLoop
             && !TaskStatuses.IsAny(c.Status, TaskStatuses.Completed, TaskStatuses.Failed, TaskStatuses.Cancelled));
     }
 
@@ -61,7 +60,10 @@ public static class ReviewFollowUp
             Priority = task.Priority,
             RoleId = RoleRegistry.ReviewerId,
             Mode = "auto-continue",
-            CreatedBy = SystemCreatedBy,
+            ActorType = ActorTypes.System,
+            ActorId = SystemActors.ReviewLoop,
+            Origin = Origins.Processor,
+            CreatedBy = "system:review-loop",
         };
     }
 }

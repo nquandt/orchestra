@@ -10,12 +10,15 @@ import {
   runTask,
   approveTask,
   fetchTaskJobs,
+  fetchTaskUsage,
   fetchProjects,
   fetchModels,
   refreshTasksPrStatus,
+  formatCost,
   DEFAULT_MODEL,
   type AgentTask,
   type Job,
+  type JobUsageTotals,
   type TaskStatus,
   type CreateTaskRequest,
   type UpdateTaskRequest,
@@ -286,6 +289,7 @@ function TaskDetailModal({
   const [showComplete, setShowComplete] = useState(false);
   const [showFail, setShowFail] = useState(false);
   const [jobHistory, setJobHistory] = useState<Job[]>([]);
+  const [usage, setUsage] = useState<JobUsageTotals | null>(null);
   const [model, setModel] = useState('');
   const [models, setModels] = useState<Model[]>([]);
   const [projectId, setProjectId] = useState('');
@@ -298,14 +302,16 @@ function TaskDetailModal({
       setError(null);
       setModel('');
       try {
-        const [t, jobs, projectList, modelList] = await Promise.all([
+        const [t, jobs, jobsUsage, projectList, modelList] = await Promise.all([
           fetchTask(taskId),
           fetchTaskJobs(taskId),
+          fetchTaskUsage(taskId),
           fetchProjects(),
           fetchModels(),
         ]);
         if (cancelled) return;
         setTask(t);
+        setUsage(jobsUsage);
         setTitle(t.title);
         setDescription(t.description ?? '');
         setStatus(t.status);
@@ -566,14 +572,14 @@ function TaskDetailModal({
               )}
 
               {jobHistory.length > 0 && (
-                <Field label={`Job runs (${jobHistory.length})`}>
+                <Field label={`Job runs (${jobHistory.length}) · Total cost: ${formatCost(usage?.costUsd)}`}>
                   <div style={{ display: 'flex', flexDirection: 'column', gap: '0.35rem' }}>
                     {jobHistory.map((j) => (
                       <div key={j.id} style={{ fontSize: '0.8rem' }}>
                         <Link to="/jobs/$jobId" params={{ jobId: j.id }} style={{ color: '#58a6ff' }}>
                           {j.id}
                         </Link>
-                        <span style={{ color: '#8b949e' }}> · {j.status} · {j.model}</span>
+                        <span style={{ color: '#8b949e' }}> · {j.status} · {j.model} · {formatCost(j.costUsd)}</span>
                       </div>
                     ))}
                   </div>
@@ -670,38 +676,54 @@ function Field({ label, children }: { label: string; children: React.ReactNode }
 }
 
 function TaskCreatedBy({ task, compact = false }: { task: AgentTask; compact?: boolean }) {
-  const agentJobId =
-    task.sourceJob?.id ??
-    (task.createdBy?.toLowerCase().startsWith('agent:') ? task.createdBy.slice(6) : null);
-
-  if (agentJobId) {
-    const label = task.sourceJob?.model || agentJobId;
-    return (
-      <span>
-        {!compact && 'Created by '}
-        {compact && 'via '}
-        <Link
-          to="/jobs/$jobId"
-          params={{ jobId: agentJobId }}
-          style={{ color: '#58a6ff' }}
-          title={task.sourceJob?.promptPreview || undefined}
-          onClick={(e) => e.stopPropagation()}
-        >
-          {label}
-        </Link>
-        {task.sourceJob && !compact && (
-          <span style={{ color: '#6e7681' }}> ({agentJobId})</span>
-        )}
-      </span>
-    );
+  // Handle agent-created tasks: user structured field (phase 3+) takes priority over legacy CreatedBy parsing
+  if (task.actorType === 'agent') {
+    const jobId = task.triggeredByJobId;
+    if (jobId && task.sourceJob) {
+      const label = task.sourceJob.model || jobId;
+      return (
+        <span>
+          {!compact && 'Created by '}
+          {compact && 'via '}
+          <Link
+            to="/jobs/$jobId"
+            params={{ jobId }}
+            style={{ color: '#58a6ff' }}
+            title={task.sourceJob.promptPreview || undefined}
+            onClick={(e) => e.stopPropagation()}
+          >
+            {label}
+          </Link>
+          {task.sourceJob && !compact && (
+            <span style={{ color: '#6e7681' }}> ({jobId})</span>
+          )}
+        </span>
+      );
+    }
+    // Fallback when sourceJob is not populated
+    return <span>{compact ? 'via agent' : 'Created by agent'}</span>;
   }
 
-  const createdByLabel =
-    task.createdBy === 'cli' ? 'CLI' :
-    task.createdBy === 'dashboard' ? 'dashboard' :
-    task.createdBy || 'unknown';
+  // Handle system-created tasks: render the actor id (review-loop, failure-loop, job-continuation)
+  if (task.actorType === 'system') {
+    const systemActorName =
+      task.actorId === 'review-loop' ? 'review loop' :
+      task.actorId === 'failure-loop' ? 'failure loop' :
+      task.actorId === 'job-continuation' ? 'job continuation' :
+      task.actorId || 'system';
+    return <span>{compact ? `by ${systemActorName}` : `Created by ${systemActorName}`}</span>;
+  }
 
-  return <span>{compact ? `by ${createdByLabel}` : `Created by ${createdByLabel}`}</span>;
+  // Default: user-created task (actorType === 'user' or unset in phase 3).
+  // TODO(phase 8): show the person's display name. actorId is an opaque 12-char principal id,
+  // so rendering it raw is worse than the generic label — resolving it needs the principal
+  // lookup that arrives with the team/grant UI.
+  if (task.actorType === 'user' || !task.actorType) {
+    const userLabel = task.origin === 'cli' ? 'CLI' : 'dashboard';
+    return <span>{compact ? `by ${userLabel}` : `Created by ${userLabel}`}</span>;
+  }
+
+  return <span>{compact ? 'by unknown' : 'Created by unknown'}</span>;
 }
 
 function CreateTaskForm({ onCreated }: { onCreated: () => void }) {

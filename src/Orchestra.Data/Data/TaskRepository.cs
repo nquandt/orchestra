@@ -73,10 +73,12 @@ public class TaskRepository
             INSERT INTO Tasks (Id, ProjectId, ParentId, AssignedJobId, Title, Description,
                 Status, Priority, RoleId, Mode, DependencyIds, DependencyRule,
                 ResultSummary, ResultArtifacts, SessionId, GitBranch,
+                ActorType, ActorId, TriggeredByJobId, Origin,
                 CreatedBy, CreatedAt, StartedAt, CompletedAt)
             VALUES (@Id, @ProjectId, @ParentId, @AssignedJobId, @Title, @Description,
                 @Status, @Priority, @RoleId, @Mode, @DependencyIds, @DependencyRule,
                 @ResultSummary, @ResultArtifacts, @SessionId, @GitBranch,
+                @ActorType, @ActorId, @TriggeredByJobId, @Origin,
                 @CreatedBy, @CreatedAt, @StartedAt, @CompletedAt)
             """, task);
     }

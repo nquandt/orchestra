@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { fetchJob, cancelJob, archiveJob, sendHitlResponse, followUpJob, steerJob, createJobPr, type Job } from '../services/api';
+import { fetchJob, cancelJob, archiveJob, sendHitlResponse, followUpJob, steerJob, createJobPr, formatCost, type Job } from '../services/api';
 import { TranscriptFeed } from '../components/TranscriptFeed';
 import { useJobTranscript } from '../hooks/useJobTranscript';
 import { usePolling } from '../hooks/usePolling';
@@ -184,6 +184,7 @@ export function JobView({ jobId, onBack }: { jobId: string; onBack: () => void }
           <span>🌿 {job.workBranch ?? job.branch}</span>
           {job.gitCommitSha && <span title="Pushed commit">📌 {job.gitCommitSha.slice(0, 7)}</span>}
           <span>🤖 {messages.find(m => m.role === 'assistant')?.model || transcript.model || job.model}</span>
+          <span title={`${job.inputTokens ?? 0} in / ${job.outputTokens ?? 0} out tokens`}>💵 {formatCost(job.costUsd)}</span>
           {job.errorMessage && <span style={{ color: '#ef4444' }}>❌ {job.errorMessage}</span>}
           {job.taskId && (
             <span style={{ marginLeft: 'auto', display: 'flex', gap: '0.5rem', alignItems: 'center' }}>

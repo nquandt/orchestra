@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import {
-  createProject, fetchModels, fetchProjects, fetchRepos, updateProject,
+  createProject, fetchModels, fetchProjects, fetchProjectUsage, fetchRepos, formatCost, updateProject,
   type Model, type Project, type Repo,
 } from '../services/api';
 
@@ -12,8 +12,16 @@ export function ProjectsPage() {
   const [models, setModels] = useState<Model[]>([]);
   const [showForm, setShowForm] = useState(false);
   const [editing, setEditing] = useState<Project | null>(null);
+  const [costByProject, setCostByProject] = useState<Record<string, number>>({});
 
-  const load = async () => setProjects(await fetchProjects());
+  const load = async () => {
+    const list = await fetchProjects();
+    setProjects(list);
+    const totals = await Promise.all(list.map((p) => fetchProjectUsage(p.id).catch(() => null)));
+    setCostByProject(Object.fromEntries(
+      list.map((p, i) => [p.id, Number(totals[i]?.costUsd ?? 0)]),
+    ));
+  };
 
   useEffect(() => {
     load();
@@ -54,6 +62,7 @@ export function ProjectsPage() {
             <th style={th}>Repos</th>
             <th style={th}>Default model</th>
             <th style={th}>Default mode</th>
+            <th style={th}>Cost</th>
             <th style={th}>Created</th>
             <th style={th}>Actions</th>
           </tr>
@@ -84,6 +93,7 @@ export function ProjectsPage() {
               </td>
               <td style={td}>{p.defaultModel}</td>
               <td style={td}>{p.defaultMode}</td>
+              <td style={td}>{formatCost(costByProject[p.id])}</td>
               <td style={td}>{new Date(p.createdAt).toLocaleDateString()}</td>
               <td style={td}>
                 {p.id !== ROOT_PROJECT_ID && (
@@ -93,7 +103,7 @@ export function ProjectsPage() {
             </tr>
           ))}
           {projects.length === 0 && (
-            <tr><td colSpan={6} style={{ ...td, textAlign: 'center', color: '#888' }}>No projects yet</td></tr>
+            <tr><td colSpan={7} style={{ ...td, textAlign: 'center', color: '#888' }}>No projects yet</td></tr>
           )}
         </tbody>
       </table>

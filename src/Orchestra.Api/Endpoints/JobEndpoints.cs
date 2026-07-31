@@ -1,6 +1,7 @@
 using System.Text.Json;
 using Azure.Messaging.ServiceBus;
 using Microsoft.AspNetCore.Mvc;
+using Orchestra.Api.Identity;
 using Orchestra.Api.Services;
 using Orchestra.Data;
 using Orchestra.Domain.Models;
@@ -110,12 +111,16 @@ public static class JobEndpoints
             JobRepository jobs,
             JobProjectService jobProjects,
             JobProvisioningService provisioner,
-            TaskRepository tasks) =>
+            TaskRepository tasks,
+            ICurrentPrincipal currentPrincipal) =>
         {
             // Jobs are autonomous runs; interactive remote sessions have their own
             // surface (ADR: sessions are not jobs — see spec/openspecs/remote-sessions.md).
             if (!string.IsNullOrEmpty(req.SessionKind))
                 return Results.BadRequest(new { error = "Jobs are autonomous runs — create interactive sessions via POST /api/sessions" });
+
+            // Resolve the current principal for actor attribution (phase 5: will be required; phase 3: falls back gracefully).
+            var principal = await currentPrincipal.GetAsync(default);
 
             // If a job is created from the UI (i.e. not linked to an existing task), we
             // auto-create a synthetic task so the job is fully attributable.
@@ -127,6 +132,9 @@ public static class JobEndpoints
                 ProjectId = string.IsNullOrEmpty(req.ProjectId) ? RootProject.Id : req.ProjectId,
                 RoleId = req.RoleId,
                 Mode = "auto-continue",
+                ActorType = ActorTypes.User,
+                ActorId = principal?.Principal.Id,
+                Origin = Origins.Dashboard,
                 CreatedBy = "dashboard",
                 Status = TaskStatuses.Ready,
             };
@@ -143,6 +151,9 @@ public static class JobEndpoints
                 Model = req.Model ?? OrchestraDefaults.Model,
                 ProjectId = req.ProjectId,
                 CredentialName = req.CredentialName,
+                ActorType = ActorTypes.User,
+                ActorId = principal?.Principal.Id,
+                Origin = Origins.Dashboard,
                 Status = JobStatuses.Queued,
             };
             await jobs.CreateAsync(job);

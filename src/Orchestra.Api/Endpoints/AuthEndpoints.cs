@@ -1,4 +1,5 @@
 using System.Text.Json;
+using Orchestra.Api.Identity;
 using Orchestra.Domain.Models;
 
 namespace Orchestra.Api.Endpoints;
@@ -24,6 +25,32 @@ public static class AuthEndpoints
 
         // --- Health ---
         app.MapGet("/api/health", () => new { service = "Orchestra.Api", status = "running" }).AllowAnonymous();
+
+        // --- Current principal (identity, tenant, teams, roles, capabilities) ---
+        app.MapGet("/api/me", GetCurrentPrincipal);
+    }
+
+    private static async Task<IResult> GetCurrentPrincipal(ICurrentPrincipal currentPrincipal, CancellationToken ct)
+    {
+        var info = await currentPrincipal.GetAsync(ct);
+        if (info == null)
+            return Results.Unauthorized();
+
+        var response = new MeResponse(
+            PrincipalId: info.Principal.Id,
+            DisplayName: info.Principal.DisplayName,
+            Email: info.User.Email,
+            Tenant: new MeResponseTenant(
+                Id: info.Tenant.Id,
+                Name: info.Tenant.Name,
+                Slug: info.Tenant.Slug,
+                Mode: info.Tenant.Mode,
+                Status: info.Tenant.Status),
+            Teams: [],     // Empty in phase 1
+            Roles: [],     // Empty in phase 1
+            Capabilities: []); // Empty in phase 1
+
+        return Results.Ok(response);
     }
 
     public static void MapModels(IEndpointRouteBuilder app)

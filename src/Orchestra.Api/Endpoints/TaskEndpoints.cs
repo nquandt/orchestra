@@ -1,5 +1,6 @@
 using System.Text.Json;
 using Microsoft.AspNetCore.Mvc;
+using Orchestra.Api.Identity;
 using Orchestra.Api.Services;
 using Orchestra.Data;
 using Orchestra.Domain.Models;
@@ -13,7 +14,7 @@ public static class TaskEndpoints
 {
     public static void Map(IEndpointRouteBuilder app)
     {
-        app.MapPost("/api/tasks", async (CreateTaskRequest req, TaskRepository tasks, ProjectRepository projects, JobRepository jobs, JobEventPublisher eventPublisher) =>
+        app.MapPost("/api/tasks", async (CreateTaskRequest req, TaskRepository tasks, ProjectRepository projects, JobRepository jobs, JobEventPublisher eventPublisher, ICurrentPrincipal currentPrincipal) =>
         {
             var projectId = RootProject.Resolve(req.ProjectId);
             if (!RootProject.IsRoot(projectId))
@@ -22,6 +23,18 @@ public static class TaskEndpoints
                 if (project is null)
                     return Results.BadRequest(new ErrorResponse($"Project not found: {projectId}"));
             }
+
+            // Resolve the current principal for actor attribution (phase 5: will be required; phase 3: falls back gracefully).
+            var principal = await currentPrincipal.GetAsync(default);
+
+            // TODO(phase 4): delete this translation. Agents currently self-report their originating
+            // job by posting CreatedBy="agent:{jobId}", which is exactly the assertion job-bound tokens
+            // replace — once the token carries a signed job_id claim, read it from there and stop
+            // trusting the body. Until then, dropping this mapping would silently lose agent
+            // provenance: nothing else populates TriggeredByJobId, so every agent-created task would
+            // render as user-created with no source job.
+            var agentJobId = ParseLegacyAgentCreatedBy(req.CreatedBy);
+            var isAgent = agentJobId is not null;
 
             var task = new AgentTask
             {
@@ -34,6 +47,10 @@ public static class TaskEndpoints
                 DependencyIds = req.DependencyIds != null ? string.Join(",", req.DependencyIds) : null,
                 DependencyRule = req.DependencyRule ?? "all",
                 Priority = req.Priority ?? 100,
+                ActorType = isAgent ? ActorTypes.Agent : ActorTypes.User,
+                ActorId = principal?.Principal.Id,
+                TriggeredByJobId = agentJobId,
+                Origin = isAgent ? Origins.Agent : Origins.Dashboard,
                 CreatedBy = string.IsNullOrEmpty(req.CreatedBy) ? "dashboard" : req.CreatedBy,
                 Status = (req.DependencyIds == null || req.DependencyIds.Length == 0)
                     ? TaskStatuses.Ready
@@ -49,9 +66,8 @@ public static class TaskEndpoints
                 await eventPublisher.PublishTaskScheduleAsync(task.Id, "task-created");
 
             Job? sourceJob = null;
-            var createdByJobId = ParseAgentJobId(task.CreatedBy);
-            if (createdByJobId is not null)
-                sourceJob = await jobs.GetByIdAsync(createdByJobId);
+            if (task.TriggeredByJobId is not null)
+                sourceJob = await jobs.GetByIdAsync(task.TriggeredByJobId);
             return Results.Created($"/api/tasks/{task.Id}", ToTaskDto(task, sourceJob));
         })
             .Produces<TaskDto>(StatusCodes.Status201Created)
@@ -65,14 +81,14 @@ public static class TaskEndpoints
             var list = (await tasks.ListAsync(projectId, status, roleId, parentId)).ToList();
 
             var jobIds = list
-                .SelectMany(t => new[] { ParseAgentJobId(t.CreatedBy), t.AssignedJobId })
+                .SelectMany(t => new[] { t.TriggeredByJobId, t.AssignedJobId })
                 .Where(id => id is not null)
                 .Cast<string>()
                 .Distinct();
             var jobMap = await jobs.GetByIdsAsync(jobIds);
             return Results.Ok(list.Select(t =>
             {
-                jobMap.TryGetValue(ParseAgentJobId(t.CreatedBy) ?? "", out var sourceJob);
+                jobMap.TryGetValue(t.TriggeredByJobId ?? "", out var sourceJob);
                 jobMap.TryGetValue(t.AssignedJobId ?? "", out var assignedJob);
                 return ToTaskDto(t, sourceJob, assignedJob: assignedJob);
             }));
@@ -104,9 +120,8 @@ public static class TaskEndpoints
             var childrenCount = await tasks.CountChildrenAsync(id);
             Job? sourceJob = null;
             Job? assignedJob = null;
-            var createdByJobId = ParseAgentJobId(task.CreatedBy);
-            if (createdByJobId is not null)
-                sourceJob = await jobs.GetByIdAsync(createdByJobId);
+            if (task.TriggeredByJobId is not null)
+                sourceJob = await jobs.GetByIdAsync(task.TriggeredByJobId);
             if (!string.IsNullOrEmpty(task.AssignedJobId))
                 assignedJob = await jobs.GetByIdAsync(task.AssignedJobId);
             return Results.Ok(ToTaskDto(task, sourceJob, childrenCount, assignedJob));
@@ -311,9 +326,8 @@ public static class TaskEndpoints
             provisioner.StartProvisioning(job.Id);
 
             Job? sourceJob = null;
-            var createdByJobId = ParseAgentJobId(task.CreatedBy);
-            if (createdByJobId is not null)
-                sourceJob = await jobs.GetByIdAsync(createdByJobId);
+            if (task.TriggeredByJobId is not null)
+                sourceJob = await jobs.GetByIdAsync(task.TriggeredByJobId);
 
             return Results.Created($"/api/jobs/{job.Id}", new { job, task = ToTaskDto(task, sourceJob) });
         });
@@ -355,9 +369,23 @@ public static class TaskEndpoints
             if (await tasks.GetByIdAsync(id) is null) return Results.NotFound();
             return Results.Ok(await jobs.ListByTaskIdAsync(id));
         });
+
+        app.MapGet("/api/tasks/{id}/usage", async (string id, TaskRepository tasks, JobRepository jobs) =>
+        {
+            if (await tasks.GetByIdAsync(id) is null) return Results.NotFound();
+            return Results.Ok(await jobs.GetUsageTotalsByTaskIdAsync(id));
+        })
+            .Produces<JobUsageTotals>()
+            .Produces(StatusCodes.Status404NotFound);
     }
 
-    private static string? ParseAgentJobId(string? createdBy)
+    /// <summary>
+    /// Translates the legacy <c>CreatedBy="agent:{jobId}"</c> wire convention into a job id.
+    /// This is a boundary translation of a client-supplied string, NOT the internal provenance
+    /// representation — storage is the structured actor columns. Removed in phase 4, when the
+    /// job-bound token's signed <c>job_id</c> claim replaces this self-assertion.
+    /// </summary>
+    private static string? ParseLegacyAgentCreatedBy(string? createdBy)
     {
         if (string.IsNullOrEmpty(createdBy)) return null;
         if (!createdBy.StartsWith("agent:", StringComparison.OrdinalIgnoreCase)) return null;
@@ -402,7 +430,11 @@ public static class TaskEndpoints
                 assignedJob.PrUrl,
                 assignedJob.PrId,
                 assignedJob.PrStatus,
-                assignedJob.PrProvider));
+                assignedJob.PrProvider),
+            task.ActorType,
+            task.ActorId,
+            task.TriggeredByJobId,
+            task.Origin);
 
     private static string MergeTaskArtifacts(string? existing, string[] incoming)
     {

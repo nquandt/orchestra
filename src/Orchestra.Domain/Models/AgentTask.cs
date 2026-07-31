@@ -18,6 +18,10 @@ public class AgentTask
     public string? ResultArtifacts { get; set; }
     public string? SessionId { get; set; }
     public string? GitBranch { get; set; }
+    public string? ActorType { get; set; }
+    public string? ActorId { get; set; }
+    public string? TriggeredByJobId { get; set; }
+    public string? Origin { get; set; }
     public string CreatedBy { get; set; } = string.Empty;
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
     public DateTime? StartedAt { get; set; }

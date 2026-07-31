@@ -65,7 +65,8 @@ public class ReviewFollowUpTests
     public void Never_reviews_a_loop_created_task()
     {
         var task = EngineerTask();
-        task.CreatedBy = ReviewFollowUp.SystemCreatedBy;
+        task.ActorType = ActorTypes.System;
+        task.ActorId = SystemActors.ReviewLoop;
         Assert.False(ReviewFollowUp.ShouldCreate(task, JobWithPr(), []));
     }
 
@@ -76,7 +77,8 @@ public class ReviewFollowUpTests
         {
             ParentId = "t1",
             Status = TaskStatuses.Ready,
-            CreatedBy = ReviewFollowUp.SystemCreatedBy,
+            ActorType = ActorTypes.System,
+            ActorId = SystemActors.ReviewLoop,
         };
         Assert.False(ReviewFollowUp.ShouldCreate(EngineerTask(), JobWithPr(), [open]));
     }
@@ -88,7 +90,8 @@ public class ReviewFollowUpTests
         {
             ParentId = "t1",
             Status = TaskStatuses.Completed,
-            CreatedBy = ReviewFollowUp.SystemCreatedBy,
+            ActorType = ActorTypes.System,
+            ActorId = SystemActors.ReviewLoop,
         };
         Assert.True(ReviewFollowUp.ShouldCreate(EngineerTask(), JobWithPr(), [done]));
     }
@@ -119,7 +122,10 @@ public class ReviewFollowUpTests
         Assert.Equal(task.Priority, review.Priority);
         Assert.Equal("auto-continue", review.Mode);
         Assert.Equal(TaskStatuses.Ready, review.Status);
-        Assert.Equal(ReviewFollowUp.SystemCreatedBy, review.CreatedBy);
+        Assert.Equal(ActorTypes.System, review.ActorType);
+        Assert.Equal(SystemActors.ReviewLoop, review.ActorId);
+        Assert.Equal(Origins.Processor, review.Origin);
+        Assert.Equal("system:review-loop", review.CreatedBy);
 
         Assert.Contains(task.Title, review.Title);
         Assert.Contains(job.PrUrl!, review.Description);

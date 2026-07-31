@@ -78,6 +78,39 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/me": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description OK */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/models": {
         parameters: {
             query?: never;
@@ -1667,6 +1700,50 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/tasks/{id}/usage": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    id: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description OK */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["JobUsageTotals"];
+                    };
+                };
+                /** @description Not Found */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/projects": {
         parameters: {
             query?: never;
@@ -1817,6 +1894,50 @@ export interface paths {
                 };
             };
         };
+        trace?: never;
+    };
+    "/api/projects/{id}/usage": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    id: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description OK */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["JobUsageTotals"];
+                    };
+                };
+                /** @description Not Found */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
         trace?: never;
     };
     "/api/repos/default-branch": {
@@ -2371,6 +2492,10 @@ export interface components {
             resultArtifacts?: null | string;
             sessionId?: null | string;
             gitBranch?: null | string;
+            actorType?: null | string;
+            actorId?: null | string;
+            triggeredByJobId?: null | string;
+            origin?: null | string;
             createdBy?: string;
             /** Format: date-time */
             createdAt?: string;
@@ -2489,6 +2614,10 @@ export interface components {
             /** Format: int32 */
             containerPort?: number | string;
             credentialName?: null | string;
+            actorType?: null | string;
+            actorId?: null | string;
+            triggeredByJobId?: null | string;
+            origin?: null | string;
             createdBy?: null | string;
             /** Format: date-time */
             createdAt?: string;
@@ -2510,6 +2639,16 @@ export interface components {
             prStatusCheckedAt?: null | string;
             isArchived?: boolean;
             sessionKind?: null | string;
+            /** Format: int64 */
+            inputTokens?: number | string;
+            /** Format: int64 */
+            outputTokens?: number | string;
+            /** Format: int64 */
+            cacheReadTokens?: number | string;
+            /** Format: int64 */
+            cacheWriteTokens?: number | string;
+            /** Format: double */
+            costUsd?: number | string;
             reposJson?: null | string;
         };
         JobEvent: {
@@ -2528,6 +2667,18 @@ export interface components {
             data: string;
             /** Format: date-time */
             createdAt: string;
+        };
+        JobUsageTotals: {
+            /** Format: int64 */
+            inputTokens?: number | string;
+            /** Format: int64 */
+            outputTokens?: number | string;
+            /** Format: int64 */
+            cacheReadTokens?: number | string;
+            /** Format: int64 */
+            cacheWriteTokens?: number | string;
+            /** Format: double */
+            costUsd?: number | string;
         };
         JsonElement: unknown;
         NoteTaskRequest: {
@@ -2635,6 +2786,10 @@ export interface components {
             childrenCount: null | number | string;
             sourceJob: null | components["schemas"]["TaskSourceJobDto"];
             assignedJob: null | components["schemas"]["TaskAssignedJobDto"];
+            actorType: null | string;
+            actorId: null | string;
+            triggeredByJobId: null | string;
+            origin: null | string;
         };
         TaskSourceJobDto: {
             id: string;

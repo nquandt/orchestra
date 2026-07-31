@@ -124,6 +124,8 @@ Tasks carry a `roleId` that determines which agent configuration executes them.
 3. **Scheduler picks up task** — loads the role's system prompt, skills, tools, and model preference into the agent session
 4. **Agent executes within role constraints** — the role's `allowedActions` are enforced by the task API (e.g., an engineer can `create_task` but not `approve_task`)
 
+> **Where `allowedActions` gets enforced (ADR-16).** [openspecs/access-control.md](openspecs/access-control.md) gives this its first real enforcement point. Agent *identity capabilities* are the durable, per-principal ceiling checked at the API; `allowedActions` is per-task intent; the effective set is the **intersection**, computed when the job's token is minted. So a Reviewer role running on an identity that lacks `pr.merge` cannot merge no matter what the role says, and an identity holding `pr.merge` still cannot merge while executing a Reviewer task. That also means the "Reviewer read-only enforcement" note above is answered by capability subtraction at the API rather than by blocking edit tools in the sandbox — diff-capture-as-PR-suggestions remains the complement for changes a reviewer produces anyway.
+
 ### Custom roles
 
 Projects can define custom roles beyond the builtins:

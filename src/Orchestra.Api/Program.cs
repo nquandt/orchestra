@@ -1,6 +1,7 @@
 using Azure.Identity;
 using Azure.Messaging.ServiceBus;
 using Orchestra.Api.Endpoints;
+using Orchestra.Api.Identity;
 using Orchestra.Api.Services;
 using Orchestra.Api.Setup;
 using Orchestra.Data;
@@ -50,9 +51,27 @@ builder.Services.AddScoped<JobEventRepository>();
 builder.Services.AddScoped<ProjectRepository>();
 builder.Services.AddScoped<RepoRepository>();
 builder.Services.AddScoped<TaskRepository>();
+builder.Services.AddScoped<TenantRepository>();
+builder.Services.AddScoped<PrincipalRepository>();
+builder.Services.AddScoped<AuditRepository>();
 builder.Services.AddScoped<JobProjectService>();
 builder.Services.AddScoped<JobSummarizer>();
 builder.Services.AddScoped<AiSummaryGenerator>();
+
+// Tenancy and identity resolution
+builder.Services.AddHttpContextAccessor();
+builder.Services.AddSingleton<ITenantIdentityResolver, EntraTenantIdentityResolver>();
+builder.Services.AddScoped<ICurrentPrincipal, CurrentPrincipal>();
+
+// Bind and configure TenancyOptions from Orchestra:Tenancy
+builder.Services.Configure<TenancyOptions>(builder.Configuration.GetSection("Orchestra:Tenancy"));
+var tenancyOptions = builder.Configuration.GetSection("Orchestra:Tenancy").Get<TenancyOptions>() ?? new TenancyOptions();
+// Skip validation during ADR-14 design-time build (see isOpenApiDesignTimeBuild above)
+if (!isOpenApiDesignTimeBuild)
+{
+    tenancyOptions.Validate(); // Fail fast on misconfiguration at startup
+}
+builder.Services.AddSingleton(tenancyOptions);
 
 // Sandbox service
 if (builder.Configuration["Sandbox:Provider"] == "aca" ||

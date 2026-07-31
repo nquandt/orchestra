@@ -8,7 +8,9 @@ Orchestra uses **managed identity everywhere**. No static credentials are stored
 
 ## Entra ID Authentication
 
-All user-facing surfaces (web app, CLI) require authentication against the Orchestra Entra ID app registration. Any valid member of the configured tenant can use the platform — no explicit role assignment is required.
+All user-facing surfaces (web app, CLI) require authentication against the Orchestra Entra ID app registration.
+
+> **Authorization is not yet implemented.** Today any valid member of the configured tenant can use the platform *and see everything in it* — no explicit role assignment is required and no row is scoped to anyone. The access model that fixes this (principals, teams, per-project grants, private-by-default sessions, agent capability + spend governance) is specified in [openspecs/access-control.md](openspecs/access-control.md) and recorded as ADR-16. Sections below describing roles or ownership enforcement are marked with their current status.
 
 ### App Registration Setup (Azure Portal)
 
@@ -251,14 +253,27 @@ AzureAd__TenantId=<tenant-id>
 AzureAd__ClientId=<client-id>
 ```
 
-### Roles (Future)
+### Authorization (planned — ADR-16)
 
-Currently any authenticated member of the tenant has full access. To add role-based restrictions later:
+Currently any authenticated member of the tenant has full access to every resource. The replacement is **not** Entra app roles: coarse tenant-wide roles (`Orchestra.User` / `Orchestra.Admin`) cannot express "this team's projects", "this session is private", or "this agent may read but not open PRs", and they put membership management in the Azure Portal rather than in the product.
 
-1. Define App Roles in the app registration manifest (e.g. `Orchestra.User`, `Orchestra.Admin`)
-2. Assign users or groups to roles in Azure Portal → Enterprise Applications → your app → Users and Groups
-3. Add `.RequireRole("Orchestra.User")` to the fallback authorization policy or individual endpoints
-4. The `roles` claim will be present in the JWT automatically
+Instead, [openspecs/access-control.md](openspecs/access-control.md) specifies application-level authorization:
+
+- **Tenants** are the isolation boundary. One codebase runs two postures: `shared` (multi-tenant public host) and `dedicated` (pinned to one tenant, rejecting all others at authentication, with its own deployment, database, Service Bus, and sandbox pool). Tenancy resolves from the IdP tenant claim — never from a header, path, or body — and the tenant predicate applies in *both* modes, so `dedicated` isolation never depends on the code that enforces it.
+- **Principals** — one table for humans and agent identities, so both flow through identical authorization code.
+- **Teams** own projects; jobs, tasks, and events inherit project access. Cross-team access is an explicit per-project grant.
+- **Visibility defaults key on the actor** — human remote sessions are private (widened only by an explicit share: `viewer` watches, `collaborator` may steer), while agent and system jobs default to team-visible so a fleet can be supervised.
+- **Agent identities** are declared in `.orchestra/agents/*.md` and reconciled from the repo — so widening an agent's authority is a reviewable PR — with grants at `tenant`, `team`, or `project` scope, a default-deny capability set, and spend/rate caps.
+- **An append-only audit log** records authority changes (grants, capabilities, limits, shares, cap breaches, non-human merges), answering what a principal was permitted to do at a past moment.
+- **Enforcement is in the data layer** — every repository call takes a required `AccessScope`, so unauthorized rows are unreachable by construction rather than by remembering an endpoint check.
+
+The Entra token remains the authentication input: `tid` maps to a `Tenants` row and `oid` to a `Principals` row provisioned just-in-time on first sight. All provider-specific claim handling sits behind a single `ITenantIdentityResolver`, so today's registration (switched to multi-tenant) covers `dedicated` deployments, and the shared host's self-serve broker (WorkOS AuthKit) slots in behind the same seam later — with the Entra-direct path retained permanently for sovereign or air-gapped deployments that will not accept an external auth dependency. See also the [worker credential change](#worker-sandbox-tokens-planned) below.
+
+### Worker sandbox tokens (planned — ADR-16)
+
+The shared `Orchestra.Worker` app-role token described above is a single machine credential: identical for every job, carrying no user claim, granting the full API surface, and bounded by nothing. A sandbox that asserts a different `ORCA_JOB_ID` is indistinguishable from one that does not.
+
+ADR-16 replaces it with short-lived **job-bound tokens** minted at sandbox provision time, whose subject is the acting agent identity's principal and whose claims pin `tenant_id`, `job_id`, and the resolved capability set. The persistent identity carries governance and audit continuity; the per-job token carries binding and blast radius.
 
 ---
 
@@ -373,7 +388,7 @@ ACA Sandboxes support header injection on egress (the token-swap pattern). In V2
 |--------|-----------|
 | Agent executes malicious code | Sandbox isolation (hardware microVM), deny-default egress |
 | Exfiltrate credentials from sandbox | No credentials on disk; managed identity tokens are ephemeral and scoped |
-| User accesses another user's jobs | Orchestrator enforces `userId` ownership on all job operations |
+| User accesses another user's jobs | ⚠️ **Not mitigated today** — every authenticated tenant member can read and steer every job and session. Planned: repository-level access scoping per [openspecs/access-control.md](openspecs/access-control.md) (ADR-16) |
 | Prompt injection via repo content | Out of scope for MVP — document as known risk |
 | Sandbox escape | ACA Sandbox hardware isolation (hypervisor-level), not just container |
 

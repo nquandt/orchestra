@@ -14,8 +14,6 @@ namespace Orchestra.Orchestration.Services;
 /// </summary>
 public static class FailureFollowUp
 {
-    public const string SystemCreatedBy = "system:failure-loop";
-
     public static bool ShouldCreate(AgentTask task, Job job, IEnumerable<AgentTask> existingChildren)
     {
         if (string.IsNullOrEmpty(job.TaskId)) return false;
@@ -24,7 +22,8 @@ public static class FailureFollowUp
         // One open failure follow-up per task — no piles of duplicates on redelivery
         // or repeated failures.
         return !existingChildren.Any(c =>
-            c.CreatedBy == SystemCreatedBy
+            c.ActorType == ActorTypes.System
+            && c.ActorId == SystemActors.FailureLoop
             && !TaskStatuses.IsAny(c.Status, TaskStatuses.Completed, TaskStatuses.Failed, TaskStatuses.Cancelled));
     }
 
@@ -59,7 +58,10 @@ public static class FailureFollowUp
             Priority = task.Priority,
             RoleId = task.RoleId,
             Mode = "wait-for-human",
-            CreatedBy = SystemCreatedBy,
+            ActorType = ActorTypes.System,
+            ActorId = SystemActors.FailureLoop,
+            Origin = Origins.Processor,
+            CreatedBy = "system:failure-loop",
         };
     }
 }

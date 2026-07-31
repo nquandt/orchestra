@@ -10,7 +10,7 @@ import type { FoundryConfig, FoundryRateLimitConfig } from "../config/foundry-co
 import { makeTokenGetter } from "./foundry-auth.js";
 import { ProviderHttpError, RateLimitError, parseRetryAfterMs, computeRateLimitDelayMs } from "./errors.js";
 import type { ModelProvider, StreamTurnCallback } from "./model-provider.js";
-import type { ContentBlock, Message, ModelInfo, StopReason, ToolDefinition } from "../types.js";
+import type { ContentBlock, Message, ModelInfo, StopReason, TokenUsage, ToolDefinition } from "../types.js";
 
 interface Deployment {
   name: string;
@@ -181,6 +181,7 @@ export class FoundryClient implements ModelProvider {
     const tcIndexToContentIdx = new Map<number, number>();
     const tcJsonBufs = new Map<number, string>();
     const tcIds = new Map<number, string>();
+    let usage: TokenUsage | undefined;
 
     for await (const data of parseSSE(response.body!.getReader())) {
       let chunk: any;
@@ -188,6 +189,13 @@ export class FoundryClient implements ModelProvider {
         chunk = JSON.parse(data);
       } catch {
         continue;
+      }
+      if (chunk.usage) {
+        usage = {
+          inputTokens: chunk.usage.prompt_tokens ?? 0,
+          outputTokens: chunk.usage.completion_tokens ?? 0,
+          cacheReadTokens: chunk.usage.prompt_tokens_details?.cached_tokens,
+        };
       }
       const choice = chunk.choices?.[0];
       if (!choice?.delta) continue;
@@ -229,7 +237,7 @@ export class FoundryClient implements ModelProvider {
       else if (choice.finish_reason === "tool_calls") stopReason = "toolUse";
     }
 
-    return { role: "assistant", content, stopReason, model: model.id };
+    return { role: "assistant", content, stopReason, model: model.id, usage };
   }
 
   private async streamAnthropic(
@@ -262,6 +270,7 @@ export class FoundryClient implements ModelProvider {
     let stopReason: StopReason = "stop";
     const blockIndices = new Map<number, number>();
     const tcJsonBufs = new Map<number, string>();
+    let usage: TokenUsage | undefined;
 
     for await (const data of parseSSE(response.body!.getReader())) {
       let event: any;
@@ -269,6 +278,17 @@ export class FoundryClient implements ModelProvider {
         event = JSON.parse(data);
       } catch {
         continue;
+      }
+      if (event.type === "message_start") {
+        const u = event.message?.usage;
+        if (u) {
+          usage = {
+            inputTokens: u.input_tokens ?? 0,
+            outputTokens: u.output_tokens ?? 0,
+            cacheReadTokens: u.cache_read_input_tokens,
+            cacheWriteTokens: u.cache_creation_input_tokens,
+          };
+        }
       }
       if (event.type === "content_block_start") {
         const cb = event.content_block;
@@ -303,10 +323,13 @@ export class FoundryClient implements ModelProvider {
         if (sr === "end_turn" || sr === "stop_sequence") stopReason = "stop";
         else if (sr === "max_tokens") stopReason = "length";
         else if (sr === "tool_use") stopReason = "toolUse";
+        if (event.usage?.output_tokens !== undefined && usage) {
+          usage = { ...usage, outputTokens: event.usage.output_tokens };
+        }
       }
     }
 
-    return { role: "assistant", content, stopReason, model: model.id };
+    return { role: "assistant", content, stopReason, model: model.id, usage };
   }
 }
 

@@ -91,6 +91,11 @@ public class JobContinuationTests
         Assert.Equal(JobStatuses.Queued, continued.Status);
         Assert.Null(continued.PrUrl);
         Assert.Null(continued.GitCommitSha);
+        // Verify the structured actor fields (phase 3)
+        Assert.Equal(ActorTypes.System, continued.ActorType);
+        Assert.Equal(SystemActors.JobContinuation, continued.ActorId);
+        Assert.Equal(source.Id, continued.TriggeredByJobId);
+        Assert.Equal(Origins.Processor, continued.Origin);
     }
 
     [Fact]

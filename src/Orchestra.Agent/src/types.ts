@@ -4,9 +4,17 @@ export type ContentBlock =
   | { type: "text"; text: string }
   | { type: "toolCall"; id: string; name: string; arguments: Record<string, unknown> };
 
+/** Token usage for one assistant turn, as reported by the provider. */
+export interface TokenUsage {
+  inputTokens: number;
+  outputTokens: number;
+  cacheReadTokens?: number;
+  cacheWriteTokens?: number;
+}
+
 export type Message =
   | { role: "user"; content: string }
-  | { role: "assistant"; content: ContentBlock[]; stopReason: StopReason; errorMessage?: string; model?: string }
+  | { role: "assistant"; content: ContentBlock[]; stopReason: StopReason; errorMessage?: string; model?: string; usage?: TokenUsage }
   | { role: "toolResult"; toolCallId: string; content: string; isError: boolean };
 
 export type StopReason = "stop" | "length" | "toolUse" | "error" | "aborted";

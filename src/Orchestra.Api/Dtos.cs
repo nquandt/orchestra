@@ -49,7 +49,8 @@ record TaskDto(
     string? DependencyIds, string DependencyRule, string? ResultSummary, string? ResultArtifacts,
     string? SessionId, string? GitBranch, string CreatedBy, DateTime CreatedAt,
     DateTime? StartedAt, DateTime? CompletedAt, int? ChildrenCount,
-    TaskSourceJobDto? SourceJob, TaskAssignedJobDto? AssignedJob);
+    TaskSourceJobDto? SourceJob, TaskAssignedJobDto? AssignedJob,
+    string? ActorType, string? ActorId, string? TriggeredByJobId, string? Origin);
 record JobEventLogEntryDto(string Id, string JobId, string EventType, string Data, DateTime CreatedAt);
 record ReconcileResponse(bool Reconciled, Orchestra.Domain.Models.Job Job, string? PrUrl);
 record CreatePrResponse(string Url, int? PrId, string? Provider, bool Existing);
@@ -57,3 +58,10 @@ record PrCommentResponse(string PrUrl);
 record CreatedJobResponse(Orchestra.Domain.Models.Job Job, Orchestra.Domain.Models.AgentTask Task);
 record DefaultBranchResponse(string Branch, string Source);
 record ErrorResponse(string Error);
+
+// --- Identity and authorization (phase 1) ---
+record MeResponseTenant(string Id, string Name, string Slug, string Mode, string Status);
+record MeResponse(
+    string PrincipalId, string DisplayName, string? Email,
+    MeResponseTenant Tenant,
+    string[] Teams, string[] Roles, string[] Capabilities);

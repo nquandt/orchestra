@@ -60,7 +60,8 @@ public class FailureFollowUpTests
         {
             ParentId = "t1",
             Status = TaskStatuses.Ready,
-            CreatedBy = FailureFollowUp.SystemCreatedBy,
+            ActorType = ActorTypes.System,
+            ActorId = SystemActors.FailureLoop,
         };
         Assert.False(FailureFollowUp.ShouldCreate(FailedTask(), FailedJob(), [open]));
     }
@@ -72,7 +73,8 @@ public class FailureFollowUpTests
         {
             ParentId = "t1",
             Status = TaskStatuses.Failed,
-            CreatedBy = FailureFollowUp.SystemCreatedBy,
+            ActorType = ActorTypes.System,
+            ActorId = SystemActors.FailureLoop,
         };
         Assert.True(FailureFollowUp.ShouldCreate(FailedTask(), FailedJob(), [done]));
     }
@@ -106,7 +108,10 @@ public class FailureFollowUpTests
         Assert.Equal(task.Priority, followUp.Priority);
         Assert.Equal("wait-for-human", followUp.Mode);
         Assert.Equal(TaskStatuses.Ready, followUp.Status);
-        Assert.Equal(FailureFollowUp.SystemCreatedBy, followUp.CreatedBy);
+        Assert.Equal(ActorTypes.System, followUp.ActorType);
+        Assert.Equal(SystemActors.FailureLoop, followUp.ActorId);
+        Assert.Equal(Origins.Processor, followUp.Origin);
+        Assert.Equal("system:failure-loop", followUp.CreatedBy);
 
         Assert.Contains(task.Title, followUp.Title);
         Assert.Contains(job.Id, followUp.Description);

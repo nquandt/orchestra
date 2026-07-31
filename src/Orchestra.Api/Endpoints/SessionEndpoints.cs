@@ -1,5 +1,6 @@
 using Azure.Messaging.ServiceBus;
 using Microsoft.AspNetCore.Mvc;
+using Orchestra.Api.Identity;
 using Orchestra.Api.Services;
 using Orchestra.Data;
 using Orchestra.Domain.Models;
@@ -27,7 +28,8 @@ public static class SessionEndpoints
             JobProjectService jobProjects,
             JobProvisioningService provisioner,
             RepoRepository repos,
-            TaskRepository tasks) =>
+            TaskRepository tasks,
+            ICurrentPrincipal currentPrincipal) =>
         {
             // Repo resolution (web-portal-agent.md Phase W3/W4): RepoIds (registry) wins,
             // then the CLI's RepoUrl; neither = a repo-less session (no clone, no git
@@ -65,6 +67,9 @@ public static class SessionEndpoints
             if (hasRepo && RepoBranchResolver.IsDefaultBranch(req.Branch))
                 return Results.BadRequest(new ErrorResponse("Sessions require an explicit non-default branch"));
 
+            // Resolve the current principal for actor attribution (phase 5: will be required; phase 3: falls back gracefully).
+            var principal = await currentPrincipal.GetAsync(default);
+
             // Synthetic task keeps the session attributable on the task board.
             var syntheticTask = new AgentTask
             {
@@ -72,6 +77,9 @@ public static class SessionEndpoints
                 Description = "",
                 ProjectId = string.IsNullOrEmpty(req.ProjectId) ? RootProject.Id : req.ProjectId,
                 Mode = "interactive",
+                ActorType = ActorTypes.User,
+                ActorId = principal?.Principal.Id,
+                Origin = Origins.Cli,
                 CreatedBy = "remote-session",
                 Status = TaskStatuses.Ready,
             };
@@ -89,6 +97,9 @@ public static class SessionEndpoints
                 Model = req.Model ?? OrchestraDefaults.Model,
                 ProjectId = req.ProjectId,
                 CredentialName = credentialName,
+                ActorType = ActorTypes.User,
+                ActorId = principal?.Principal.Id,
+                Origin = Origins.Cli,
                 Status = JobStatuses.Queued,
                 SessionKind = JobSessionKinds.Remote,
             };

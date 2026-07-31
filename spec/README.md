@@ -34,6 +34,7 @@
 | [events-feed-ui.md](events-feed-ui.md) | Global events activity feed UI spec |
 | [ui-navigation.md](ui-navigation.md) | Web UI routing architecture, version display, navigation patterns |
 | [cli.md](cli.md) | `orca` CLI spec — agent-facing command interface for task management, git, and dogfooding |
+| [openspecs/access-control.md](openspecs/access-control.md) | OpenSpec for tenancy + authorization — shared/dedicated tenants, principals, teams, declarative agent identities, capability + spend governance, audit log |
 | [openspecs/agent-definitions.md](openspecs/agent-definitions.md) | OpenSpec for agent definitions — file-defined model+prompt bundles selectable from `/model` |
 | [openspecs/experimental-ast-aware-edit-tool.md](openspecs/experimental-ast-aware-edit-tool.md) | OpenSpec for an experimental AST-aware edit tool for the agent runtime |
 | [openspecs/ripgrep-search-tool.md](openspecs/ripgrep-search-tool.md) | OpenSpec for evaluating ripgrep as a future replacement for grep |
@@ -42,6 +43,7 @@
 | [openspecs/sessions-web-ui.md](openspecs/sessions-web-ui.md) | OpenSpec for the web UI sessions view — live transcript via shared event-reducer |
 | [decisions.md](decisions.md) | Open questions, ADRs, trade-off log |
 | [deploy-ci.md](deploy-ci.md) | GitHub Actions deploy (OIDC, secrets, workflow) |
+| [../HANDOFF-access-control.md](../HANDOFF-access-control.md) | Implementation handoff for ADR-16 — phased plan, invariants, gotchas, product calls |
 | [TODO-public-ification.md](TODO-public-ification.md) | Checklist before public GitHub repo + JSR publish |
 
 ---

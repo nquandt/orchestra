@@ -1,0 +1,132 @@
+using Dapper;
+using Orchestra.Domain.Models;
+
+namespace Orchestra.Data;
+
+public class PrincipalRepository
+{
+    private readonly IDbConnectionFactory _factory;
+
+    public PrincipalRepository(IDbConnectionFactory factory) => _factory = factory;
+
+    /// <summary>
+    /// Get a user principal by IdpSubject within a specific tenant. Joins Principal and User.
+    /// Returns null if not found or if the principal is not of kind "user".
+    /// Critical: every query must include TenantId predicate.
+    /// </summary>
+    public async Task<(Principal, User)?> GetUserByIdpSubjectAsync(string tenantId, string idpSubject)
+    {
+        using var conn = _factory.CreateConnection();
+        var row = await conn.QueryFirstOrDefaultAsync<UserPrincipalRow>("""
+            SELECT p.Id AS PrincipalId, p.DisplayName, p.Enabled, p.CreatedAt,
+                   u.Email, u.LastSeenAt
+            FROM Principals p
+            INNER JOIN Users u ON p.Id = u.PrincipalId AND p.TenantId = u.TenantId
+            WHERE p.TenantId = @TenantId AND p.Kind = 'user' AND u.IdpSubject = @IdpSubject
+            """, new { TenantId = tenantId, IdpSubject = idpSubject });
+
+        if (row is null) return null;
+
+        var principal = new Principal
+        {
+            Id = row.PrincipalId,
+            TenantId = tenantId,
+            Kind = PrincipalKinds.User,
+            DisplayName = row.DisplayName,
+            Enabled = row.Enabled,
+            CreatedAt = row.CreatedAt
+        };
+
+        var user = new User
+        {
+            PrincipalId = row.PrincipalId,
+            TenantId = tenantId,
+            IdpSubject = idpSubject,
+            Email = row.Email,
+            LastSeenAt = row.LastSeenAt
+        };
+
+        return (principal, user);
+    }
+
+    /// <summary>
+    /// Get a principal by id within a specific tenant.
+    /// Critical: every query must include TenantId predicate.
+    /// </summary>
+    public async Task<Principal?> GetByIdAsync(string tenantId, string principalId)
+    {
+        using var conn = _factory.CreateConnection();
+        return await conn.QueryFirstOrDefaultAsync<Principal>("""
+            SELECT * FROM Principals WHERE TenantId = @TenantId AND Id = @Id
+            """, new { TenantId = tenantId, Id = principalId });
+    }
+
+    /// <summary>
+    /// Update a user principal's LastSeenAt timestamp (called on each authenticated request).
+    /// </summary>
+    public async Task TouchLastSeenAsync(string tenantId, string principalId)
+    {
+        using var conn = _factory.CreateConnection();
+        await conn.ExecuteAsync("""
+            UPDATE Users SET LastSeenAt = @LastSeenAt
+            WHERE TenantId = @TenantId AND PrincipalId = @PrincipalId
+            """, new { TenantId = tenantId, PrincipalId = principalId, LastSeenAt = DateTime.UtcNow });
+    }
+
+    /// <summary>Row shape for the Principal+User join; Dapper does not map reliably to ValueTuple.</summary>
+    private sealed class UserPrincipalRow
+    {
+        public string PrincipalId { get; set; } = string.Empty;
+        public string DisplayName { get; set; } = string.Empty;
+        public bool Enabled { get; set; }
+        public DateTime CreatedAt { get; set; }
+        public string? Email { get; set; }
+        public DateTime? LastSeenAt { get; set; }
+    }
+
+    /// <summary>
+    /// Find a tenant ID by the subject's first known User row (before tenant is known).
+    ///
+    /// This is the one deliberately tenant-unscoped query in the system. It runs before a tenant is known
+    /// and is reachable only from tenant resolution (see ICurrentPrincipal resolution algorithm step 3b).
+    /// It returns only a tenant id, never tenant data, and is safe because discovering a tenant from a
+    /// subject's existing registration does not leak cross-tenant data.
+    /// </summary>
+    public async Task<string?> FindTenantIdBySubjectAsync(string idpSubject)
+    {
+        using var conn = _factory.CreateConnection();
+        return await conn.QueryFirstOrDefaultAsync<string?>("""
+            SELECT TenantId FROM Users WHERE IdpSubject = @IdpSubject
+            """, new { IdpSubject = idpSubject });
+    }
+
+    /// <summary>
+    /// Create a user principal and corresponding user record in one transaction.
+    /// Critical: every operation must include TenantId predicate.
+    /// </summary>
+    public async Task CreateUserPrincipalAsync(Principal principal, User user)
+    {
+        using var conn = _factory.CreateConnection();
+        conn.Open();
+        using var txn = conn.BeginTransaction();
+        try
+        {
+            await conn.ExecuteAsync("""
+                INSERT INTO Principals (Id, TenantId, Kind, DisplayName, Enabled, CreatedAt)
+                VALUES (@Id, @TenantId, @Kind, @DisplayName, @Enabled, @CreatedAt)
+                """, principal, transaction: txn);
+
+            await conn.ExecuteAsync("""
+                INSERT INTO Users (PrincipalId, TenantId, IdpSubject, Email, LastSeenAt)
+                VALUES (@PrincipalId, @TenantId, @IdpSubject, @Email, @LastSeenAt)
+                """, user, transaction: txn);
+
+            txn.Commit();
+        }
+        catch
+        {
+            txn.Rollback();
+            throw;
+        }
+    }
+}

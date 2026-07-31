@@ -171,6 +171,12 @@ public class JobEventProcessor : BackgroundService
             if (evt.EventType == "worker.started") return;
         }
 
+        if (evt.EventType == "message_end")
+        {
+            await TryUpdateJobModelAsync(evt, jobs);
+            await TryAccumulateUsageAsync(evt, jobs);
+        }
+
         // Lifecycle handling — only terminal events from worker process exit
         if (evt.EventType == "job.cancelled")
         {
@@ -471,6 +477,10 @@ public class JobEventProcessor : BackgroundService
             model = startedModel.GetString();
         else if (evt.EventType == "assistant_message" && doc.RootElement.TryGetProperty("model", out var msgModel))
             model = msgModel.GetString();
+        else if (evt.EventType == "message_end"
+            && doc.RootElement.TryGetProperty("message", out var msg)
+            && msg.TryGetProperty("model", out var endModel))
+            model = endModel.GetString();
 
         if (string.IsNullOrWhiteSpace(model)) return;
 
@@ -480,6 +490,32 @@ public class JobEventProcessor : BackgroundService
 
         job.Model = modelId;
         await jobs.UpdateAsync(job);
+    }
+
+    /// <summary>Reads message.usage from a "message_end" event and accumulates it onto the job's running totals.</summary>
+    private static async Task TryAccumulateUsageAsync(JobEventMessage evt, JobRepository jobs)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(evt.Data ?? "{}");
+            if (!doc.RootElement.TryGetProperty("message", out var msg)) return;
+            if (!msg.TryGetProperty("usage", out var usage) || usage.ValueKind != JsonValueKind.Object) return;
+
+            long Read(string name) =>
+                usage.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.Number ? v.GetInt64() : 0;
+
+            var inputTokens = Read("inputTokens");
+            var outputTokens = Read("outputTokens");
+            var cacheReadTokens = Read("cacheReadTokens");
+            var cacheWriteTokens = Read("cacheWriteTokens");
+            if (inputTokens == 0 && outputTokens == 0 && cacheReadTokens == 0 && cacheWriteTokens == 0) return;
+
+            await jobs.IncrementUsageAsync(evt.JobId, inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens);
+        }
+        catch (JsonException)
+        {
+            // Malformed usage payload — skip accumulation rather than failing the whole event.
+        }
     }
 
     private async Task TryDeleteSandboxAsync(IServiceScope scope, Job job, CancellationToken ct)

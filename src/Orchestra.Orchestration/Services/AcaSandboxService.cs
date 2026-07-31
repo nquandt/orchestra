@@ -206,6 +206,9 @@ public class AcaSandboxService : ISandboxService
 
         // Persist job identity for the worker entrypoint.
         AddEnv("ORCHESTRA_JOB_ID", job.Id);
+        // TODO(phase 8): JOB_CREATED_BY is a worker-facing contract used to detect continuation jobs
+        // (config.ts resolveMaxToolSteps). Keep it populated for now; remove after the worker contract
+        // is updated to use the typed actor fields instead.
         if (!string.IsNullOrEmpty(job.CreatedBy))
             AddEnv("JOB_CREATED_BY", job.CreatedBy);
 

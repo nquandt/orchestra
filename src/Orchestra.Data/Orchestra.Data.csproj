@@ -16,8 +16,11 @@
   </ItemGroup>
 
   <ItemGroup>
-    <!-- Embed SQL migration scripts as assembly resources -->
-    <EmbeddedResource Include="Migrations\**\*.sql" />
+    <!-- Embed SQL migration scripts as assembly resources.
+         archive/ holds the pre-baseline 001..015 chain, kept for history only (ADR-16 §12).
+         The glob is recursive, so without this exclusion the archived scripts would still be
+         embedded and DbUp would still run them. -->
+    <EmbeddedResource Include="Migrations\**\*.sql" Exclude="Migrations\**\archive\**\*.sql" />
   </ItemGroup>
 
   <ItemGroup>

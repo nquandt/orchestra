@@ -185,6 +185,10 @@ Caps apply at provision time (before sandbox create). Scheduler **must not** pro
 | `projectMaxConcurrentJobs` | 5 | ✅ implemented | Per repo/project (`Scheduler:ProjectMaxConcurrentJobs`) |
 | `featureMaxConcurrentJobs` | 3 | planned (P3) | Parallel sandboxes per active feature |
 | `userMaxConcurrentJobs` | 2 | planned (P4) | Per human who kicked off work (abuse guard) |
+| `tenantMaxConcurrentJobs` | per tenant | planned (ADR-16) | Prerequisite for shared hosting — on a multi-tenant deployment, `globalMaxConcurrentJobs` is exactly what one tenant can consume. See [openspecs/access-control.md](openspecs/access-control.md#shared-host-capacity) |
+| `tenantMaxTokensPerMinute` | per tenant | planned (ADR-16) | Shared Foundry TPM quota binds before sandbox quota does, and a monthly spend cap is the wrong timescale for it |
+
+> **Admission control (ADR-16).** Runtime caps alone do not make a shared pool safe: a tenant *under* its own cap can still exhaust subscription quota and fail another tenant's provision. Tenant onboarding therefore checks the sum of provisioned caps against subscription and Foundry quota under a configured oversubscription ratio — a pricing input as much as an ops setting. Details in [openspecs/access-control.md](openspecs/access-control.md#shared-host-capacity).
 
 ### Scheduler behavior when limits hit (implemented, ADR-15)
 

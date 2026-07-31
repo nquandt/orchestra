@@ -35,9 +35,11 @@ Ordered by dependency:
 6. **Session attach/detach** — quit the TUI without killing the session; `--attach` + `orca session list` reconnect with full transcript rehydration. Also the first real exercise of the mid-session collaboration loop (pull session branch → push edit → `[[remote-sync]]` hint next turn) against the deployment. Spec: [openspecs/session-attach.md](openspecs/session-attach.md).
 7. **Sessions web UI** — `/sessions` list + live transcript detail view via the shared event-reducer (doubles as the `JobView` reducer migration). Spec: [openspecs/sessions-web-ui.md](openspecs/sessions-web-ui.md).
 
+8. **Access control + tenancy** — the platform is currently single-trust-domain: every authenticated user can read and steer every project, job, task, and session, and worker sandboxes share one unbounded credential. Introduces tenants (one codebase, `shared` multi-tenant host or `dedicated` tenant-locked deployment), principals covering users *and* agents, teams, per-project grants, actor-based visibility defaults, structured provenance, an authority audit log, and declarative agent identities with default-deny capabilities and spend caps. **Sequenced governance-first** — capability and budget enforcement land before human sharing UX, because the factory risk is an unattended agent's blast radius, not a colleague reading a session. Prerequisite for hosting anyone but ourselves. Spec: [openspecs/access-control.md](openspecs/access-control.md).
+
 ## Later — Autonomy scaffolding
 
-- **Task decomposition by a PO-role agent** — schema-supported already (`parentId`, `createdBy: agent:<jobId>`); gated on limits + scheduler being solid.
+- **Task decomposition by a PO-role agent** — schema-supported already (`parentId`, plus agent provenance — `createdBy: agent:<jobId>` today, `ActorType`/`TriggeredByJobId` after [openspecs/access-control.md](openspecs/access-control.md)); gated on limits + scheduler being solid.
 - **Memory loop** — agents *read* prior task notes / ADRs relevant to a new task (start naive: inject recent notes for the project into the prompt).
 - **Behavior-tier evals as the regression gate for agent changes** — extend [behaviors/README.md](behaviors/README.md) tiers; agent changes should not merge without behavior tests, same as code changes.
 - **Multi-provider models** via the existing `ModelProvider` seam (Foundry is currently the only real provider; `ScriptedProvider` proves the seam works).

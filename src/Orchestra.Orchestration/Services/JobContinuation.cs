@@ -49,6 +49,12 @@ public static class JobContinuation
             Model = string.IsNullOrWhiteSpace(model) ? source.Model : model!.Trim(),
             Prompt = prompt,
             WorkBranch = workBranch,
+            // TriggeredByJobId captures the relationship: this job is a continuation of source job.
+            // ActorType='system' indicates it was created by platform automation, not by an agent or user.
+            ActorType = ActorTypes.System,
+            ActorId = SystemActors.JobContinuation,
+            TriggeredByJobId = source.Id,
+            Origin = Origins.Processor,
             CreatedBy = $"{ContinuedFromPrefix}{source.Id}",
             ReposJson = source.ReposJson,
             Status = JobStatuses.Queued,

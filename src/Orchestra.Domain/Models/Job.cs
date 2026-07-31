@@ -14,6 +14,10 @@ public class Job
     public string? ContainerHost { get; set; }
     public int ContainerPort { get; set; } = 8765;
     public string? CredentialName { get; set; }
+    public string? ActorType { get; set; }
+    public string? ActorId { get; set; }
+    public string? TriggeredByJobId { get; set; }
+    public string? Origin { get; set; }
     public string? CreatedBy { get; set; }
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
     public DateTime? StartedAt { get; set; }
@@ -31,6 +35,13 @@ public class Job
     public bool IsArchived { get; set; }
     /// <summary>Null/absent = autonomous job; <see cref="JobSessionKinds.Remote"/> = interactive remote session.</summary>
     public string? SessionKind { get; set; }
+
+    /// <summary>Cumulative token usage and cost across all turns of this job. Cost is priced using the current Model.</summary>
+    public long InputTokens { get; set; }
+    public long OutputTokens { get; set; }
+    public long CacheReadTokens { get; set; }
+    public long CacheWriteTokens { get; set; }
+    public decimal CostUsd { get; set; }
 
     /// <summary>
     /// Multi-repo snapshot (JSON list of <see cref="JobRepo"/>). Null = legacy
@@ -59,6 +70,16 @@ public record JobRepo(string Name, string Url, string Branch, string? Credential
 {
     public static readonly System.Text.Json.JsonSerializerOptions JsonOptions =
         new(System.Text.Json.JsonSerializerDefaults.Web);
+}
+
+/// <summary>Aggregated token usage/cost across a set of jobs (one task's jobs, or one project's jobs).</summary>
+public class JobUsageTotals
+{
+    public long InputTokens { get; set; }
+    public long OutputTokens { get; set; }
+    public long CacheReadTokens { get; set; }
+    public long CacheWriteTokens { get; set; }
+    public decimal CostUsd { get; set; }
 }
 
 public static class JobSessionKinds

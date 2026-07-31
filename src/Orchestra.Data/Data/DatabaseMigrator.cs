@@ -9,29 +9,6 @@ public static class DatabaseMigrator
     private const string ScriptPrefix = "Orchestra.Data.Migrations.SqlServer.";
     private const string LegacyScriptPrefix = "Orchestra.Shared.Migrations.SqlServer.";
 
-    /// <summary>
-    /// Optional existence probe per script file. When the probe returns true and the script
-    /// is not yet in SchemaVersions, we pre-seed the journal (brownfield / ADR-13 rename).
-    /// </summary>
-    private static readonly (string File, string ExistsSql)[] SeedMarkers =
-    [
-        ("001_projects.sql", "SELECT 1 FROM sys.tables WHERE name = 'Projects'"),
-        ("002_jobs.sql", "SELECT 1 FROM sys.tables WHERE name = 'Jobs'"),
-        ("003_tasks.sql", "SELECT 1 FROM sys.tables WHERE name = 'Tasks'"),
-        ("004_jobevents.sql", "SELECT 1 FROM sys.tables WHERE name = 'JobEvents'"),
-        ("005_indexes.sql", "SELECT 1 FROM sys.indexes WHERE name = 'IX_Jobs_Status'"),
-        ("006_seed_projects.sql", "SELECT 1 FROM Projects WHERE Id = '000000000000'"),
-        // 007–010 are idempotent UPDATEs; seed when core schema is present (established DB).
-        ("007_default_model_deepseek.sql",
-            "SELECT 1 FROM sys.tables WHERE name = 'Projects'"),
-        ("008_default_model_gpt54nano.sql",
-            "SELECT 1 FROM sys.tables WHERE name = 'Projects'"),
-        ("009_status_strings.sql",
-            "SELECT 1 FROM sys.tables WHERE name = 'Jobs'"),
-        ("010_default_branch_sentinel.sql",
-            "SELECT 1 FROM sys.tables WHERE name = 'Jobs'"),
-    ];
-
     public static void Migrate(string connectionString, ILogger? logger = null)
     {
         if (string.IsNullOrWhiteSpace(connectionString))
@@ -45,7 +22,11 @@ public static class DatabaseMigrator
             .SqlDatabase(connectionString)
             .WithScriptsEmbeddedInAssembly(
                 typeof(DatabaseMigrator).Assembly,
-                s => s.StartsWith(ScriptPrefix, StringComparison.OrdinalIgnoreCase))
+                // The archive/ exclusion is belt-and-braces with the csproj EmbeddedResource
+                // exclusion: an archived script would otherwise still match ScriptPrefix as
+                // "Orchestra.Data.Migrations.SqlServer.archive.001_projects.sql" and run.
+                s => s.StartsWith(ScriptPrefix, StringComparison.OrdinalIgnoreCase)
+                     && !s.Contains(".archive.", StringComparison.OrdinalIgnoreCase))
             .LogToConsole()
             .Build();
 
@@ -62,8 +43,8 @@ public static class DatabaseMigrator
     }
 
     /// <summary>
-    /// Pre-seeds DbUp SchemaVersions for scripts already applied outside the current journal
-    /// (EF Core era, Orchestra.Shared embedded names, or ADR-13 assembly rename).
+    /// Ensures the DbUp journal table exists and rewrites journal entries left behind by the
+    /// ADR-13 assembly rename (Orchestra.Shared → Orchestra.Data embedded resource names).
     /// </summary>
     private static void EnsureDbUpJournalSeeded(string connectionString, ILogger? logger)
     {
@@ -87,8 +68,11 @@ public static class DatabaseMigrator
                 createJournal.ExecuteNonQuery();
             }
 
+            // Note: brownfield journal pre-seeding was removed with the ADR-16 baseline reset.
+            // It existed to mark 001..010 as already-applied on databases predating DbUp; the
+            // baseline replaces that chain outright and only ever runs against an empty database,
+            // so probing for pre-existing tables would now mean the opposite of what it used to.
             MigrateLegacyJournalEntries(conn, logger);
-            SeedMarkersForExistingSchema(conn, logger);
         }
         catch (Exception ex)
         {
@@ -119,43 +103,4 @@ public static class DatabaseMigrator
                 updated, LegacyScriptPrefix, ScriptPrefix);
     }
 
-    private static void SeedMarkersForExistingSchema(SqlConnection conn, ILogger? logger)
-    {
-        foreach (var (file, existsSql) in SeedMarkers)
-        {
-            var scriptName = ScriptPrefix + file;
-            if (JournalContains(conn, scriptName))
-                continue;
-
-            if (!SchemaMarkerExists(conn, existsSql))
-                continue;
-
-            InsertJournalEntry(conn, scriptName);
-            logger?.LogInformation("Pre-seeded DbUp journal for existing schema: {Script}", scriptName);
-        }
-    }
-
-    private static bool JournalContains(SqlConnection conn, string scriptName)
-    {
-        using var cmd = conn.CreateCommand();
-        cmd.CommandText = "SELECT COUNT(1) FROM SchemaVersions WHERE ScriptName = @name";
-        cmd.Parameters.AddWithValue("@name", scriptName);
-        return (int)cmd.ExecuteScalar()! > 0;
-    }
-
-    private static bool SchemaMarkerExists(SqlConnection conn, string existsSql)
-    {
-        using var cmd = conn.CreateCommand();
-        cmd.CommandText = existsSql;
-        var result = cmd.ExecuteScalar();
-        return result is not null && result != DBNull.Value;
-    }
-
-    private static void InsertJournalEntry(SqlConnection conn, string scriptName)
-    {
-        using var cmd = conn.CreateCommand();
-        cmd.CommandText = "INSERT INTO SchemaVersions (ScriptName) VALUES (@name)";
-        cmd.Parameters.AddWithValue("@name", scriptName);
-        cmd.ExecuteNonQuery();
-    }
 }

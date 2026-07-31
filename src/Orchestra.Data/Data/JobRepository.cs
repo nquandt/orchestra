@@ -116,10 +116,12 @@ public class JobRepository
         await conn.ExecuteAsync("""
             INSERT INTO Jobs (Id, ProjectId, TaskId, RepoUrl, Branch, Prompt, Model,
                 Status, ContainerId, ContainerHost, ContainerPort, CredentialName,
+                ActorType, ActorId, TriggeredByJobId, Origin,
                 CreatedBy, CreatedAt, StartedAt, CompletedAt, ResultSummary, ErrorMessage,
                 WorkBranch, GitCommitSha, PrUrl, PrDescription, PrId, PrProvider, PrStatus, PrStatusCheckedAt, SessionKind, ReposJson)
             VALUES (@Id, @ProjectId, @TaskId, @RepoUrl, @Branch, @Prompt, @Model,
                 @Status, @ContainerId, @ContainerHost, @ContainerPort, @CredentialName,
+                @ActorType, @ActorId, @TriggeredByJobId, @Origin,
                 @CreatedBy, @CreatedAt, @StartedAt, @CompletedAt, @ResultSummary, @ErrorMessage,
                 @WorkBranch, @GitCommitSha, @PrUrl, @PrDescription, @PrId, @PrProvider, @PrStatus, @PrStatusCheckedAt, @SessionKind, @ReposJson)
             """, job);
@@ -205,6 +207,67 @@ public class JobRepository
                 ErrorMessage = @ErrorMessage
             WHERE Id = @Id
             """, job);
+    }
+
+    /// <summary>
+    /// Atomically adds one turn's token usage to the job's running total and recomputes CostUsd
+    /// from the job's current Model. Safe to call repeatedly as turns complete.
+    /// </summary>
+    public async Task IncrementUsageAsync(string jobId, long inputTokens, long outputTokens, long cacheReadTokens, long cacheWriteTokens)
+    {
+        using var conn = _factory.CreateConnection();
+        var model = await conn.ExecuteScalarAsync<string?>(
+            "SELECT Model FROM Jobs WHERE Id = @Id", new { Id = jobId });
+        await conn.ExecuteAsync("""
+            UPDATE Jobs SET
+                InputTokens = InputTokens + @InputTokens,
+                OutputTokens = OutputTokens + @OutputTokens,
+                CacheReadTokens = CacheReadTokens + @CacheReadTokens,
+                CacheWriteTokens = CacheWriteTokens + @CacheWriteTokens,
+                CostUsd = CostUsd + @DeltaCostUsd
+            WHERE Id = @Id
+            """,
+            new
+            {
+                Id = jobId,
+                InputTokens = inputTokens,
+                OutputTokens = outputTokens,
+                CacheReadTokens = cacheReadTokens,
+                CacheWriteTokens = cacheWriteTokens,
+                DeltaCostUsd = ModelPricing.ComputeCostUsd(model, inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens),
+            });
+    }
+
+    /// <summary>Sum of Jobs.CostUsd/tokens for a task (a task can span multiple jobs/sessions).</summary>
+    public async Task<JobUsageTotals> GetUsageTotalsByTaskIdAsync(string taskId)
+    {
+        using var conn = _factory.CreateConnection();
+        return await conn.QueryFirstOrDefaultAsync<JobUsageTotals>(
+            """
+            SELECT
+                ISNULL(SUM(InputTokens), 0) AS InputTokens,
+                ISNULL(SUM(OutputTokens), 0) AS OutputTokens,
+                ISNULL(SUM(CacheReadTokens), 0) AS CacheReadTokens,
+                ISNULL(SUM(CacheWriteTokens), 0) AS CacheWriteTokens,
+                ISNULL(SUM(CostUsd), 0) AS CostUsd
+            FROM Jobs WHERE TaskId = @TaskId
+            """, new { TaskId = taskId }) ?? new JobUsageTotals();
+    }
+
+    /// <summary>Sum of Jobs.CostUsd/tokens for a project, across all of that project's jobs.</summary>
+    public async Task<JobUsageTotals> GetUsageTotalsByProjectIdAsync(string projectId)
+    {
+        using var conn = _factory.CreateConnection();
+        return await conn.QueryFirstOrDefaultAsync<JobUsageTotals>(
+            """
+            SELECT
+                ISNULL(SUM(InputTokens), 0) AS InputTokens,
+                ISNULL(SUM(OutputTokens), 0) AS OutputTokens,
+                ISNULL(SUM(CacheReadTokens), 0) AS CacheReadTokens,
+                ISNULL(SUM(CacheWriteTokens), 0) AS CacheWriteTokens,
+                ISNULL(SUM(CostUsd), 0) AS CostUsd
+            FROM Jobs WHERE ProjectId = @ProjectId
+            """, new { ProjectId = projectId }) ?? new JobUsageTotals();
     }
 
     private static void Normalize(Job? job)
