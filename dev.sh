@@ -26,14 +26,10 @@ docker compose build
 log "Starting stack..."
 docker compose up -d
 
-log "Waiting for the API to become healthy..."
-for _ in $(seq 1 60); do
-  status=$(docker compose ps --format json api 2>/dev/null | grep -o '"Health":"[a-z]*"' | head -1)
-  case "$status" in
-    *healthy*) break ;;
-  esac
-  sleep 2
-done
+# Wait for the seed to FINISH, not just for the API to be healthy — the seed is what makes the
+# principals deterministic, and printing its log before it has run shows nothing.
+log "Waiting for the deterministic seed to complete..."
+docker compose wait seed >/dev/null 2>&1 || true
 
 log "Seed:"
 docker compose logs --no-log-prefix seed 2>/dev/null | sed 's/^/    /'
