@@ -2,10 +2,10 @@
 
 **To:** Orchestra development team
 **Date:** 2026-07-29
-**Spec of record:** [`spec/openspecs/access-control.md`](spec/openspecs/access-control.md) · **ADR:** ADR-16 in [`spec/decisions.md`](spec/decisions.md)
+**Spec of record:** [`spec/openspecs/access-control.md`](../spec/openspecs/access-control.md) · **ADR:** ADR-16 in [`spec/decisions.md`](../spec/decisions.md)
 **Status:** design complete, all open questions resolved, ready to implement
 
-> Companion to [`HANDOFF-web-portal.md`](HANDOFF-web-portal.md) (web portal agent W1–W5), which remains current for that
+> Companion to [`HANDOFF-web-portal.md`](../handoffs/archive/HANDOFF-web-portal.md) (web portal agent W1–W5), which remains current for that
 > workstream — its environment facts, working agreements, and gotchas 11–15 still apply and are not
 > repeated here except where this work interacts with them.
 
@@ -170,7 +170,7 @@ Each of these has already cost someone time, or is a trap this design deliberate
 - **DbUp journals by script name**, so the consolidated baseline only works against an empty database. Do not attempt it against an existing one.
 - **The OpenAPI contract is build-time generated** (ADR-14). Endpoint changes require regenerating `api-types.ts`; hand-editing drifts.
 - **`orca` is the single surface** (standing rule, `spec/roadmap.md`): a new endpoint without its `orca` subcommand is incomplete.
-- Gotchas 11–15 in [`HANDOFF-web-portal.md`](HANDOFF-web-portal.md) still apply — particularly the Dockerfile `COPY` requirement when Web gains a workspace import, which phase 8 will hit.
+- Gotchas 11–15 in [`HANDOFF-web-portal.md`](../handoffs/archive/HANDOFF-web-portal.md) still apply — particularly the Dockerfile `COPY` requirement when Web gains a workspace import, which phase 8 will hit.
 
 ---
 

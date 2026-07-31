@@ -1,11 +1,11 @@
 # HANDOFF — Web portal agent W1–W5 shipped (2026-07-15)
 
-> **Not the current handoff.** [`HANDOFF.md`](HANDOFF.md) is the front door and the state-of-the-system
+> **Not the current handoff.** [`HANDOFF.md`](../../HANDOFF.md) is the front door and the state-of-the-system
 > document. This file stays authoritative for the web portal workstream, and its environment facts,
 > working agreements, and gotchas 11–15 are still true and still referenced elsewhere.
 
 The full web portal agent experience
-([spec/openspecs/web-portal-agent.md](spec/openspecs/web-portal-agent.md)) is
+([spec/openspecs/web-portal-agent.md](../../spec/openspecs/web-portal-agent.md)) is
 implemented, deployed, and verified live. The browser is now a first-class
 driver of interactive sessions alongside the TUI, including create-from-web,
 repo-less chat sessions, multi-repo sessions, and mid-session repo add.

@@ -2,8 +2,8 @@
 
 **To:** whoever picks up the access-control work
 **Date:** 2026-07-31
-**Predecessors:** [`HANDOFF-access-control.md`](HANDOFF-access-control.md) — still the plan of record for phases 5–8 · [`HANDOFF-access-control-phase4.md`](HANDOFF-access-control-phase4.md) — the phase-4 brief, now delivered
-**Spec of record:** [`spec/openspecs/access-control.md`](spec/openspecs/access-control.md) · **ADR:** ADR-16 in [`spec/decisions.md`](spec/decisions.md)
+**Predecessors:** [`HANDOFF-access-control.md`](../../handoffs/HANDOFF-access-control.md) — still the plan of record for phases 5–8 · [`HANDOFF-access-control-phase4.md`](../../handoffs/archive/HANDOFF-access-control-phase4.md) — the phase-4 brief, now delivered
+**Spec of record:** [`spec/openspecs/access-control.md`](../../spec/openspecs/access-control.md) · **ADR:** ADR-16 in [`spec/decisions.md`](../../spec/decisions.md)
 **State:** phases 1–4 complete and committed, **not pushed**. Phase 5 (`AccessScope` through the data layer) is next.
 
 > Read `HANDOFF-access-control.md` first for the invariants and the closed decisions. This document

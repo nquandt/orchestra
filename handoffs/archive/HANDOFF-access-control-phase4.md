@@ -2,9 +2,9 @@
 
 **To:** whoever picks up the access-control work
 **Date:** 2026-07-30
-**Predecessor:** [`HANDOFF-access-control.md`](HANDOFF-access-control.md) — still the plan of record for phases 4–8; this document does not replace it
-**Spec of record:** [`spec/openspecs/access-control.md`](spec/openspecs/access-control.md) · **ADR:** ADR-16 in [`spec/decisions.md`](spec/decisions.md)
-**State:** ⚠️ **SUPERSEDED — phase 4 is delivered.** See [`HANDOFF-access-control-phase5.md`](HANDOFF-access-control-phase5.md) for current state and the phase-5 brief. This document is kept as the record of what phase 4 was asked to do; its §4 ordering and §5 warnings are still worth reading, but its "not started" table and debt states are stale (D-3 is paid).
+**Predecessor:** [`HANDOFF-access-control.md`](../../handoffs/HANDOFF-access-control.md) — still the plan of record for phases 4–8; this document does not replace it
+**Spec of record:** [`spec/openspecs/access-control.md`](../../spec/openspecs/access-control.md) · **ADR:** ADR-16 in [`spec/decisions.md`](../../spec/decisions.md)
+**State:** ⚠️ **SUPERSEDED — phase 4 is delivered.** See [`HANDOFF-access-control-phase5.md`](../../handoffs/archive/HANDOFF-access-control-phase5.md) for current state and the phase-5 brief. This document is kept as the record of what phase 4 was asked to do; its §4 ordering and §5 warnings are still worth reading, but its "not started" table and debt states are stale (D-3 is paid).
 
 > Read `HANDOFF-access-control.md` first. It has the invariants, the closed decisions you must not relitigate, and the phase 4–8 breakdown. This document tells you what changed since it was written, what is deliberately unfinished, and what will bite you that it does not mention.
 

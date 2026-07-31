@@ -15,10 +15,10 @@
 | 7 — hosting (dedicated + shared) | not started |
 | 8 — web + CLI surfaces | CLI half **done** with phase 6; web half not started |
 
-Implementation handoffs: [HANDOFF-access-control.md](../../HANDOFF-access-control.md) (plan of record for 7–8) ·
-[HANDOFF-access-control-phase5.md](../../HANDOFF-access-control-phase5.md) ·
-[HANDOFF-access-control-phase6.md](../../HANDOFF-access-control-phase6.md) ·
-[HANDOFF-access-control-phase7.md](../../HANDOFF-access-control-phase7.md) (**current**)
+Implementation handoffs: [HANDOFF-access-control.md](../../handoffs/HANDOFF-access-control.md) (plan of record for 7–8) ·
+[HANDOFF-access-control-phase5.md](../../handoffs/archive/HANDOFF-access-control-phase5.md) ·
+[HANDOFF-access-control-phase6.md](../../handoffs/archive/HANDOFF-access-control-phase6.md) ·
+[HANDOFF-access-control-phase7.md](../../handoffs/HANDOFF-access-control-phase7.md) (**current**)
 
 The acceptance-criteria walkthrough under "Access" below is executable:
 [`scripts/verify-access-control-phase6.sh`](../../scripts/verify-access-control-phase6.sh).
@@ -68,7 +68,7 @@ Worker sandboxes authenticate with the shared `Orchestra.Worker` app-role token 
 
 ### Provenance is an unparseable string
 
-`Jobs.CreatedBy` and `Tasks.CreatedBy` hold `"dashboard"`, `"remote-session"`, `"system:failure-loop"` (`FailureFollowUpService.cs:17`), `"system:review-loop"` (`ReviewFollowUpService.cs:19`), and `"agent:{jobId}"` — the last parsed back out by `TaskEndpoints.ParseAgentJobId` at five call sites. There is no way to ask "was this created by an agent or by the system processor?" without string sniffing, which the standing rule in [roadmap.md](roadmap.md) ("structured records over text parsing") forbids for exactly this class of feature.
+`Jobs.CreatedBy` and `Tasks.CreatedBy` hold `"dashboard"`, `"remote-session"`, `"system:failure-loop"` (`FailureFollowUpService.cs:17`), `"system:review-loop"` (`ReviewFollowUpService.cs:19`), and `"agent:{jobId}"` — the last parsed back out by `TaskEndpoints.ParseAgentJobId` at five call sites. There is no way to ask "was this created by an agent or by the system processor?" without string sniffing, which the standing rule in [roadmap.md](../roadmap.md) ("structured records over text parsing") forbids for exactly this class of feature.
 
 ### There is no tenancy boundary at all
 
@@ -547,7 +547,7 @@ GET    /api/audit                           filterable by subject, actor, action
 
 No tenant selector appears anywhere in the API surface — tenancy comes from the token, never from a parameter. A user on several teams sees the union by default; list endpoints accept an optional `?teamId=` filter.
 
-Per the standing rule in [roadmap.md](roadmap.md), each endpoint ships with its `orca` subcommand: `orca team`, `orca agent identity`, `orca session share`, `orca audit`, and `orca whoami` extended with tenant, team, and capability output.
+Per the standing rule in [roadmap.md](../roadmap.md), each endpoint ships with its `orca` subcommand: `orca team`, `orca agent identity`, `orca session share`, `orca audit`, and `orca whoami` extended with tenant, team, and capability output.
 
 ## Schema delivery
 

@@ -2,10 +2,10 @@
 
 **To:** whoever picks up the access-control work
 **Date:** 2026-07-31
-**Predecessors:** [`HANDOFF-access-control.md`](HANDOFF-access-control.md) — still the plan of record for phases 6–8 · [`HANDOFF-access-control-phase5.md`](HANDOFF-access-control-phase5.md) — the phase-5 brief, now delivered
-**Spec of record:** [`spec/openspecs/access-control.md`](spec/openspecs/access-control.md) · **ADRs:** ADR-16 (design), **ADR-17** (the `AccessScope` plumbing decisions phase 5 forced) in [`spec/decisions.md`](spec/decisions.md)
+**Predecessors:** [`HANDOFF-access-control.md`](../../handoffs/HANDOFF-access-control.md) — still the plan of record for phases 6–8 · [`HANDOFF-access-control-phase5.md`](../../handoffs/archive/HANDOFF-access-control-phase5.md) — the phase-5 brief, now delivered
+**Spec of record:** [`spec/openspecs/access-control.md`](../../spec/openspecs/access-control.md) · **ADRs:** ADR-16 (design), **ADR-17** (the `AccessScope` plumbing decisions phase 5 forced) in [`spec/decisions.md`](../../spec/decisions.md)
 **State:** ⚠️ **DELIVERED — this brief is history.** Phase 6 shipped on 2026-07-31; the current brief is
-[`HANDOFF-access-control-phase7.md`](HANDOFF-access-control-phase7.md). Everything in §3 ("Things that
+[`HANDOFF-access-control-phase7.md`](../../handoffs/HANDOFF-access-control-phase7.md). Everything in §3 ("Things that
 will bite you") still applies and is still worth reading; §4 ("Phase 6 — what to build") is done, and
 what was actually built — plus the decisions it forced — is ADR-18 and the phase-7 handoff.
 

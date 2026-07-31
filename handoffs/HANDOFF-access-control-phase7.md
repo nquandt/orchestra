@@ -2,8 +2,8 @@
 
 **To:** whoever picks up the access-control work
 **Date:** 2026-07-31
-**Predecessors:** [`HANDOFF-access-control.md`](HANDOFF-access-control.md) — still the plan of record for 7–8 · [`HANDOFF-access-control-phase6.md`](HANDOFF-access-control-phase6.md) — the phase-6 brief, now delivered
-**Spec of record:** [`spec/openspecs/access-control.md`](spec/openspecs/access-control.md) · **ADRs:** ADR-16 (design), ADR-17 (`AccessScope` plumbing), **ADR-18** (the phase-6 decisions) in [`spec/decisions.md`](spec/decisions.md)
+**Predecessors:** [`HANDOFF-access-control.md`](../handoffs/HANDOFF-access-control.md) — still the plan of record for 7–8 · [`HANDOFF-access-control-phase6.md`](../handoffs/archive/HANDOFF-access-control-phase6.md) — the phase-6 brief, now delivered
+**Spec of record:** [`spec/openspecs/access-control.md`](../spec/openspecs/access-control.md) · **ADRs:** ADR-16 (design), ADR-17 (`AccessScope` plumbing), **ADR-18** (the phase-6 decisions) in [`spec/decisions.md`](../spec/decisions.md)
 **State:** phases 1–6 complete and committed, **nothing pushed**. Phase 7 (hosting) is next; phase 8's web half is the other outstanding piece.
 
 > Read ADR-18 before touching any read path. It explains why the row-level rules live in one helper,
@@ -138,7 +138,7 @@ carries every DTO it needs.
 ## 5. Deploying — read before pushing
 
 **Nothing is pushed. Pushing to `main` auto-deploys**, and deploying phases 1–6 still requires
-dropping and recreating the cloud database, for exactly the reason [`HANDOFF.md`](HANDOFF.md) §5 gives:
+dropping and recreating the cloud database, for exactly the reason [`HANDOFF.md`](../HANDOFF.md) §5 gives:
 `001_baseline.sql` is a new script name, DbUp journals by script name, and every `IF OBJECT_ID(...) IS
 NULL` guard would then skip the tables that need the new columns. Migration would report success and
 every request would fail on a missing column.
