@@ -32,7 +32,17 @@ public class AccessScopeConformanceTests
         typeof(RepoRepository),
         typeof(JobEventRepository),
         typeof(AgentIdentityRepository),
+        typeof(TeamRepository),
+        typeof(SessionShareRepository),
+        typeof(ProjectGrantRepository),
     ];
+
+    /// <summary>
+    /// The readability predicate builders phase 6 added. Every one must degenerate to the bare tenant
+    /// predicate for a System scope and must widen it for a Principal scope — see the two tests below.
+    /// </summary>
+    private static readonly string[] ReadPredicateBuilders =
+        ["ProjectRead", "JobRead", "TaskRead", "JobEventRead", "RepoRead"];
 
     [Fact]
     public void Every_public_repository_method_takes_an_AccessScope_first()
@@ -163,6 +173,117 @@ public class AccessScopeConformanceTests
         // to a write that forgot its tenancy.
         Assert.DoesNotContain("DEFAULT 'seedtenant01'", sql, StringComparison.Ordinal);
         Assert.DoesNotContain("DEFAULT 'seedteam0001'", sql, StringComparison.Ordinal);
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // Phase 6 structural rules
+    // ---------------------------------------------------------------------------------------------
+
+    [Fact]
+    public void Every_read_predicate_still_leads_with_the_tenant()
+    {
+        // The row-level rules are additive. A predicate that stopped leading with TenantId would still
+        // return correct rows for a single-tenant deployment and scan — or, worse, a rewrite that moved
+        // the tenant term inside a disjunction would leak. Pinning the prefix catches both.
+        var scopes = new[]
+        {
+            AccessScope.System("tenant01"),
+            AccessScope.ForPrincipal("tenant01", "principal01", ["team01"]),
+        };
+
+        foreach (var scope in scopes)
+        foreach (var name in ReadPredicateBuilders)
+        {
+            var sql = InvokeReadPredicate(name, scope, "x");
+            Assert.StartsWith($"x.TenantId = @{ScopeSql.TenantParam}", sql.TrimStart(), StringComparison.Ordinal);
+        }
+    }
+
+    [Fact]
+    public void A_System_scope_read_predicate_is_exactly_the_tenant_predicate()
+    {
+        // AccessScope.System bypasses PRINCIPAL checks and only those (ADR-16 decision 6). If a phase-6
+        // predicate leaked a visibility or membership term into the System branch, the Processor and
+        // scheduler would silently stop seeing rows they must act on — a failure that shows up as jobs
+        // mysteriously not progressing rather than as an error.
+        var system = AccessScope.System("tenant01");
+
+        foreach (var name in ReadPredicateBuilders)
+            Assert.Equal(ScopeSql.Tenant("x"), InvokeReadPredicate(name, system, "x"));
+    }
+
+    [Fact]
+    public void A_Principal_scope_read_predicate_actually_restricts()
+    {
+        // The mirror of the test above, and the one that would have caught a predicate accidentally
+        // returning the tenant clause alone for everyone — which compiles, passes every existing test,
+        // and is precisely the phase-5-style silent leak.
+        var principal = AccessScope.ForPrincipal("tenant01", "principal01", ["team01"]);
+
+        foreach (var name in ReadPredicateBuilders)
+        {
+            var sql = InvokeReadPredicate(name, principal, "x");
+            Assert.NotEqual(ScopeSql.Tenant("x"), sql);
+            Assert.Contains($"@{ScopeSql.PrincipalParam}", sql, StringComparison.Ordinal);
+        }
+    }
+
+    [Fact]
+    public void Every_OR_in_a_read_predicate_sits_inside_balanced_parentheses()
+    {
+        // Phase 5 nearly shipped a leak by AND-ing a tenant term onto `(A AND B) OR C`, leaving branch C
+        // unscoped. The general rule is hard to assert, but the specific one is not: in every predicate
+        // these builders emit, the tenant term must be followed by "AND (" and the parentheses must
+        // balance — so no disjunction can ever escape the tenant conjunct.
+        var principal = AccessScope.ForPrincipal("tenant01", "principal01", ["team01"]);
+
+        foreach (var name in ReadPredicateBuilders)
+        {
+            var sql = InvokeReadPredicate(name, principal, "x");
+
+            var afterTenant = sql[sql.IndexOf($"@{ScopeSql.TenantParam}", StringComparison.Ordinal)..];
+            Assert.Contains("AND (", afterTenant.Replace("\r", "").Replace("\n", " "), StringComparison.Ordinal);
+
+            Assert.Equal(sql.Count(c => c == '('), sql.Count(c => c == ')'));
+        }
+    }
+
+    [Fact]
+    public void Visibility_defaults_key_on_the_actor_rather_than_the_row_type()
+    {
+        // ADR-16 decision 7. A session is a Jobs row, so a single blanket default would necessarily be
+        // wrong for one of the two cases: a person's transcript belongs private, while a private-by-
+        // default agent transcript is an observability regression exactly when fleet supervision matters.
+        Assert.Equal(Visibilities.Private, Visibilities.DefaultForActor(ActorTypes.User));
+        Assert.Equal(Visibilities.Team, Visibilities.DefaultForActor(ActorTypes.Agent));
+        Assert.Equal(Visibilities.Team, Visibilities.DefaultForActor(ActorTypes.System));
+
+        // An unrecognised or absent actor type must not fall through to private: an unattended job
+        // nobody can see is worse than one the team can.
+        Assert.Equal(Visibilities.Team, Visibilities.DefaultForActor(null));
+    }
+
+    [Fact]
+    public void Session_share_roles_stay_two_named_roles_rather_than_a_boolean()
+    {
+        // viewer watches; collaborator steers. The distinction carries a real precondition (a
+        // collaborator must already hold project read, AQ-02), so collapsing it to a flag would lose
+        // the place that precondition attaches to.
+        Assert.Equal(["viewer", "collaborator"], ShareRoles.All);
+        Assert.True(ShareRoles.IsCollaborator("collaborator"));
+        Assert.False(ShareRoles.IsCollaborator("viewer"));
+        Assert.Null(ShareRoles.Normalize("owner"));
+    }
+
+    /// <summary>Calls one of the ScopeSql read-predicate builders by name.</summary>
+    private static string InvokeReadPredicate(string name, AccessScope scope, string alias)
+    {
+        var method = typeof(ScopeSql).GetMethod(name, BindingFlags.Public | BindingFlags.Static)
+            ?? throw new InvalidOperationException(
+                $"ScopeSql.{name} is gone. If a read predicate was renamed or removed, update " +
+                nameof(ReadPredicateBuilders) + " — do not delete the rule it was pinning.");
+
+        return (string)method.Invoke(null, [scope, alias, ""])!;
     }
 
     /// <summary>The baseline is an embedded resource; read it from the Data assembly rather than by path.</summary>

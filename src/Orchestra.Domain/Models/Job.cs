@@ -55,7 +55,13 @@ public class Job : ITenantOwned
     /// keyed on <see cref="ActorType"/>, not on <see cref="SessionKind"/>, because a session is just a
     /// Jobs row and the two cases want opposite defaults (ADR-16 decision 7).</para>
     /// </summary>
-    public string Visibility { get; set; } = Visibilities.Team;
+    /// <remarks>
+    /// Nullable, and deliberately <b>not</b> defaulted to a visibility here. A non-null default would
+    /// make "the caller did not specify one" indistinguishable from "the caller asked for team", and
+    /// <c>JobRepository.CreateAsync</c> would then never apply the actor-keyed default at all — it
+    /// would compile, and every human session would silently be team-visible.
+    /// </remarks>
+    public string? Visibility { get; set; }
 
     /// <summary>Cumulative token usage and cost across all turns of this job. Cost is priced using the current Model.</summary>
     public long InputTokens { get; set; }

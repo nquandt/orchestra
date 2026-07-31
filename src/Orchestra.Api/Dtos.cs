@@ -21,7 +21,7 @@ record SessionResponse(string Id, string RepoUrl, string Branch, string Status, 
             session.GetRepos() is { Count: > 0 } repos
                 ? repos.Select(r => new SessionRepoDto(r.Name, r.Url, r.Branch, r.PrUrl)).ToArray()
                 : null,
-            session.Visibility,
+            session.Visibility ?? Orchestra.Domain.Models.Visibilities.Team,
             access) { }
 }
 
