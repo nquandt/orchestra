@@ -44,7 +44,23 @@ Web `typecheck` and `bundle` clean. `api-types.ts` regenerated.
 - **D-1 paid** — the transitional `TenantId`/`TeamId` column defaults are gone from the baseline.
 - **`Tenants.DefaultTeamId`** — new column, so writes have a team before membership exists.
 
-### Verified, not just compiled
+### Verified end to end, not just compiled
+
+Against a real API process and a real SQL Server, with genuinely minted job tokens, on a database
+built from the new baseline:
+
+- two tenants, one job/event/project each; a token minted for tenant A lists **only** A's job, and
+  `GET /api/jobs/{B's id}` returns **404** — not 403, so ids stay non-enumerable;
+- the same holds in reverse for B, and for `/api/projects` and the global `/api/events` feed —
+  tenant B's event payload never appears in A's feed;
+- a cross-tenant `/api/jobs/{id}/event-log` is 404;
+- both SSE endpoints return **401 before the stream opens** rather than failing mid-stream;
+- unauthenticated requests are 401 throughout.
+
+The DbUp baseline applied cleanly to an empty database (`Scripts applied: 1`) and seeded the tenant,
+its default team, and the root project.
+
+### Also verified structurally
 
 `AccessScopeConformanceTests` asserts by reflection and against the embedded baseline SQL:
 every repository method is scoped; the audit log exposes no update/delete path; a scope cannot be
@@ -99,6 +115,17 @@ The predecessors' lists still apply in full. These are new.
   cursor query is `(A AND B) OR C`; prefixing `TenantId = @x AND` without parenthesising the OR would
   have left branch `C` unscoped and leaked another tenant's events to anyone who guessed an event id.
   It is parenthesised now. Any future query mixing `OR` deserves the same look.
+- **A pre-existing captive dependency surfaced during phase-5 verification, and is only half fixed.**
+  `JobPullRequestService` was registered as a **singleton** while consuming the **scoped**
+  `JobProjectService`. Development-mode scope validation refuses to build the container at all; the
+  deployed app has always started because Production leaves that validator off. The API registration is
+  now `AddScoped` (it is only ever resolved from endpoints, so that is what the usage already assumed).
+  **`Orchestra.Processor` still registers it as a singleton** and holds it in `JobEventProcessor`, a
+  singleton `BackgroundService` — that one needs the service resolved from the per-message DI scope
+  instead, which is a real change to how the processor obtains its dependencies. Left alone
+  deliberately: it is pre-existing, unrelated to access control, and not something to fold into a
+  scoping change. **Running the Processor locally in Development will fail to start until it is fixed.**
+
 - **`ProjectRepository.GetByRepoUrlAsync` normalizes in memory**, so it now lists the tenant's
   projects and filters client-side. Fine at current cardinality; revisit if a tenant reaches thousands
   of projects.

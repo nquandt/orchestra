@@ -115,7 +115,14 @@ builder.Services.AddSingleton(sp => new JobEventPublisher(sp.GetService<ServiceB
 builder.Services.AddSingleton<FailureFollowUpService>();
 builder.Services.AddSingleton<ReviewFollowUpService>();
 builder.Services.AddSingleton<PrEventHandler>();
-builder.Services.AddSingleton<JobPullRequestService>();
+// Scoped, not singleton: it consumes the scoped JobProjectService, and capturing that in a singleton
+// is a captive dependency the Development-mode scope validator rejects outright (Production leaves the
+// validator off, which is the only reason this ever started). In the API it is resolved exclusively
+// from endpoints, so a scoped lifetime is what the usage already assumes.
+// NOTE: Orchestra.Processor registers this as a singleton and holds it in JobEventProcessor, a
+// singleton BackgroundService. That one is still a captive dependency and wants the service resolved
+// from the per-message DI scope instead — see HANDOFF-access-control-phase6.md.
+builder.Services.AddScoped<JobPullRequestService>();
 builder.Services.AddSingleton<JobReconcileService>();
 builder.Services.AddScoped<JobProvisioner>();
 builder.Services.AddSingleton<JobProvisioningService>();
