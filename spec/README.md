@@ -44,6 +44,7 @@
 | [decisions.md](decisions.md) | Open questions, ADRs, trade-off log |
 | [deploy-ci.md](deploy-ci.md) | GitHub Actions deploy (OIDC, secrets, workflow) |
 | [../HANDOFF-access-control.md](../HANDOFF-access-control.md) | Implementation handoff for ADR-16 — phased plan, invariants, gotchas, product calls |
+| [../HANDOFF-access-control-phase6.md](../HANDOFF-access-control-phase6.md) | **Current** access-control handoff — phases 1–5 shipped, what phase 6 inherits |
 | [TODO-public-ification.md](TODO-public-ification.md) | Checklist before public GitHub repo + JSR publish |
 
 ---

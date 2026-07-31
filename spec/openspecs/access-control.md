@@ -1,8 +1,23 @@
 # OpenSpec: Access Control — tenants, principals, agent identities, and governance
 
-**Status:** Proposed
+**Status:** Phases 1–5 implemented (2026-07-31); phases 6–8 not started
 **Owner:** Orchestra API / Data
-**Date:** 2026-07-29 (rev. 4 — all open questions resolved; ready for implementation, see [HANDOFF-access-control.md](../../HANDOFF-access-control.md))
+**Date:** 2026-07-29 (rev. 5 — phase 5 shipped; the `AccessScope` plumbing decisions it forced are ADR-17)
+
+| Phase | State |
+|---|---|
+| 1 — tenancy + identity plumbing | **done** |
+| 2 — baseline schema | **done** |
+| 3 — actor columns + audit log | **done** |
+| 4 — agent identities and governance | **done** |
+| 5 — `AccessScope` through the data layer | **done** (2026-07-31) |
+| 6 — endpoint authorization + session sharing | not started |
+| 7 — hosting (dedicated + shared) | not started |
+| 8 — web + CLI surfaces | not started |
+
+Implementation handoffs: [HANDOFF-access-control.md](../../HANDOFF-access-control.md) (plan of record for 6–8) ·
+[HANDOFF-access-control-phase5.md](../../HANDOFF-access-control-phase5.md) ·
+[HANDOFF-access-control-phase6.md](../../HANDOFF-access-control-phase6.md)
 
 ## Summary
 
@@ -471,27 +486,34 @@ A read-only session share watches the transcript and never injects a turn — th
 Authorization is a required parameter, not ambient state, because `Orchestra.Processor` and the worker path use the same Dapper repositories with no `HttpContext`:
 
 ```csharp
-public sealed record AccessScope(
-    string TenantId,
-    string? PrincipalId,
-    IReadOnlyList<string> TeamIds,
-    AccessScopeKind Kind);        // User | Agent | System
+public sealed record AccessScope
+{
+    public string TenantId { get; }                    // non-nullable, always
+    public AccessScopeKind Kind { get; }               // Principal | System
+    public string? PrincipalId { get; }
+    public IReadOnlyList<string> TeamIds { get; }
+    public string? WriteTeamId { get; }                // team new rows land in
+}
 ```
 
 `TenantId` is non-nullable on every scope, including `System` — the Processor handles a message for a specific tenant's job, so there is no such thing as a tenant-less operation.
 
-- **`AccessScope.System(tenantId)`** — the explicit, greppable bypass of *principal* checks for `JobEventProcessor`, the scheduler, and migrations. It never bypasses the tenant predicate.
-- **`AccessScope.ForJob(tenantId, jobId, agentPrincipalId)`** — derived from a minted agent token; resolves to that job, its task, and its project.
-- **User scopes** carry the principal's team ids, resolved once per request.
+- **`AccessScope.System(tenantId)`** / **`SystemForTeam(tenantId, teamId)`** — the explicit, greppable bypass of *principal* checks for `JobEventProcessor`, the scheduler, and reconcilers. It never bypasses the tenant predicate. As of phase 5 the only direct call site left in the request path is agent reconciliation, which writes on the platform's behalf rather than the caller's.
+- **`AccessScope.ForPrincipal(tenantId, principalId, teamIds, writeTeamId)`** — humans and agents alike. Agent scopes come from a minted job token's signed `tenant_id`.
+- **`AccessScope.Of(entity)`** — the scope of an already-loaded entity. Safe because loading it required a scope for the same tenant; throws on a constructed entity so it cannot become a way to conjure a scope. See ADR-17.
 
-Every repository read and write takes `AccessScope` as its **first parameter**. That is the enforcement mechanism: an unscoped `SELECT * FROM Jobs` does not compile. A shared `ScopeSql` helper emits the predicate fragments — always leading with `TenantId` — so all five repositories (`JobRepository`, `TaskRepository`, `ProjectRepository`, `RepoRepository`, `JobEventRepository`) share one implementation rather than hand-rolled `WHERE` clauses.
+Every repository read and write takes `AccessScope` as its **first parameter**. That is the enforcement mechanism: an unscoped `SELECT * FROM Jobs` does not compile, and `AccessScopeConformanceTests` asserts it by reflection so a new method cannot quietly skip it. A shared `ScopeSql` helper emits the predicate fragments — always leading with `TenantId`, matching the leading column of every composite index — so `JobRepository`, `TaskRepository`, `ProjectRepository`, `RepoRepository`, `JobEventRepository`, and `AgentIdentityRepository` share one implementation rather than hand-rolled `WHERE` clauses.
+
+**Two repositories are deliberately unscoped**, because they are what *builds* a scope and requiring one would be circular: `PrincipalRepository` (resolves a subject to a principal) and `TenantRepository` (resolves an identifier to a tenant). Both take `tenantId` explicitly and lead with it; the difference is only that the compiler cannot enforce it, which is why they are small on purpose and named in the conformance test's exemption list.
+
+**How background work learns its tenant.** A Service Bus message carries only an id. `ISystemScopeFactory` resolves that id to its tenant through one narrow lookup per entity type that returns *only* tenancy columns — the same reasoning that makes `PrincipalRepository.FindTenantIdBySubjectAsync` safe. Phase 7 replaces this with tenant-carrying messages; until then it is one class rather than a scattering of exceptions. Full reasoning in ADR-17.
 
 Response conventions:
 
 - **404** when the caller cannot read the resource — ids stay non-enumerable, and "not found" and "not yours" are indistinguishable from outside.
 - **403** when the caller can read but not perform the action.
 - **429** when a spend or rate cap is hit.
-- SSE endpoints (`/api/jobs/{id}/events`, `/api/sessions/{id}/events`, `/api/events/stream`) authorize **before** the stream opens, and the global feed filters per-event by scope.
+- SSE endpoints (`/api/jobs/{id}/events`, `/api/sessions/{id}/events`, `/api/events/stream`) authorize **before** the stream opens (implemented in phase 5 — a 401 mid-stream is not a thing), and the global feed filters per-event by scope (phase 6).
 
 ## API
 

@@ -112,6 +112,22 @@ POST /execute
 
 ## .NET side (what changes, what doesn't)
 
+> **Sequencing (decided 2026-07-31): access-control phase 5 lands first, and it has.** Both this work
+> and `AccessScope` rewrite every repository method, so doing them in the wrong order means converting
+> every call site twice. Phase 5 had to go first because it changes the *shape* of the queries — every
+> read now carries a mandatory `TenantId` predicate that leads the `WHERE`, and every write stamps
+> tenancy from the scope. The gateway's generic op protocol has to be designed against the queries we
+> will actually run, not the unscoped ones that no longer exist.
+>
+> **What this means for the port:** the op-builder must express a required leading equality predicate
+> (see `ScopeSql`), and `AccessScope` stays entirely on the .NET side — the gateway remains
+> business-logic-free and knows nothing about tenants beyond `TenantId` being a column like any other.
+> Scoping is the caller's invariant, enforced by the compiler in `Orchestra.Data`; pushing it into the
+> gateway would put authorization in the DB tier, which is exactly what this design rejects.
+>
+> Also relevant: `001_baseline.sql` is now portable-flavoured *and* free of the transitional tenancy
+> column defaults, so the SQLite DDL port is a straighter translation than it would have been.
+
 - **Unchanged:** repository *business logic*, the domain POCOs (`AgentTask`, `Job`, …), the DI graph, and
   every caller of the repositories.
 - **Changed:** each repository's query *construction* — from Dapper SQL strings to `DataGatewayClient`
