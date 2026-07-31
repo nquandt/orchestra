@@ -143,13 +143,15 @@ public static class SessionEndpoints
         })
             .Produces<IEnumerable<SessionResponse>>();
 
-        app.MapGet("/api/sessions/{id}", async (string id, JobRepository jobs, IRequestScope scopes) =>
+        app.MapGet("/api/sessions/{id}", async (string id, SessionAuthorization auth, IRequestScope scopes) =>
         {
             var scope = await scopes.GetAsync();
             if (scope is null) return Results.Unauthorized();
 
-            var session = await GetSessionAsync(scope, id, jobs);
-            return session is null ? Results.NotFound() : Results.Ok(new SessionResponse(session));
+            var access = await auth.ResolveAsync(scope, id);
+            return access.CanRead
+                ? Results.Ok(new SessionResponse(access.Session!, access.Access.ToString().ToLowerInvariant()))
+                : Results.NotFound();
         })
             .Produces<SessionResponse>()
             .Produces(StatusCodes.Status404NotFound);
@@ -159,6 +161,7 @@ public static class SessionEndpoints
             string? since,
             JobRepository jobs,
             JobEventRepository events,
+            SessionAuthorization auth,
             IRequestScope scopes,
             HttpContext ctx) =>
         {
@@ -169,7 +172,9 @@ public static class SessionEndpoints
                 return;
             }
 
-            if (await GetSessionAsync(scope, id, jobs) is null)
+            // Authorized before the stream opens, never mid-stream. A viewer share is enough — watching
+            // is exactly what a viewer share is for.
+            if (!(await auth.ResolveAsync(scope, id)).CanRead)
             {
                 ctx.Response.StatusCode = StatusCodes.Status404NotFound;
                 return;
@@ -181,14 +186,14 @@ public static class SessionEndpoints
         // reducer before resuming live SSE (spec/openspecs/session-attach.md).
         app.MapGet("/api/sessions/{id}/event-log", async (
             string id,
-            JobRepository jobs,
+            SessionAuthorization auth,
             JobEventRepository jobEvents,
             IRequestScope scopes) =>
         {
             var scope = await scopes.GetAsync();
             if (scope is null) return Results.Unauthorized();
 
-            if (await GetSessionAsync(scope, id, jobs) is null) return Results.NotFound();
+            if (!(await auth.ResolveAsync(scope, id)).CanRead) return Results.NotFound();
             var events = await jobEvents.GetByJobIdAsync(scope, id);
             return Results.Ok(events.Select(e => new JobEventLogEntryDto(
                 e.Id, e.JobId, e.EventType, e.Data, e.CreatedAt)));
@@ -201,14 +206,22 @@ public static class SessionEndpoints
             SteerRequest req,
             [FromServices] ServiceBusClient? sbClient,
             JobRepository jobs,
+            SessionAuthorization auth,
             IRequestScope scopes) =>
         {
             var scope = await scopes.GetAsync();
             if (scope is null) return Results.Unauthorized();
 
-            if (await GetSessionAsync(scope, id, jobs) is null) return Results.NotFound();
+            // A viewer share reads and streams but never injects a turn — that separation is why
+            // viewer and collaborator are distinct roles rather than a boolean.
+            var access = await auth.ResolveAsync(scope, id);
+            if (!access.CanRead) return Results.NotFound();
+            if (!access.CanSteer) return Forbidden("follow up on");
+
             return await JobEndpoints.SendJobCommandAsync(scope, id, new { type = "follow_up", text = req.Text, origin = req.Origin }, sbClient, jobs, "follow_up");
-        });
+        })
+            .Produces(StatusCodes.Status403Forbidden)
+            .Produces(StatusCodes.Status404NotFound);
 
         // Add a repo to a running session (web-portal-agent.md Phase W5). Registry-only:
         // the worker clones it at the next turn boundary and the agent is told about it.
@@ -218,13 +231,16 @@ public static class SessionEndpoints
             JobRepository jobs,
             RepoRepository repos,
             [FromServices] ServiceBusClient? sbClient,
+            SessionAuthorization auth,
             IRequestScope scopes) =>
         {
             var scope = await scopes.GetAsync();
             if (scope is null) return Results.Unauthorized();
 
-            var session = await GetSessionAsync(scope, id, jobs);
-            if (session is null) return Results.NotFound();
+            var access = await auth.ResolveAsync(scope, id);
+            if (!access.CanRead) return Results.NotFound();
+            if (!access.CanSteer) return Forbidden("add a repo to");
+            var session = access.Session!;
             if (string.IsNullOrWhiteSpace(session.Branch))
                 return Results.BadRequest(new ErrorResponse("Can't add a repo to a repo-less session — start a session with a repo first."));
             if (string.IsNullOrWhiteSpace(req.RepoId))
@@ -296,13 +312,17 @@ public static class SessionEndpoints
             JobRepository jobs,
             JobEventPublisher eventPublisher,
             [FromServices] ServiceBusClient? sbClient,
+            SessionAuthorization auth,
             IRequestScope scopes) =>
         {
             var scope = await scopes.GetAsync();
             if (scope is null) return Results.Unauthorized();
 
-            var session = await GetSessionAsync(scope, id, jobs);
-            if (session is null) return Results.NotFound();
+            // Ending someone else's session is a steering verb: it destroys their work in progress.
+            var access = await auth.ResolveAsync(scope, id);
+            if (!access.CanRead) return Results.NotFound();
+            if (!access.CanSteer) return Forbidden("end");
+            var session = access.Session!;
 
             var shouldSendCancelCommand = session.Status is JobStatuses.Running or JobStatuses.Paused or JobStatuses.WaitingHuman;
             if (shouldSendCancelCommand && sbClient is not null)
@@ -339,13 +359,16 @@ public static class SessionEndpoints
             TaskRepository tasks,
             JobPullRequestService prService,
             ILogger<Program> logger,
+            SessionAuthorization auth,
             IRequestScope scopes) =>
         {
             var scope = await scopes.GetAsync();
             if (scope is null) return Results.Unauthorized();
 
-            var session = await GetSessionAsync(scope, id, jobs);
-            if (session is null) return Results.NotFound();
+            var access = await auth.ResolveAsync(scope, id);
+            if (!access.CanRead) return Results.NotFound();
+            if (!access.CanSteer) return Forbidden("open a pull request from");
+            var session = access.Session!;
 
             if (string.IsNullOrWhiteSpace(session.RepoUrl))
                 return Results.BadRequest(new ErrorResponse("This session has no repository — nothing to open a PR from."));
@@ -382,14 +405,210 @@ public static class SessionEndpoints
             .Produces<CreatePrResponse>()
             .Produces<ErrorResponse>(StatusCodes.Status400BadRequest)
             .Produces(StatusCodes.Status404NotFound);
+
+        MapSharing(app);
     }
 
-    /// <summary>Resolve an id to a remote session; autonomous jobs are invisible here.</summary>
-    private static async Task<Job?> GetSessionAsync(AccessScope scope, string id, JobRepository jobs)
+    /// <summary>
+    /// Visibility and shares — the two ways a session reaches beyond its creator.
+    ///
+    /// <para>Both are <b>creator-only</b> (permission rules table). Not team admins, not project admins:
+    /// a remote session is a person's working transcript, and the authority to expose it is not an
+    /// administrative one. A team admin who needs the content can ask, or read the job's result.</para>
+    /// </summary>
+    private static void MapSharing(IEndpointRouteBuilder app)
     {
-        var record = await jobs.GetByIdAsync(scope, id);
-        return record is not null && JobSessionKinds.IsRemote(record) ? record : null;
+        app.MapPatch("/api/sessions/{id}", async (
+            string id,
+            UpdateSessionRequest req,
+            JobRepository jobs,
+            AuditRepository audit,
+            SessionAuthorization auth,
+            IRequestScope scopes) =>
+        {
+            var scope = await scopes.GetAsync();
+            if (scope is null) return Results.Unauthorized();
+
+            var access = await auth.ResolveAsync(scope, id);
+            if (!access.CanRead) return Results.NotFound();
+            if (!access.IsOwner) return Forbidden("change the visibility of");
+
+            var visibility = Visibilities.NormalizeForJob(req.Visibility);
+            if (visibility is null)
+                return Results.BadRequest(new ErrorResponse(
+                    $"visibility must be one of: {string.Join(", ", Visibilities.ForJobs)}"));
+
+            var before = access.Session!.Visibility;
+            if (!await jobs.SetVisibilityAsync(scope, id, visibility)) return Results.NotFound();
+
+            // Visibility is an authority change, so it is audited with before/after — "who could read
+            // this at 14:00 last Tuesday" is not answerable from current state alone.
+            await audit.AppendAsync(scope, new AuditEvent
+            {
+                ActorType = ActorTypes.User,
+                ActorId = scope.PrincipalId,
+                Action = AuditActions.SessionVisibilityChanged,
+                SubjectType = AuditSubjectTypes.Job,
+                SubjectId = id,
+                BeforeJson = $"{{\"visibility\":\"{before}\"}}",
+                AfterJson = $"{{\"visibility\":\"{visibility}\"}}",
+                Origin = Origins.Api,
+            });
+
+            access.Session.Visibility = visibility;
+            return Results.Ok(new SessionResponse(access.Session, access.Access.ToString().ToLowerInvariant()));
+        })
+            .Produces<SessionResponse>()
+            .Produces<ErrorResponse>(StatusCodes.Status400BadRequest)
+            .Produces(StatusCodes.Status403Forbidden)
+            .Produces(StatusCodes.Status404NotFound);
+
+        app.MapGet("/api/sessions/{id}/shares", async (
+            string id,
+            SessionShareRepository shares,
+            SessionAuthorization auth,
+            IRequestScope scopes) =>
+        {
+            var scope = await scopes.GetAsync();
+            if (scope is null) return Results.Unauthorized();
+
+            var access = await auth.ResolveAsync(scope, id);
+            if (!access.CanRead) return Results.NotFound();
+            // Who else a session is shared with is the owner's business. A viewer learning the full
+            // recipient list is a small leak, but it is a leak with no purpose.
+            if (!access.IsOwner) return Forbidden("list the shares of");
+
+            var list = await shares.ListForSessionAsync(scope, id);
+            return Results.Ok(list.Select(s => new SessionShareDto(
+                s.PrincipalId, s.Role, s.GrantedByPrincipalId, s.CreatedAt)));
+        })
+            .Produces<IEnumerable<SessionShareDto>>()
+            .Produces(StatusCodes.Status403Forbidden)
+            .Produces(StatusCodes.Status404NotFound);
+
+        app.MapPost("/api/sessions/{id}/shares", async (
+            string id,
+            CreateSessionShareRequest req,
+            SessionShareRepository shares,
+            ProjectRepository projects,
+            PrincipalRepository principals,
+            AuditRepository audit,
+            SessionAuthorization auth,
+            IRequestScope scopes) =>
+        {
+            var scope = await scopes.GetAsync();
+            if (scope is null) return Results.Unauthorized();
+
+            var access = await auth.ResolveAsync(scope, id);
+            if (!access.CanRead) return Results.NotFound();
+            if (!access.IsOwner) return Forbidden("share");
+
+            var role = ShareRoles.Normalize(req.Role);
+            if (role is null)
+                return Results.BadRequest(new ErrorResponse(
+                    $"role must be one of: {string.Join(", ", ShareRoles.All)}"));
+            if (string.IsNullOrWhiteSpace(req.PrincipalId))
+                return Results.BadRequest(new ErrorResponse("principalId is required"));
+            if (req.PrincipalId == scope.PrincipalId)
+                return Results.BadRequest(new ErrorResponse("You already own this session — sharing it with yourself does nothing."));
+
+            // Same-tenant check. Principals are per-tenant rows, so an id from another tenant simply
+            // does not resolve here — the share can never cross the boundary.
+            if (await principals.GetByIdAsync(scope.TenantId, req.PrincipalId) is null)
+                return Results.BadRequest(new ErrorResponse($"Unknown principal '{req.PrincipalId}' in this tenant."));
+
+            // Grant-time half of the collaborator precondition (AQ-02). The use-time half is in
+            // SessionAuthorization, and both are needed: this one gives the sharer an immediate, honest
+            // error instead of a share that silently never works.
+            if (ShareRoles.IsCollaborator(role) && !await GranteeHasProjectReadAsync(scope, access.Session!, req.PrincipalId, projects, principals))
+                return Results.BadRequest(new ErrorResponse(
+                    "A 'collaborator' share requires the grantee to already have read access to this session's project. " +
+                    "Grant them the project first, or share as 'viewer'."));
+
+            await shares.UpsertAsync(scope, id, req.PrincipalId, role, scope.PrincipalId);
+
+            await audit.AppendAsync(scope, new AuditEvent
+            {
+                ActorType = ActorTypes.User,
+                ActorId = scope.PrincipalId,
+                Action = AuditActions.SessionShareIssued,
+                SubjectType = AuditSubjectTypes.SessionShare,
+                SubjectId = $"{id}:{req.PrincipalId}",
+                AfterJson = $"{{\"role\":\"{role}\"}}",
+                Origin = Origins.Api,
+            });
+
+            return Results.Ok(new SessionShareDto(req.PrincipalId, role, scope.PrincipalId, DateTime.UtcNow));
+        })
+            .Produces<SessionShareDto>()
+            .Produces<ErrorResponse>(StatusCodes.Status400BadRequest)
+            .Produces(StatusCodes.Status403Forbidden)
+            .Produces(StatusCodes.Status404NotFound);
+
+        app.MapDelete("/api/sessions/{id}/shares/{principalId}", async (
+            string id,
+            string principalId,
+            SessionShareRepository shares,
+            AuditRepository audit,
+            SessionAuthorization auth,
+            IRequestScope scopes) =>
+        {
+            var scope = await scopes.GetAsync();
+            if (scope is null) return Results.Unauthorized();
+
+            var access = await auth.ResolveAsync(scope, id);
+            if (!access.CanRead) return Results.NotFound();
+            if (!access.IsOwner) return Forbidden("revoke shares on");
+
+            if (!await shares.DeleteAsync(scope, id, principalId)) return Results.NotFound();
+
+            await audit.AppendAsync(scope, new AuditEvent
+            {
+                ActorType = ActorTypes.User,
+                ActorId = scope.PrincipalId,
+                Action = AuditActions.SessionShareRevoked,
+                SubjectType = AuditSubjectTypes.SessionShare,
+                SubjectId = $"{id}:{principalId}",
+                Origin = Origins.Api,
+            });
+
+            return Results.NoContent();
+        })
+            .Produces(StatusCodes.Status204NoContent)
+            .Produces(StatusCodes.Status403Forbidden)
+            .Produces(StatusCodes.Status404NotFound);
     }
+
+    /// <summary>
+    /// Whether the prospective grantee — not the caller — can read the session's project.
+    ///
+    /// <para>Evaluated through a scope built for <i>them</i>, because "can this other principal read
+    /// this project" is not a question the sharer's own scope can answer. That scope is constructed
+    /// from their real team memberships, so it grants nothing the grantee does not already have.</para>
+    /// </summary>
+    private static async Task<bool> GranteeHasProjectReadAsync(
+        AccessScope scope, Job session, string granteePrincipalId,
+        ProjectRepository projects, PrincipalRepository principals)
+    {
+        if (RootProject.IsRoot(session.ProjectId)) return true;
+
+        var memberships = await principals.ListTeamMembershipsAsync(scope.TenantId, granteePrincipalId);
+        var granteeScope = AccessScope.ForPrincipal(
+            scope.TenantId,
+            granteePrincipalId,
+            teamIds: memberships.Select(m => m.TeamId).ToArray());
+
+        return await projects.GetByIdAsync(granteeScope, session.ProjectId!) is not null;
+    }
+
+    /// <summary>
+    /// 403, not 404: the caller demonstrably can read this session, so pretending it does not exist
+    /// would be a lie they can already disprove. 404 is reserved for rows they cannot read at all.
+    /// </summary>
+    private static IResult Forbidden(string verb) =>
+        Results.Json(
+            new ErrorResponse($"You can read this session but not {verb} it. Ask its owner for a 'collaborator' share."),
+            statusCode: StatusCodes.Status403Forbidden);
 
     /// <summary>Slug for a repo not sourced from the registry (the original repo of a converted session).</summary>
     private static string RepoNameFromUrl(string url)

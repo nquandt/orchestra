@@ -1,5 +1,6 @@
 using System.Text.Json;
 using Orchestra.Api.Identity;
+using Orchestra.Data;
 using Orchestra.Domain.Models;
 
 namespace Orchestra.Api.Endpoints;
@@ -30,11 +31,30 @@ public static class AuthEndpoints
         app.MapGet("/api/me", GetCurrentPrincipal);
     }
 
-    private static async Task<IResult> GetCurrentPrincipal(ICurrentPrincipal currentPrincipal, CancellationToken ct)
+    private static async Task<IResult> GetCurrentPrincipal(
+        ICurrentPrincipal currentPrincipal,
+        PrincipalRepository principals,
+        TeamRepository teams,
+        CancellationToken ct)
     {
         var info = await currentPrincipal.GetAsync(ct);
         if (info == null)
             return Results.Unauthorized();
+
+        // Phase 6: real membership, resolved through the same lookup that builds the request scope, so
+        // what /api/me reports and what the read predicates enforce cannot drift apart.
+        var memberships = await principals.ListTeamMembershipsAsync(info.Tenant.Id, info.Principal.Id);
+        var scope = AccessScope.ForPrincipal(
+            info.Tenant.Id, info.Principal.Id, memberships.Select(m => m.TeamId).ToArray());
+
+        var teamRows = (await teams.ListAsync(scope)).ToDictionary(t => t.Id);
+        var teamDtos = memberships
+            .Select(m => new MeResponseTeam(
+                m.TeamId,
+                teamRows.TryGetValue(m.TeamId, out var t) ? t.Name : m.TeamId,
+                teamRows.TryGetValue(m.TeamId, out var t2) ? t2.Slug : "",
+                m.Role))
+            .ToArray();
 
         var response = new MeResponse(
             PrincipalId: info.Principal.Id,
@@ -46,9 +66,12 @@ public static class AuthEndpoints
                 Slug: info.Tenant.Slug,
                 Mode: info.Tenant.Mode,
                 Status: info.Tenant.Status),
-            Teams: [],     // Empty in phase 1
-            Roles: [],     // Empty in phase 1
-            Capabilities: []); // Empty in phase 1
+            Teams: teamDtos,
+            Roles: teamDtos.Select(t => t.Role).Distinct().ToArray(),
+            // Capabilities are a property of an agent identity's minted job token, not of a human
+            // principal — a person's authority is expressed through team roles and grants. This stays
+            // empty for humans by design rather than by omission.
+            Capabilities: []);
 
         return Results.Ok(response);
     }

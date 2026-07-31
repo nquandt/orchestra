@@ -140,7 +140,16 @@ public class PrincipalRepository
     /// Create a user principal and corresponding user record in one transaction.
     /// Critical: every operation must include TenantId predicate.
     /// </summary>
-    public async Task CreateUserPrincipalAsync(Principal principal, User user)
+    /// <param name="defaultTeamId">
+    /// The tenant's default team, joined as <c>member</c> in the same transaction.
+    ///
+    /// <para>Not a convenience. From phase 6 onwards reads resolve through team membership, so a
+    /// principal provisioned onto no team can see only rows it created itself — including none of the
+    /// team-visible agent work that is the point of the product. Joining here, atomically, is also what
+    /// stops a crash between the two writes from leaving a principal permanently team-less. Null is
+    /// tolerated for a tenant with no default team, which is a misconfiguration rather than a mode.</para>
+    /// </param>
+    public async Task CreateUserPrincipalAsync(Principal principal, User user, string? defaultTeamId = null)
     {
         using var conn = _factory.CreateConnection();
         conn.Open();
@@ -156,6 +165,21 @@ public class PrincipalRepository
                 INSERT INTO Users (PrincipalId, TenantId, IdpSubject, Email, LastSeenAt)
                 VALUES (@PrincipalId, @TenantId, @IdpSubject, @Email, @LastSeenAt)
                 """, user, transaction: txn);
+
+            if (!string.IsNullOrWhiteSpace(defaultTeamId))
+            {
+                await conn.ExecuteAsync("""
+                    INSERT INTO TeamMembers (TeamId, PrincipalId, TenantId, Role, CreatedAt)
+                    VALUES (@TeamId, @PrincipalId, @TenantId, @Role, @CreatedAt)
+                    """, new
+                {
+                    TeamId = defaultTeamId,
+                    PrincipalId = principal.Id,
+                    TenantId = principal.TenantId,
+                    Role = TeamRoles.Member,
+                    CreatedAt = DateTime.UtcNow,
+                }, transaction: txn);
+            }
 
             txn.Commit();
         }

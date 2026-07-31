@@ -192,7 +192,7 @@ public sealed class CurrentPrincipal : ICurrentPrincipal
 
             try
             {
-                await _principalRepository.CreateUserPrincipalAsync(principal, user);
+                await _principalRepository.CreateUserPrincipalAsync(principal, user, tenant.DefaultTeamId);
                 _logger.LogInformation("JIT-provisioned user principal {PrincipalId} for subject {Subject}", principal.Id, resolved.Subject);
                 userRow = (principal, user);
             }

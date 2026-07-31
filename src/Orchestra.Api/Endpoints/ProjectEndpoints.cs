@@ -137,6 +137,136 @@ public static class ProjectEndpoints
             .Produces<ProjectDto>()
             .Produces(StatusCodes.Status404NotFound)
             .Produces<ErrorResponse>(StatusCodes.Status400BadRequest);
+
+        MapGrants(app);
+    }
+
+    /// <summary>
+    /// Explicit per-principal access to a project, for people outside the owning team.
+    /// Managed by a team owner/admin or a project <c>admin</c> grant (permission rules table).
+    /// </summary>
+    private static void MapGrants(IEndpointRouteBuilder app)
+    {
+        app.MapGet("/api/projects/{id}/grants", async (
+            string id, ProjectRepository projects, ProjectGrantRepository grants, IRequestScope scopes) =>
+        {
+            var scope = await scopes.GetAsync();
+            if (scope is null) return Results.Unauthorized();
+
+            if (await projects.GetByIdAsync(scope, id) is null) return Results.NotFound();
+
+            var list = await grants.ListForProjectAsync(scope, id);
+            return Results.Ok(list.Select(g => new ProjectGrantDto(
+                g.PrincipalId, g.Role, g.GrantedByPrincipalId, g.CreatedAt)));
+        })
+            .Produces<IEnumerable<ProjectGrantDto>>()
+            .Produces(StatusCodes.Status404NotFound);
+
+        app.MapPost("/api/projects/{id}/grants", async (
+            string id,
+            CreateProjectGrantRequest req,
+            ProjectRepository projects,
+            ProjectGrantRepository grants,
+            TeamRepository teams,
+            PrincipalRepository principals,
+            AuditRepository audit,
+            IRequestScope scopes) =>
+        {
+            var scope = await scopes.GetAsync();
+            if (scope is null) return Results.Unauthorized();
+
+            var project = await projects.GetByIdAsync(scope, id);
+            if (project is null) return Results.NotFound();
+            if (await RequireProjectAdminAsync(scope, project, teams, grants) is { } denied) return denied;
+
+            var role = GrantRoles.Normalize(req.Role);
+            if (role is null)
+                return Results.BadRequest(new ErrorResponse($"role must be one of: {string.Join(", ", GrantRoles.All)}"));
+            if (string.IsNullOrWhiteSpace(req.PrincipalId))
+                return Results.BadRequest(new ErrorResponse("principalId is required"));
+            if (await principals.GetByIdAsync(scope.TenantId, req.PrincipalId) is null)
+                return Results.BadRequest(new ErrorResponse($"Unknown principal '{req.PrincipalId}' in this tenant."));
+
+            await grants.UpsertAsync(scope, id, req.PrincipalId, role, scope.PrincipalId);
+
+            await audit.AppendAsync(scope, new AuditEvent
+            {
+                ActorType = ActorTypes.User,
+                ActorId = scope.PrincipalId,
+                Action = AuditActions.ProjectGrantIssued,
+                SubjectType = AuditSubjectTypes.ProjectGrant,
+                SubjectId = $"{id}:{req.PrincipalId}",
+                AfterJson = $"{{\"role\":\"{role}\"}}",
+                Origin = Origins.Api,
+            });
+
+            return Results.Ok(new ProjectGrantDto(req.PrincipalId, role, scope.PrincipalId, DateTime.UtcNow));
+        })
+            .Produces<ProjectGrantDto>()
+            .Produces<ErrorResponse>(StatusCodes.Status400BadRequest)
+            .Produces(StatusCodes.Status403Forbidden)
+            .Produces(StatusCodes.Status404NotFound);
+
+        app.MapDelete("/api/projects/{id}/grants/{principalId}", async (
+            string id,
+            string principalId,
+            ProjectRepository projects,
+            ProjectGrantRepository grants,
+            TeamRepository teams,
+            AuditRepository audit,
+            IRequestScope scopes) =>
+        {
+            var scope = await scopes.GetAsync();
+            if (scope is null) return Results.Unauthorized();
+
+            var project = await projects.GetByIdAsync(scope, id);
+            if (project is null) return Results.NotFound();
+            if (await RequireProjectAdminAsync(scope, project, teams, grants) is { } denied) return denied;
+
+            if (!await grants.DeleteAsync(scope, id, principalId)) return Results.NotFound();
+
+            await audit.AppendAsync(scope, new AuditEvent
+            {
+                ActorType = ActorTypes.User,
+                ActorId = scope.PrincipalId,
+                Action = AuditActions.ProjectGrantRevoked,
+                SubjectType = AuditSubjectTypes.ProjectGrant,
+                SubjectId = $"{id}:{principalId}",
+                Origin = Origins.Api,
+            });
+
+            return Results.NoContent();
+        })
+            .Produces(StatusCodes.Status204NoContent)
+            .Produces(StatusCodes.Status403Forbidden)
+            .Produces(StatusCodes.Status404NotFound);
+    }
+
+    /// <summary>
+    /// 403 unless the caller administers the project: owner/admin of the owning team, or holder of a
+    /// project <c>admin</c> grant. Called only after readability produced a 404, so a refusal here is
+    /// owed to someone who can already see the project.
+    /// </summary>
+    private static async Task<IResult?> RequireProjectAdminAsync(
+        AccessScope scope, Project project, TeamRepository teams, ProjectGrantRepository grants)
+    {
+        if (scope.IsSystem) return null;
+        if (string.IsNullOrEmpty(scope.PrincipalId)) return Deny();
+
+        if (!string.IsNullOrEmpty(project.TeamId))
+        {
+            var membership = await teams.GetMemberAsync(scope, project.TeamId, scope.PrincipalId);
+            if (TeamRoles.CanAdminister(membership?.Role)) return null;
+        }
+
+        var grant = await grants.GetAsync(scope, project.Id, scope.PrincipalId);
+        if (string.Equals(grant?.Role, GrantRoles.Admin, StringComparison.OrdinalIgnoreCase)) return null;
+
+        return Deny();
+
+        static IResult Deny() => Results.Json(
+            new ErrorResponse("Managing project grants requires the 'owner' or 'admin' role in the owning team, or an 'admin' grant on the project."),
+            statusCode: StatusCodes.Status403Forbidden);
     }
 
     private static async Task<(List<Repo> Repos, string? Error)> ResolveRepoIdsAsync(

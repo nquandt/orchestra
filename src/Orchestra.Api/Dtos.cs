@@ -9,14 +9,37 @@ record ContinueJobRequest(string? Prompt = null, string? Model = null);
 // multi-repo lands) or neither for a repo-less session (web-portal-agent.md Phase W3).
 record CreateSessionRequest(string? RepoUrl = null, string? Branch = null, string? Prompt = null, string? Model = null, string? ProjectId = null, string? CredentialName = null, string? Title = null, string[]? RepoIds = null);
 record SessionRepoDto(string Name, string Url, string Branch, string? PrUrl);
-record SessionResponse(string Id, string RepoUrl, string Branch, string Status, string Model, string? PrUrl, DateTime CreatedAt, DateTime? CompletedAt, SessionRepoDto[]? Repos)
+record SessionResponse(string Id, string RepoUrl, string Branch, string Status, string Model, string? PrUrl, DateTime CreatedAt, DateTime? CompletedAt, SessionRepoDto[]? Repos,
+    /// <summary>private | project | team — who else in the tenant may read this transcript.</summary>
+    string Visibility,
+    /// <summary>What the caller may do here: read | steer | own. Lets a client hide a follow-up box
+    /// it would only get a 403 from, rather than discovering the rule by being refused.</summary>
+    string? Access = null)
 {
-    public SessionResponse(Orchestra.Domain.Models.Job session)
+    public SessionResponse(Orchestra.Domain.Models.Job session, string? access = null)
         : this(session.Id, session.RepoUrl, session.Branch, session.Status, session.Model, session.PrUrl, session.CreatedAt, session.CompletedAt,
             session.GetRepos() is { Count: > 0 } repos
                 ? repos.Select(r => new SessionRepoDto(r.Name, r.Url, r.Branch, r.PrUrl)).ToArray()
-                : null) { }
+                : null,
+            session.Visibility,
+            access) { }
 }
+
+record UpdateSessionRequest(string Visibility);
+
+// --- Phase 6: teams, grants, audit ---
+record TeamDto(string Id, string Name, string Slug, DateTime CreatedAt);
+record CreateTeamRequest(string Name, string? Slug = null);
+record TeamMemberDto(string PrincipalId, string Role, DateTime CreatedAt);
+record AddTeamMemberRequest(string PrincipalId, string Role);
+record ProjectGrantDto(string PrincipalId, string Role, string? GrantedByPrincipalId, DateTime CreatedAt);
+record CreateProjectGrantRequest(string PrincipalId, string Role);
+record AuditEventDto(
+    string Id, DateTime OccurredAt, string ActorType, string? ActorId, string Action,
+    string SubjectType, string? SubjectId, string? BeforeJson, string? AfterJson, string? Origin);
+
+record SessionShareDto(string PrincipalId, string Role, string? GrantedByPrincipalId, DateTime CreatedAt);
+record CreateSessionShareRequest(string PrincipalId, string Role);
 record CreateProjectRequest(string Name, string? RepoUrl = null, string? Branch = null, string? DefaultModel = null, string? DefaultMode = null, string[]? RepoIds = null);
 record UpdateProjectRequest(string? Name, string? DefaultModel, string? DefaultMode, string[]? RepoIds);
 record ProjectDto(
@@ -126,7 +149,12 @@ record AgentLimitDto(
 
 // --- Identity and authorization (phase 1) ---
 record MeResponseTenant(string Id, string Name, string Slug, string Mode, string Status);
+/// <summary>A team the caller belongs to, with the role held in it (phase 6).</summary>
+record MeResponseTeam(string Id, string Name, string Slug, string Role);
 record MeResponse(
     string PrincipalId, string DisplayName, string? Email,
     MeResponseTenant Tenant,
-    string[] Teams, string[] Roles, string[] Capabilities);
+    MeResponseTeam[] Teams,
+    /// <summary>Distinct team roles held anywhere in the tenant — what the caller can administer.</summary>
+    string[] Roles,
+    string[] Capabilities);

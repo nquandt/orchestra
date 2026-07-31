@@ -79,6 +79,7 @@ builder.Services.AddScoped<IAgentJobContext, AgentJobContext>();
 // The AccessScope for the current request — covers both human principals and agent job tokens.
 // Registered after both of its dependencies, and scoped so it caches for the request lifetime.
 builder.Services.AddScoped<IRequestScope, RequestScope>();
+builder.Services.AddScoped<SessionAuthorization>();
 builder.Services.AddSingleton<JobTokenService>();
 builder.Services.AddScoped<JobCapabilityResolver>();
 builder.Services.AddScoped<AgentIdentityReconciler>();
@@ -180,6 +181,8 @@ EventEndpoints.Map(app);
 LogEndpoints.Map(app);
 CredentialEndpoints.Map(app);
 AgentEndpoints.Map(app);
+TeamEndpoints.Map(app);
+AuditEndpoints.Map(app);
 
 // --- SPA fallback (single registration — duplicate causes AmbiguousMatchException → 500) ---
 app.MapFallbackToFile("index.html").AllowAnonymous();
