@@ -45,7 +45,8 @@
 | [deploy-ci.md](deploy-ci.md) | GitHub Actions deploy (OIDC, secrets, workflow) |
 | [../HANDOFF.md](../HANDOFF.md) | **Start here** — current state of the system, what remains to be feature-complete, deploy situation |
 | [../HANDOFF-access-control.md](../HANDOFF-access-control.md) | Implementation handoff for ADR-16 — phased plan, invariants, gotchas, product calls |
-| [../HANDOFF-access-control-phase6.md](../HANDOFF-access-control-phase6.md) | **Current** access-control handoff — phases 1–5 shipped, what phase 6 inherits |
+| [../HANDOFF-access-control-phase7.md](../HANDOFF-access-control-phase7.md) | **Current** access-control handoff — phases 1–6 shipped, what phase 7 inherits |
+| [../HANDOFF-access-control-phase6.md](../HANDOFF-access-control-phase6.md) | Historical — the phase-6 brief, delivered; its "things that will bite you" still apply |
 | [TODO-public-ification.md](TODO-public-ification.md) | Checklist before public GitHub repo + JSR publish |
 
 ---

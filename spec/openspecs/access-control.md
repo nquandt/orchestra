@@ -1,8 +1,8 @@
 # OpenSpec: Access Control — tenants, principals, agent identities, and governance
 
-**Status:** Phases 1–5 implemented (2026-07-31); phases 6–8 not started
+**Status:** Phases 1–6 implemented (2026-07-31); phases 7–8 not started
 **Owner:** Orchestra API / Data
-**Date:** 2026-07-29 (rev. 5 — phase 5 shipped; the `AccessScope` plumbing decisions it forced are ADR-17)
+**Date:** 2026-07-29 (rev. 6 — phase 6 shipped: endpoint authorization and session sharing, verified end to end against a live API; see ADR-18)
 
 | Phase | State |
 |---|---|
@@ -11,13 +11,17 @@
 | 3 — actor columns + audit log | **done** |
 | 4 — agent identities and governance | **done** |
 | 5 — `AccessScope` through the data layer | **done** (2026-07-31) |
-| 6 — endpoint authorization + session sharing | not started |
+| 6 — endpoint authorization + session sharing | **done** (2026-07-31) |
 | 7 — hosting (dedicated + shared) | not started |
-| 8 — web + CLI surfaces | not started |
+| 8 — web + CLI surfaces | CLI half **done** with phase 6; web half not started |
 
-Implementation handoffs: [HANDOFF-access-control.md](../../HANDOFF-access-control.md) (plan of record for 6–8) ·
+Implementation handoffs: [HANDOFF-access-control.md](../../HANDOFF-access-control.md) (plan of record for 7–8) ·
 [HANDOFF-access-control-phase5.md](../../HANDOFF-access-control-phase5.md) ·
-[HANDOFF-access-control-phase6.md](../../HANDOFF-access-control-phase6.md)
+[HANDOFF-access-control-phase6.md](../../HANDOFF-access-control-phase6.md) ·
+[HANDOFF-access-control-phase7.md](../../HANDOFF-access-control-phase7.md) (**current**)
+
+The acceptance-criteria walkthrough under "Access" below is executable:
+[`scripts/verify-access-control-phase6.sh`](../../scripts/verify-access-control-phase6.sh).
 
 ## Summary
 
@@ -513,7 +517,11 @@ Response conventions:
 - **404** when the caller cannot read the resource — ids stay non-enumerable, and "not found" and "not yours" are indistinguishable from outside.
 - **403** when the caller can read but not perform the action.
 - **429** when a spend or rate cap is hit.
-- SSE endpoints (`/api/jobs/{id}/events`, `/api/sessions/{id}/events`, `/api/events/stream`) authorize **before** the stream opens (implemented in phase 5 — a 401 mid-stream is not a thing), and the global feed filters per-event by scope (phase 6).
+- SSE endpoints (`/api/jobs/{id}/events`, `/api/sessions/{id}/events`, `/api/events/stream`) authorize **before** the stream opens (a 401 mid-stream is not a thing), and the global feed filters per-event by scope.
+
+As of phase 6 the row-level rules are predicate fragments in `ScopeSql` (`ProjectRead`, `JobRead`, `TaskRead`, `JobEventRead`, `RepoRead`) rather than per-repository `WHERE` clauses, so all six repositories inherit visibility, shares, and grants at once. **Each degenerates to the bare tenant predicate for a `System` scope** — that is what keeps `System` a bypass of principal checks and only those. The 404/403 split needs readability to be separable from the fetch, which is what the `GetByIdUncheckedAsync` methods and `SessionAuthorization` provide; the unchecked reads are tenant-scoped and must never return a row to a caller on their own.
+
+Team membership in the SQL predicates is an `EXISTS` against `TeamMembers`, not an `IN` over `AccessScope.TeamIds`: it cannot read a stale snapshot, so a revoked membership takes effect on the next query rather than at the end of the request. `TeamIds` remains on the scope for the checks that happen outside SQL — write-team resolution, `GET /api/me`, and the endpoint role gates.
 
 ## API
 

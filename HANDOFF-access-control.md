@@ -135,7 +135,7 @@ Eight phases, each independently shippable. **Phases 1–4 are the risk-reductio
 
 **Done when:** removing the parameter from any repository method fails the build; `grep -r "AccessScope.System"` returns only Processor, scheduler, and migration call sites.
 
-### Phase 6 — Endpoint authorization + session sharing
+### Phase 6 — Endpoint authorization + session sharing — ✅ DELIVERED 2026-07-31 (see ADR-18 and HANDOFF-access-control-phase7.md)
 
 - Permission rules per the spec's tables. **404** unreadable, **403** readable-but-forbidden, **429** capped.
 - Actor-based visibility defaults; `SessionShares`; `PATCH /api/sessions/{id}` visibility.

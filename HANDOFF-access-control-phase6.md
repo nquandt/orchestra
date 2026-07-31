@@ -4,7 +4,10 @@
 **Date:** 2026-07-31
 **Predecessors:** [`HANDOFF-access-control.md`](HANDOFF-access-control.md) — still the plan of record for phases 6–8 · [`HANDOFF-access-control-phase5.md`](HANDOFF-access-control-phase5.md) — the phase-5 brief, now delivered
 **Spec of record:** [`spec/openspecs/access-control.md`](spec/openspecs/access-control.md) · **ADRs:** ADR-16 (design), **ADR-17** (the `AccessScope` plumbing decisions phase 5 forced) in [`spec/decisions.md`](spec/decisions.md)
-**State:** phases 1–5 complete and committed. Phase 6 (endpoint authorization + session sharing) is next.
+**State:** ⚠️ **DELIVERED — this brief is history.** Phase 6 shipped on 2026-07-31; the current brief is
+[`HANDOFF-access-control-phase7.md`](HANDOFF-access-control-phase7.md). Everything in §3 ("Things that
+will bite you") still applies and is still worth reading; §4 ("Phase 6 — what to build") is done, and
+what was actually built — plus the decisions it forced — is ADR-18 and the phase-7 handoff.
 
 > Read `HANDOFF-access-control.md` first for the invariants and closed decisions, and **ADR-17 before
 > writing any new repository or endpoint** — it explains the three seams you will otherwise be tempted

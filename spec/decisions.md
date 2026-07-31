@@ -381,3 +381,33 @@ The API always knows its tenant — it comes from a validated token claim. Nothi
 - *An ambient scoped `AccessScope` service* — would have removed the parameter from ~200 call sites, and is exactly what ADR-16 rejected: the Processor and worker share these repositories and have no `HttpContext`, so ambient state would be null precisely where it matters most.
 - *Putting the tenant on every Service Bus message* — structurally the right answer, and it makes `ISystemScopeFactory` unnecessary. Deferred because it is a message-contract change across worker, API, and Processor, and it wants to land with the per-tenant message routing phase 7 needs anyway.
 - *Letting `AccessScope.System` skip the tenant predicate* — the single change that would have made this phase easy and the isolation claim false.
+
+---
+
+### ADR-18: Row-level rules in the predicate helper, and the 404/403 seam
+
+**Status:** 🟢 Accepted (2026-07-31). Implements ADR-16 decisions 6 and 7. Phase 6 of [openspecs/access-control.md](openspecs/access-control.md).
+
+**Context:** ADR-17 threaded `AccessScope` through every repository, which made an unscoped query a compile error but left every read tenant-wide *within* the caller's tenant. Phase 6 had to add per-user and per-team rules on top without reopening the invariant, and three things turned out to be decisions rather than details.
+
+**Decisions:**
+
+1. **The row-level rules are predicate fragments in `ScopeSql`, not `WHERE` clauses in six repositories.** Visibility, `SessionShares`, `ProjectGrants`, and `AgentGrants` are emitted by `ProjectRead`/`JobRead`/`TaskRead`/`JobEventRead`/`RepoRead`, and the repositories compose them. Six hand-rolled copies of a rule this intricate would drift, and the drift is invisible until it leaks. The corollary is that a repository must never add a rule locally — the helper is the only place a rule exists.
+
+2. **Every read predicate degenerates to the bare tenant predicate for a `System` scope.** This is what makes phase 6 a strictly additive change for the Processor, the scheduler, and the reconcilers: `System` bypasses *principal* checks and only those, exactly as ADR-16 decision 6 says. It also has a failure mode worth naming — a visibility term leaking into the `System` branch would not throw, it would make background work silently stop seeing rows it must act on, and jobs would appear to hang for no reason. Two conformance tests pin it from both sides: the `System` predicate must equal the tenant predicate, and the `Principal` predicate must *not*.
+
+3. **Team membership is an `EXISTS` against `TeamMembers`, not an `IN` over the scope's `TeamIds`.** The scope is built once per request; a membership revoked mid-request would otherwise stay effective until the request ended. It also removes the empty-list parameter expansion entirely. `AccessScope.TeamIds` survives for the checks that do not run in SQL — write-team resolution, `GET /api/me`, endpoint role gates — which means the scope's team list is advisory and the table is authoritative. That asymmetry is deliberate and worth knowing before trusting `TeamIds` for anything that matters.
+
+4. **404-vs-403 requires readability to be separable from the fetch**, so a small number of `GetByIdUncheckedAsync` methods exist alongside the readable reads. They are tenant-scoped — they widen principal checks, never the tenant — and exist only to let an endpoint tell "no such row" from "a row you may not read but may be permitted to act on". A row they return must never reach a caller on the strength of that call alone. `SessionAuthorization` is the single place the session rules are evaluated, so the distinction is made once rather than re-derived at each of the five session verbs.
+
+5. **The first principal into an ownerless team becomes its owner.** ADR-16 decision 15 removed the platform administrator, which means a tenant whose default team has no owner is permanently unadministrable — nobody can manage membership or read the audit log, and no higher authority can appoint anyone. Just-in-time provisioning therefore joins the tenant's default team in the same transaction, as `owner` if the team has none and `member` otherwise. This was found by the end-to-end walkthrough, not by any unit test, which is the argument for running the walkthrough.
+
+6. **A Development-only header authentication seam is part of the deliverable.** Every human-facing rule here is only really proven by two different people driving a running API, and two Entra tokens cannot be minted offline. `LocalDevAuthGate.ShouldEnable` requires both `Development` and an explicit configuration flag, lives in `Orchestra.Domain` so a conformance test can pin it without referencing the web application, and yields to any real bearer token. It grants no authority of its own: it supplies an identity-provider subject and everything downstream runs unchanged.
+
+**Consequence worth flagging:** the global event feed (`GET /api/events` and its stream) is now filtered per event by job readability. Before phase 6 it was tenant-filtered only, so any tenant member watching the firehose saw every colleague's private session transcript scroll past — the feed was the way around every other rule. The filter is a correlated `EXISTS` per row; at current volumes this is not a concern, but it is the first read whose cost scales with the rules rather than with the rows.
+
+**Rejected:**
+
+- *Keying job visibility defaults on `SessionKind`* — a session is a `Jobs` row, so this reads naturally and is wrong: it would give a person's transcript and an agent's the same default when the two want opposite ones. Keyed on `ActorType` per ADR-16 decision 7. The C# property is nullable specifically so "unspecified" is representable; a non-null default silently disabled the rule during implementation and every human session was team-visible until a test caught it.
+- *Letting a team admin manage a member's session shares* — administratively tempting, but a remote session is a person's working transcript and the authority to expose it is not an administrative one. Creator-only.
+- *A `collaborator` share implying project read* — see AQ-02. It requires project read instead, checked at grant time and again at every use, because project access can be revoked after the share is issued.

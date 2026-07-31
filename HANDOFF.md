@@ -1,17 +1,17 @@
 # HANDOFF — Orchestra, current state and the road to feature-complete
 
 **Date:** 2026-07-31
-**Status:** access control phases 1–5 shipped; **8 commits on `main`, none pushed** — deliberately, see §5
+**Status:** access control phases 1–6 shipped (plus phase 8's CLI half); **commits on `main`, none pushed** — deliberately, see §5
 **Read this first.** It is the front door. The specialised handoffs below stay authoritative for their own workstreams.
 
 | Handoff | Covers |
 |---|---|
-| [`HANDOFF-access-control-phase6.md`](HANDOFF-access-control-phase6.md) | **Current** access-control brief — what phases 1–5 built, what phase 6 inherits, the traps |
-| [`HANDOFF-access-control.md`](HANDOFF-access-control.md) | Plan of record for phases 6–8: invariants, closed decisions, product calls |
-| [`HANDOFF-access-control-phase4.md`](HANDOFF-access-control-phase4.md) · [`-phase5.md`](HANDOFF-access-control-phase5.md) | Historical phase briefs, delivered |
+| [`HANDOFF-access-control-phase7.md`](HANDOFF-access-control-phase7.md) | **Current** access-control brief — what phases 1–6 built, what phase 7 inherits, the traps |
+| [`HANDOFF-access-control.md`](HANDOFF-access-control.md) | Plan of record for phases 7–8: invariants, closed decisions, product calls |
+| [`HANDOFF-access-control-phase4.md`](HANDOFF-access-control-phase4.md) · [`-phase5.md`](HANDOFF-access-control-phase5.md) · [`-phase6.md`](HANDOFF-access-control-phase6.md) | Historical phase briefs, delivered |
 | [`HANDOFF-web-portal.md`](HANDOFF-web-portal.md) | Web portal agent W1–W5 (shipped 2026-07-15) — environment facts and gotchas 11–15 still apply |
 
-**Specs of record:** [`spec/README.md`](spec/README.md) is the document map · [`spec/roadmap.md`](spec/roadmap.md) is the sequencing · [`spec/decisions.md`](spec/decisions.md) holds the ADRs (ADR-16 access control, **ADR-17** `AccessScope` plumbing).
+**Specs of record:** [`spec/README.md`](spec/README.md) is the document map · [`spec/roadmap.md`](spec/roadmap.md) is the sequencing · [`spec/decisions.md`](spec/decisions.md) holds the ADRs (ADR-16 access control, ADR-17 `AccessScope` plumbing, **ADR-18** the phase-6 row-level rules).
 
 ---
 
@@ -24,16 +24,20 @@ Framing that still governs every boundary decision (roadmap.md): Orchestra is **
 ### Green as of this handoff
 
 - `dotnet build Orchestra.slnx` clean.
-- **204/204** `Orchestra.Shared.Tests`, including Docker-backed integration tests against the real baseline.
+- **224/224** `Orchestra.Shared.Tests`, including Docker-backed integration tests against the real baseline.
 - Harness 51, CLI 70, AgentClient 28, Worker 42 — **one pre-existing failure** in `src/Orchestra.Worker/src/bootstrap/git-env.test.ts` (Windows backslash escaping in git config). Confirmed against a clean tree; not caused by recent work; worth fixing but not blocking.
 - Web `bun run typecheck` and `bun run bundle` clean. `api-types.ts` regenerated and committed.
-- API verified running against a fresh SQL Server: baseline applies (`Scripts applied: 1`), DI graph validates, cross-tenant isolation holds end to end (details in the phase-6 handoff §1).
+- API verified running against a fresh SQL Server: baseline applies (`Scripts applied: 1`), DI graph validates, cross-tenant isolation holds end to end, and the **two-user session-sharing walkthrough passes 26/26** (`scripts/verify-access-control-phase6.sh`; details in the phase-7 handoff §1).
 
 ### What "access control phases 1–5" means in practice
 
 Every repository read and write now takes an `AccessScope` first — an unscoped query does not compile. Two tenants on one database genuinely cannot see each other: verified with real minted job tokens, cross-tenant reads returning **404** (not 403, so ids stay non-enumerable), and the global event feed filtered per tenant.
 
-What is **not** yet true: per-user and per-team permission rules *within* a tenant. Every member of a tenant still sees everything in that tenant. That is phase 6, and it is the gap between "multi-tenant" and "multi-user".
+### What "phase 6" added on top
+
+Per-user and per-team rules *within* a tenant, which is the gap between "multi-tenant" and "multi-user". A human's remote session is private by default and an agent's job is team-visible — keyed on the actor, because a session is just a `Jobs` row. Colleagues get **404** for what they cannot read and **403** for what they can read but may not do. Sessions are shared explicitly, as `viewer` or `collaborator`, and the global event feed is filtered per event rather than per tenant.
+
+What is **not** yet true: there is no tenant-admin role, no control plane, and no second identity provider. That is phase 7 — and it is only needed to host anyone but ourselves.
 
 ---
 
@@ -45,11 +49,11 @@ Ordered by what I would actually do next, with reasoning. This is a recommendati
 
 Half-finished access control is worse than either end of it: the data layer pays the full cost of scoping while users get none of the benefit.
 
-1. **Access control phase 6 — endpoint authorization + session sharing.** The last piece that makes the platform genuinely multi-user: team membership resolution, visibility defaults keyed on actor type, `SessionShares`, `PATCH /api/sessions/{id}` visibility, and the deliberate 404-unreadable / 403-forbidden / 429-capped conventions. **Done when** the two-user session-sharing walkthrough in the spec's acceptance criteria passes end to end. Full brief: `HANDOFF-access-control-phase6.md` §4.
+1. **Access control phase 8 — the web half.** Phases 1–6 are now largely invisible: the rules are enforced but nothing in the portal shows them. Web: share dialog and visibility badge in `SessionView.tsx`, team and grant management, agent admin with spend dashboards and audit views, 403/404 handling in `services/api.ts`. `api-types.ts` already carries every DTO this needs, so it is a front-end task with no server work in front of it.
 
-2. **Access control phase 8 — web + CLI surfaces.** Phases 1–6 are invisible without this. Web: agent admin with spend dashboards and audit views, share dialog and visibility badge in `SessionView.tsx`, team/grant management, 403/404 handling in `services/api.ts`. CLI: `orca team`, `orca agent identity`, `orca session share`, `orca audit`, and `orca whoami` gaining tenant/teams/capabilities. **The standing rule from roadmap.md is that `orca` is the single surface — a new endpoint without its `orca` subcommand is incomplete**, so phase 6 and phase 8's CLI half want to land close together.
+   The **CLI half shipped with phase 6** — `orca team`, `orca session share`, `orca session visibility`, `orca audit`, and `orca whoami` extended — because the standing rule from roadmap.md is that `orca` is the single surface and an endpoint without its subcommand is incomplete.
 
-   Phase 8 also carries **debt D-4**: retire the `CreatedBy` dual-write. The worker reads it as `JOB_CREATED_BY` to detect continuation jobs (`Orchestra.Worker/src/config.ts`), so the column and that worker contract must change in lockstep.
+   Phase 8 also carries **debt D-4**: retire the `CreatedBy` dual-write. The worker reads it as `JOB_CREATED_BY` to detect continuation jobs (`Orchestra.Worker/src/config.ts`), so the column and that worker contract must change in lockstep. It is also the natural moment to fix agent-created sessions having no owner (phase-7 handoff §3).
 
 ### Tier 2 — real gaps in the factory loop
 
@@ -80,7 +84,7 @@ These are the things a human running the factory actually feels.
 
 ## 3. Things that will bite you
 
-Gotchas 11–15 in [`HANDOFF-web-portal.md`](HANDOFF-web-portal.md) and §3 of [`HANDOFF-access-control-phase6.md`](HANDOFF-access-control-phase6.md) both still apply in full and are not repeated. The highest-value ones to have in your head before touching anything:
+Gotchas 11–15 in [`HANDOFF-web-portal.md`](HANDOFF-web-portal.md) and §3 of both [`HANDOFF-access-control-phase6.md`](HANDOFF-access-control-phase6.md) and [`HANDOFF-access-control-phase7.md`](HANDOFF-access-control-phase7.md) still apply in full and are not repeated. The highest-value ones to have in your head before touching anything:
 
 - **A session is a `Jobs` row** (`SessionKind='remote'`). There is no sessions table. This surprises everyone exactly once, and it is why visibility defaults key on `ActorType` rather than row type.
 - **`AccessScope.Of(entity)` is only safe on a *loaded* entity** and throws on a constructed one. That throw is load-bearing.
@@ -124,8 +128,8 @@ Also required at deploy time, from phase 4: `./deploy.sh` provisions `job-token-
 
 ## 6. Picking this up
 
-Start by reading, in order: this document, `HANDOFF-access-control-phase6.md`, then ADR-16 and **ADR-17** in `spec/decisions.md`. ADR-17 in particular explains three seams (`ISystemScopeFactory`, `AccessScope.Of`, `IRequestScope`) that you will otherwise be tempted to work around, and the reasoning for why each is shaped the way it is.
+Start by reading, in order: this document, `HANDOFF-access-control-phase7.md`, then ADR-16, **ADR-17**, and **ADR-18** in `spec/decisions.md`. ADR-17 explains three seams (`ISystemScopeFactory`, `AccessScope.Of`, `IRequestScope`) you will otherwise be tempted to work around; ADR-18 explains why the row-level rules live in one helper and why `AccessScope.TeamIds` is advisory while the `TeamMembers` table is authoritative.
 
 Then confirm the tree is green before changing anything — `dotnet build Orchestra.slnx` and `dotnet test tests/Orchestra.Shared.Tests` — so that any failure you see later is yours.
 
-**On delegating the work:** phase 5 was mechanical in bulk and subtle in exactly three places — an OR-precedence leak, a DI field added without its constructor parameter, and two `AccessScope.System` uses that should have been request scopes. All three compiled, and none would have been caught by the existing tests. If you hand the mechanical part to a subagent, review those three categories by hand: predicates that mix `OR`, DI fields without matching assignments, and every new `AccessScope.System` call site.
+**On delegating the work:** phases 5 and 6 were both mechanical in bulk and subtle in a handful of places, and in every case the bug compiled and passed the existing tests. Phase 5: an OR-precedence leak, a DI field added without its constructor parameter, two `AccessScope.System` uses that should have been request scopes. Phase 6: a non-null property default that silently disabled the visibility rule, a test fixture whose assertions passed vacuously, and a freshly provisioned tenant with no owner — the last one visible only from a live request. If you delegate the mechanical part, review those categories by hand and run the end-to-end check yourself.
