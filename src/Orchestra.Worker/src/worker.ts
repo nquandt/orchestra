@@ -18,6 +18,8 @@ import { runPrePushValidation } from "./pipeline-pre-push.js";
 import { ValidatingFollowUpSource } from "./validation-retry.js";
 import { SbFollowUpSource, SbHarnessSink } from "./harness-adapter.js";
 import { RemoteSyncFollowUpSource } from "./remote-sync.js";
+import { startTokenRenewal } from "./token-renewal.js";
+import { reconcileAgentIdentities } from "./agent-reconcile.js";
 import { toHarnessConfig } from "./harness-config.js";
 
 async function gracefulShutdown(ctx: WorkerContext, reason: string, exitCode: number): Promise<void> {
@@ -50,6 +52,7 @@ async function gracefulShutdown(ctx: WorkerContext, reason: string, exitCode: nu
   } catch (e) {
     ctx.logError(`shutdown handoff failed (${reason})`, e);
   }
+  ctx.stopTokenRenewal?.();
   await cleanup(ctx, exitCode);
 }
 
@@ -69,6 +72,13 @@ export async function runWorker(ctx: WorkerContext): Promise<void> {
     ctx.logError(`Worker hard timeout after ${cfg.workerTimeoutMs}ms — draining gracefully`);
     void gracefulShutdown(ctx, "worker hard timeout", 1);
   }, cfg.workerTimeoutMs).unref();
+
+  // Keep the job-bound agent token fresh. Renewal re-resolves capabilities server-side, so a
+  // capability revoked mid-job takes effect here within one TTL.
+  ctx.stopTokenRenewal = startTokenRenewal({
+    log: (msg) => ctx.log(msg),
+    logError: (msg, err) => ctx.logError(msg, err),
+  });
 
   const sink = new SbHarnessSink(ctx);
   let followUp: FollowUpSource = new ValidatingFollowUpSource(
@@ -106,6 +116,17 @@ export async function runWorker(ctx: WorkerContext): Promise<void> {
       });
       await cleanup(ctx, 1);
       return;
+    }
+
+    // Report this repo's declared agent identities now that the checkout is confirmed present.
+    // The API decides what is honoured; the worker only reports what the repo says.
+    if (process.env.REPO_URL) {
+      await reconcileAgentIdentities(
+        cfg.repoDir,
+        process.env.REPO_URL,
+        process.env.ORCHESTRA_COMMIT_SHA,
+        { log: (msg) => ctx.log(msg), logError: (msg, err) => ctx.logError(msg, err) },
+      );
     }
 
     ctx.log("Running agent harness...");

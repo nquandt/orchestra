@@ -28,7 +28,9 @@ record HitlResponse(System.Text.Json.JsonElement Payload);
 record CreateTaskRequest(
     string Title, string? Description, string? ProjectId, string? ParentId,
     string? RoleId, string? Mode, string[]? DependencyIds, string? DependencyRule,
-    int? Priority, string? CreatedBy);
+    int? Priority, string? CreatedBy,
+    /// <summary>Client hint only (dashboard | cli | api) — carries no authority. Agent origin comes from the token.</summary>
+    string? Origin = null);
 record UpdateTaskRequest(string? Title, string? Status, string? Description, string? RoleId, string? Mode, string? AssignedJobId, int? Priority, string? ProjectId = null);
 record NoteTaskRequest(string? Summary, string[]? Artifacts, bool Append = false, bool OnlyIfEmpty = false);
 record CompleteTaskRequest(string Summary, string[]? Artifacts);
@@ -55,9 +57,72 @@ record JobEventLogEntryDto(string Id, string JobId, string EventType, string Dat
 record ReconcileResponse(bool Reconciled, Orchestra.Domain.Models.Job Job, string? PrUrl);
 record CreatePrResponse(string Url, int? PrId, string? Provider, bool Existing);
 record PrCommentResponse(string PrUrl);
+record MergePrRequest(string? CommitMessage);
+record MergePrResponse(string PrUrl, string? MergeCommitSha);
 record CreatedJobResponse(Orchestra.Domain.Models.Job Job, Orchestra.Domain.Models.AgentTask Task);
 record DefaultBranchResponse(string Branch, string Source);
 record ErrorResponse(string Error);
+
+// --- Agent governance (phase 4) ---
+/// <summary>A freshly minted or renewed job-bound agent token.</summary>
+record JobTokenResponse(string Token, DateTime ExpiresAt, string[] Capabilities);
+
+/// <summary>One declared agent identity submitted for reconciliation.</summary>
+record AgentIdentityDeclarationDto(
+    string Id,
+    string? Name,
+    string Scope,
+    string Role,
+    string[]? Capabilities,
+    string? TeamId,
+    string? SourcePath,
+    int? PeriodDays,
+    decimal? LimitUsd,
+    int? MaxJobsPerDay,
+    int? MaxConcurrentJobs,
+    long? MaxTokensPerMinute);
+
+/// <summary>
+/// Declarations read from one repo. The repo and commit are supplied by the caller for provenance,
+/// but which project they belong to — and whether the repo is the tenant's central config repo — is
+/// determined server-side and never taken from this payload.
+/// </summary>
+record ReconcileAgentsRequest(
+    string RepoUrl,
+    string? CommitSha,
+    AgentIdentityDeclarationDto[] Declarations);
+
+record ReconcileAgentsResponse(
+    string[] Created,
+    string[] Updated,
+    string[] Disabled,
+    string[] Warnings);
+
+record AgentIdentityDto(
+    string PrincipalId,
+    string Slug,
+    string? OwnerTeamId,
+    string Source,
+    string? SourceRef,
+    string[] Capabilities,
+    bool Enabled,
+    DateTime CreatedAt);
+
+record AgentUsageResponse(
+    string PrincipalId,
+    string Slug,
+    decimal SpentUsd,
+    int ActiveJobs,
+    int JobsLast24h,
+    AgentLimitDto[] Limits);
+
+record AgentLimitDto(
+    string SubjectType,
+    int PeriodDays,
+    decimal? LimitUsd,
+    int? MaxJobsPerDay,
+    int? MaxConcurrentJobs,
+    long? MaxTokensPerMinute);
 
 // --- Identity and authorization (phase 1) ---
 record MeResponseTenant(string Id, string Name, string Slug, string Mode, string Status);

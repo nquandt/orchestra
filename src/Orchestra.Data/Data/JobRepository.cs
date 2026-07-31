@@ -270,6 +270,81 @@ public class JobRepository
             """, new { ProjectId = projectId }) ?? new JobUsageTotals();
     }
 
+    /// <summary>
+    /// Recorded spend for one actor over a rolling window, used by budget enforcement.
+    ///
+    /// This is only the RECORDED half of the check: CostUsd is written at job completion, so a naive
+    /// comparison against it lets N concurrent jobs each pass and collectively overshoot. The
+    /// in-flight commitment is added by the caller (see SpendLimitEnforcer).
+    /// </summary>
+    public async Task<decimal> SumCostByActorAsync(string tenantId, string actorId, DateTime since)
+    {
+        using var conn = _factory.CreateConnection();
+        return await conn.ExecuteScalarAsync<decimal>("""
+            SELECT ISNULL(SUM(CostUsd), 0)
+            FROM Jobs
+            WHERE TenantId = @TenantId AND ActorId = @ActorId AND CreatedAt >= @Since
+            """, new { TenantId = tenantId, ActorId = actorId, Since = since });
+    }
+
+    /// <summary>Recorded spend for a whole tenant over a rolling window.</summary>
+    public async Task<decimal> SumCostByTenantAsync(string tenantId, DateTime since)
+    {
+        using var conn = _factory.CreateConnection();
+        return await conn.ExecuteScalarAsync<decimal>("""
+            SELECT ISNULL(SUM(CostUsd), 0)
+            FROM Jobs
+            WHERE TenantId = @TenantId AND CreatedAt >= @Since
+            """, new { TenantId = tenantId, Since = since });
+    }
+
+    /// <summary>Jobs an actor has created since a cut-off, for MaxJobsPerDay.</summary>
+    public async Task<int> CountByActorSinceAsync(string tenantId, string actorId, DateTime since)
+    {
+        using var conn = _factory.CreateConnection();
+        return await conn.ExecuteScalarAsync<int>("""
+            SELECT COUNT(*)
+            FROM Jobs
+            WHERE TenantId = @TenantId AND ActorId = @ActorId AND CreatedAt >= @Since
+            """, new { TenantId = tenantId, ActorId = actorId, Since = since });
+    }
+
+    /// <summary>Jobs a tenant has created since a cut-off, for tenant-scope MaxJobsPerDay.</summary>
+    public async Task<int> CountByTenantSinceAsync(string tenantId, DateTime since)
+    {
+        using var conn = _factory.CreateConnection();
+        return await conn.ExecuteScalarAsync<int>("""
+            SELECT COUNT(*)
+            FROM Jobs
+            WHERE TenantId = @TenantId AND CreatedAt >= @Since
+            """, new { TenantId = tenantId, Since = since });
+    }
+
+    /// <summary>
+    /// Currently active jobs for an actor. Feeds the in-flight commitment term of the budget check
+    /// and enforces MaxConcurrentJobs.
+    /// </summary>
+    public async Task<int> CountActiveByActorAsync(string tenantId, string actorId)
+    {
+        using var conn = _factory.CreateConnection();
+        return await conn.ExecuteScalarAsync<int>("""
+            SELECT COUNT(*)
+            FROM Jobs
+            WHERE TenantId = @TenantId AND ActorId = @ActorId AND Status IN @Statuses
+            """, new { TenantId = tenantId, ActorId = actorId, Statuses = JobStatuses.Active });
+    }
+
+    /// <summary>Currently active jobs across a tenant.</summary>
+    public async Task<int> CountActiveByTenantAsync(string tenantId)
+    {
+        using var conn = _factory.CreateConnection();
+        return await conn.ExecuteScalarAsync<int>("""
+            SELECT COUNT(*)
+            FROM Jobs
+            WHERE TenantId = @TenantId AND Status IN @Statuses
+            """, new { TenantId = tenantId, Statuses = JobStatuses.Active });
+    }
+
     private static void Normalize(Job? job)
     {
         if (job is null) return;

@@ -69,7 +69,7 @@ public class AcaSandboxService : ISandboxService
             $"Disk list exit={result.ExitCode}, stderr={result.StdErr}");
     }
 
-    public async Task<SandboxInfo> ProvisionAsync(Job job, GitCredential? credential = null, CancellationToken ct = default)
+    public async Task<SandboxInfo> ProvisionAsync(Job job, GitCredential? credential = null, MintedJobToken? jobToken = null, CancellationToken ct = default)
     {
         await EnsureConfiguredAsync(ct);
         var diskId = await GetWorkerDiskIdAsync(ct);
@@ -173,7 +173,7 @@ public class AcaSandboxService : ISandboxService
             _logger.LogWarning("Job {JobId}: no git credential injected — push/clone may fail", job.Id);
         }
 
-        await TryAddOrcaEnvAsync(AddEnv, job, ct);
+        OrcaSandboxEnv.Inject(_config, job, AddEnv, _logger, jobToken);
 
         if (JobSessionKinds.IsRemote(job))
         {
@@ -252,11 +252,6 @@ public class AcaSandboxService : ISandboxService
             _logger.LogInformation("Entrypoint started in sandbox {Id}", sandboxId);
 
         return new SandboxInfo(sandboxId, sandboxId, 0, null);
-    }
-
-    private async Task TryAddOrcaEnvAsync(Action<string, string> addEnv, Job job, CancellationToken ct)
-    {
-        await OrcaSandboxEnv.InjectAsync(_config, job, addEnv, _logger, ct);
     }
 
     public async Task StopAsync(string sandboxId, CancellationToken ct = default)

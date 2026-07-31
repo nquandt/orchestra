@@ -1,20 +1,92 @@
+using System.IdentityModel.Tokens.Jwt;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.Identity.Web;
+using Microsoft.IdentityModel.Tokens;
 using Orchestra.Api.Identity;
 using Orchestra.Data;
+using Orchestra.Orchestration.Services;
 
 namespace Orchestra.Api.Setup;
 
 /// <summary>
-/// Authentication/authorization wiring extracted verbatim from Program.cs (ADR-13 part 2).
+/// Authentication/authorization wiring extracted verbatim from Program.cs (ADR-13 part 2),
+/// extended in phase 4 with the job-bound agent token scheme.
 /// </summary>
 public static class AuthSetupExtensions
 {
+    /// <summary>Scheme name for Orchestra-issued job-bound agent tokens.</summary>
+    public const string JobTokenScheme = "OrchestraJob";
+
+    /// <summary>
+    /// Scheme that inspects the incoming token and forwards to either Entra or the job-token
+    /// scheme. Registered as the default so neither validator ever sees the other's tokens.
+    /// </summary>
+    public const string SelectorScheme = "OrchestraSelector";
+
     public static void AddOrchestraAuth(this WebApplicationBuilder builder)
     {
-        builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
-            .AddMicrosoftIdentityWebApi(builder.Configuration.GetSection("AzureAd"));
+        var jobTokenOptions = JobTokenOptions.FromConfiguration(builder.Configuration);
+        builder.Services.AddSingleton(jobTokenOptions);
+
+        var auth = builder.Services.AddAuthentication(SelectorScheme);
+        auth.AddMicrosoftIdentityWebApi(builder.Configuration.GetSection("AzureAd"));
+
+        // The job-token scheme validates Orchestra-issued tokens against the symmetric signing key.
+        // It is registered even when unconfigured, so that a job token presented to a deployment
+        // with no signing key fails validation rather than falling through to the Entra validator.
+        auth.AddJwtBearer(JobTokenScheme, options =>
+        {
+            // Keep `sub` as `sub`. The default inbound mapping rewrites it to the long
+            // ClaimTypes.NameIdentifier URI, which would make every lookup of the agent principal
+            // silently return null.
+            options.MapInboundClaims = false;
+
+            options.TokenValidationParameters = new TokenValidationParameters
+            {
+                ValidateIssuer = true,
+                ValidIssuer = JobTokenOptions.Issuer,
+                ValidateAudience = true,
+                ValidAudience = JobTokenOptions.Audience,
+                ValidateLifetime = true,
+                ValidateIssuerSigningKey = true,
+                // No signing key configured means no job token can ever validate. Supplying a
+                // random key here would be worse than failing: it would look configured.
+                IssuerSigningKey = jobTokenOptions.IsConfigured ? jobTokenOptions.BuildKey() : null,
+                // HMAC only. Without pinning this, a token could nominate "none" or an asymmetric
+                // algorithm and sidestep the key entirely.
+                ValidAlgorithms = [SecurityAlgorithms.HmacSha256],
+                ClockSkew = TimeSpan.FromSeconds(30),
+            };
+
+            // SSE endpoints cannot send headers; the worker passes its token the same way.
+            options.Events = new JwtBearerEvents
+            {
+                OnMessageReceived = ctx =>
+                {
+                    if (string.IsNullOrEmpty(ctx.Token) &&
+                        ctx.Request.Query.TryGetValue("access_token", out var queryToken))
+                        ctx.Token = queryToken;
+                    return Task.CompletedTask;
+                },
+            };
+        });
+
+        // Forwards each request to the right validator based on the token's issuer. Entra tokens and
+        // job tokens are different trust domains; letting either validator see the other's tokens is
+        // how a confusion bug gets written later.
+        auth.AddPolicyScheme(SelectorScheme, SelectorScheme, options =>
+        {
+            options.ForwardDefaultSelector = context =>
+            {
+                var token = ExtractToken(context);
+                if (string.IsNullOrEmpty(token)) return JwtBearerDefaults.AuthenticationScheme;
+
+                return IsOrchestraIssuedToken(token)
+                    ? JobTokenScheme
+                    : JwtBearerDefaults.AuthenticationScheme;
+            };
+        });
 
         // Accept both api://<clientId> and <clientId> as valid audiences
         // (v1 tokens use the clientId directly, v2 tokens use api://<clientId>)
@@ -41,6 +113,58 @@ public static class AuthSetupExtensions
                 if (string.IsNullOrEmpty(ctx.Token) &&
                     ctx.Request.Query.TryGetValue("access_token", out var queryToken))
                     ctx.Token = queryToken;
+            };
+        });
+
+        // Dedicated-mode tenant validation for JOB tokens. The Entra check below does not cover
+        // these — they are validated by a different scheme and carry their tenant as a signed
+        // `tenant_id` claim rather than an identity-provider claim. Without this, a job token would
+        // be the one credential that walks past the pin, which is invariant I-2's failure mode.
+        builder.Services.PostConfigure<JwtBearerOptions>(JobTokenScheme, options =>
+        {
+            var existing = options.Events?.OnTokenValidated;
+            options.Events ??= new JwtBearerEvents();
+            options.Events.OnTokenValidated = async ctx =>
+            {
+                if (existing != null) await existing(ctx);
+
+                var loggerFactory = ctx.HttpContext.RequestServices.GetRequiredService<ILoggerFactory>();
+                var logger = loggerFactory.CreateLogger(typeof(AuthSetupExtensions).FullName!);
+
+                var tokenKind = ctx.Principal?.FindFirst(JobTokenClaims.TokenKind)?.Value;
+                if (tokenKind != JobTokenClaims.AgentTokenKind)
+                {
+                    // Validated by the job scheme but not marked as a job token: refuse rather than
+                    // guess. Only tokens this system minted carry the marker.
+                    logger.LogWarning("Job-token rejection: token_kind claim absent or unexpected");
+                    ctx.Fail("Not an Orchestra job token");
+                    return;
+                }
+
+                var tenantClaim = ctx.Principal?.FindFirst(JobTokenClaims.TenantId)?.Value;
+                if (string.IsNullOrEmpty(tenantClaim))
+                {
+                    logger.LogWarning("Job-token rejection: no tenant_id claim");
+                    ctx.Fail("Job token carries no tenant");
+                    return;
+                }
+
+                if (string.IsNullOrEmpty(ctx.Principal?.FindFirst(JobTokenClaims.JobId)?.Value))
+                {
+                    // A job token that is not bound to a job is the exact hole this design closes.
+                    logger.LogWarning("Job-token rejection: no job_id claim");
+                    ctx.Fail("Job token carries no job binding");
+                    return;
+                }
+
+                var tenancyOptions = ctx.HttpContext.RequestServices.GetRequiredService<TenancyOptions>();
+                if (tenancyOptions.IsDedicated && tenantClaim != tenancyOptions.TenantId)
+                {
+                    logger.LogWarning(
+                        "Dedicated-mode rejection at authentication: job token carries tenant {ResolvedTenant} but deployment is pinned to {PinnedTenant}",
+                        tenantClaim, tenancyOptions.TenantId);
+                    ctx.Fail("Token does not resolve to the pinned tenant");
+                }
             };
         });
 
@@ -96,5 +220,43 @@ public static class AuthSetupExtensions
             .SetFallbackPolicy(new AuthorizationPolicyBuilder()
                 .RequireAuthenticatedUser()
                 .Build());
+    }
+
+    /// <summary>Reads the bearer token from the Authorization header, or the SSE query fallback.</summary>
+    private static string? ExtractToken(HttpContext context)
+    {
+        var header = context.Request.Headers.Authorization.ToString();
+        if (!string.IsNullOrEmpty(header) && header.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase))
+            return header["Bearer ".Length..].Trim();
+
+        return context.Request.Query.TryGetValue("access_token", out var queryToken)
+            ? queryToken.ToString()
+            : null;
+    }
+
+    /// <summary>
+    /// Peeks at the token's issuer to pick a validator.
+    ///
+    /// This reads the token WITHOUT validating it, which is safe only because the answer is used
+    /// solely to choose which validator runs — the chosen scheme then verifies the signature,
+    /// issuer, audience, and lifetime from scratch. A forged <c>iss</c> can therefore only route a
+    /// token to a validator that will reject it. It must never be used for an authorization
+    /// decision.
+    /// </summary>
+    private static bool IsOrchestraIssuedToken(string token)
+    {
+        try
+        {
+            var handler = new JwtSecurityTokenHandler();
+            if (!handler.CanReadToken(token)) return false;
+            var parsed = handler.ReadJwtToken(token);
+            return string.Equals(parsed.Issuer, JobTokenOptions.Issuer, StringComparison.Ordinal);
+        }
+        catch
+        {
+            // Unparseable: send it to the Entra validator, which will reject it. Never treat a
+            // malformed token as an Orchestra-issued one.
+            return false;
+        }
     }
 }

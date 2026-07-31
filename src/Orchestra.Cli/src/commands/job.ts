@@ -97,6 +97,28 @@ const prComment = defineCommand({
   },
 });
 
+const mergePr = defineCommand({
+  name: "merge-pr",
+  description: "Merge a job's pull request — usage: orca job merge-pr <id> [--message \"...\"]",
+  options: {
+    message: option(z.string().optional(), { description: "Merge commit message" }),
+    ...baseOptions,
+  },
+  handler: async ({ flags, positional }) => {
+    const cfg = await resolveConfig(flags);
+    const id = requirePositional(positional, 0, "id");
+
+    // Requires the pr.merge capability. Agent identities are default-deny, so an agent without it
+    // gets a 403 here no matter what its task role says.
+    const result = await request(cfg.apiUrl, `/api/jobs/${id}/pr/merge`, {
+      method: "POST",
+      token: cfg.token,
+      body: { commitMessage: flags.message },
+    });
+    success(`Merged ${result.prUrl}${result.mergeCommitSha ? ` (${result.mergeCommitSha})` : ""}`);
+  },
+});
+
 const inspect = defineCommand({
   name: "inspect",
   description: "Job + git/PR diagnostics (why auto-PR did or did not run) — usage: orca job inspect <id>",
@@ -219,5 +241,5 @@ const continueCmd = defineCommand({
 export default defineGroup({
   name: "job",
   description: "Manage jobs (list, status, events, inspect, cancel)",
-  commands: [list, events, reconcile, refreshPr, prComment, inspect, status, create, continueCmd, wait, cancel],
+  commands: [list, events, reconcile, refreshPr, prComment, mergePr, inspect, status, create, continueCmd, wait, cancel],
 });

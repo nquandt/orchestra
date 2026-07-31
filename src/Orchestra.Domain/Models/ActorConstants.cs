@@ -23,4 +23,6 @@ public static class SystemActors
     public const string ReviewLoop = "review-loop";
     public const string FailureLoop = "failure-loop";
     public const string JobContinuation = "job-continuation";
+    /// <summary>Declarative agent-identity reconciliation, when no human principal drove the sync.</summary>
+    public const string Reconciler = "agent-reconciler";
 }

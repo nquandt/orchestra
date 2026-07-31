@@ -29,8 +29,23 @@ public static class SessionEndpoints
             JobProvisioningService provisioner,
             RepoRepository repos,
             TaskRepository tasks,
-            ICurrentPrincipal currentPrincipal) =>
+            ICurrentPrincipal currentPrincipal,
+            IAgentJobContext agentContext,
+            SpendLimitEnforcer spendLimits) =>
         {
+            if (CapabilityGuard.Require(agentContext, Capabilities.SessionStart) is { } capError) return capError;
+
+            // Same enforcement point as job creation: before a sandbox exists. A session is a Jobs
+            // row, so it draws on exactly the same budget.
+            var principalForCaps = await currentPrincipal.GetAsync(default);
+            var capTenantId = agentContext.Current?.TenantId ?? principalForCaps?.Tenant.Id;
+            if (capTenantId is not null)
+            {
+                var actorId = agentContext.Current?.AgentPrincipalId ?? principalForCaps?.Principal.Id;
+                if (await spendLimits.CheckAsync(capTenantId, actorId) is { } breach)
+                    return SpendLimitEnforcer.ToResult(breach);
+            }
+
             // Repo resolution (web-portal-agent.md Phase W3/W4): RepoIds (registry) wins,
             // then the CLI's RepoUrl; neither = a repo-less session (no clone, no git
             // protocol, no PR — a plain chat agent on a sandbox). Multiple RepoIds =

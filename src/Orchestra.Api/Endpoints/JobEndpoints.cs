@@ -112,15 +112,29 @@ public static class JobEndpoints
             JobProjectService jobProjects,
             JobProvisioningService provisioner,
             TaskRepository tasks,
-            ICurrentPrincipal currentPrincipal) =>
+            ICurrentPrincipal currentPrincipal,
+            IAgentJobContext agentContext,
+            SpendLimitEnforcer spendLimits) =>
         {
             // Jobs are autonomous runs; interactive remote sessions have their own
             // surface (ADR: sessions are not jobs — see spec/openspecs/remote-sessions.md).
             if (!string.IsNullOrEmpty(req.SessionKind))
                 return Results.BadRequest(new { error = "Jobs are autonomous runs — create interactive sessions via POST /api/sessions" });
 
+            if (CapabilityGuard.Require(agentContext, Capabilities.JobStart) is { } capError) return capError;
+
             // Resolve the current principal for actor attribution (phase 5: will be required; phase 3: falls back gracefully).
             var principal = await currentPrincipal.GetAsync(default);
+
+            // Budget and rate caps are enforced BEFORE a sandbox is provisioned — refusing after
+            // provisioning would already have spent the money the cap exists to protect.
+            var tenantId = agentContext.Current?.TenantId ?? principal?.Tenant.Id;
+            if (tenantId is not null)
+            {
+                var actorId = agentContext.Current?.AgentPrincipalId ?? principal?.Principal.Id;
+                if (await spendLimits.CheckAsync(tenantId, actorId) is { } breach)
+                    return SpendLimitEnforcer.ToResult(breach);
+            }
 
             // If a job is created from the UI (i.e. not linked to an existing task), we
             // auto-create a synthetic task so the job is fully attributable.
@@ -430,8 +444,12 @@ public static class JobEndpoints
             TaskRepository tasks,
             JobPullRequestService prService,
             JobReconcileService reconcile,
+            IAgentJobContext agentContext,
             ILogger<Program> logger) =>
         {
+            if (CapabilityGuard.RequireJobBinding(agentContext, id) is { } bindingError) return bindingError;
+            if (CapabilityGuard.Require(agentContext, Capabilities.PrOpen) is { } capError) return capError;
+
             var job = await jobs.GetByIdAsync(id);
             if (job is null) return Results.NotFound();
 
@@ -475,8 +493,14 @@ public static class JobEndpoints
             JobRepository jobs,
             PullRequestService prService,
             CredentialService creds,
+            IAgentJobContext agentContext,
             ILogger<Program> logger) =>
         {
+            // The Reviewer role comments on the ENGINEER's job, so a reviewer's token is legitimately
+            // bound to a different job than the one in the path. Capability is still required; the
+            // job-binding check is not applicable to this endpoint.
+            if (CapabilityGuard.Require(agentContext, Capabilities.PrComment) is { } capError) return capError;
+
             var job = await jobs.GetByIdAsync(id);
             if (job is null) return Results.NotFound();
 
@@ -503,6 +527,140 @@ public static class JobEndpoints
         })
             .Produces<PrCommentResponse>()
             .Produces<ErrorResponse>(StatusCodes.Status400BadRequest)
+            .Produces(StatusCodes.Status404NotFound);
+
+        // --- Merge a job's pull request ---
+        // The ONLY merge call site (spec/openspecs/access-control.md — "Merge authority").
+        // pr.merge is what actually gates factory autonomy: everything else is recoverable, a bad
+        // merge is not. It is a flat capability in v1 but explicitly provisional, so the decision
+        // lives in MergeAuthority and the richer per-path/per-diff-size policy replaces it there
+        // without touching this endpoint.
+        app.MapPost("/api/jobs/{id}/pr/merge", async (
+            string id,
+            MergePrRequest? req,
+            JobRepository jobs,
+            PullRequestService prService,
+            CredentialService creds,
+            AuditRepository audit,
+            IAgentJobContext agentContext,
+            ICurrentPrincipal currentPrincipal,
+            ILogger<Program> logger) =>
+        {
+            var job = await jobs.GetByIdAsync(id);
+            if (job is null) return Results.NotFound();
+
+            if (MergeAuthority.Authorize(agentContext, job.ProjectId) is { } denied) return denied;
+
+            if (!PrIdentity.HydrateFromUrl(job) || job.PrId is null)
+                return Results.BadRequest(new ErrorResponse("Job has no pull request to merge."));
+
+            var credential = await creds.ResolveCredentialAsync(job.CredentialName, job.RepoUrl);
+            if (credential is null)
+                return Results.BadRequest(new ErrorResponse("No git credential configured for this job's repo."));
+
+            try
+            {
+                var mergeSha = await prService.MergePullRequestAsync(job, credential, req?.CommitMessage);
+
+                // Every non-human merge is audited. This is the record that answers "who landed this,
+                // and were they allowed to" long after the grant tables have moved on.
+                if (MergeAuthority.IsNonHuman(agentContext))
+                {
+                    var agent = agentContext.Current!;
+                    await audit.AppendAsync(new AuditEvent
+                    {
+                        TenantId = agent.TenantId,
+                        ActorType = ActorTypes.Agent,
+                        ActorId = agent.AgentPrincipalId,
+                        Action = AuditActions.NonHumanPrMerge,
+                        SubjectType = AuditSubjectTypes.Job,
+                        SubjectId = job.Id,
+                        AfterJson = JsonSerializer.Serialize(new { job.PrUrl, job.PrId, mergeSha, agent.JobId }),
+                        Origin = Origins.Agent,
+                    });
+                }
+
+                job.PrStatus = "merged";
+                await jobs.UpdateAsync(job);
+
+                return Results.Ok(new MergePrResponse(job.PrUrl!, mergeSha));
+            }
+            catch (Exception ex)
+            {
+                logger.LogError(ex, "Failed to merge PR for job {JobId}", id);
+                return Results.Problem(detail: ex.Message, title: "Pull request merge failed");
+            }
+        })
+            .Produces<MergePrResponse>()
+            .Produces<ErrorResponse>(StatusCodes.Status400BadRequest)
+            .Produces(StatusCodes.Status403Forbidden)
+            .Produces(StatusCodes.Status404NotFound);
+
+        // --- Job token self-renewal ---
+        // The worker already runs an idle-timeout loop, so renewal hangs off that rather than
+        // needing new machinery. Renewal RE-RESOLVES capabilities from the current identity, which
+        // is what makes the 1h TTL the revocation mechanism rather than a tax: revoking a capability
+        // or disabling an identity takes effect on every running job within one TTL, with no
+        // revocation list to maintain.
+        app.MapPost("/api/jobs/{id}/token", async (
+            string id,
+            JobRepository jobs,
+            JobTokenService jobTokens,
+            JobCapabilityResolver capabilities,
+            IAgentJobContext agentContext,
+            IConfiguration config,
+            ILogger<Program> logger) =>
+        {
+            // Renewal requires presenting a current, unexpired token bound to this same job. A human
+            // token cannot mint agent credentials, and one job's token cannot renew another's.
+            var agent = agentContext.Current;
+            if (agent is null)
+                return Results.Json(
+                    new ErrorResponse("Job token renewal requires a current job-bound agent token."),
+                    statusCode: StatusCodes.Status401Unauthorized);
+
+            if (CapabilityGuard.RequireJobBinding(agentContext, id) is { } bindingError) return bindingError;
+
+            var job = await jobs.GetByIdAsync(id);
+            if (job is null) return Results.NotFound();
+
+            // Refused once the job reaches a terminal state or passes its idle deadline. A token that
+            // actually expires means the session was already dead by the reaper's own rules, and the
+            // sandbox is torn down rather than resurrected.
+            if (JobStatuses.IsAny(job.Status, JobStatuses.Terminal))
+                return Results.Json(
+                    new ErrorResponse($"Job is terminal (status={job.Status}); token renewal refused."),
+                    statusCode: StatusCodes.Status403Forbidden);
+
+            var idleDeadline = ResolveIdleDeadline(job, config);
+            if (idleDeadline is not null && DateTime.UtcNow > idleDeadline)
+                return Results.Json(
+                    new ErrorResponse($"Job passed its idle deadline at {idleDeadline:o}; token renewal refused."),
+                    statusCode: StatusCodes.Status403Forbidden);
+
+            if (!jobTokens.IsConfigured)
+                return Results.Problem("Job token signing key is not configured.");
+
+            var tenantId = job.TenantId ?? agent.TenantId;
+            var resolved = await capabilities.ResolveAsync(tenantId, job);
+            if (resolved is null)
+                return Results.Json(
+                    new ErrorResponse("No agent identity could be resolved for this job; token renewal refused."),
+                    statusCode: StatusCodes.Status403Forbidden);
+
+            var token = jobTokens.Mint(tenantId, job.Id, resolved.AgentPrincipalId, resolved.Capabilities);
+            logger.LogInformation(
+                "Renewed job token for job {JobId} as identity {Slug} with {Count} capabilities",
+                job.Id, resolved.IdentitySlug, resolved.Capabilities.Count);
+
+            return Results.Ok(new JobTokenResponse(
+                token.Token,
+                token.ExpiresAt,
+                resolved.Capabilities.OrderBy(c => c, StringComparer.Ordinal).ToArray()));
+        })
+            .Produces<JobTokenResponse>()
+            .Produces(StatusCodes.Status401Unauthorized)
+            .Produces(StatusCodes.Status403Forbidden)
             .Produces(StatusCodes.Status404NotFound);
 
         // --- Steer running job (publishes to job-commands Service Bus queue) ---
@@ -608,6 +766,30 @@ public static class JobEndpoints
             }
         }
         catch (OperationCanceledException) { }
+    }
+
+    /// <summary>
+    /// The point past which a job is considered idle-dead and its token must not be renewed.
+    ///
+    /// Mirrors the idle budget the sandbox itself is started with (see OrcaSandboxEnv /
+    /// AcaSandboxService), measured from the last observed progress. Returns null when the job has
+    /// not started yet — a queued job has not had the chance to be idle.
+    /// </summary>
+    private static DateTime? ResolveIdleDeadline(Job job, IConfiguration config)
+    {
+        var lastActivity = job.StartedAt ?? job.CreatedAt;
+        if (job.StartedAt is null) return null;
+
+        var key = JobSessionKinds.IsRemote(job)
+            ? "Orchestra:RemoteSessionIdleTimeoutMs"
+            : "Orchestra:JobWaitingHumanTimeoutMs";
+        var fallbackMs = JobSessionKinds.IsRemote(job) ? 14_400_000 : 86_400_000;
+
+        var idleMs = long.TryParse(config[key], out var configured) && configured > 0
+            ? configured
+            : fallbackMs;
+
+        return lastActivity.AddMilliseconds(idleMs);
     }
 
     internal static async Task<IResult> SendJobCommandAsync(

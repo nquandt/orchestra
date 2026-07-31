@@ -125,6 +125,74 @@ public class PullRequestService
     }
 
     /// <summary>
+    /// Completes (merges) the job's pull request.
+    ///
+    /// Authorization is NOT decided here — every caller must pass
+    /// <c>Orchestra.Api.Identity.MergeAuthority.Authorize</c> first, which is the single call site
+    /// the merge policy lives behind. This method performs the merge and nothing else.
+    /// </summary>
+    public async Task<string?> MergePullRequestAsync(
+        Job job,
+        GitCredential credential,
+        string? commitMessage = null,
+        CancellationToken ct = default)
+    {
+        if (job.PrId is null)
+            throw new InvalidOperationException("Job has no PrId — cannot merge.");
+
+        var provider = job.PrProvider ?? credential.Type;
+
+        if (provider.Equals("github", StringComparison.OrdinalIgnoreCase))
+        {
+            var (owner, repo) = ParseGitHubRepo(job.RepoUrl);
+            var client = CreateGitHubClient(credential.Pat);
+            var payload = new
+            {
+                merge_method = "squash",
+                commit_title = commitMessage ?? $"Merge pull request #{job.PrId}",
+            };
+            var json = JsonSerializer.Serialize(payload);
+            using var content = new StringContent(json, Encoding.UTF8, "application/json");
+            var response = await client.PutAsync(
+                $"https://api.github.com/repos/{owner}/{repo}/pulls/{job.PrId}/merge", content, ct);
+            var body = await response.Content.ReadAsStringAsync(ct);
+            if (!response.IsSuccessStatusCode)
+                throw new InvalidOperationException($"GitHub PR merge failed ({(int)response.StatusCode}): {Truncate(body, 500)}");
+
+            using var doc = JsonDocument.Parse(body);
+            return doc.RootElement.TryGetProperty("sha", out var sha) ? sha.GetString() : null;
+        }
+
+        if (provider.Equals("ado", StringComparison.OrdinalIgnoreCase))
+        {
+            var (org, project, repo) = ParseAdoRepo(job.RepoUrl);
+            var client = CreateAdoClient(credential.Pat);
+            var apiBase = AdoApiBase(org, project, repo);
+            var payload = new
+            {
+                status = "completed",
+                lastMergeSourceCommit = new { commitId = job.GitCommitSha },
+                completionOptions = new { squashMerge = true, deleteSourceBranch = false },
+            };
+            var json = JsonSerializer.Serialize(payload);
+            using var content = new StringContent(json, Encoding.UTF8, "application/json");
+            var response = await client.PatchAsync(
+                $"{apiBase}/pullRequests/{job.PrId}?api-version=7.1", content, ct);
+            var body = await response.Content.ReadAsStringAsync(ct);
+            if (!response.IsSuccessStatusCode)
+                throw new InvalidOperationException($"ADO PR merge failed ({(int)response.StatusCode}): {Truncate(body, 500)}");
+
+            using var doc = JsonDocument.Parse(body);
+            return doc.RootElement.TryGetProperty("lastMergeCommit", out var mergeCommit)
+                && mergeCommit.TryGetProperty("commitId", out var commitId)
+                ? commitId.GetString()
+                : null;
+        }
+
+        throw new InvalidOperationException($"Unsupported PR provider: {provider}");
+    }
+
+    /// <summary>
     /// Public web UI base URL (SPA is served from the API host). Used for PR body links.
     /// </summary>
     private string ResolveDashboardBaseUrl()

@@ -21,7 +21,7 @@ public class DockerSandboxService : ISandboxService
         _config = config;
     }
 
-    public async Task<SandboxInfo> ProvisionAsync(Job job, GitCredential? credential = null, CancellationToken ct = default)
+    public async Task<SandboxInfo> ProvisionAsync(Job job, GitCredential? credential = null, MintedJobToken? jobToken = null, CancellationToken ct = default)
     {
         var port = Interlocked.Increment(ref _nextPort);
         var containerName = $"orchestra-worker-{job.Id}";
@@ -43,7 +43,7 @@ public class DockerSandboxService : ISandboxService
         if (!string.IsNullOrEmpty(job.CreatedBy))
             envArgs.AddRange(["-e", $"JOB_CREATED_BY={job.CreatedBy}"]);
 
-        await OrcaSandboxEnv.InjectAsync(_config, job, (k, v) => envArgs.AddRange(["-e", $"{k}={v}"]), _logger, ct);
+        OrcaSandboxEnv.Inject(_config, job, (k, v) => envArgs.AddRange(["-e", $"{k}={v}"]), _logger, jobToken);
 
         var sbConn = _config["SERVICE_BUS_CONNECTION"]
             ?? _config.GetConnectionString("messaging");

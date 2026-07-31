@@ -756,6 +756,128 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/jobs/{id}/pr/merge": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    id: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: {
+                content: {
+                    "application/json": null | components["schemas"]["MergePrRequest"];
+                };
+            };
+            responses: {
+                /** @description OK */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["MergePrResponse"];
+                    };
+                };
+                /** @description Bad Request */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ErrorResponse"];
+                    };
+                };
+                /** @description Forbidden */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Not Found */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/jobs/{id}/token": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    id: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description OK */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["JobTokenResponse"];
+                    };
+                };
+                /** @description Unauthorized */
+                401: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Forbidden */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Not Found */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/jobs/{id}/steer": {
         parameters: {
             query?: never;
@@ -2436,9 +2558,7 @@ export interface paths {
                     headers: {
                         [name: string]: unknown;
                     };
-                    content: {
-                        "application/json": components["schemas"]["AnonymousTypeOfstringAndstring"][];
-                    };
+                    content?: never;
                 };
             };
         };
@@ -2467,12 +2587,323 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/agents/reconcile": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": components["schemas"]["ReconcileAgentsRequest"];
+                };
+            };
+            responses: {
+                /** @description OK */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ReconcileAgentsResponse"];
+                    };
+                };
+                /** @description Bad Request */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ErrorResponse"];
+                    };
+                };
+                /** @description Unauthorized */
+                401: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Forbidden */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agents": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description OK */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["AgentIdentityDto"][];
+                    };
+                };
+                /** @description Unauthorized */
+                401: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agents/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    id: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description OK */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["AgentIdentityDto"];
+                    };
+                };
+                /** @description Unauthorized */
+                401: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Not Found */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agents/{id}/grants": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    id: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description OK */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["AgentGrant"][];
+                    };
+                };
+                /** @description Unauthorized */
+                401: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Not Found */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agents/{id}/usage": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    id: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description OK */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["AgentUsageResponse"];
+                    };
+                };
+                /** @description Unauthorized */
+                401: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Not Found */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
         AddSessionRepoRequest: {
             repoId: string;
+        };
+        AgentGrant: {
+            id?: string;
+            tenantId?: string;
+            agentPrincipalId?: string;
+            scopeType?: string;
+            scopeId?: null | string;
+            role?: string;
+            grantedByPrincipalId?: null | string;
+            /** Format: date-time */
+            createdAt?: string;
+        };
+        AgentIdentityDeclarationDto: {
+            id: string;
+            name: null | string;
+            scope: string;
+            role: string;
+            capabilities: null | string[];
+            teamId: null | string;
+            sourcePath: null | string;
+            /** Format: int32 */
+            periodDays: null | number | string;
+            /** Format: double */
+            limitUsd: null | number | string;
+            /** Format: int32 */
+            maxJobsPerDay: null | number | string;
+            /** Format: int32 */
+            maxConcurrentJobs: null | number | string;
+            /** Format: int64 */
+            maxTokensPerMinute: null | number | string;
+        };
+        AgentIdentityDto: {
+            principalId: string;
+            slug: string;
+            ownerTeamId: null | string;
+            source: string;
+            sourceRef: null | string;
+            capabilities: string[];
+            enabled: boolean;
+            /** Format: date-time */
+            createdAt: string;
+        };
+        AgentLimitDto: {
+            subjectType: string;
+            /** Format: int32 */
+            periodDays: number | string;
+            /** Format: double */
+            limitUsd: null | number | string;
+            /** Format: int32 */
+            maxJobsPerDay: null | number | string;
+            /** Format: int32 */
+            maxConcurrentJobs: null | number | string;
+            /** Format: int64 */
+            maxTokensPerMinute: null | number | string;
         };
         AgentTask: {
             id?: string;
@@ -2503,6 +2934,17 @@ export interface components {
             startedAt?: null | string;
             /** Format: date-time */
             completedAt?: null | string;
+        };
+        AgentUsageResponse: {
+            principalId: string;
+            slug: string;
+            /** Format: double */
+            spentUsd: number | string;
+            /** Format: int32 */
+            activeJobs: number | string;
+            /** Format: int32 */
+            jobsLast24h: number | string;
+            limits: components["schemas"]["AgentLimitDto"][];
         };
         AnonymousTypeOfstringAndstring: {
             service: null | string;
@@ -2585,6 +3027,7 @@ export interface components {
             /** Format: int32 */
             priority: null | number | string;
             createdBy: null | string;
+            origin?: null | string;
         };
         DefaultBranchResponse: {
             branch: string;
@@ -2602,6 +3045,7 @@ export interface components {
         };
         Job: {
             id?: string;
+            tenantId?: null | string;
             projectId?: null | string;
             taskId?: null | string;
             repoUrl?: string;
@@ -2668,6 +3112,12 @@ export interface components {
             /** Format: date-time */
             createdAt: string;
         };
+        JobTokenResponse: {
+            token: string;
+            /** Format: date-time */
+            expiresAt: string;
+            capabilities: string[];
+        };
         JobUsageTotals: {
             /** Format: int64 */
             inputTokens?: number | string;
@@ -2681,6 +3131,13 @@ export interface components {
             costUsd?: number | string;
         };
         JsonElement: unknown;
+        MergePrRequest: {
+            commitMessage: null | string;
+        };
+        MergePrResponse: {
+            prUrl: string;
+            mergeCommitSha: null | string;
+        };
         NoteTaskRequest: {
             summary: null | string;
             artifacts: null | string[];
@@ -2705,6 +3162,17 @@ export interface components {
             /** Format: date-time */
             createdAt: string;
             repoIds: string[];
+        };
+        ReconcileAgentsRequest: {
+            repoUrl: string;
+            commitSha: null | string;
+            declarations: components["schemas"]["AgentIdentityDeclarationDto"][];
+        };
+        ReconcileAgentsResponse: {
+            created: string[];
+            updated: string[];
+            disabled: string[];
+            warnings: string[];
         };
         ReconcileResponse: {
             reconciled: boolean;

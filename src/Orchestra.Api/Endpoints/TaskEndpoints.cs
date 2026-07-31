@@ -14,8 +14,11 @@ public static class TaskEndpoints
 {
     public static void Map(IEndpointRouteBuilder app)
     {
-        app.MapPost("/api/tasks", async (CreateTaskRequest req, TaskRepository tasks, ProjectRepository projects, JobRepository jobs, JobEventPublisher eventPublisher, ICurrentPrincipal currentPrincipal) =>
+        app.MapPost("/api/tasks", async (CreateTaskRequest req, TaskRepository tasks, ProjectRepository projects, JobRepository jobs, JobEventPublisher eventPublisher, ICurrentPrincipal currentPrincipal, IAgentJobContext agentContext) =>
         {
+            // Default deny: an agent may only create tasks if its identity holds task.create.
+            if (CapabilityGuard.Require(agentContext, Capabilities.TaskCreate) is { } capError) return capError;
+
             var projectId = RootProject.Resolve(req.ProjectId);
             if (!RootProject.IsRoot(projectId))
             {
@@ -27,14 +30,11 @@ public static class TaskEndpoints
             // Resolve the current principal for actor attribution (phase 5: will be required; phase 3: falls back gracefully).
             var principal = await currentPrincipal.GetAsync(default);
 
-            // TODO(phase 4): delete this translation. Agents currently self-report their originating
-            // job by posting CreatedBy="agent:{jobId}", which is exactly the assertion job-bound tokens
-            // replace — once the token carries a signed job_id claim, read it from there and stop
-            // trusting the body. Until then, dropping this mapping would silently lose agent
-            // provenance: nothing else populates TriggeredByJobId, so every agent-created task would
-            // render as user-created with no source job.
-            var agentJobId = ParseLegacyAgentCreatedBy(req.CreatedBy);
-            var isAgent = agentJobId is not null;
+            // Debt D-3 paid: the originating job now comes from the token's signed job_id claim
+            // instead of a CreatedBy="agent:{jobId}" string in the request body. Agents no longer
+            // self-report their provenance.
+            var provenance = TaskProvenance.Resolve(
+                agentContext.Current, principal?.Principal.Id, req.Origin);
 
             var task = new AgentTask
             {
@@ -47,10 +47,10 @@ public static class TaskEndpoints
                 DependencyIds = req.DependencyIds != null ? string.Join(",", req.DependencyIds) : null,
                 DependencyRule = req.DependencyRule ?? "all",
                 Priority = req.Priority ?? 100,
-                ActorType = isAgent ? ActorTypes.Agent : ActorTypes.User,
-                ActorId = principal?.Principal.Id,
-                TriggeredByJobId = agentJobId,
-                Origin = isAgent ? Origins.Agent : Origins.Dashboard,
+                ActorType = provenance.ActorType,
+                ActorId = provenance.ActorId,
+                TriggeredByJobId = provenance.TriggeredByJobId,
+                Origin = provenance.Origin,
                 CreatedBy = string.IsNullOrEmpty(req.CreatedBy) ? "dashboard" : req.CreatedBy,
                 Status = (req.DependencyIds == null || req.DependencyIds.Length == 0)
                     ? TaskStatuses.Ready
@@ -332,8 +332,12 @@ public static class TaskEndpoints
             return Results.Created($"/api/jobs/{job.Id}", new { job, task = ToTaskDto(task, sourceJob) });
         });
 
-        app.MapPost("/api/tasks/{id}/approve", async (string id, TaskRepository tasks, JobEventPublisher eventPublisher) =>
+        app.MapPost("/api/tasks/{id}/approve", async (string id, TaskRepository tasks, JobEventPublisher eventPublisher, IAgentJobContext agentContext) =>
         {
+            // Approval is the human gate. An agent may only pass it if its identity explicitly holds
+            // task.approve — an Engineer approving its own work is exactly what this prevents.
+            if (CapabilityGuard.Require(agentContext, Capabilities.TaskApprove) is { } capError) return capError;
+
             var task = await tasks.GetByIdAsync(id);
             if (task is null) return Results.NotFound();
             if (task.Status != TaskStatuses.WaitingHuman)
@@ -377,20 +381,6 @@ public static class TaskEndpoints
         })
             .Produces<JobUsageTotals>()
             .Produces(StatusCodes.Status404NotFound);
-    }
-
-    /// <summary>
-    /// Translates the legacy <c>CreatedBy="agent:{jobId}"</c> wire convention into a job id.
-    /// This is a boundary translation of a client-supplied string, NOT the internal provenance
-    /// representation — storage is the structured actor columns. Removed in phase 4, when the
-    /// job-bound token's signed <c>job_id</c> claim replaces this self-assertion.
-    /// </summary>
-    private static string? ParseLegacyAgentCreatedBy(string? createdBy)
-    {
-        if (string.IsNullOrEmpty(createdBy)) return null;
-        if (!createdBy.StartsWith("agent:", StringComparison.OrdinalIgnoreCase)) return null;
-        var id = createdBy["agent:".Length..];
-        return string.IsNullOrEmpty(id) ? null : id;
     }
 
     private static TaskDto ToTaskDto(

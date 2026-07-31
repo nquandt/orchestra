@@ -31,6 +31,7 @@ export {
 export type {
   AgentDefinition,
   AgentDefinitionWarning,
+  AgentIdentityDeclaration,
   LoadAgentDefinitionsResult,
 } from "./agent-definitions.js";
 export {

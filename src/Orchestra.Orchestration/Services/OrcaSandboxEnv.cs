@@ -1,5 +1,3 @@
-using Azure.Core;
-using Azure.Identity;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
 using Orchestra.Domain.Models;
@@ -11,37 +9,42 @@ namespace Orchestra.Orchestration.Services;
 /// </summary>
 public static class OrcaSandboxEnv
 {
-    public static async Task InjectAsync(
+    public static void Inject(
         IConfiguration config,
         Job job,
         Action<string, string> addEnv,
         ILogger logger,
-        CancellationToken ct = default)
+        MintedJobToken? jobToken)
     {
-        var clientId = config["AzureAd:ClientId"];
-        if (string.IsNullOrEmpty(clientId))
+        // ORCA_TOKEN is now the job-bound agent token (spec/openspecs/access-control.md — "Agent
+        // tokens"). It replaces the shared Orchestra.Worker app-role credential, which had no user
+        // claim, was identical for every job, carried the full API surface, and was not bound to
+        // the job it was issued for.
+        //
+        // When no token could be minted the sandbox gets NO API credential. Falling back to the old
+        // app-role token here would quietly restore the hole this replaces, and it would do so
+        // precisely in the cases where identity resolution failed — the ones least worth trusting.
+        if (jobToken is null)
         {
-            logger.LogWarning("AzureAd:ClientId not configured — skipping ORCA_TOKEN injection");
-            return;
+            logger.LogWarning(
+                "Job {JobId}: no job-bound token available — sandbox will start without ORCA_TOKEN", job.Id);
         }
-
-        try
+        else
         {
-            var credential = new DefaultAzureCredential();
-            var token = await credential.GetTokenAsync(
-                new TokenRequestContext(new[] { $"api://{clientId}/.default" }), ct);
-            addEnv("ORCA_TOKEN", token.Token);
-            logger.LogInformation("Injected ORCA_TOKEN for job {JobId}", job.Id);
-        }
-        catch (Exception ex)
-        {
-            logger.LogWarning(ex, "Failed to acquire ORCA_TOKEN for job {JobId}", job.Id);
+            addEnv("ORCA_TOKEN", jobToken.Token);
+            // The worker renews against this deadline via POST /api/jobs/{id}/token rather than
+            // decoding the JWT itself.
+            addEnv("ORCA_TOKEN_EXPIRES_AT", jobToken.ExpiresAt.ToString("o"));
+            logger.LogInformation(
+                "Injected job-bound ORCA_TOKEN for job {JobId}, expiring {Expires:o}", job.Id, jobToken.ExpiresAt);
         }
 
         var apiUrl = config["Orchestra:ApiUrl"]
             ?? Environment.GetEnvironmentVariable("ORCHESTRA_API_URL")
             ?? "http://localhost:5000";
         addEnv("ORCA_API_URL", apiUrl);
+        // Convenience for the worker's own logging and paths. It is NOT the job binding any more —
+        // the API reads the job id from the token's signed claim and ignores what the sandbox says.
         addEnv("ORCA_JOB_ID", job.Id);
 
         if (!string.IsNullOrEmpty(job.ProjectId))

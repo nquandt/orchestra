@@ -167,3 +167,127 @@ describe("agent-definitions: resolveAgentDefinition / applyAgentDefinitionPrompt
     expect(result).toBe("AGENT BODY");
   });
 });
+
+const SECURITY_AUDITOR_MD = `---
+id: security-auditor
+name: Security Auditor
+model: gpt-5-high
+identity:
+  scope: tenant
+  role: viewer
+  capabilities: [task.create, pr.comment]
+  limits:
+    periodDays: 7
+    limitUsd: 25
+    maxJobsPerDay: 40
+---
+
+You are a security-focused reviewer.
+`;
+
+describe("agent-definitions: identity declarations", () => {
+  test("parses the spec's example identity block", () => {
+    const dir = tmpRoot();
+    const filePath = writeAgentFile(dir, "security-auditor.md", SECURITY_AUDITOR_MD);
+    const result = parseAgentDefinitionFile(filePath, "repo");
+    expect("message" in result).toBe(false);
+    if ("message" in result) return;
+
+    expect(result.id).toBe("security-auditor");
+    expect(result.model).toBe("gpt-5-high");
+    expect(result.identity).toBeDefined();
+    expect(result.identity!.scope).toBe("tenant");
+    expect(result.identity!.role).toBe("viewer");
+    expect(result.identity!.capabilities).toEqual(["task.create", "pr.comment"]);
+    expect(result.identity!.limits).toEqual({
+      periodDays: 7,
+      limitUsd: 25,
+      maxJobsPerDay: 40,
+      maxConcurrentJobs: undefined,
+      maxTokensPerMinute: undefined,
+    });
+    // The nested block must not leak into the flat scalar view the body/prompt fields use.
+    expect(result.systemPrompt).toBe("You are a security-focused reviewer.");
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  test("a definition without an identity block stays ungoverned, not malformed", () => {
+    const dir = tmpRoot();
+    const filePath = writeAgentFile(dir, "architect.md", ARCHITECT_MD);
+    const result = parseAgentDefinitionFile(filePath, "repo");
+    expect("message" in result).toBe(false);
+    if ("message" in result) return;
+    expect(result.identity).toBeUndefined();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  test("supports block-list capabilities as well as inline flow lists", () => {
+    const dir = tmpRoot();
+    const filePath = writeAgentFile(
+      dir,
+      "releaser.md",
+      `---
+id: releaser
+model: gpt-5-high
+identity:
+  scope: project
+  role: member
+  capabilities:
+    - pr.open
+    - pr.merge
+---
+
+Release agent.
+`,
+    );
+    const result = parseAgentDefinitionFile(filePath, "repo");
+    expect("message" in result).toBe(false);
+    if ("message" in result) return;
+    expect(result.identity!.capabilities).toEqual(["pr.open", "pr.merge"]);
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  test("a malformed identity block is a warning, never a silently ungoverned agent", () => {
+    const dir = tmpRoot();
+    const filePath = writeAgentFile(
+      dir,
+      "broken.md",
+      `---
+id: broken
+model: gpt-5-high
+identity:
+  scope: galaxy
+  role: viewer
+---
+
+Body.
+`,
+    );
+    const result = parseAgentDefinitionFile(filePath, "repo");
+    expect("message" in result).toBe(true);
+    if (!("message" in result)) return;
+    expect(result.message).toContain("identity.scope");
+  });
+
+  test("tenant scope with a write role is refused at authoring time", () => {
+    const dir = tmpRoot();
+    const filePath = writeAgentFile(
+      dir,
+      "overreach.md",
+      `---
+id: overreach
+model: gpt-5-high
+identity:
+  scope: tenant
+  role: admin
+---
+
+Body.
+`,
+    );
+    const result = parseAgentDefinitionFile(filePath, "repo");
+    expect("message" in result).toBe(true);
+    if (!("message" in result)) return;
+    expect(result.message).toContain("restricted to role 'viewer'");
+  });
+});

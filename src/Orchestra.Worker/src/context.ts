@@ -32,6 +32,9 @@ export class WorkerContext {
   // ── Harness ──
   harness?: AgentHarness;
 
+  /** Stops the job-token renewal loop; set at startup, called during shutdown. */
+  stopTokenRenewal?: () => void;
+
   // ── Follow-up queue ──
   followUpQueue: FollowUpMessage[] = [];
   idleWake: (() => void) | null = null;

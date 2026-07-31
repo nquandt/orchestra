@@ -54,6 +54,7 @@ builder.Services.AddScoped<TaskRepository>();
 builder.Services.AddScoped<TenantRepository>();
 builder.Services.AddScoped<PrincipalRepository>();
 builder.Services.AddScoped<AuditRepository>();
+builder.Services.AddScoped<AgentIdentityRepository>();
 builder.Services.AddScoped<JobProjectService>();
 builder.Services.AddScoped<JobSummarizer>();
 builder.Services.AddScoped<AiSummaryGenerator>();
@@ -62,6 +63,14 @@ builder.Services.AddScoped<AiSummaryGenerator>();
 builder.Services.AddHttpContextAccessor();
 builder.Services.AddSingleton<ITenantIdentityResolver, EntraTenantIdentityResolver>();
 builder.Services.AddScoped<ICurrentPrincipal, CurrentPrincipal>();
+
+// Agent governance (phase 4). JobTokenOptions is registered by AddOrchestraAuth, which needs it to
+// configure the job-token validation scheme.
+builder.Services.AddScoped<IAgentJobContext, AgentJobContext>();
+builder.Services.AddSingleton<JobTokenService>();
+builder.Services.AddScoped<JobCapabilityResolver>();
+builder.Services.AddScoped<AgentIdentityReconciler>();
+builder.Services.AddScoped<SpendLimitEnforcer>();
 
 // Bind and configure TenancyOptions from Orchestra:Tenancy
 builder.Services.Configure<TenancyOptions>(builder.Configuration.GetSection("Orchestra:Tenancy"));
@@ -151,6 +160,7 @@ RepoEndpoints.Map(app);
 EventEndpoints.Map(app);
 LogEndpoints.Map(app);
 CredentialEndpoints.Map(app);
+AgentEndpoints.Map(app);
 
 // --- SPA fallback (single registration — duplicate causes AmbiguousMatchException → 500) ---
 app.MapFallbackToFile("index.html").AllowAnonymous();

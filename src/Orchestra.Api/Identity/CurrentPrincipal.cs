@@ -2,6 +2,7 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Logging;
 using Orchestra.Data;
 using Orchestra.Domain.Models;
+using Orchestra.Orchestration.Services;
 
 namespace Orchestra.Api.Identity;
 
@@ -73,6 +74,17 @@ public sealed class CurrentPrincipal : ICurrentPrincipal
         if (!httpContext.User.Identity?.IsAuthenticated ?? true)
         {
             _logger.LogDebug("HttpContext.User not authenticated");
+            return _cached = null;
+        }
+
+        // Step 1b: An agent job token is not a human identity. Without this guard, resolution would
+        // treat the token's `sub` (an agent principal id) as an identity-provider subject and
+        // JIT-provision a *user* principal for the agent on its first API call — inventing a human
+        // that does not exist and attributing the agent's work to it. Agent requests are read
+        // through IAgentJobContext instead.
+        if (httpContext.User.FindFirst(JobTokenClaims.TokenKind)?.Value == JobTokenClaims.AgentTokenKind)
+        {
+            _logger.LogDebug("Request authenticated with a job-bound agent token; no user principal to resolve");
             return _cached = null;
         }
 
