@@ -149,10 +149,15 @@ The phase-7 handoff's §3 applies in full and is not repeated. These are new.
 
 ## 4. What I deliberately left
 
-- **CI (LQ-03) — the biggest gap, and the spec's goal 5 is explicitly marked *not met*.** Until the
-  regression runs automatically, the drift this whole exercise exists to prevent can recur, and the
-  only thing preventing it is someone remembering. The emulator stack is heavy, so the plausible split
-  is unchanged: sections 0–1 and 4 on every PR, the full lifecycle nightly.
+- **CI (LQ-03) is written but has never run.** `.github/workflows/local-stack.yml` — nightly, on
+  demand, and on any PR touching a stack-defining file. It is `actionlint`-clean and every command in
+  it was run by hand locally, but **CI triggers only on `pull_request` and nothing is pushed**, so it
+  has never executed. It is the one deliverable here that cannot be verified without a push. Assume it
+  needs one round of fixing.
+
+  I dropped the PR/nightly *split* this spec originally proposed. The dominant cost is building the
+  API image (a full SPA build), not the assertions, so a "fast subset" saves a couple of minutes for a
+  real loss of coverage. One thorough run beats two partial ones.
 - **A local OIDC provider (LQ-01).** Reasoning in the spec; the short version is that it could not be
   the production path without either faking Entra's discovery document or adding a third
   Development-only auth scheme, and it would pre-commit the vendor ADR-16 decision 13 defers. **D-6

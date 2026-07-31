@@ -1,0 +1,102 @@
+name: Local stack regression
+
+# Closes LQ-03 in spec/openspecs/local-stack.md, and the reason that spec exists at all: the compose
+# stack drifted for two weeks past six phases of access control, and NOTHING FAILED WHEN IT DID,
+# because nothing ran it. A stack that is not exercised automatically will go stale again — the only
+# thing preventing it otherwise is someone remembering.
+#
+# Triggers:
+#   - nightly, because this is the slow, thorough check
+#   - on demand
+#   - on any PR that touches a file which defines the stack, since those are the changes that break it
+#     in ways the unit tests cannot see
+#
+# NOT run on every PR. The dominant cost is building the API image (a full SPA build), not the
+# assertions, so splitting the regression into a "fast" subset would save very little for a real loss
+# of coverage. One thorough run beats two partial ones here.
+
+on:
+  schedule:
+    # 04:00 UTC daily.
+    - cron: '0 4 * * *'
+  workflow_dispatch:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths:
+      - 'docker-compose.yaml'
+      - 'docker/**'
+      - 'dev.sh'
+      - 'scripts/seed-local-stack.sh'
+      - 'scripts/verify-local-stack.sh'
+      - 'src/Orchestra.Api/Dockerfile'
+      - 'src/Orchestra.Processor/Dockerfile'
+      - 'src/Orchestra.Worker/Dockerfile'
+      - '.github/workflows/local-stack.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: local-stack-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  regression:
+    name: docker compose up + verify-local-stack.sh
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Show runner capacity
+        # SQL Server and SQL Edge each want ~2GB. If this job starts failing in confusing ways,
+        # check here first — an OOM-killed sqlserver presents as "API unhealthy", not as a memory error.
+        run: |
+          echo "--- memory ---"; free -h
+          echo "--- disk ---";   df -h /
+          echo "--- docker ---"; docker version --format '{{.Server.Version}}'
+
+      - name: Build images
+        # Includes the orchestra-worker sandbox image, whose build context is the REPO ROOT.
+        run: docker compose build
+
+      - name: Start the stack
+        run: docker compose up -d
+
+      - name: Wait for the deterministic seed
+        run: |
+          set -euo pipefail
+          docker compose wait seed
+          echo "--- seed log ---"
+          docker compose logs --no-log-prefix seed
+
+      - name: Run the regression
+        # The script exits non-zero with the failure count, so this step is the gate.
+        run: bash scripts/verify-local-stack.sh
+
+      - name: Diagnostics on failure
+        if: failure()
+        run: |
+          echo "=================== compose ps ==================="
+          docker compose ps -a
+          echo "=================== api ==========================="
+          docker compose logs --tail=200 api
+          echo "=================== processor ====================="
+          docker compose logs --tail=200 processor
+          echo "=================== seed =========================="
+          docker compose logs --tail=100 seed
+          echo "=================== servicebus ===================="
+          docker compose logs --tail=50 servicebus-emulator
+          echo "=================== worker sandboxes =============="
+          for c in $(docker ps -a --format '{{.Names}}' | grep '^orchestra-worker-' || true); do
+            echo "--- $c ---"
+            docker logs --tail=100 "$c" 2>&1 || true
+          done
+
+      - name: Tear down
+        if: always()
+        run: |
+          docker compose down -v --remove-orphans || true
+          docker ps -aq --filter 'name=orchestra-worker-' | xargs -r docker rm -f || true

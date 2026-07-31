@@ -60,10 +60,10 @@ Ordered by what I would actually do next. A recommendation, not a decree.
 
 1. ~~**Stand up the local stack and run a full regression.**~~ **Done** — [`spec/openspecs/local-stack.md`](spec/openspecs/local-stack.md) is 🟢 Delivered and LQ-01…05 are resolved. `./dev.sh` + `bash scripts/verify-local-stack.sh` → 42/0/2.
 
-   **What remains from it, and it is the important half: the stack is not in CI (LQ-03).** The spec's
-   goal 5 is explicitly marked not met. Until the regression runs automatically, the silent drift that
-   made this work necessary can happen again, and the only thing preventing it is someone remembering
-   to run the script. Plausible split: sections 0–1 and 4 on every PR, full lifecycle nightly.
+   **CI (LQ-03) is written but unproven.** `.github/workflows/local-stack.yml` runs the whole
+   regression nightly, on demand, and on any PR touching a stack-defining file. It is `actionlint`-clean,
+   but **CI triggers only on `pull_request` and nothing is pushed, so it has never run** — as has been
+   true of every one of these 21 commits. Assume one round of fixing when it first executes.
 
 1b. **A second Azure resource group as the final gate (LQ-04).** Now worth doing, because the local
    stack has absorbed everything it can and the remainder is enumerated rather than guessed. The
