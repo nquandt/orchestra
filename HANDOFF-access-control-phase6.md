@@ -121,10 +121,16 @@ The predecessors' lists still apply in full. These are new.
   deployed app has always started because Production leaves that validator off. The API registration is
   now `AddScoped` (it is only ever resolved from endpoints, so that is what the usage already assumed).
   **`Orchestra.Processor` still registers it as a singleton** and holds it in `JobEventProcessor`, a
-  singleton `BackgroundService` — that one needs the service resolved from the per-message DI scope
-  instead, which is a real change to how the processor obtains its dependencies. Left alone
-  deliberately: it is pre-existing, unrelated to access control, and not something to fold into a
-  scoping change. **Running the Processor locally in Development will fail to start until it is fixed.**
+  singleton `BackgroundService`. Left alone deliberately: it is pre-existing, unrelated to access
+  control, and not something to fold into a scoping change.
+
+  The Processor nonetheless **starts fine in Development** — verified, not assumed. It builds its host
+  with `Host.CreateApplicationBuilder`, which (unlike the API's `WebApplication.CreateBuilder`) does
+  *not* turn on `ValidateOnBuild`/`ValidateScopes` in Development. So the same captive dependency is
+  simply never checked there. It works today only because `DbConnectionFactory` is a singleton and the
+  repositories are stateless wrappers over it; the day a repository holds per-scope state, this becomes
+  a cross-request data bug with no compiler or container error to warn you. Fix it by resolving
+  `JobPullRequestService` from the per-message DI scope `JobEventProcessor` already creates.
 
 - **`ProjectRepository.GetByRepoUrlAsync` normalizes in memory**, so it now lists the tenant's
   projects and filters client-side. Fine at current cardinality; revisit if a tenant reaches thousands

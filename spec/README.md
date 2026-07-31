@@ -43,6 +43,7 @@
 | [openspecs/sessions-web-ui.md](openspecs/sessions-web-ui.md) | OpenSpec for the web UI sessions view — live transcript via shared event-reducer |
 | [decisions.md](decisions.md) | Open questions, ADRs, trade-off log |
 | [deploy-ci.md](deploy-ci.md) | GitHub Actions deploy (OIDC, secrets, workflow) |
+| [../HANDOFF.md](../HANDOFF.md) | **Start here** — current state of the system, what remains to be feature-complete, deploy situation |
 | [../HANDOFF-access-control.md](../HANDOFF-access-control.md) | Implementation handoff for ADR-16 — phased plan, invariants, gotchas, product calls |
 | [../HANDOFF-access-control-phase6.md](../HANDOFF-access-control-phase6.md) | **Current** access-control handoff — phases 1–5 shipped, what phase 6 inherits |
 | [TODO-public-ification.md](TODO-public-ification.md) | Checklist before public GitHub repo + JSR publish |
