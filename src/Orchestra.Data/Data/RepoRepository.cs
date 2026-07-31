@@ -17,7 +17,7 @@ public class RepoRepository
     {
         using var conn = _factory.CreateConnection();
         return await conn.QueryFirstOrDefaultAsync<Repo>(
-            $"SELECT * FROM Repos {ScopeSql.Where()} AND Id = @Id",
+            $"SELECT r.* FROM Repos r {ScopeSql.WhereRepoRead(scope, "r")} AND r.Id = @Id",
             ScopeSql.Params(scope, new { Id = id }));
     }
 
@@ -25,7 +25,7 @@ public class RepoRepository
     {
         using var conn = _factory.CreateConnection();
         return await conn.QueryFirstOrDefaultAsync<Repo>(
-            $"SELECT * FROM Repos {ScopeSql.Where()} AND Name = @Name",
+            $"SELECT r.* FROM Repos r {ScopeSql.WhereRepoRead(scope, "r")} AND r.Name = @Name",
             ScopeSql.Params(scope, new { Name = name }));
     }
 
@@ -33,7 +33,7 @@ public class RepoRepository
     {
         using var conn = _factory.CreateConnection();
         return await conn.QueryAsync<Repo>(
-            $"SELECT * FROM Repos {ScopeSql.Where()} ORDER BY Name",
+            $"SELECT r.* FROM Repos r {ScopeSql.WhereRepoRead(scope, "r")} ORDER BY r.Name",
             ScopeSql.Params(scope));
     }
 
@@ -74,11 +74,12 @@ public class RepoRepository
     public async Task<List<Repo>> GetForProjectAsync(AccessScope scope, string projectId)
     {
         using var conn = _factory.CreateConnection();
-        // Both sides of the join are scoped: a repo row and its link row must belong to the tenant.
+        // Both sides of the join are scoped: a repo row and its link row must belong to the tenant,
+        // and the repo must additionally be readable by this caller.
         var repos = await conn.QueryAsync<Repo>($"""
             SELECT r.* FROM Repos r
             JOIN ProjectRepos pr ON pr.RepoId = r.Id AND pr.TenantId = r.TenantId
-            WHERE {ScopeSql.Tenant("r")} AND pr.ProjectId = @ProjectId
+            WHERE ({ScopeSql.RepoRead(scope, "r")}) AND pr.ProjectId = @ProjectId
             ORDER BY r.Name
             """, ScopeSql.Params(scope, new { ProjectId = projectId }));
         return repos.ToList();

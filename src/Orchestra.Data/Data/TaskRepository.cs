@@ -17,6 +17,20 @@ public class TaskRepository
     {
         using var conn = _factory.CreateConnection();
         var task = await conn.QueryFirstOrDefaultAsync<AgentTask>(
+            $"SELECT t.* FROM Tasks t {ScopeSql.WhereTaskRead(scope, "t")} AND t.Id = @Id",
+            ScopeSql.Params(scope, new { Id = id }));
+        Normalize(task);
+        return task;
+    }
+
+    /// <summary>
+    /// Tenant-scoped fetch that skips the row-level readability rules — the 404-vs-403 discriminator.
+    /// See <c>JobRepository.GetByIdUncheckedAsync</c>.
+    /// </summary>
+    public async Task<AgentTask?> GetByIdUncheckedAsync(AccessScope scope, string id)
+    {
+        using var conn = _factory.CreateConnection();
+        var task = await conn.QueryFirstOrDefaultAsync<AgentTask>(
             $"SELECT * FROM Tasks {ScopeSql.Where()} AND Id = @Id",
             ScopeSql.Params(scope, new { Id = id }));
         Normalize(task);
@@ -30,26 +44,27 @@ public class TaskRepository
         string? roleId = null,
         string? parentId = null)
     {
-        // The tenant predicate leads unconditionally; the optional filters append to it. There is no
-        // code path through this method that produces an unscoped query.
-        var where = new List<string> { ScopeSql.Tenant() };
+        // The readability predicate (which itself leads with the tenant) is the first conjunct
+        // unconditionally; the optional filters append to it, each self-contained. There is no code
+        // path through this method that produces an unscoped or unfiltered query.
+        var where = new List<string> { "(" + ScopeSql.TaskRead(scope, "t") + ")" };
         var dp = ScopeSql.Params(scope);
 
-        if (!string.IsNullOrEmpty(projectId)) { where.Add("ProjectId = @ProjectId"); dp.Add("ProjectId", projectId); }
+        if (!string.IsNullOrEmpty(projectId)) { where.Add("t.ProjectId = @ProjectId"); dp.Add("ProjectId", projectId); }
         if (!string.IsNullOrEmpty(status))
         {
             if (!TaskStatuses.IsValid(status)) return [];
-            where.Add("Status = @StatusFilter");
+            where.Add("t.Status = @StatusFilter");
             dp.Add("StatusFilter", TaskStatuses.Normalize(status));
         }
-        if (!string.IsNullOrEmpty(roleId))    { where.Add("RoleId = @RoleId");       dp.Add("RoleId", roleId); }
-        if (!string.IsNullOrEmpty(parentId))  { where.Add("ParentId = @ParentId");   dp.Add("ParentId", parentId); }
+        if (!string.IsNullOrEmpty(roleId))    { where.Add("t.RoleId = @RoleId");       dp.Add("RoleId", roleId); }
+        if (!string.IsNullOrEmpty(parentId))  { where.Add("t.ParentId = @ParentId");   dp.Add("ParentId", parentId); }
 
         var whereClause = "WHERE " + string.Join(" AND ", where);
 
         using var conn = _factory.CreateConnection();
         var list = (await conn.QueryAsync<AgentTask>(
-            $"SELECT * FROM Tasks {whereClause} ORDER BY Priority ASC, CreatedAt DESC", dp)).ToList();
+            $"SELECT t.* FROM Tasks t {whereClause} ORDER BY t.Priority ASC, t.CreatedAt DESC", dp)).ToList();
         foreach (var task in list) Normalize(task);
         return list;
     }
@@ -66,7 +81,10 @@ public class TaskRepository
     {
         using var conn = _factory.CreateConnection();
         var list = (await conn.QueryAsync<AgentTask>(
-            $"SELECT * FROM Tasks {ScopeSql.Where()} AND ParentId = @ParentId ORDER BY Priority ASC, CreatedAt DESC",
+            $"""
+            SELECT t.* FROM Tasks t {ScopeSql.WhereTaskRead(scope, "t")} AND t.ParentId = @ParentId
+            ORDER BY t.Priority ASC, t.CreatedAt DESC
+            """,
             ScopeSql.Params(scope, new { ParentId = parentId }))).ToList();
         foreach (var task in list) Normalize(task);
         return list;

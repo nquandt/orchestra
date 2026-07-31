@@ -59,20 +59,23 @@ public class JobEventRepository
             // Note the parentheses around the OR — the tenant predicate must apply to BOTH branches.
             return await conn.QueryAsync<JobEvent>(
                 $"""
-                SELECT * FROM JobEvents
-                {ScopeSql.Where()} AND JobId = @JobId
+                SELECT e.* FROM JobEvents e
+                {ScopeSql.WhereJobEventRead(scope, "e")} AND e.JobId = @JobId
                   AND (
-                        CreatedAt > (SELECT CreatedAt FROM JobEvents WHERE {ScopeSql.Tenant()} AND Id = @AfterId)
-                     OR (Id != @AfterId
-                         AND CreatedAt = (SELECT CreatedAt FROM JobEvents WHERE {ScopeSql.Tenant()} AND Id = @AfterId)
-                         AND Id > @AfterId)
+                        e.CreatedAt > (SELECT CreatedAt FROM JobEvents WHERE {ScopeSql.Tenant()} AND Id = @AfterId)
+                     OR (e.Id != @AfterId
+                         AND e.CreatedAt = (SELECT CreatedAt FROM JobEvents WHERE {ScopeSql.Tenant()} AND Id = @AfterId)
+                         AND e.Id > @AfterId)
                       )
-                ORDER BY CreatedAt, Id
+                ORDER BY e.CreatedAt, e.Id
                 """,
                 ScopeSql.Params(scope, new { JobId = jobId, AfterId = afterId }));
         }
         return await conn.QueryAsync<JobEvent>(
-            $"SELECT * FROM JobEvents {ScopeSql.Where()} AND JobId = @JobId ORDER BY CreatedAt, Id",
+            $"""
+            SELECT e.* FROM JobEvents e {ScopeSql.WhereJobEventRead(scope, "e")} AND e.JobId = @JobId
+            ORDER BY e.CreatedAt, e.Id
+            """,
             ScopeSql.Params(scope, new { JobId = jobId }));
     }
 
@@ -84,13 +87,17 @@ public class JobEventRepository
         int limit = 100)
     {
         using var conn = _factory.CreateConnection();
-        var sql = $"SELECT TOP (@Limit) * FROM JobEvents {ScopeSql.Where()}";
+        // This is the global feed (/api/events and its SSE stream). Filtering it per-event by
+        // readability is what stops the firehose from being the way around every other rule — before
+        // phase 6 it was tenant-filtered only, so any tenant member saw every colleague's private
+        // session transcript scroll past.
+        var sql = $"SELECT TOP (@Limit) e.* FROM JobEvents e {ScopeSql.WhereJobEventRead(scope, "e")}";
         var p = ScopeSql.Params(scope);
         p.Add("Limit", Math.Min(limit, 500));
-        if (!string.IsNullOrEmpty(jobId))    { sql += " AND JobId = @JobId";         p.Add("JobId", jobId); }
-        if (!string.IsNullOrEmpty(eventType)){ sql += " AND EventType = @EventType"; p.Add("EventType", eventType); }
-        if (since.HasValue)                  { sql += " AND CreatedAt > @Since";     p.Add("Since", since.Value); }
-        sql += " ORDER BY CreatedAt DESC";
+        if (!string.IsNullOrEmpty(jobId))    { sql += " AND e.JobId = @JobId";         p.Add("JobId", jobId); }
+        if (!string.IsNullOrEmpty(eventType)){ sql += " AND e.EventType = @EventType"; p.Add("EventType", eventType); }
+        if (since.HasValue)                  { sql += " AND e.CreatedAt > @Since";     p.Add("Since", since.Value); }
+        sql += " ORDER BY e.CreatedAt DESC";
         return await conn.QueryAsync<JobEvent>(sql, p);
     }
 }

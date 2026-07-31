@@ -93,8 +93,18 @@ public static class GrantRoles
     public const string Member = "member";
     public const string Viewer = "viewer";
 
+    public static readonly string[] All = [Admin, Member, Viewer];
+
     public static bool IsValid(string? role) =>
         role is Admin or Member or Viewer;
+
+    public static string? Normalize(string? role) =>
+        All.FirstOrDefault(r => string.Equals(r, role, StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>Grants that permit creating work in the project, as opposed to only reading it.</summary>
+    public static bool CanWrite(string? role) =>
+        string.Equals(role, Admin, StringComparison.OrdinalIgnoreCase) ||
+        string.Equals(role, Member, StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
     /// v1 restricts tenant-scope grants to <c>viewer</c>. A write-capable agent with automatic reach

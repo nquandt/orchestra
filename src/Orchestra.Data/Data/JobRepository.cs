@@ -21,6 +21,24 @@ public class JobRepository
     {
         using var conn = _factory.CreateConnection();
         var job = await conn.QueryFirstOrDefaultAsync<Job>(
+            $"SELECT j.* FROM Jobs j {ScopeSql.WhereJobRead(scope, "j")} AND j.Id = @Id",
+            ScopeSql.Params(scope, new { Id = id }));
+        Normalize(job);
+        return job;
+    }
+
+    /// <summary>
+    /// Tenant-scoped fetch that skips the row-level readability rules.
+    ///
+    /// <para>Exists for the one case the readable path cannot serve: distinguishing "no such job" from
+    /// "a job you may not read but may be permitted to act on". Endpoints use it to choose between 404
+    /// and 403 — see <c>SessionAuthorization</c> — and it must never be the source of a row returned to
+    /// a caller. Tenancy still applies: this widens principal checks, never the tenant.</para>
+    /// </summary>
+    public async Task<Job?> GetByIdUncheckedAsync(AccessScope scope, string id)
+    {
+        using var conn = _factory.CreateConnection();
+        var job = await conn.QueryFirstOrDefaultAsync<Job>(
             $"SELECT * FROM Jobs {ScopeSql.Where()} AND Id = @Id",
             ScopeSql.Params(scope, new { Id = id }));
         Normalize(job);
@@ -35,7 +53,7 @@ public class JobRepository
 
         using var conn = _factory.CreateConnection();
         var jobs = await conn.QueryAsync<Job>(
-            $"SELECT * FROM Jobs {ScopeSql.Where()} AND Id IN @Ids",
+            $"SELECT j.* FROM Jobs j {ScopeSql.WhereJobRead(scope, "j")} AND j.Id IN @Ids",
             ScopeSql.Params(scope, new { Ids = list }));
         foreach (var job in jobs) Normalize(job);
         return jobs.ToDictionary(j => j.Id);
@@ -46,8 +64,8 @@ public class JobRepository
         using var conn = _factory.CreateConnection();
         return await conn.QueryAsync<Job>(
             $"""
-            SELECT * FROM Jobs {ScopeSql.Where()} AND TaskId = @TaskId
-            ORDER BY CreatedAt DESC
+            SELECT j.* FROM Jobs j {ScopeSql.WhereJobRead(scope, "j")} AND j.TaskId = @TaskId
+            ORDER BY j.CreatedAt DESC
             OFFSET 0 ROWS FETCH NEXT @Limit ROWS ONLY
             """,
             ScopeSql.Params(scope, new { TaskId = taskId, Limit = limit }));
@@ -58,9 +76,9 @@ public class JobRepository
         using var conn = _factory.CreateConnection();
         var job = await conn.QueryFirstOrDefaultAsync<Job>(
             $"""
-            SELECT TOP 1 * FROM Jobs
-            {ScopeSql.Where()} AND TaskId = @TaskId AND Status IN @Statuses
-            ORDER BY CreatedAt DESC
+            SELECT TOP 1 j.* FROM Jobs j
+            {ScopeSql.WhereJobRead(scope, "j")} AND j.TaskId = @TaskId AND j.Status IN @Statuses
+            ORDER BY j.CreatedAt DESC
             """,
             ScopeSql.Params(scope, new { TaskId = taskId, Statuses = JobStatuses.Active }));
         Normalize(job);
@@ -83,15 +101,17 @@ public class JobRepository
     public async Task<IEnumerable<Job>> ListAsync(AccessScope scope, int limit = 100, bool includeArchived = false)
     {
         using var conn = _factory.CreateConnection();
+        // Both branches are self-contained and already parenthesised where they disjoin — the readable
+        // predicate is AND-ed onto the outside, never interleaved with this OR.
         var archivedPredicate = includeArchived
-            ? "IsArchived = 1"
-            : "(IsArchived = 0 OR IsArchived IS NULL)";
+            ? "j.IsArchived = 1"
+            : "(j.IsArchived = 0 OR j.IsArchived IS NULL)";
 
         return await conn.QueryAsync<Job>(
             $"""
-            SELECT * FROM Jobs
-            {ScopeSql.Where()} AND {archivedPredicate}
-            ORDER BY CreatedAt DESC
+            SELECT j.* FROM Jobs j
+            {ScopeSql.WhereJobRead(scope, "j")} AND {archivedPredicate}
+            ORDER BY j.CreatedAt DESC
             OFFSET 0 ROWS FETCH NEXT @Limit ROWS ONLY
             """,
             ScopeSql.Params(scope, new { Limit = limit }));
@@ -111,21 +131,47 @@ public class JobRepository
         return rows > 0;
     }
 
+    /// <summary>
+    /// Changes a row's visibility.
+    ///
+    /// <para>Deliberately a method of its own rather than a field on <see cref="UpdateAsync"/>: visibility
+    /// is an authority change, it is audited, and only the session creator may make it. Folding it into
+    /// the general update would let any code path that touches a job widen it by accident.</para>
+    /// </summary>
+    public async Task<bool> SetVisibilityAsync(AccessScope scope, string id, string visibility)
+    {
+        var normalized = Visibilities.NormalizeForJob(visibility)
+            ?? throw new ArgumentException($"'{visibility}' is not a job visibility.", nameof(visibility));
+
+        using var conn = _factory.CreateConnection();
+        var rows = await conn.ExecuteAsync(
+            $"UPDATE Jobs SET Visibility = @Visibility {ScopeSql.Where()} AND Id = @Id",
+            ScopeSql.Params(scope, new { Id = id, Visibility = normalized }));
+        return rows > 0;
+    }
+
     public async Task CreateAsync(AccessScope scope, Job job)
     {
         job.Status = JobStatuses.Normalize(job.Status);
         (job.TenantId, job.TeamId) = ScopeSql.StampFor(scope, job.TeamId);
 
+        // Visibility defaults key on the ACTOR, not the row type (ADR-16 decision 7). A session is a
+        // Jobs row, so keying on SessionKind would give a person's transcript and an agent's transcript
+        // the same default — and either choice would be wrong for one of them. A caller that set
+        // Visibility explicitly keeps it; the endpoint is what decides whether they were allowed to.
+        job.Visibility = Visibilities.NormalizeForJob(job.Visibility)
+            ?? Visibilities.DefaultForActor(job.ActorType);
+
         using var conn = _factory.CreateConnection();
         await conn.ExecuteAsync("""
             INSERT INTO Jobs (Id, TenantId, TeamId, ProjectId, TaskId, RepoUrl, Branch, Prompt, Model,
                 Status, ContainerId, ContainerHost, ContainerPort, CredentialName,
-                ActorType, ActorId, TriggeredByJobId, Origin,
+                ActorType, ActorId, TriggeredByJobId, Origin, Visibility,
                 CreatedBy, CreatedAt, StartedAt, CompletedAt, ResultSummary, ErrorMessage,
                 WorkBranch, GitCommitSha, PrUrl, PrDescription, PrId, PrProvider, PrStatus, PrStatusCheckedAt, SessionKind, ReposJson)
             VALUES (@Id, @TenantId, @TeamId, @ProjectId, @TaskId, @RepoUrl, @Branch, @Prompt, @Model,
                 @Status, @ContainerId, @ContainerHost, @ContainerPort, @CredentialName,
-                @ActorType, @ActorId, @TriggeredByJobId, @Origin,
+                @ActorType, @ActorId, @TriggeredByJobId, @Origin, @Visibility,
                 @CreatedBy, @CreatedAt, @StartedAt, @CompletedAt, @ResultSummary, @ErrorMessage,
                 @WorkBranch, @GitCommitSha, @PrUrl, @PrDescription, @PrId, @PrProvider, @PrStatus, @PrStatusCheckedAt, @SessionKind, @ReposJson)
             """, job);

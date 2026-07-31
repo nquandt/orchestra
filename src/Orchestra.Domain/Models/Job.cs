@@ -47,6 +47,16 @@ public class Job : ITenantOwned
     /// <summary>Null/absent = autonomous job; <see cref="JobSessionKinds.Remote"/> = interactive remote session.</summary>
     public string? SessionKind { get; set; }
 
+    /// <summary>
+    /// Who else in the tenant may read this row: <see cref="Visibilities.Private"/>,
+    /// <see cref="Visibilities.Project"/>, or <see cref="Visibilities.Team"/>.
+    ///
+    /// <para>The stored default is set from <see cref="Visibilities.DefaultForActor"/> at creation —
+    /// keyed on <see cref="ActorType"/>, not on <see cref="SessionKind"/>, because a session is just a
+    /// Jobs row and the two cases want opposite defaults (ADR-16 decision 7).</para>
+    /// </summary>
+    public string Visibility { get; set; } = Visibilities.Team;
+
     /// <summary>Cumulative token usage and cost across all turns of this job. Cost is priced using the current Model.</summary>
     public long InputTokens { get; set; }
     public long OutputTokens { get; set; }
