@@ -55,8 +55,7 @@ public static class AgentEndpoints
                         statusCode: StatusCodes.Status403Forbidden);
 
                 var jobRepos = job.GetRepos().Select(r => r.Url).Append(job.RepoUrl);
-                var submitted = AgentSourceRef.Normalize(req.RepoUrl);
-                if (!jobRepos.Any(url => !string.IsNullOrEmpty(url) && AgentSourceRef.Normalize(url) == submitted))
+                if (!jobRepos.Any(url => !string.IsNullOrEmpty(url) && AgentSourceRef.SameRepo(url, req.RepoUrl)))
                     return Results.Json(
                         new ErrorResponse($"This job is not working on '{req.RepoUrl}' — reconciliation refused."),
                         statusCode: StatusCodes.Status403Forbidden);
@@ -70,7 +69,7 @@ public static class AgentEndpoints
             // share one authority-declaring repo.
             var centralConfigRepo = config["Orchestra:Tenancy:CentralConfigRepoUrl"];
             var isCentralConfigRepo = !string.IsNullOrWhiteSpace(centralConfigRepo)
-                && AgentSourceRef.Normalize(centralConfigRepo) == AgentSourceRef.Normalize(req.RepoUrl);
+                && AgentSourceRef.SameRepo(centralConfigRepo, req.RepoUrl);
 
             var origin = new DeclarationOrigin(
                 RepoUrl: req.RepoUrl,

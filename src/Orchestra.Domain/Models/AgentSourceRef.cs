@@ -38,9 +38,20 @@ public static class AgentSourceRef
     public static bool MatchesRepo(string? sourceRef, string repoUrl)
     {
         var parsed = Parse(sourceRef);
-        return parsed is not null
-            && string.Equals(parsed.Value.RepoUrl, Normalize(repoUrl), StringComparison.OrdinalIgnoreCase);
+        return parsed is not null && SameRepo(parsed.Value.RepoUrl, repoUrl);
     }
+
+    /// <summary>
+    /// Whether two repo URLs name the same repo.
+    ///
+    /// The single definition of repo equality. Comparing normalized URLs with <c>==</c> at a call
+    /// site is case-sensitive and silently disagrees with this: a repo could be judged the same for
+    /// identity ownership but different for reconciliation admission. Both directions fail closed,
+    /// so that was never a hole — but it produced a refusal nobody could explain. Route every repo
+    /// comparison through here.
+    /// </summary>
+    public static bool SameRepo(string? left, string? right) =>
+        string.Equals(Normalize(left ?? string.Empty), Normalize(right ?? string.Empty), StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
     /// Canonicalises a repo URL for comparison. The same repo is routinely written with and without

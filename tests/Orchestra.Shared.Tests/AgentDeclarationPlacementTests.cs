@@ -161,6 +161,39 @@ public class AgentDeclarationPlacementTests
         Assert.False(AgentSourceRef.MatchesRepo("just-a-path.md", "https://github.com/acme/service"));
     }
 
+    [Theory]
+    [InlineData("https://github.com/Acme/Service", "https://github.com/acme/service")]
+    [InlineData("https://GitHub.com/acme/service", "https://github.com/acme/service")]
+    [InlineData("https://github.com/acme/service.git", "https://github.com/acme/service/")]
+    public void Repo_equality_is_case_insensitive_and_agrees_with_source_ref_matching(string left, string right)
+    {
+        // These two comparisons must never disagree. When SameRepo was inlined as `==` at the
+        // admission call sites it was case-sensitive while MatchesRepo was not, so a repo could be
+        // judged the same for identity ownership and different for reconciliation admission —
+        // failing closed, but with a refusal nobody could explain.
+        Assert.True(AgentSourceRef.SameRepo(left, right));
+
+        var sourceRef = AgentSourceRef.Format(left, "abc123", ".orchestra/agents/a.md");
+        Assert.True(AgentSourceRef.MatchesRepo(sourceRef, right));
+    }
+
+    [Fact]
+    public void Repo_equality_still_separates_genuinely_different_repos()
+    {
+        Assert.False(AgentSourceRef.SameRepo("https://github.com/acme/service", "https://github.com/acme/other"));
+        Assert.False(AgentSourceRef.SameRepo("https://github.com/acme/service", "https://github.com/acme/service-internal"));
+        // Different hosts are different repos even when the path matches.
+        Assert.False(AgentSourceRef.SameRepo("https://github.com/acme/service", "https://gitlab.com/acme/service"));
+    }
+
+    [Fact]
+    public void Repo_equality_handles_null_and_empty_without_matching_everything()
+    {
+        // A null central-config setting must not make every repo the central config repo.
+        Assert.False(AgentSourceRef.SameRepo(null, "https://github.com/acme/service"));
+        Assert.False(AgentSourceRef.SameRepo("https://github.com/acme/service", null));
+    }
+
     [Fact]
     public void Tenant_scope_grant_restriction_is_enforced_at_the_grant_level_too()
     {
