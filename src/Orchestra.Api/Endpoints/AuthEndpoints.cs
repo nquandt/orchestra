@@ -28,7 +28,11 @@ public static class AuthEndpoints
         app.MapGet("/api/health", () => new { service = "Orchestra.Api", status = "running" }).AllowAnonymous();
 
         // --- Current principal (identity, tenant, teams, roles, capabilities) ---
-        app.MapGet("/api/me", GetCurrentPrincipal);
+        // Typed so the shape reaches api-types.ts: phase 1 left it untyped, which meant the DTO could
+        // change without the generated contract noticing — exactly the failure ADR-14 exists to prevent.
+        app.MapGet("/api/me", GetCurrentPrincipal)
+            .Produces<MeResponse>()
+            .Produces(StatusCodes.Status401Unauthorized);
     }
 
     private static async Task<IResult> GetCurrentPrincipal(

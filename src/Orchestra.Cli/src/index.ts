@@ -12,6 +12,8 @@ import login from "./commands/login.ts";
 import logout from "./commands/logout.ts";
 import agent from "./commands/agent.ts";
 import pipeline from "./commands/pipeline.ts";
+import team from "./commands/team.ts";
+import audit from "./commands/audit.ts";
 import { applyAgentArgvDefaults } from "./lib/agent-argv.ts";
 import { assertKnownFlags } from "./lib/strict-args.ts";
 
@@ -20,7 +22,7 @@ import cmd from "./commands/cmd.ts";
 import config from "./commands/config.ts";
 import logs from "./commands/logs.ts";
 
-const commandTree = [task, job, project, repo, session, git, commit, cmd, config, logs, whoami, login, logout, agent, pipeline];
+const commandTree = [task, job, project, repo, session, team, audit, git, commit, cmd, config, logs, whoami, login, logout, agent, pipeline];
 
 // `orca agent --prompt` → `orca agent run --prompt` (backward compat).
 applyAgentArgvDefaults();
@@ -46,6 +48,8 @@ cli.command(job);
 cli.command(project);
 cli.command(repo);
 cli.command(session);
+cli.command(team);
+cli.command(audit);
 cli.command(git);
 cli.command(commit);
 cli.command(cmd);

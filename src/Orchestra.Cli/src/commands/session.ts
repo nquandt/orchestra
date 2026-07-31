@@ -56,8 +56,100 @@ const end = defineCommand({
   },
 });
 
+// --- Sharing (access-control.md phase 6) ---
+//
+// A share conveys transcript access, never project access. 'viewer' watches; 'collaborator' steers,
+// and the API refuses a collaborator share unless the grantee already holds project read — checked
+// again on every use, because project access can be revoked after the share is issued.
+
+const shareList = defineCommand({
+  name: "list",
+  description: "List who a session is shared with — usage: orca session share list <sessionId>",
+  options: { ...baseOptions },
+  handler: async ({ flags, positional }) => {
+    const cfg = await resolveConfig(flags);
+    const id = requirePositional(positional, 0, "sessionId");
+    const shares = await request(cfg.apiUrl, `/api/sessions/${id}/shares`, { token: cfg.token });
+    print(Array.isArray(shares) ? shares : [], {
+      columns: ["principalId", "role", "grantedByPrincipalId", "createdAt"],
+      headers: {
+        principalId: "PRINCIPAL",
+        role: "ROLE",
+        grantedByPrincipalId: "GRANTED BY",
+        createdAt: "CREATED",
+      },
+    });
+  },
+});
+
+const shareAdd = defineCommand({
+  name: "add",
+  description:
+    "Share a session with a principal — usage: orca session share add <sessionId> <principalId> [--role viewer|collaborator]",
+  options: {
+    role: option(z.enum(["viewer", "collaborator"]).default("viewer"), {
+      description: "viewer reads and streams; collaborator can also inject follow-ups",
+    }),
+    ...baseOptions,
+  },
+  handler: async ({ flags, positional }) => {
+    const cfg = await resolveConfig(flags);
+    const id = requirePositional(positional, 0, "sessionId");
+    const principalId = requirePositional(positional, 1, "principalId");
+    const result = await request(cfg.apiUrl, `/api/sessions/${id}/shares`, {
+      method: "POST",
+      token: cfg.token,
+      body: { principalId, role: flags.role },
+    });
+    success(`Shared session ${id} with ${principalId} as ${flags.role}`);
+    print(result);
+  },
+});
+
+const shareRemove = defineCommand({
+  name: "remove",
+  description: "Revoke a share — usage: orca session share remove <sessionId> <principalId>",
+  options: { ...baseOptions },
+  handler: async ({ flags, positional }) => {
+    const cfg = await resolveConfig(flags);
+    const id = requirePositional(positional, 0, "sessionId");
+    const principalId = requirePositional(positional, 1, "principalId");
+    await request(cfg.apiUrl, `/api/sessions/${id}/shares/${principalId}`, {
+      method: "DELETE",
+      token: cfg.token,
+    });
+    success(`Revoked ${principalId}'s access to session ${id}`);
+  },
+});
+
+const share = defineGroup({
+  name: "share",
+  description: "Share a session's transcript with a teammate (list, add, remove)",
+  commands: [shareList, shareAdd, shareRemove],
+});
+
+const visibility = defineCommand({
+  name: "visibility",
+  description:
+    "Set who else in the tenant can read a session — usage: orca session visibility <id> <private|project|team>",
+  options: { ...baseOptions },
+  handler: async ({ flags, positional }) => {
+    const cfg = await resolveConfig(flags);
+    const id = requirePositional(positional, 0, "id");
+    const value = requirePositional(positional, 1, "visibility");
+    const result = await request(cfg.apiUrl, `/api/sessions/${id}`, {
+      method: "PATCH",
+      token: cfg.token,
+      body: { visibility: value },
+    });
+    success(`Session ${id} is now ${value}`);
+    print(result);
+  },
+});
+
 export default defineGroup({
   name: "session",
-  description: "Manage remote interactive sessions (list, show, end) — attach with: orca agent tui --attach <id>",
-  commands: [list, show, end],
+  description:
+    "Manage remote interactive sessions (list, show, end, share, visibility) — attach with: orca agent tui --attach <id>",
+  commands: [list, show, end, share, visibility],
 });
