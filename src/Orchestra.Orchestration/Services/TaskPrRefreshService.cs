@@ -37,7 +37,8 @@ public static class TaskPrRefreshService
             if (string.IsNullOrEmpty(task.AssignedJobId))
                 continue;
 
-            var job = await jobs.GetByIdAsync(task.AssignedJobId);
+            // Each task carries its own tenancy; its assigned job is in the same tenant.
+            var job = await jobs.GetByIdAsync(AccessScope.Of(task), task.AssignedJobId);
             if (!ShouldCheckPrForTask(task, job))
                 continue;
 

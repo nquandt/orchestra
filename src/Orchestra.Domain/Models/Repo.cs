@@ -4,9 +4,13 @@ namespace Orchestra.Domain.Models;
 /// Registry entry for a clonable repository (spec/openspecs/projects-and-repos.md).
 /// Defined once here; projects reference repos instead of carrying raw URLs.
 /// </summary>
-public class Repo
+public class Repo : ITenantOwned
 {
     public string Id { get; set; } = Guid.NewGuid().ToString("N")[..12];
+    /// <summary>Owning tenant. Stamped from the <c>AccessScope</c> on write.</summary>
+    public string? TenantId { get; set; }
+    /// <summary>Owning team.</summary>
+    public string? TeamId { get; set; }
     /// <summary>Unique slug, e.g. "order-service" — also the checkout dir name for multi-repo jobs.</summary>
     public string Name { get; set; } = string.Empty;
     public string Url { get; set; } = string.Empty;

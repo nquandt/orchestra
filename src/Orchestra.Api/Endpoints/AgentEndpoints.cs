@@ -39,6 +39,13 @@ public static class AgentEndpoints
                     new ErrorResponse("Reconciliation requires an authenticated tenant context."),
                     statusCode: StatusCodes.Status401Unauthorized);
 
+            // The one System scope in the request path, and deliberately so: reconciliation writes
+            // agent identities on the platform's behalf, not the caller's, and its caller may be an
+            // agent token whose own principal must not be the author of an authority change. The
+            // caller is still constrained — the block above proves the job is working on this repo —
+            // so this widens *what* is written, never *which tenant* it is written to.
+            var scope = AccessScope.System(tenantId);
+
             // An agent may only reconcile from the repo its own job is working on. Without this, a
             // job in repo A could rewrite the identities declared by repo B.
             //
@@ -48,7 +55,7 @@ public static class AgentEndpoints
             string? projectId = null;
             if (agent is not null)
             {
-                var job = await jobs.GetByIdAsync(agent.JobId);
+                var job = await jobs.GetByIdAsync(scope, agent.JobId);
                 if (job is null)
                     return Results.Json(
                         new ErrorResponse("The job this token is bound to no longer exists."),
@@ -96,7 +103,7 @@ public static class AgentEndpoints
                 .ToList();
 
             var result = await reconciler.ReconcileAsync(
-                tenantId, origin, declarations, principal?.Principal.Id);
+                scope, origin, declarations, principal?.Principal.Id);
 
             logger.LogInformation(
                 "Reconciled {Count} agent declarations from {RepoUrl}: {Created} created, {Updated} updated, {Disabled} disabled, {Warnings} warnings",
@@ -118,8 +125,9 @@ public static class AgentEndpoints
         {
             var principal = await currentPrincipal.GetAsync(default);
             if (principal is null) return Results.Unauthorized();
+            var scope = AccessScope.ForPrincipal(principal.Tenant.Id, principal.Principal.Id);
 
-            var list = await identities.ListAsync(principal.Tenant.Id);
+            var list = await identities.ListAsync(scope);
             return Results.Ok(list.Select(ToDto));
         })
             .Produces<IEnumerable<AgentIdentityDto>>()
@@ -133,9 +141,10 @@ public static class AgentEndpoints
         {
             var principal = await currentPrincipal.GetAsync(default);
             if (principal is null) return Results.Unauthorized();
+            var scope = AccessScope.ForPrincipal(principal.Tenant.Id, principal.Principal.Id);
 
-            var identity = await identities.GetByPrincipalIdAsync(principal.Tenant.Id, id)
-                ?? await identities.GetBySlugAsync(principal.Tenant.Id, id);
+            var identity = await identities.GetByPrincipalIdAsync(scope, id)
+                ?? await identities.GetBySlugAsync(scope, id);
             return identity is null ? Results.NotFound() : Results.Ok(ToDto(identity));
         })
             .Produces<AgentIdentityDto>()
@@ -150,12 +159,13 @@ public static class AgentEndpoints
         {
             var principal = await currentPrincipal.GetAsync(default);
             if (principal is null) return Results.Unauthorized();
+            var scope = AccessScope.ForPrincipal(principal.Tenant.Id, principal.Principal.Id);
 
-            var identity = await identities.GetByPrincipalIdAsync(principal.Tenant.Id, id)
-                ?? await identities.GetBySlugAsync(principal.Tenant.Id, id);
+            var identity = await identities.GetByPrincipalIdAsync(scope, id)
+                ?? await identities.GetBySlugAsync(scope, id);
             if (identity is null) return Results.NotFound();
 
-            return Results.Ok(await identities.ListGrantsAsync(principal.Tenant.Id, identity.PrincipalId));
+            return Results.Ok(await identities.ListGrantsAsync(scope, identity.PrincipalId));
         })
             .Produces<IEnumerable<AgentGrant>>()
             .Produces(StatusCodes.Status401Unauthorized)
@@ -170,13 +180,14 @@ public static class AgentEndpoints
         {
             var principal = await currentPrincipal.GetAsync(default);
             if (principal is null) return Results.Unauthorized();
+            var scope = AccessScope.ForPrincipal(principal.Tenant.Id, principal.Principal.Id);
 
             var tenantId = principal.Tenant.Id;
-            var identity = await identities.GetByPrincipalIdAsync(tenantId, id)
-                ?? await identities.GetBySlugAsync(tenantId, id);
+            var identity = await identities.GetByPrincipalIdAsync(scope, id)
+                ?? await identities.GetBySlugAsync(scope, id);
             if (identity is null) return Results.NotFound();
 
-            var limits = (await identities.ListApplicableAsync(tenantId, identity.PrincipalId)).ToList();
+            var limits = (await identities.ListApplicableAsync(scope, identity.PrincipalId)).ToList();
             var periodDays = limits
                 .Where(l => l.SubjectType == SpendSubjectTypes.Principal)
                 .Select(l => l.PeriodDays)
@@ -184,9 +195,9 @@ public static class AgentEndpoints
                 .Max();
 
             var now = DateTime.UtcNow;
-            var spent = await jobs.SumCostByActorAsync(tenantId, identity.PrincipalId, now.AddDays(-periodDays));
-            var active = await jobs.CountActiveByActorAsync(tenantId, identity.PrincipalId);
-            var last24h = await jobs.CountByActorSinceAsync(tenantId, identity.PrincipalId, now.AddDays(-1));
+            var spent = await jobs.SumCostByActorAsync(scope, identity.PrincipalId, now.AddDays(-periodDays));
+            var active = await jobs.CountActiveByActorAsync(scope, identity.PrincipalId);
+            var last24h = await jobs.CountByActorSinceAsync(scope, identity.PrincipalId, now.AddDays(-1));
 
             return Results.Ok(new AgentUsageResponse(
                 identity.PrincipalId,

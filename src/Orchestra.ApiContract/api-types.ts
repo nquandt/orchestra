@@ -2907,6 +2907,8 @@ export interface components {
         };
         AgentTask: {
             id?: string;
+            tenantId?: null | string;
+            teamId?: null | string;
             projectId?: string;
             parentId?: null | string;
             assignedJobId?: null | string;
@@ -3046,6 +3048,7 @@ export interface components {
         Job: {
             id?: string;
             tenantId?: null | string;
+            teamId?: null | string;
             projectId?: null | string;
             taskId?: null | string;
             repoUrl?: string;
@@ -3097,6 +3100,8 @@ export interface components {
         };
         JobEvent: {
             id?: string;
+            tenantId?: null | string;
+            teamId?: null | string;
             jobId?: string;
             eventType?: string;
             data?: string;
@@ -3181,6 +3186,8 @@ export interface components {
         };
         Repo: {
             id?: string;
+            tenantId?: null | string;
+            teamId?: null | string;
             name?: string;
             url?: string;
             defaultBranch?: string;

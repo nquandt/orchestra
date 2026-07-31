@@ -52,6 +52,7 @@ public static class ReviewFollowUp
 
         return new AgentTask
         {
+            TeamId = task.TeamId,
             ProjectId = task.ProjectId,
             ParentId = task.Id,
             Title = $"Review PR: {task.Title}",
@@ -97,16 +98,19 @@ public class ReviewFollowUpService
         if (!IsEnabled()) return null;
         if (string.IsNullOrEmpty(job.TaskId)) return null;
 
-        var task = await tasks.GetByIdAsync(job.TaskId);
+        // The job was loaded through a scope; its task and their children share its tenant.
+        var scope = AccessScope.Of(job);
+
+        var task = await tasks.GetByIdAsync(scope, job.TaskId);
         if (task is null) return null;
 
-        var children = await tasks.GetChildrenAsync(task.Id);
+        var children = await tasks.GetChildrenAsync(scope, task.Id);
         if (!ReviewFollowUp.ShouldCreate(task, job, children)) return null;
 
         var review = ReviewFollowUp.Build(task, job);
-        await tasks.CreateAsync(review);
+        await tasks.CreateAsync(scope, review);
 
-        await events.AppendAsync(new JobEvent
+        await events.AppendAsync(scope, new JobEvent
         {
             Id = Guid.NewGuid().ToString("N")[..12],
             JobId = job.Id,

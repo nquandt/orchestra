@@ -3,62 +3,68 @@ using Orchestra.Domain.Models;
 
 namespace Orchestra.Data;
 
+/// <summary>
+/// Projects. Every method takes an <see cref="AccessScope"/> first — see <see cref="JobRepository"/>
+/// for why enforcement lives here rather than in the endpoints.
+/// </summary>
 public class ProjectRepository
 {
     private readonly IDbConnectionFactory _factory;
 
     public ProjectRepository(IDbConnectionFactory factory) => _factory = factory;
 
-    public async Task<Project?> GetByIdAsync(string id)
+    public async Task<Project?> GetByIdAsync(AccessScope scope, string id)
     {
         using var conn = _factory.CreateConnection();
         return await conn.QueryFirstOrDefaultAsync<Project>(
-            "SELECT * FROM Projects WHERE Id = @Id", new { Id = id });
+            $"SELECT * FROM Projects {ScopeSql.Where()} AND Id = @Id",
+            ScopeSql.Params(scope, new { Id = id }));
     }
 
-    public async Task<IEnumerable<Project>> ListAsync()
+    public async Task<IEnumerable<Project>> ListAsync(AccessScope scope)
     {
         using var conn = _factory.CreateConnection();
         return await conn.QueryAsync<Project>(
-            "SELECT * FROM Projects ORDER BY CreatedAt DESC");
+            $"SELECT * FROM Projects {ScopeSql.Where()} ORDER BY CreatedAt DESC",
+            ScopeSql.Params(scope));
     }
 
-    public async Task<Project?> GetByRepoUrlAsync(string repoUrl)
+    public async Task<Project?> GetByRepoUrlAsync(AccessScope scope, string repoUrl)
     {
         var normalized = NormalizeRepoUrl(repoUrl);
-        using var conn = _factory.CreateConnection();
-        var matches = await conn.QueryAsync<Project>(
-            "SELECT * FROM Projects ORDER BY CreatedAt DESC");
+        var matches = await ListAsync(scope);
         return matches.FirstOrDefault(p => NormalizeRepoUrl(p.RepoUrl) == normalized);
     }
 
     private static string NormalizeRepoUrl(string url) =>
         url.Trim().TrimEnd('/').ToLowerInvariant();
 
-    public async Task CreateAsync(Project project)
+    public async Task CreateAsync(AccessScope scope, Project project)
     {
+        (project.TenantId, project.TeamId) = ScopeSql.StampFor(scope, project.TeamId);
+
         using var conn = _factory.CreateConnection();
         await conn.ExecuteAsync("""
-            INSERT INTO Projects (Id, Name, RepoUrl, Branch, DefaultModel, DefaultMode, CreatedAt)
-            VALUES (@Id, @Name, @RepoUrl, @Branch, @DefaultModel, @DefaultMode, @CreatedAt)
+            INSERT INTO Projects (Id, TenantId, TeamId, Name, RepoUrl, Branch, DefaultModel, DefaultMode, CreatedAt)
+            VALUES (@Id, @TenantId, @TeamId, @Name, @RepoUrl, @Branch, @DefaultModel, @DefaultMode, @CreatedAt)
             """, project);
     }
 
-    public async Task UpdateAsync(Project project)
+    public async Task UpdateAsync(AccessScope scope, Project project)
     {
         using var conn = _factory.CreateConnection();
-        await conn.ExecuteAsync("""
+        await conn.ExecuteAsync($"""
             UPDATE Projects SET Name = @Name, RepoUrl = @RepoUrl, Branch = @Branch,
                 DefaultModel = @DefaultModel, DefaultMode = @DefaultMode
-            WHERE Id = @Id
-            """, project);
+            {ScopeSql.Where()} AND Id = @Id
+            """, ScopeSql.Params(scope, project));
     }
 
-    public async Task UpdateBranchAsync(string id, string branch)
+    public async Task UpdateBranchAsync(AccessScope scope, string id, string branch)
     {
         using var conn = _factory.CreateConnection();
         await conn.ExecuteAsync(
-            "UPDATE Projects SET Branch = @Branch WHERE Id = @Id",
-            new { Id = id, Branch = branch });
+            $"UPDATE Projects SET Branch = @Branch {ScopeSql.Where()} AND Id = @Id",
+            ScopeSql.Params(scope, new { Id = id, Branch = branch }));
     }
 }

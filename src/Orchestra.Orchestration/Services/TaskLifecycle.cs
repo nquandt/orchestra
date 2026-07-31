@@ -60,7 +60,10 @@ public static class TaskLifecycle
     {
         if (string.IsNullOrEmpty(job.TaskId)) return;
 
-        var task = await tasks.GetByIdAsync(job.TaskId);
+        // The job was loaded through a scope; its task lives in the same tenant by construction.
+        var scope = AccessScope.Of(job);
+
+        var task = await tasks.GetByIdAsync(scope, job.TaskId);
         if (task is null) return;
 
         if (JobStatuses.IsAny(job.Status, JobStatuses.Completed, JobStatuses.Failed, JobStatuses.Cancelled))
@@ -69,10 +72,10 @@ public static class TaskLifecycle
             ApplyJobResultToTask(task, job);
             if (TaskStatuses.Is(task.Status, TaskStatuses.InReview))
                 task.CompletedAt = null;
-            await tasks.UpdateAsync(task);
+            await tasks.UpdateAsync(scope, task);
 
             if (TaskStatuses.Is(task.Status, TaskStatuses.Completed))
-                await UnlockDependentsAsync(tasks, task.Id, publisher);
+                await UnlockDependentsAsync(tasks, scope, task.Id, publisher);
         }
     }
 
@@ -80,7 +83,10 @@ public static class TaskLifecycle
     {
         if (string.IsNullOrEmpty(job.TaskId)) return;
 
-        var task = await tasks.GetByIdAsync(job.TaskId);
+        // The job was loaded through a scope; its task lives in the same tenant by construction.
+        var scope = AccessScope.Of(job);
+
+        var task = await tasks.GetByIdAsync(scope, job.TaskId);
         if (task is null) return;
 
         ApplyJobResultToTask(task, job);
@@ -90,29 +96,35 @@ public static class TaskLifecycle
             task.CompletedAt = null;
         }
 
-        await tasks.UpdateAsync(task);
+        await tasks.UpdateAsync(scope, task);
     }
 
     public static async Task OnPrMergedAsync(TaskRepository tasks, Job job, JobEventPublisher? publisher = null)
     {
         if (string.IsNullOrEmpty(job.TaskId)) return;
 
-        var task = await tasks.GetByIdAsync(job.TaskId);
+        // The job was loaded through a scope; its task lives in the same tenant by construction.
+        var scope = AccessScope.Of(job);
+
+        var task = await tasks.GetByIdAsync(scope, job.TaskId);
         if (task is null || TaskStatuses.Is(task.Status, TaskStatuses.Completed))
             return;
 
         ApplyJobResultToTask(task, job);
         task.Status = TaskStatuses.Completed;
         task.CompletedAt = DateTime.UtcNow;
-        await tasks.UpdateAsync(task);
-        await UnlockDependentsAsync(tasks, task.Id, publisher);
+        await tasks.UpdateAsync(scope, task);
+        await UnlockDependentsAsync(tasks, scope, task.Id, publisher);
     }
 
     public static async Task OnPrClosedAsync(TaskRepository tasks, Job job)
     {
         if (string.IsNullOrEmpty(job.TaskId)) return;
 
-        var task = await tasks.GetByIdAsync(job.TaskId);
+        // The job was loaded through a scope; its task lives in the same tenant by construction.
+        var scope = AccessScope.Of(job);
+
+        var task = await tasks.GetByIdAsync(scope, job.TaskId);
         if (task is null || TaskStatuses.IsAny(task.Status, TaskStatuses.Completed, TaskStatuses.Failed))
             return;
 
@@ -122,24 +134,24 @@ public static class TaskLifecycle
             ? "Pull request closed without merge."
             : task.ResultSummary + " (PR closed without merge.)";
         task.CompletedAt = DateTime.UtcNow;
-        await tasks.UpdateAsync(task);
+        await tasks.UpdateAsync(scope, task);
     }
 
     public static async Task UnlockDependentsAsync(
-        TaskRepository tasks, string completedTaskId, JobEventPublisher? publisher = null)
+        TaskRepository tasks, AccessScope scope, string completedTaskId, JobEventPublisher? publisher = null)
     {
-        var all = (await tasks.ListAsync()).ToList();
+        var all = (await tasks.ListAsync(scope)).ToList();
         foreach (var dependent in all.Where(t => TaskStatuses.Is(t.Status, TaskStatuses.Pending)))
         {
             if (!DependsOn(dependent, completedTaskId))
                 continue;
-            if (!await AllDependenciesMetAsync(tasks, dependent))
+            if (!await AllDependenciesMetAsync(tasks, scope, dependent))
                 continue;
 
             dependent.Status = dependent.Mode == "auto-continue"
                 ? TaskStatuses.Ready
                 : TaskStatuses.WaitingHuman;
-            await tasks.UpdateAsync(dependent);
+            await tasks.UpdateAsync(scope, dependent);
 
             if (TaskStatuses.Is(dependent.Status, TaskStatuses.Ready) && publisher?.IsConfigured == true)
                 await publisher.PublishTaskScheduleAsync(dependent.Id, "dependencies-met");
@@ -154,7 +166,7 @@ public static class TaskLifecycle
             .Contains(upstreamId, StringComparer.OrdinalIgnoreCase);
     }
 
-    private static async Task<bool> AllDependenciesMetAsync(TaskRepository tasks, AgentTask task)
+    private static async Task<bool> AllDependenciesMetAsync(TaskRepository tasks, AccessScope scope, AgentTask task)
     {
         if (string.IsNullOrEmpty(task.DependencyIds)) return true;
 
@@ -169,7 +181,7 @@ public static class TaskLifecycle
         var completed = 0;
         foreach (var depId in depIds)
         {
-            var dep = await tasks.GetByIdAsync(depId);
+            var dep = await tasks.GetByIdAsync(scope, depId);
             if (dep is null) continue;
             if (TaskStatuses.Is(dep.Status, TaskStatuses.Completed))
                 completed++;

@@ -1,15 +1,19 @@
 namespace Orchestra.Domain.Models;
 
-public class Job
+public class Job : ITenantOwned
 {
     public string Id { get; set; } = Guid.NewGuid().ToString("N")[..12];
     /// <summary>
-    /// Owning tenant. Read-only for now: writes still rely on the transitional column default in
-    /// 001_baseline.sql (debt D-1), which phase 5 removes when AccessScope becomes a required
-    /// repository parameter and the compiler can find every write site. Exposed here because job
-    /// token minting must pin the job's real tenant rather than assume one.
+    /// Owning tenant. Stamped by <c>JobRepository</c> from the <c>AccessScope</c> on write — never
+    /// trusted from a caller — and read back on load. Job token minting pins this value.
     /// </summary>
     public string? TenantId { get; set; }
+
+    /// <summary>
+    /// Owning team. Inherited from the job's task or project where there is one; otherwise the
+    /// creating scope's write team.
+    /// </summary>
+    public string? TeamId { get; set; }
     public string? ProjectId { get; set; }
     public string? TaskId { get; set; }
     public string RepoUrl { get; set; } = string.Empty;

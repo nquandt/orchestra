@@ -3,22 +3,31 @@ using Orchestra.Domain.Models;
 
 namespace Orchestra.Data;
 
+/// <summary>
+/// Jobs — and sessions, which are Jobs rows with SessionKind='remote'.
+///
+/// Every method takes an <see cref="AccessScope"/> first. That is the enforcement point for tenancy
+/// (invariant I-3): the Processor and worker share this class and have no HttpContext, so a check in
+/// an endpoint would not cover them. A missing scope is a compile error; a missing endpoint check
+/// would have been a silent leak.
+/// </summary>
 public class JobRepository
 {
     private readonly IDbConnectionFactory _factory;
 
     public JobRepository(IDbConnectionFactory factory) => _factory = factory;
 
-    public async Task<Job?> GetByIdAsync(string id)
+    public async Task<Job?> GetByIdAsync(AccessScope scope, string id)
     {
         using var conn = _factory.CreateConnection();
         var job = await conn.QueryFirstOrDefaultAsync<Job>(
-            "SELECT * FROM Jobs WHERE Id = @Id", new { Id = id });
+            $"SELECT * FROM Jobs {ScopeSql.Where()} AND Id = @Id",
+            ScopeSql.Params(scope, new { Id = id }));
         Normalize(job);
         return job;
     }
 
-    public async Task<IReadOnlyDictionary<string, Job>> GetByIdsAsync(IEnumerable<string> ids)
+    public async Task<IReadOnlyDictionary<string, Job>> GetByIdsAsync(AccessScope scope, IEnumerable<string> ids)
     {
         var list = ids.Where(id => !string.IsNullOrEmpty(id)).Distinct().ToArray();
         if (list.Length == 0)
@@ -26,100 +35,95 @@ public class JobRepository
 
         using var conn = _factory.CreateConnection();
         var jobs = await conn.QueryAsync<Job>(
-            "SELECT * FROM Jobs WHERE Id IN @Ids", new { Ids = list });
+            $"SELECT * FROM Jobs {ScopeSql.Where()} AND Id IN @Ids",
+            ScopeSql.Params(scope, new { Ids = list }));
         foreach (var job in jobs) Normalize(job);
         return jobs.ToDictionary(j => j.Id);
     }
 
-    public async Task<IEnumerable<Job>> ListByTaskIdAsync(string taskId, int limit = 50)
+    public async Task<IEnumerable<Job>> ListByTaskIdAsync(AccessScope scope, string taskId, int limit = 50)
     {
         using var conn = _factory.CreateConnection();
         return await conn.QueryAsync<Job>(
-            """
-            SELECT * FROM Jobs WHERE TaskId = @TaskId
+            $"""
+            SELECT * FROM Jobs {ScopeSql.Where()} AND TaskId = @TaskId
             ORDER BY CreatedAt DESC
             OFFSET 0 ROWS FETCH NEXT @Limit ROWS ONLY
             """,
-            new { TaskId = taskId, Limit = limit });
+            ScopeSql.Params(scope, new { TaskId = taskId, Limit = limit }));
     }
 
-    public async Task<Job?> GetActiveByTaskIdAsync(string taskId)
+    public async Task<Job?> GetActiveByTaskIdAsync(AccessScope scope, string taskId)
     {
         using var conn = _factory.CreateConnection();
         var job = await conn.QueryFirstOrDefaultAsync<Job>(
-            """
+            $"""
             SELECT TOP 1 * FROM Jobs
-            WHERE TaskId = @TaskId AND Status IN @Statuses
+            {ScopeSql.Where()} AND TaskId = @TaskId AND Status IN @Statuses
             ORDER BY CreatedAt DESC
             """,
-            new { TaskId = taskId, Statuses = JobStatuses.Active });
+            ScopeSql.Params(scope, new { TaskId = taskId, Statuses = JobStatuses.Active }));
         Normalize(job);
         return job;
     }
 
     /// <summary>Count of jobs in an active status, optionally scoped to one project.</summary>
-    public async Task<int> CountActiveAsync(string? projectId = null)
+    public async Task<int> CountActiveAsync(AccessScope scope, string? projectId = null)
     {
         using var conn = _factory.CreateConnection();
         if (string.IsNullOrEmpty(projectId))
             return await conn.ExecuteScalarAsync<int>(
-                "SELECT COUNT(*) FROM Jobs WHERE Status IN @Statuses",
-                new { Statuses = JobStatuses.Active });
+                $"SELECT COUNT(*) FROM Jobs {ScopeSql.Where()} AND Status IN @Statuses",
+                ScopeSql.Params(scope, new { Statuses = JobStatuses.Active }));
         return await conn.ExecuteScalarAsync<int>(
-            "SELECT COUNT(*) FROM Jobs WHERE Status IN @Statuses AND ProjectId = @ProjectId",
-            new { Statuses = JobStatuses.Active, ProjectId = projectId });
+            $"SELECT COUNT(*) FROM Jobs {ScopeSql.Where()} AND Status IN @Statuses AND ProjectId = @ProjectId",
+            ScopeSql.Params(scope, new { Statuses = JobStatuses.Active, ProjectId = projectId }));
     }
 
-    public async Task<IEnumerable<Job>> ListAsync(int limit = 100, bool includeArchived = false)
+    public async Task<IEnumerable<Job>> ListAsync(AccessScope scope, int limit = 100, bool includeArchived = false)
     {
         using var conn = _factory.CreateConnection();
-        if (includeArchived)
-        {
-            return await conn.QueryAsync<Job>(
-                """
-                SELECT * FROM Jobs
-                WHERE IsArchived = 1
-                ORDER BY CreatedAt DESC
-                OFFSET 0 ROWS FETCH NEXT @Limit ROWS ONLY
-                """,
-                new { Limit = limit });
-        }
+        var archivedPredicate = includeArchived
+            ? "IsArchived = 1"
+            : "(IsArchived = 0 OR IsArchived IS NULL)";
 
         return await conn.QueryAsync<Job>(
-            """
+            $"""
             SELECT * FROM Jobs
-            WHERE IsArchived = 0 OR IsArchived IS NULL
+            {ScopeSql.Where()} AND {archivedPredicate}
             ORDER BY CreatedAt DESC
             OFFSET 0 ROWS FETCH NEXT @Limit ROWS ONLY
             """,
-            new { Limit = limit });
+            ScopeSql.Params(scope, new { Limit = limit }));
     }
 
-    public async Task<IEnumerable<Job>> ListOrderedAsync(int limit = 100, bool includeArchived = false)
+    public async Task<IEnumerable<Job>> ListOrderedAsync(AccessScope scope, int limit = 100, bool includeArchived = false)
     {
-        return await ListAsync(limit, includeArchived);
+        return await ListAsync(scope, limit, includeArchived);
     }
 
-    public async Task<bool> SetArchivedAsync(string id, bool archived)
+    public async Task<bool> SetArchivedAsync(AccessScope scope, string id, bool archived)
     {
         using var conn = _factory.CreateConnection();
         var rows = await conn.ExecuteAsync(
-            "UPDATE Jobs SET IsArchived = @Archived WHERE Id = @Id",
-            new { Id = id, Archived = archived });
+            $"UPDATE Jobs SET IsArchived = @Archived {ScopeSql.Where()} AND Id = @Id",
+            ScopeSql.Params(scope, new { Id = id, Archived = archived }));
         return rows > 0;
     }
 
-    public async Task CreateAsync(Job job)
+    public async Task CreateAsync(AccessScope scope, Job job)
     {
         job.Status = JobStatuses.Normalize(job.Status);
+        (job.TenantId, job.TeamId) = ScopeSql.StampFor(scope, job.TeamId);
+
         using var conn = _factory.CreateConnection();
         await conn.ExecuteAsync("""
-            INSERT INTO Jobs (Id, ProjectId, TaskId, RepoUrl, Branch, Prompt, Model,
+            INSERT INTO Jobs (Id, TenantId, TeamId, ProjectId, TaskId, RepoUrl, Branch, Prompt, Model,
                 Status, ContainerId, ContainerHost, ContainerPort, CredentialName,
                 ActorType, ActorId, TriggeredByJobId, Origin,
                 CreatedBy, CreatedAt, StartedAt, CompletedAt, ResultSummary, ErrorMessage,
                 WorkBranch, GitCommitSha, PrUrl, PrDescription, PrId, PrProvider, PrStatus, PrStatusCheckedAt, SessionKind, ReposJson)
-            VALUES (@Id, @ProjectId, @TaskId, @RepoUrl, @Branch, @Prompt, @Model,
+            VALUES (@Id, @TenantId, @TeamId, @ProjectId, @TaskId, @RepoUrl, @Branch, @Prompt, @Model,
                 @Status, @ContainerId, @ContainerHost, @ContainerPort, @CredentialName,
                 @ActorType, @ActorId, @TriggeredByJobId, @Origin,
                 @CreatedBy, @CreatedAt, @StartedAt, @CompletedAt, @ResultSummary, @ErrorMessage,
@@ -127,11 +131,11 @@ public class JobRepository
             """, job);
     }
 
-    public async Task UpdateAsync(Job job)
+    public async Task UpdateAsync(AccessScope scope, Job job)
     {
         job.Status = JobStatuses.Normalize(job.Status);
         using var conn = _factory.CreateConnection();
-        await conn.ExecuteAsync("""
+        await conn.ExecuteAsync($"""
             UPDATE Jobs SET
                 ProjectId = @ProjectId,
                 Branch = @Branch,
@@ -155,48 +159,48 @@ public class JobRepository
                 PrStatusCheckedAt = @PrStatusCheckedAt,
                 SessionKind = @SessionKind,
                 ReposJson = @ReposJson
-            WHERE Id = @Id
-            """, job);
+            {ScopeSql.Where()} AND Id = @Id
+            """, ScopeSql.Params(scope, job));
     }
 
     /// <summary>
     /// Git/handoff metadata only — never touches Status (avoids racing worker.completed).
     /// </summary>
-    public async Task UpdateGitFieldsAsync(Job job)
+    public async Task UpdateGitFieldsAsync(AccessScope scope, Job job)
     {
         using var conn = _factory.CreateConnection();
-        await conn.ExecuteAsync("""
+        await conn.ExecuteAsync($"""
             UPDATE Jobs SET
                 WorkBranch = @WorkBranch,
                 GitCommitSha = @GitCommitSha
-            WHERE Id = @Id
-            """, job);
+            {ScopeSql.Where()} AND Id = @Id
+            """, ScopeSql.Params(scope, job));
     }
 
     /// <summary>
     /// Handoff summary fields only — never touches Status (avoids racing worker.completed).
     /// </summary>
-    public async Task UpdateHandoffFieldsAsync(Job job)
+    public async Task UpdateHandoffFieldsAsync(AccessScope scope, Job job)
     {
         using var conn = _factory.CreateConnection();
-        await conn.ExecuteAsync("""
+        await conn.ExecuteAsync($"""
             UPDATE Jobs SET
                 ResultSummary = @ResultSummary,
                 PrDescription = @PrDescription,
                 WorkBranch = @WorkBranch,
                 GitCommitSha = @GitCommitSha
-            WHERE Id = @Id
-            """, job);
+            {ScopeSql.Where()} AND Id = @Id
+            """, ScopeSql.Params(scope, job));
     }
 
     /// <summary>
     /// Mark job completed and persist handoff/git fields in one write.
     /// </summary>
-    public async Task CompleteWithHandoffAsync(Job job)
+    public async Task CompleteWithHandoffAsync(AccessScope scope, Job job)
     {
         job.Status = JobStatuses.Normalize(job.Status);
         using var conn = _factory.CreateConnection();
-        await conn.ExecuteAsync("""
+        await conn.ExecuteAsync($"""
             UPDATE Jobs SET
                 Status = @Status,
                 CompletedAt = @CompletedAt,
@@ -205,29 +209,30 @@ public class JobRepository
                 WorkBranch = @WorkBranch,
                 GitCommitSha = @GitCommitSha,
                 ErrorMessage = @ErrorMessage
-            WHERE Id = @Id
-            """, job);
+            {ScopeSql.Where()} AND Id = @Id
+            """, ScopeSql.Params(scope, job));
     }
 
     /// <summary>
     /// Atomically adds one turn's token usage to the job's running total and recomputes CostUsd
     /// from the job's current Model. Safe to call repeatedly as turns complete.
     /// </summary>
-    public async Task IncrementUsageAsync(string jobId, long inputTokens, long outputTokens, long cacheReadTokens, long cacheWriteTokens)
+    public async Task IncrementUsageAsync(AccessScope scope, string jobId, long inputTokens, long outputTokens, long cacheReadTokens, long cacheWriteTokens)
     {
         using var conn = _factory.CreateConnection();
         var model = await conn.ExecuteScalarAsync<string?>(
-            "SELECT Model FROM Jobs WHERE Id = @Id", new { Id = jobId });
-        await conn.ExecuteAsync("""
+            $"SELECT Model FROM Jobs {ScopeSql.Where()} AND Id = @Id",
+            ScopeSql.Params(scope, new { Id = jobId }));
+        await conn.ExecuteAsync($"""
             UPDATE Jobs SET
                 InputTokens = InputTokens + @InputTokens,
                 OutputTokens = OutputTokens + @OutputTokens,
                 CacheReadTokens = CacheReadTokens + @CacheReadTokens,
                 CacheWriteTokens = CacheWriteTokens + @CacheWriteTokens,
                 CostUsd = CostUsd + @DeltaCostUsd
-            WHERE Id = @Id
+            {ScopeSql.Where()} AND Id = @Id
             """,
-            new
+            ScopeSql.Params(scope, new
             {
                 Id = jobId,
                 InputTokens = inputTokens,
@@ -235,39 +240,39 @@ public class JobRepository
                 CacheReadTokens = cacheReadTokens,
                 CacheWriteTokens = cacheWriteTokens,
                 DeltaCostUsd = ModelPricing.ComputeCostUsd(model, inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens),
-            });
+            }));
     }
 
     /// <summary>Sum of Jobs.CostUsd/tokens for a task (a task can span multiple jobs/sessions).</summary>
-    public async Task<JobUsageTotals> GetUsageTotalsByTaskIdAsync(string taskId)
+    public async Task<JobUsageTotals> GetUsageTotalsByTaskIdAsync(AccessScope scope, string taskId)
     {
         using var conn = _factory.CreateConnection();
         return await conn.QueryFirstOrDefaultAsync<JobUsageTotals>(
-            """
+            $"""
             SELECT
                 ISNULL(SUM(InputTokens), 0) AS InputTokens,
                 ISNULL(SUM(OutputTokens), 0) AS OutputTokens,
                 ISNULL(SUM(CacheReadTokens), 0) AS CacheReadTokens,
                 ISNULL(SUM(CacheWriteTokens), 0) AS CacheWriteTokens,
                 ISNULL(SUM(CostUsd), 0) AS CostUsd
-            FROM Jobs WHERE TaskId = @TaskId
-            """, new { TaskId = taskId }) ?? new JobUsageTotals();
+            FROM Jobs {ScopeSql.Where()} AND TaskId = @TaskId
+            """, ScopeSql.Params(scope, new { TaskId = taskId })) ?? new JobUsageTotals();
     }
 
     /// <summary>Sum of Jobs.CostUsd/tokens for a project, across all of that project's jobs.</summary>
-    public async Task<JobUsageTotals> GetUsageTotalsByProjectIdAsync(string projectId)
+    public async Task<JobUsageTotals> GetUsageTotalsByProjectIdAsync(AccessScope scope, string projectId)
     {
         using var conn = _factory.CreateConnection();
         return await conn.QueryFirstOrDefaultAsync<JobUsageTotals>(
-            """
+            $"""
             SELECT
                 ISNULL(SUM(InputTokens), 0) AS InputTokens,
                 ISNULL(SUM(OutputTokens), 0) AS OutputTokens,
                 ISNULL(SUM(CacheReadTokens), 0) AS CacheReadTokens,
                 ISNULL(SUM(CacheWriteTokens), 0) AS CacheWriteTokens,
                 ISNULL(SUM(CostUsd), 0) AS CostUsd
-            FROM Jobs WHERE ProjectId = @ProjectId
-            """, new { ProjectId = projectId }) ?? new JobUsageTotals();
+            FROM Jobs {ScopeSql.Where()} AND ProjectId = @ProjectId
+            """, ScopeSql.Params(scope, new { ProjectId = projectId })) ?? new JobUsageTotals();
     }
 
     /// <summary>
@@ -277,72 +282,72 @@ public class JobRepository
     /// comparison against it lets N concurrent jobs each pass and collectively overshoot. The
     /// in-flight commitment is added by the caller (see SpendLimitEnforcer).
     /// </summary>
-    public async Task<decimal> SumCostByActorAsync(string tenantId, string actorId, DateTime since)
+    public async Task<decimal> SumCostByActorAsync(AccessScope scope, string actorId, DateTime since)
     {
         using var conn = _factory.CreateConnection();
-        return await conn.ExecuteScalarAsync<decimal>("""
+        return await conn.ExecuteScalarAsync<decimal>($"""
             SELECT ISNULL(SUM(CostUsd), 0)
             FROM Jobs
-            WHERE TenantId = @TenantId AND ActorId = @ActorId AND CreatedAt >= @Since
-            """, new { TenantId = tenantId, ActorId = actorId, Since = since });
+            {ScopeSql.Where()} AND ActorId = @ActorId AND CreatedAt >= @Since
+            """, ScopeSql.Params(scope, new { ActorId = actorId, Since = since }));
     }
 
     /// <summary>Recorded spend for a whole tenant over a rolling window.</summary>
-    public async Task<decimal> SumCostByTenantAsync(string tenantId, DateTime since)
+    public async Task<decimal> SumCostByTenantAsync(AccessScope scope, DateTime since)
     {
         using var conn = _factory.CreateConnection();
-        return await conn.ExecuteScalarAsync<decimal>("""
+        return await conn.ExecuteScalarAsync<decimal>($"""
             SELECT ISNULL(SUM(CostUsd), 0)
             FROM Jobs
-            WHERE TenantId = @TenantId AND CreatedAt >= @Since
-            """, new { TenantId = tenantId, Since = since });
+            {ScopeSql.Where()} AND CreatedAt >= @Since
+            """, ScopeSql.Params(scope, new { Since = since }));
     }
 
     /// <summary>Jobs an actor has created since a cut-off, for MaxJobsPerDay.</summary>
-    public async Task<int> CountByActorSinceAsync(string tenantId, string actorId, DateTime since)
+    public async Task<int> CountByActorSinceAsync(AccessScope scope, string actorId, DateTime since)
     {
         using var conn = _factory.CreateConnection();
-        return await conn.ExecuteScalarAsync<int>("""
+        return await conn.ExecuteScalarAsync<int>($"""
             SELECT COUNT(*)
             FROM Jobs
-            WHERE TenantId = @TenantId AND ActorId = @ActorId AND CreatedAt >= @Since
-            """, new { TenantId = tenantId, ActorId = actorId, Since = since });
+            {ScopeSql.Where()} AND ActorId = @ActorId AND CreatedAt >= @Since
+            """, ScopeSql.Params(scope, new { ActorId = actorId, Since = since }));
     }
 
     /// <summary>Jobs a tenant has created since a cut-off, for tenant-scope MaxJobsPerDay.</summary>
-    public async Task<int> CountByTenantSinceAsync(string tenantId, DateTime since)
+    public async Task<int> CountByTenantSinceAsync(AccessScope scope, DateTime since)
     {
         using var conn = _factory.CreateConnection();
-        return await conn.ExecuteScalarAsync<int>("""
+        return await conn.ExecuteScalarAsync<int>($"""
             SELECT COUNT(*)
             FROM Jobs
-            WHERE TenantId = @TenantId AND CreatedAt >= @Since
-            """, new { TenantId = tenantId, Since = since });
+            {ScopeSql.Where()} AND CreatedAt >= @Since
+            """, ScopeSql.Params(scope, new { Since = since }));
     }
 
     /// <summary>
     /// Currently active jobs for an actor. Feeds the in-flight commitment term of the budget check
     /// and enforces MaxConcurrentJobs.
     /// </summary>
-    public async Task<int> CountActiveByActorAsync(string tenantId, string actorId)
+    public async Task<int> CountActiveByActorAsync(AccessScope scope, string actorId)
     {
         using var conn = _factory.CreateConnection();
-        return await conn.ExecuteScalarAsync<int>("""
+        return await conn.ExecuteScalarAsync<int>($"""
             SELECT COUNT(*)
             FROM Jobs
-            WHERE TenantId = @TenantId AND ActorId = @ActorId AND Status IN @Statuses
-            """, new { TenantId = tenantId, ActorId = actorId, Statuses = JobStatuses.Active });
+            {ScopeSql.Where()} AND ActorId = @ActorId AND Status IN @Statuses
+            """, ScopeSql.Params(scope, new { ActorId = actorId, Statuses = JobStatuses.Active }));
     }
 
     /// <summary>Currently active jobs across a tenant.</summary>
-    public async Task<int> CountActiveByTenantAsync(string tenantId)
+    public async Task<int> CountActiveByTenantAsync(AccessScope scope)
     {
         using var conn = _factory.CreateConnection();
-        return await conn.ExecuteScalarAsync<int>("""
+        return await conn.ExecuteScalarAsync<int>($"""
             SELECT COUNT(*)
             FROM Jobs
-            WHERE TenantId = @TenantId AND Status IN @Statuses
-            """, new { TenantId = tenantId, Statuses = JobStatuses.Active });
+            {ScopeSql.Where()} AND Status IN @Statuses
+            """, ScopeSql.Params(scope, new { Statuses = JobStatuses.Active }));
     }
 
     private static void Normalize(Job? job)

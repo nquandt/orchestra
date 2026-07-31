@@ -1,3 +1,4 @@
+using Orchestra.Api.Identity;
 using Orchestra.Data;
 using Orchestra.Domain.Models;
 using Orchestra.Orchestration.Services;
@@ -9,25 +10,35 @@ public static class RepoEndpoints
 {
     public static void Map(IEndpointRouteBuilder app)
     {
-        app.MapGet("/api/repos", async (RepoRepository repos) =>
-            Results.Ok(await repos.ListAsync()))
+        app.MapGet("/api/repos", async (RepoRepository repos, IRequestScope scopes) =>
+        {
+            var scope = await scopes.GetAsync();
+            if (scope is null) return Results.Unauthorized();
+            return Results.Ok(await repos.ListAsync(scope));
+        })
             .Produces<IEnumerable<Repo>>();
 
-        app.MapGet("/api/repos/{id}", async (string id, RepoRepository repos) =>
+        app.MapGet("/api/repos/{id}", async (string id, RepoRepository repos, IRequestScope scopes) =>
         {
-            var repo = await repos.GetByIdAsync(id);
+            var scope = await scopes.GetAsync();
+            if (scope is null) return Results.Unauthorized();
+
+            var repo = await repos.GetByIdAsync(scope, id);
             return repo is null ? Results.NotFound() : Results.Ok(repo);
         })
             .Produces<Repo>()
             .Produces(StatusCodes.Status404NotFound);
 
-        app.MapPost("/api/repos", async (CreateRepoRequest req, RepoRepository repos, JobProjectService jobProjects) =>
+        app.MapPost("/api/repos", async (CreateRepoRequest req, RepoRepository repos, JobProjectService jobProjects, IRequestScope scopes) =>
         {
+            var scope = await scopes.GetAsync();
+            if (scope is null) return Results.Unauthorized();
+
             if (string.IsNullOrWhiteSpace(req.Url))
                 return Results.BadRequest(new ErrorResponse("url is required"));
 
             var name = string.IsNullOrWhiteSpace(req.Name) ? Repo.SlugFromUrl(req.Url) : req.Name.Trim();
-            if (await repos.GetByNameAsync(name) is not null)
+            if (await repos.GetByNameAsync(scope, name) is not null)
                 return Results.Conflict(new ErrorResponse($"A repo named '{name}' already exists."));
 
             var repo = new Repo
@@ -48,7 +59,7 @@ public static class RepoEndpoints
                 // Resolve the real default branch up front; fall back to the sentinel-free default.
                 try
                 {
-                    var resolved = await jobProjects.ResolveDefaultBranchAsync(repo.Url, null, repo.CredentialName);
+                    var resolved = await jobProjects.ResolveDefaultBranchAsync(scope, repo.Url, null, repo.CredentialName);
                     repo.DefaultBranch = resolved.Branch;
                 }
                 catch (InvalidOperationException ex)
@@ -58,22 +69,25 @@ public static class RepoEndpoints
                 }
             }
 
-            await repos.CreateAsync(repo);
+            await repos.CreateAsync(scope, repo);
             return Results.Created($"/api/repos/{repo.Id}", repo);
         })
             .Produces<Repo>(StatusCodes.Status201Created)
             .Produces<ErrorResponse>(StatusCodes.Status400BadRequest)
             .Produces<ErrorResponse>(StatusCodes.Status409Conflict);
 
-        app.MapMethods("/api/repos/{id}", new[] { "PATCH" }, async (string id, UpdateRepoRequest req, RepoRepository repos) =>
+        app.MapMethods("/api/repos/{id}", new[] { "PATCH" }, async (string id, UpdateRepoRequest req, RepoRepository repos, IRequestScope scopes) =>
         {
-            var repo = await repos.GetByIdAsync(id);
+            var scope = await scopes.GetAsync();
+            if (scope is null) return Results.Unauthorized();
+
+            var repo = await repos.GetByIdAsync(scope, id);
             if (repo is null) return Results.NotFound();
 
             if (!string.IsNullOrWhiteSpace(req.Name) && !req.Name.Trim().Equals(repo.Name, StringComparison.Ordinal))
             {
                 var name = req.Name.Trim();
-                if (await repos.GetByNameAsync(name) is not null)
+                if (await repos.GetByNameAsync(scope, name) is not null)
                     return Results.Conflict(new ErrorResponse($"A repo named '{name}' already exists."));
                 repo.Name = name;
             }
@@ -87,24 +101,27 @@ public static class RepoEndpoints
             if (req.CredentialName is not null) repo.CredentialName = NullIfBlank(req.CredentialName);
             if (req.Description is not null) repo.Description = NullIfBlank(req.Description);
 
-            await repos.UpdateAsync(repo);
+            await repos.UpdateAsync(scope, repo);
             return Results.Ok(repo);
         })
             .Produces<Repo>()
             .Produces(StatusCodes.Status404NotFound)
             .Produces<ErrorResponse>(StatusCodes.Status409Conflict);
 
-        app.MapDelete("/api/repos/{id}", async (string id, RepoRepository repos) =>
+        app.MapDelete("/api/repos/{id}", async (string id, RepoRepository repos, IRequestScope scopes) =>
         {
-            var repo = await repos.GetByIdAsync(id);
+            var scope = await scopes.GetAsync();
+            if (scope is null) return Results.Unauthorized();
+
+            var repo = await repos.GetByIdAsync(scope, id);
             if (repo is null) return Results.NotFound();
 
-            var links = await repos.CountProjectLinksAsync(id);
+            var links = await repos.CountProjectLinksAsync(scope, id);
             if (links > 0)
                 return Results.Conflict(new ErrorResponse(
                     $"Repo is linked to {links} project(s) — unlink it from those projects first."));
 
-            await repos.DeleteAsync(id);
+            await repos.DeleteAsync(scope, id);
             return Results.NoContent();
         })
             .Produces(StatusCodes.Status204NoContent)
@@ -112,13 +129,16 @@ public static class RepoEndpoints
             .Produces<ErrorResponse>(StatusCodes.Status409Conflict);
 
         // Verify URL + credential reachability (ls-remote round trip).
-        app.MapPost("/api/repos/{id}/verify", async (string id, RepoRepository repos, JobProjectService jobProjects) =>
+        app.MapPost("/api/repos/{id}/verify", async (string id, RepoRepository repos, JobProjectService jobProjects, IRequestScope scopes) =>
         {
-            var repo = await repos.GetByIdAsync(id);
+            var scope = await scopes.GetAsync();
+            if (scope is null) return Results.Unauthorized();
+
+            var repo = await repos.GetByIdAsync(scope, id);
             if (repo is null) return Results.NotFound();
             try
             {
-                var resolved = await jobProjects.ResolveDefaultBranchAsync(repo.Url, null, repo.CredentialName);
+                var resolved = await jobProjects.ResolveDefaultBranchAsync(scope, repo.Url, null, repo.CredentialName);
                 return Results.Ok(new DefaultBranchResponse(resolved.Branch, resolved.Source));
             }
             catch (InvalidOperationException ex)

@@ -35,6 +35,10 @@ BEGIN
         IdpTenantId NVARCHAR(255) NULL,
         Status NVARCHAR(50) NOT NULL CONSTRAINT DF_Tenants_Status DEFAULT 'active',
         Mode NVARCHAR(50) NOT NULL CONSTRAINT DF_Tenants_Mode DEFAULT 'shared',
+        -- The team new rows land in when the writer has no more specific one. Nullable only because
+        -- a tenant's first team cannot exist before the tenant does; it is set immediately after.
+        -- No FK to Teams: that would be circular with Teams.TenantId -> Tenants.Id.
+        DefaultTeamId NVARCHAR(12) NULL,
         CreatedAt DATETIME2 NOT NULL CONSTRAINT DF_Tenants_CreatedAt DEFAULT GETUTCDATE(),
         CONSTRAINT PK_Tenants PRIMARY KEY (Id),
         CONSTRAINT UQ_Tenants_Slug UNIQUE (Slug)
@@ -122,11 +126,8 @@ IF OBJECT_ID('Projects', 'U') IS NULL
 BEGIN
     CREATE TABLE Projects (
         Id NVARCHAR(12) NOT NULL,
-        -- TRANSITIONAL DEFAULT (remove in phase 5): the repositories do not yet supply
-        -- TenantId/TeamId — AccessScope makes that a compile-time requirement in phase 5.
-        -- Until then these defaults keep NOT NULL honest without breaking existing writes.
-        TenantId NVARCHAR(12) NOT NULL CONSTRAINT DF_Projects_TenantId DEFAULT 'seedtenant01',
-        TeamId NVARCHAR(12) NOT NULL CONSTRAINT DF_Projects_TeamId DEFAULT 'seedteam0001',
+        TenantId NVARCHAR(12) NOT NULL,
+        TeamId NVARCHAR(12) NOT NULL,
         Name NVARCHAR(255) NOT NULL,
         RepoUrl NVARCHAR(1000) NOT NULL,
         Branch NVARCHAR(255) NOT NULL CONSTRAINT DF_Projects_Branch DEFAULT 'main',
@@ -164,11 +165,8 @@ IF OBJECT_ID('Repos', 'U') IS NULL
 BEGIN
     CREATE TABLE Repos (
         Id NVARCHAR(12) NOT NULL,
-        -- TRANSITIONAL DEFAULT (remove in phase 5): the repositories do not yet supply
-        -- TenantId/TeamId — AccessScope makes that a compile-time requirement in phase 5.
-        -- Until then these defaults keep NOT NULL honest without breaking existing writes.
-        TenantId NVARCHAR(12) NOT NULL CONSTRAINT DF_Repos_TenantId DEFAULT 'seedtenant01',
-        TeamId NVARCHAR(12) NOT NULL CONSTRAINT DF_Repos_TeamId DEFAULT 'seedteam0001',
+        TenantId NVARCHAR(12) NOT NULL,
+        TeamId NVARCHAR(12) NOT NULL,
         Name NVARCHAR(255) NOT NULL,
         Url NVARCHAR(1000) NOT NULL,
         DefaultBranch NVARCHAR(255) NOT NULL CONSTRAINT DF_Repos_DefaultBranch DEFAULT 'main',
@@ -205,11 +203,8 @@ IF OBJECT_ID('Jobs', 'U') IS NULL
 BEGIN
     CREATE TABLE Jobs (
         Id NVARCHAR(12) NOT NULL,
-        -- TRANSITIONAL DEFAULT (remove in phase 5): the repositories do not yet supply
-        -- TenantId/TeamId — AccessScope makes that a compile-time requirement in phase 5.
-        -- Until then these defaults keep NOT NULL honest without breaking existing writes.
-        TenantId NVARCHAR(12) NOT NULL CONSTRAINT DF_Jobs_TenantId DEFAULT 'seedtenant01',
-        TeamId NVARCHAR(12) NOT NULL CONSTRAINT DF_Jobs_TeamId DEFAULT 'seedteam0001',
+        TenantId NVARCHAR(12) NOT NULL,
+        TeamId NVARCHAR(12) NOT NULL,
         ProjectId NVARCHAR(12) NULL,
         TaskId NVARCHAR(12) NULL,
         RepoUrl NVARCHAR(1000) NOT NULL,
@@ -269,11 +264,8 @@ IF OBJECT_ID('Tasks', 'U') IS NULL
 BEGIN
     CREATE TABLE Tasks (
         Id NVARCHAR(12) NOT NULL,
-        -- TRANSITIONAL DEFAULT (remove in phase 5): the repositories do not yet supply
-        -- TenantId/TeamId — AccessScope makes that a compile-time requirement in phase 5.
-        -- Until then these defaults keep NOT NULL honest without breaking existing writes.
-        TenantId NVARCHAR(12) NOT NULL CONSTRAINT DF_Tasks_TenantId DEFAULT 'seedtenant01',
-        TeamId NVARCHAR(12) NOT NULL CONSTRAINT DF_Tasks_TeamId DEFAULT 'seedteam0001',
+        TenantId NVARCHAR(12) NOT NULL,
+        TeamId NVARCHAR(12) NOT NULL,
         ProjectId NVARCHAR(12) NOT NULL,
         ParentId NVARCHAR(12) NULL,
         AssignedJobId NVARCHAR(12) NULL,
@@ -311,11 +303,8 @@ IF OBJECT_ID('JobEvents', 'U') IS NULL
 BEGIN
     CREATE TABLE JobEvents (
         Id NVARCHAR(12) NOT NULL,
-        -- TRANSITIONAL DEFAULT (remove in phase 5): the repositories do not yet supply
-        -- TenantId/TeamId — AccessScope makes that a compile-time requirement in phase 5.
-        -- Until then these defaults keep NOT NULL honest without breaking existing writes.
-        TenantId NVARCHAR(12) NOT NULL CONSTRAINT DF_JobEvents_TenantId DEFAULT 'seedtenant01',
-        TeamId NVARCHAR(12) NOT NULL CONSTRAINT DF_JobEvents_TeamId DEFAULT 'seedteam0001',
+        TenantId NVARCHAR(12) NOT NULL,
+        TeamId NVARCHAR(12) NOT NULL,
         JobId NVARCHAR(12) NOT NULL,
         EventType NVARCHAR(255) NOT NULL,
         Data NVARCHAR(MAX) NOT NULL,
@@ -491,6 +480,11 @@ BEGIN
     INSERT INTO Teams (Id, TenantId, Name, Slug)
     VALUES ('seedteam0001', 'seedtenant01', N'Default', N'default');
 END
+
+-- Point the seed tenant at its default team. Separate from the tenant insert because the team must
+-- exist first, and idempotent so a re-run against an existing database is a no-op.
+UPDATE Tenants SET DefaultTeamId = 'seedteam0001'
+WHERE Id = 'seedtenant01' AND DefaultTeamId IS NULL;
 
 -- Sentinel project for tasks not scoped to a repo-backed project (RootProject.Id).
 IF NOT EXISTS (SELECT 1 FROM Projects WHERE Id = '000000000000')

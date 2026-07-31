@@ -50,6 +50,7 @@ public static class FailureFollowUp
 
         return new AgentTask
         {
+            TeamId = task.TeamId,
             ProjectId = task.ProjectId,
             ParentId = task.Id,
             Title = $"Fix failed: {task.Title}",
@@ -83,16 +84,19 @@ public class FailureFollowUpService
     {
         if (string.IsNullOrEmpty(job.TaskId)) return null;
 
-        var task = await tasks.GetByIdAsync(job.TaskId);
+        // The job was loaded through a scope; its task and their children share its tenant.
+        var scope = AccessScope.Of(job);
+
+        var task = await tasks.GetByIdAsync(scope, job.TaskId);
         if (task is null) return null;
 
-        var children = await tasks.GetChildrenAsync(task.Id);
+        var children = await tasks.GetChildrenAsync(scope, task.Id);
         if (!FailureFollowUp.ShouldCreate(task, job, children)) return null;
 
         var followUp = FailureFollowUp.Build(task, job);
-        await tasks.CreateAsync(followUp);
+        await tasks.CreateAsync(scope, followUp);
 
-        await events.AppendAsync(new JobEvent
+        await events.AppendAsync(scope, new JobEvent
         {
             Id = Guid.NewGuid().ToString("N")[..12],
             JobId = job.Id,

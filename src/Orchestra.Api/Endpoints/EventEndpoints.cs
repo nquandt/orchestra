@@ -1,3 +1,4 @@
+using Orchestra.Api.Identity;
 using Orchestra.Data;
 using Orchestra.Domain.Models;
 
@@ -11,18 +12,32 @@ public static class EventEndpoints
         // --- Global Events Feed ---
         app.MapGet("/api/events", async (
             JobEventRepository events,
+            IRequestScope scopes,
             string? jobId,
             string? eventType,
             DateTime? since,
             int limit = 100) =>
         {
-            var result = await events.GetRecentAsync(jobId, eventType, since, Math.Min(limit, 500));
+            var scope = await scopes.GetAsync();
+            if (scope is null) return Results.Unauthorized();
+
+            var result = await events.GetRecentAsync(scope, jobId, eventType, since, Math.Min(limit, 500));
             return Results.Ok(result);
         })
             .Produces<IEnumerable<JobEvent>>();
 
-        app.MapGet("/api/events/stream", async (JobEventRepository events, HttpContext ctx) =>
+        app.MapGet("/api/events/stream", async (JobEventRepository events, IRequestScope scopes, HttpContext ctx) =>
         {
+            // Authorize BEFORE the stream opens: once the response has begun there is no way to send a
+            // 401, and a mid-stream failure would look like an empty feed rather than a refusal.
+            // Per-event visibility filtering within the tenant lands in phase 6; this is the tenant cut.
+            var scope = await scopes.GetAsync();
+            if (scope is null)
+            {
+                ctx.Response.StatusCode = StatusCodes.Status401Unauthorized;
+                return;
+            }
+
             ctx.Response.ContentType = "text/event-stream";
             ctx.Response.Headers.CacheControl = "no-cache";
             ctx.Response.Headers.Connection = "keep-alive";
@@ -33,7 +48,7 @@ public static class EventEndpoints
                 while (!ct.IsCancellationRequested)
                 {
                     await Task.Delay(500, ct);
-                    var newEvts = await events.GetRecentAsync(null, null, lastSeen, 50);
+                    var newEvts = await events.GetRecentAsync(scope, null, null, lastSeen, 50);
                     foreach (var evt in newEvts.OrderBy(e => e.CreatedAt))
                     {
                         await ctx.Response.WriteAsync(

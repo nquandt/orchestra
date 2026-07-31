@@ -20,10 +20,14 @@ public static class JobEndpoints
             JobEventRepository jobEvents,
             TaskRepository tasks,
             JobReconcileService reconcile,
+            IRequestScope scopes,
             bool includeArchived = false,
             bool includeSessions = false) =>
         {
-            var list = (await jobs.ListOrderedAsync(includeArchived: includeArchived)).ToList();
+            var scope = await scopes.GetAsync();
+            if (scope is null) return Results.Unauthorized();
+
+            var list = (await jobs.ListOrderedAsync(scope, includeArchived: includeArchived)).ToList();
             if (!includeSessions)
                 list = list.Where(j => !JobSessionKinds.IsRemote(j)).ToList();
 
@@ -31,7 +35,7 @@ public static class JobEndpoints
                          !string.IsNullOrEmpty(j.ContainerId)
                          && JobStatuses.Active.Any(s => JobStatuses.Is(j.Status, s))))
             {
-                var events = await jobEvents.GetByJobIdAsync(job.Id);
+                var events = await jobEvents.GetByJobIdAsync(scope, job.Id);
                 await reconcile.TryReconcileAsync(job, events, jobs, tasks, jobEvents);
             }
 
@@ -44,12 +48,16 @@ public static class JobEndpoints
             JobRepository jobs,
             JobEventRepository jobEvents,
             TaskRepository tasks,
-            JobReconcileService reconcile) =>
+            JobReconcileService reconcile,
+            IRequestScope scopes) =>
         {
-            var job = await jobs.GetByIdAsync(id);
+            var scope = await scopes.GetAsync();
+            if (scope is null) return Results.Unauthorized();
+
+            var job = await jobs.GetByIdAsync(scope, id);
             if (job is null) return Results.NotFound();
 
-            await reconcile.TryReconcileAsync(job, await jobEvents.GetByJobIdAsync(id), jobs, tasks, jobEvents);
+            await reconcile.TryReconcileAsync(job, await jobEvents.GetByJobIdAsync(scope, id), jobs, tasks, jobEvents);
             return Results.Ok(job);
         })
             .Produces<Job>()
@@ -61,12 +69,16 @@ public static class JobEndpoints
             JobEventRepository jobEvents,
             TaskRepository tasks,
             JobReconcileService reconcile,
-            JobPullRequestService prService) =>
+            JobPullRequestService prService,
+            IRequestScope scopes) =>
         {
-            var job = await jobs.GetByIdAsync(id);
+            var scope = await scopes.GetAsync();
+            if (scope is null) return Results.Unauthorized();
+
+            var job = await jobs.GetByIdAsync(scope, id);
             if (job is null) return Results.NotFound();
 
-            var events = await jobEvents.GetByJobIdAsync(id);
+            var events = await jobEvents.GetByJobIdAsync(scope, id);
             var result = await reconcile.TryReconcileWithAutoPrAsync(
                 job, events, jobs, jobEvents, prService, tasks);
 
@@ -78,10 +90,13 @@ public static class JobEndpoints
             .Produces<ReconcileResponse>()
             .Produces(StatusCodes.Status404NotFound);
 
-        app.MapGet("/api/jobs/{id}/event-log", async (string id, JobRepository jobs, JobEventRepository jobEvents) =>
+        app.MapGet("/api/jobs/{id}/event-log", async (string id, JobRepository jobs, JobEventRepository jobEvents, IRequestScope scopes) =>
         {
-            if (await jobs.GetByIdAsync(id) is null) return Results.NotFound();
-            var events = await jobEvents.GetByJobIdAsync(id);
+            var scope = await scopes.GetAsync();
+            if (scope is null) return Results.Unauthorized();
+
+            if (await jobs.GetByIdAsync(scope, id) is null) return Results.NotFound();
+            var events = await jobEvents.GetByJobIdAsync(scope, id);
             return Results.Ok(events.Select(e => new JobEventLogEntryDto(
                 e.Id, e.JobId, e.EventType, e.Data, e.CreatedAt)));
         })
@@ -93,12 +108,16 @@ public static class JobEndpoints
             JobRepository jobs,
             JobEventRepository jobEvents,
             TaskRepository tasks,
-            JobReconcileService reconcile) =>
+            JobReconcileService reconcile,
+            IRequestScope scopes) =>
         {
-            var job = await jobs.GetByIdAsync(id);
+            var scope = await scopes.GetAsync();
+            if (scope is null) return Results.Unauthorized();
+
+            var job = await jobs.GetByIdAsync(scope, id);
             if (job is null) return Results.NotFound();
 
-            var allEvents = await jobEvents.GetByJobIdAsync(id);
+            var allEvents = await jobEvents.GetByJobIdAsync(scope, id);
             await reconcile.TryReconcileAsync(job, allEvents, jobs, tasks, jobEvents);
 
             var events = allEvents;
@@ -114,8 +133,12 @@ public static class JobEndpoints
             TaskRepository tasks,
             ICurrentPrincipal currentPrincipal,
             IAgentJobContext agentContext,
-            SpendLimitEnforcer spendLimits) =>
+            SpendLimitEnforcer spendLimits,
+            IRequestScope scopes) =>
         {
+            var scope = await scopes.GetAsync();
+            if (scope is null) return Results.Unauthorized();
+
             // Jobs are autonomous runs; interactive remote sessions have their own
             // surface (ADR: sessions are not jobs — see spec/openspecs/remote-sessions.md).
             if (!string.IsNullOrEmpty(req.SessionKind))
@@ -123,18 +146,15 @@ public static class JobEndpoints
 
             if (CapabilityGuard.Require(agentContext, Capabilities.JobStart) is { } capError) return capError;
 
-            // Resolve the current principal for actor attribution (phase 5: will be required; phase 3: falls back gracefully).
+            // Resolve the current principal for actor attribution.
             var principal = await currentPrincipal.GetAsync(default);
 
             // Budget and rate caps are enforced BEFORE a sandbox is provisioned — refusing after
-            // provisioning would already have spent the money the cap exists to protect.
-            var tenantId = agentContext.Current?.TenantId ?? principal?.Tenant.Id;
-            if (tenantId is not null)
-            {
-                var actorId = agentContext.Current?.AgentPrincipalId ?? principal?.Principal.Id;
-                if (await spendLimits.CheckAsync(tenantId, actorId) is { } breach)
-                    return SpendLimitEnforcer.ToResult(breach);
-            }
+            // provisioning would already have spent the money the cap exists to protect. The check runs
+            // under the caller's own scope: it reads only their tenant's spend.
+            var actorId = agentContext.Current?.AgentPrincipalId ?? principal?.Principal.Id;
+            if (await spendLimits.CheckAsync(scope, actorId) is { } breach)
+                return SpendLimitEnforcer.ToResult(breach);
 
             // If a job is created from the UI (i.e. not linked to an existing task), we
             // auto-create a synthetic task so the job is fully attributable.
@@ -152,7 +172,7 @@ public static class JobEndpoints
                 CreatedBy = "dashboard",
                 Status = TaskStatuses.Ready,
             };
-            await tasks.CreateAsync(syntheticTask);
+            await tasks.CreateAsync(scope, syntheticTask);
 
             var job = new Job
             {
@@ -170,13 +190,13 @@ public static class JobEndpoints
                 Origin = Origins.Dashboard,
                 Status = JobStatuses.Queued,
             };
-            await jobs.CreateAsync(job);
+            await jobs.CreateAsync(scope, job);
 
             // Backfill task linkage and mark as assigned.
             syntheticTask.AssignedJobId = job.Id;
             syntheticTask.Status = TaskStatuses.Assigned;
             syntheticTask.StartedAt ??= DateTime.UtcNow;
-            await tasks.UpdateAsync(syntheticTask);
+            await tasks.UpdateAsync(scope, syntheticTask);
             await jobProjects.EnsureProjectForJobAsync(job);
             try
             {
@@ -187,7 +207,7 @@ public static class JobEndpoints
                 job.Status = JobStatuses.Failed;
                 job.ErrorMessage = ex.Message;
                 job.CompletedAt = DateTime.UtcNow;
-                await jobs.UpdateAsync(job);
+                await jobs.UpdateAsync(scope, job);
                 return Results.BadRequest(new { error = ex.Message, jobId = job.Id });
             }
 
@@ -196,7 +216,7 @@ public static class JobEndpoints
             _ = Task.Run(async () =>
             {
                 using var s = eventsRepo.CreateScope();
-                await s.ServiceProvider.GetRequiredService<JobEventRepository>().AppendAsync(new Orchestra.Domain.Models.JobEvent
+                await s.ServiceProvider.GetRequiredService<JobEventRepository>().AppendAsync(scope, new Orchestra.Domain.Models.JobEvent
                 {
                     Id = Guid.NewGuid().ToString("N")[..12],
                     JobId = job.Id,
@@ -220,25 +240,29 @@ public static class JobEndpoints
             JobEventRepository jobEvents,
             TaskRepository tasks,
             JobProjectService jobProjects,
-            JobProvisioningService provisioner) =>
+            JobProvisioningService provisioner,
+            IRequestScope scopes) =>
         {
-            var source = await jobs.GetByIdAsync(id);
+            var scope = await scopes.GetAsync();
+            if (scope is null) return Results.Unauthorized();
+
+            var source = await jobs.GetByIdAsync(scope, id);
             if (source is null) return Results.NotFound();
 
             var (ok, error) = JobContinuation.CanContinue(source);
             if (!ok) return Results.BadRequest(new ErrorResponse(error!));
 
-            var events = (await jobEvents.GetByJobIdAsync(id)).ToList();
+            var events = (await jobEvents.GetByJobIdAsync(scope, id)).ToList();
             JobLifecycle.HydrateGitFromEvents(source, events);
 
             var workBranch = JobContinuation.ResolveWorkBranch(source);
             AgentTask? task = null;
             if (!string.IsNullOrEmpty(source.TaskId))
-                task = await tasks.GetByIdAsync(source.TaskId);
+                task = await tasks.GetByIdAsync(scope, source.TaskId);
 
             var prompt = JobContinuation.BuildPrompt(source, task, events, req?.Prompt);
             var continued = JobContinuation.CreateContinuedJob(source, prompt, req?.Model, workBranch);
-            await jobs.CreateAsync(continued);
+            await jobs.CreateAsync(scope, continued);
             await jobProjects.EnsureProjectForJobAsync(continued);
 
             if (task is not null)
@@ -247,7 +271,7 @@ public static class JobEndpoints
                 task.AssignedJobId = continued.Id;
                 task.CompletedAt = null;
                 task.StartedAt ??= DateTime.UtcNow;
-                await tasks.UpdateAsync(task);
+                await tasks.UpdateAsync(scope, task);
             }
 
             var eventsScope = app.ServiceProvider.GetRequiredService<IServiceScopeFactory>();
@@ -255,7 +279,7 @@ public static class JobEndpoints
             {
                 using var s = eventsScope.CreateScope();
                 var repo = s.ServiceProvider.GetRequiredService<JobEventRepository>();
-                await repo.AppendAsync(new JobEvent
+                await repo.AppendAsync(scope, new JobEvent
                 {
                     Id = Guid.NewGuid().ToString("N")[..12],
                     JobId = continued.Id,
@@ -296,9 +320,13 @@ public static class JobEndpoints
             ISandboxService sandbox,
             JobEventPublisher eventPublisher,
             ILogger<Program> logger,
-            [FromServices] ServiceBusClient? sbClient) =>
+            [FromServices] ServiceBusClient? sbClient,
+            IRequestScope scopes) =>
         {
-            var job = await jobs.GetByIdAsync(id);
+            var scope = await scopes.GetAsync();
+            if (scope is null) return Results.Unauthorized();
+
+            var job = await jobs.GetByIdAsync(scope, id);
             if (job is null) return Results.NotFound();
 
             var shouldSendCancelCommand = job.Status is JobStatuses.Running or JobStatuses.Paused or JobStatuses.WaitingHuman;
@@ -327,9 +355,9 @@ public static class JobEndpoints
             {
                 job.Status = JobStatuses.Cancelled;
                 job.CompletedAt = DateTime.UtcNow;
-                await jobs.UpdateAsync(job);
+                await jobs.UpdateAsync(scope, job);
 
-                await jobEvents.AppendAsync(new JobEvent
+                await jobEvents.AppendAsync(scope, new JobEvent
                 {
                     JobId = job.Id,
                     EventType = "job.cancelled",
@@ -363,9 +391,12 @@ public static class JobEndpoints
             return Results.Ok(job);
         });
 
-        app.MapPost("/api/jobs/{id}/archive", async (string id, JobRepository jobs) =>
+        app.MapPost("/api/jobs/{id}/archive", async (string id, JobRepository jobs, IRequestScope scopes) =>
         {
-            var job = await jobs.GetByIdAsync(id);
+            var scope = await scopes.GetAsync();
+            if (scope is null) return Results.Unauthorized();
+
+            var job = await jobs.GetByIdAsync(scope, id);
             if (job is null) return Results.NotFound();
 
             if (job.Status is not (JobStatuses.Completed or JobStatuses.Failed or JobStatuses.Cancelled))
@@ -374,7 +405,7 @@ public static class JobEndpoints
             if (!job.IsArchived)
             {
                 job.IsArchived = true;
-                await jobs.SetArchivedAsync(id, true);
+                await jobs.SetArchivedAsync(scope, id, true);
             }
 
             return Results.Ok(job);
@@ -386,9 +417,13 @@ public static class JobEndpoints
             JobRepository jobs,
             JobEventRepository events,
             JobSummarizer summarizer,
-            ILogger<Program> logger) =>
+            ILogger<Program> logger,
+            IRequestScope scopes) =>
         {
-            var job = await jobs.GetByIdAsync(id);
+            var scope = await scopes.GetAsync();
+            if (scope is null) return Results.Unauthorized();
+
+            var job = await jobs.GetByIdAsync(scope, id);
             if (job == null)
                 return Results.NotFound();
 
@@ -401,7 +436,7 @@ public static class JobEndpoints
                 if (!string.IsNullOrEmpty(summary))
                 {
                     job.ResultSummary = summary;
-                    await jobs.UpdateAsync(job);
+                    await jobs.UpdateAsync(scope, job);
                     logger.LogInformation("Job {JobId} summary regenerated: {Summary}", id, summary);
                     return Results.Ok(new { resultSummary = summary });
                 }
@@ -419,22 +454,42 @@ public static class JobEndpoints
             string? since,
             JobRepository jobs,
             JobEventRepository events,
-            HttpContext ctx) => await StreamJobEventsAsync(ctx, id, since, jobs, events));
+            IRequestScope scopes,
+            HttpContext ctx) =>
+        {
+            var scope = await scopes.GetAsync();
+            if (scope is null)
+            {
+                ctx.Response.StatusCode = StatusCodes.Status401Unauthorized;
+                return;
+            }
+            await StreamJobEventsAsync(ctx, scope, id, since, jobs, events);
+        });
 
         // --- HITL + job commands (steer, follow-up, extension UI responses) ---
         app.MapPost("/api/jobs/{id}/hitl/respond", async (
             string id,
             HitlResponse req,
             [FromServices] ServiceBusClient? sbClient,
-            JobRepository jobs) =>
-            await SendJobCommandAsync(id, new { type = "hitl_response", payload = req.Payload }, sbClient, jobs, "hitl_response"));
+            JobRepository jobs,
+            IRequestScope scopes) =>
+        {
+            var scope = await scopes.GetAsync();
+            if (scope is null) return Results.Unauthorized();
+            return await SendJobCommandAsync(scope, id, new { type = "hitl_response", payload = req.Payload }, sbClient, jobs, "hitl_response");
+        });
 
         app.MapPost("/api/jobs/{id}/follow-up", async (
             string id,
             SteerRequest req,
             [FromServices] ServiceBusClient? sbClient,
-            JobRepository jobs) =>
-            await SendJobCommandAsync(id, new { type = "follow_up", text = req.Text, origin = req.Origin }, sbClient, jobs, "follow_up"));
+            JobRepository jobs,
+            IRequestScope scopes) =>
+        {
+            var scope = await scopes.GetAsync();
+            if (scope is null) return Results.Unauthorized();
+            return await SendJobCommandAsync(scope, id, new { type = "follow_up", text = req.Text, origin = req.Origin }, sbClient, jobs, "follow_up");
+        });
 
         app.MapPost("/api/jobs/{id}/pr", async (
             string id,
@@ -445,12 +500,16 @@ public static class JobEndpoints
             JobPullRequestService prService,
             JobReconcileService reconcile,
             IAgentJobContext agentContext,
-            ILogger<Program> logger) =>
+            ILogger<Program> logger,
+            IRequestScope scopes) =>
         {
+            var scope = await scopes.GetAsync();
+            if (scope is null) return Results.Unauthorized();
+
             if (CapabilityGuard.RequireJobBinding(agentContext, id) is { } bindingError) return bindingError;
             if (CapabilityGuard.Require(agentContext, Capabilities.PrOpen) is { } capError) return capError;
 
-            var job = await jobs.GetByIdAsync(id);
+            var job = await jobs.GetByIdAsync(scope, id);
             if (job is null) return Results.NotFound();
 
             if (!string.IsNullOrEmpty(job.PrUrl))
@@ -462,7 +521,7 @@ public static class JobEndpoints
             if (!JobSessionKinds.IsRemote(job)
                 && job.Status is JobStatuses.Queued or JobStatuses.Provisioning or JobStatuses.Running)
             {
-                var events = await jobEvents.GetByJobIdAsync(id);
+                var events = await jobEvents.GetByJobIdAsync(scope, id);
                 var healed = await reconcile.TryReconcileAsync(job, events, jobs, tasks, jobEvents);
                 if (!healed.Reconciled && job.Status is JobStatuses.Queued or JobStatuses.Provisioning or JobStatuses.Running)
                     return Results.BadRequest(new ErrorResponse($"Job is still running (status={job.Status})"));
@@ -494,14 +553,18 @@ public static class JobEndpoints
             PullRequestService prService,
             CredentialService creds,
             IAgentJobContext agentContext,
-            ILogger<Program> logger) =>
+            ILogger<Program> logger,
+            IRequestScope scopes) =>
         {
+            var scope = await scopes.GetAsync();
+            if (scope is null) return Results.Unauthorized();
+
             // The Reviewer role comments on the ENGINEER's job, so a reviewer's token is legitimately
             // bound to a different job than the one in the path. Capability is still required; the
             // job-binding check is not applicable to this endpoint.
             if (CapabilityGuard.Require(agentContext, Capabilities.PrComment) is { } capError) return capError;
 
-            var job = await jobs.GetByIdAsync(id);
+            var job = await jobs.GetByIdAsync(scope, id);
             if (job is null) return Results.NotFound();
 
             if (string.IsNullOrWhiteSpace(req.Body))
@@ -544,9 +607,13 @@ public static class JobEndpoints
             AuditRepository audit,
             IAgentJobContext agentContext,
             ICurrentPrincipal currentPrincipal,
-            ILogger<Program> logger) =>
+            ILogger<Program> logger,
+            IRequestScope scopes) =>
         {
-            var job = await jobs.GetByIdAsync(id);
+            var scope = await scopes.GetAsync();
+            if (scope is null) return Results.Unauthorized();
+
+            var job = await jobs.GetByIdAsync(scope, id);
             if (job is null) return Results.NotFound();
 
             if (MergeAuthority.Authorize(agentContext, job.ProjectId) is { } denied) return denied;
@@ -567,7 +634,7 @@ public static class JobEndpoints
                 if (MergeAuthority.IsNonHuman(agentContext))
                 {
                     var agent = agentContext.Current!;
-                    await audit.AppendAsync(new AuditEvent
+                    await audit.AppendAsync(scope, new AuditEvent
                     {
                         TenantId = agent.TenantId,
                         ActorType = ActorTypes.Agent,
@@ -581,7 +648,7 @@ public static class JobEndpoints
                 }
 
                 job.PrStatus = "merged";
-                await jobs.UpdateAsync(job);
+                await jobs.UpdateAsync(scope, job);
 
                 return Results.Ok(new MergePrResponse(job.PrUrl!, mergeSha));
             }
@@ -609,8 +676,12 @@ public static class JobEndpoints
             JobCapabilityResolver capabilities,
             IAgentJobContext agentContext,
             IConfiguration config,
-            ILogger<Program> logger) =>
+            ILogger<Program> logger,
+            IRequestScope scopes) =>
         {
+            var scope = await scopes.GetAsync();
+            if (scope is null) return Results.Unauthorized();
+
             // Renewal requires presenting a current, unexpired token bound to this same job. A human
             // token cannot mint agent credentials, and one job's token cannot renew another's.
             var agent = agentContext.Current;
@@ -621,7 +692,7 @@ public static class JobEndpoints
 
             if (CapabilityGuard.RequireJobBinding(agentContext, id) is { } bindingError) return bindingError;
 
-            var job = await jobs.GetByIdAsync(id);
+            var job = await jobs.GetByIdAsync(scope, id);
             if (job is null) return Results.NotFound();
 
             // Refused once the job reaches a terminal state or passes its idle deadline. A token that
@@ -642,7 +713,7 @@ public static class JobEndpoints
                 return Results.Problem("Job token signing key is not configured.");
 
             var tenantId = job.TenantId ?? agent.TenantId;
-            var resolved = await capabilities.ResolveAsync(tenantId, job);
+            var resolved = await capabilities.ResolveAsync(AccessScope.Of(job), job);
             if (resolved is null)
                 return Results.Json(
                     new ErrorResponse("No agent identity could be resolved for this job; token renewal refused."),
@@ -668,15 +739,24 @@ public static class JobEndpoints
             string id,
             SteerRequest req,
             [FromServices] ServiceBusClient? sbClient,
-            JobRepository jobs) =>
-            await SendJobCommandAsync(id, new { type = "steer", text = req.Text, origin = req.Origin }, sbClient, jobs, "steer"));
+            JobRepository jobs,
+            IRequestScope scopes) =>
+        {
+            var scope = await scopes.GetAsync();
+            if (scope is null) return Results.Unauthorized();
+            return await SendJobCommandAsync(scope, id, new { type = "steer", text = req.Text, origin = req.Origin }, sbClient, jobs, "steer");
+        });
 
         app.MapPost("/api/jobs/{id}/refresh-pr", async (
             string id,
             JobRepository jobs,
-            JobEventPublisher eventPublisher) =>
+            JobEventPublisher eventPublisher,
+            IRequestScope scopes) =>
         {
-            var job = await jobs.GetByIdAsync(id);
+            var scope = await scopes.GetAsync();
+            if (scope is null) return Results.Unauthorized();
+
+            var job = await jobs.GetByIdAsync(scope, id);
             if (job is null) return Results.NotFound();
 
             if (!await TaskPrRefreshService.EnqueueStatusCheckForJobAsync(job, jobs, eventPublisher))
@@ -693,6 +773,7 @@ public static class JobEndpoints
     /// <summary>SSE stream of persisted job events — shared by /api/jobs and /api/sessions.</summary>
     internal static async Task StreamJobEventsAsync(
         HttpContext ctx,
+        AccessScope scope,
         string id,
         string? since,
         JobRepository jobs,
@@ -710,7 +791,7 @@ public static class JobEndpoints
         if (lastId == null)
         {
             // Start from latest event so we only push new ones
-            var latest = await events.GetByJobIdAsync(id, null);
+            var latest = await events.GetByJobIdAsync(scope, id, null);
             lastId = latest.LastOrDefault()?.Id;
         }
         var noNewEventsSince = DateTime.UtcNow;
@@ -719,7 +800,7 @@ public static class JobEndpoints
         {
             while (!ct.IsCancellationRequested)
             {
-                var newEvents = await events.GetByJobIdAsync(id, lastId);
+                var newEvents = await events.GetByJobIdAsync(scope, id, lastId);
                 foreach (var evt in newEvents)
                 {
                     // Inject eventType as "type" field if not already present
@@ -743,7 +824,7 @@ public static class JobEndpoints
                     noNewEventsSince = DateTime.UtcNow;
                 }
 
-                var job = await jobs.GetByIdAsync(id);
+                var job = await jobs.GetByIdAsync(scope, id);
                 if (job is null)
                 {
                     await ctx.Response.WriteAsync("data: {\"type\":\"error\",\"message\":\"job not found\"}\n\n", ct);
@@ -793,13 +874,14 @@ public static class JobEndpoints
     }
 
     internal static async Task<IResult> SendJobCommandAsync(
+        AccessScope scope,
         string id,
         object body,
         [FromServices] ServiceBusClient? sbClient,
         JobRepository jobs,
         string commandName)
     {
-        var job = await jobs.GetByIdAsync(id);
+        var job = await jobs.GetByIdAsync(scope, id);
         if (job is null) return Results.NotFound();
         if (job.Status is not (JobStatuses.Running or JobStatuses.Paused or JobStatuses.WaitingHuman))
             return Results.BadRequest(new { error = $"Job is not accepting input (status={job.Status})" });

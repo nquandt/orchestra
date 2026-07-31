@@ -19,6 +19,7 @@ public class JobEventProcessor : BackgroundService
     private readonly IServiceScopeFactory _scopeFactory;
     private readonly JobPullRequestService _prService;
     private readonly JobEventPublisher _publisher;
+    private readonly ISystemScopeFactory _systemScopes;
     private readonly SchedulerOptions _schedulerOptions;
     private long _received = 0;
     private long _completed = 0;
@@ -30,6 +31,7 @@ public class JobEventProcessor : BackgroundService
         IServiceScopeFactory scopeFactory,
         JobPullRequestService prService,
         JobEventPublisher publisher,
+        ISystemScopeFactory systemScopes,
         SchedulerOptions schedulerOptions)
     {
         _logger = logger;
@@ -37,6 +39,7 @@ public class JobEventProcessor : BackgroundService
         _scopeFactory = scopeFactory;
         _prService = prService;
         _publisher = publisher;
+        _systemScopes = systemScopes;
         _schedulerOptions = schedulerOptions;
     }
 
@@ -140,11 +143,22 @@ public class JobEventProcessor : BackgroundService
             return;
         }
 
+        // A Service Bus message carries only a job id. Resolve which tenant owns it before touching
+        // anything scoped — an event for an unknown job is dropped rather than written unscoped.
+        var accessScope = await _systemScopes.ForJobAsync(evt.JobId);
+        if (accessScope is null)
+        {
+            _logger.LogWarning(
+                "Event {Type} for unknown job {JobId} — no tenant to scope it to, discarding",
+                evt.EventType, evt.JobId);
+            return;
+        }
+
         using var scope = _scopeFactory.CreateScope();
         var jobs = scope.ServiceProvider.GetRequiredService<JobRepository>();
         var events = scope.ServiceProvider.GetRequiredService<JobEventRepository>();
 
-        var appended = await events.TryAppendAsync(new JobEvent
+        var appended = await events.TryAppendAsync(accessScope, new JobEvent
         {
             JobId = evt.JobId,
             EventType = evt.EventType,
@@ -161,20 +175,20 @@ public class JobEventProcessor : BackgroundService
 
         if (IsPrPipelineEvent(evt.EventType))
         {
-            await HandlePrPipelineEventAsync(scope, evt, ct);
+            await HandlePrPipelineEventAsync(scope, accessScope, evt, ct);
             return;
         }
 
         if (evt.EventType == "worker.started" || evt.EventType == "assistant_message")
         {
-            await TryUpdateJobModelAsync(evt, jobs);
+            await TryUpdateJobModelAsync(accessScope, evt, jobs);
             if (evt.EventType == "worker.started") return;
         }
 
         if (evt.EventType == "message_end")
         {
-            await TryUpdateJobModelAsync(evt, jobs);
-            await TryAccumulateUsageAsync(evt, jobs);
+            await TryUpdateJobModelAsync(accessScope, evt, jobs);
+            await TryAccumulateUsageAsync(accessScope, evt, jobs);
         }
 
         // Lifecycle handling — only terminal events from worker process exit
@@ -182,14 +196,14 @@ public class JobEventProcessor : BackgroundService
         {
             // Idempotent cancellation: set job Cancelled, sync linked task (if any),
             // and delete sandbox (if ContainerId present).
-            var cancelJob = await jobs.GetByIdAsync(evt.JobId);
+            var cancelJob = await jobs.GetByIdAsync(accessScope, evt.JobId);
             if (cancelJob is null) return;
 
             if (cancelJob.Status is not JobStatuses.Cancelled)
             {
                 cancelJob.Status = JobStatuses.Cancelled;
                 cancelJob.CompletedAt = DateTime.UtcNow;
-                await jobs.UpdateAsync(cancelJob);
+                await jobs.UpdateAsync(accessScope, cancelJob);
             }
 
             if (!string.IsNullOrEmpty(cancelJob.TaskId))
@@ -203,12 +217,12 @@ public class JobEventProcessor : BackgroundService
         {
             if (evt.EventType == "agent_end")
             {
-                var idleJob = await jobs.GetByIdAsync(evt.JobId);
+                var idleJob = await jobs.GetByIdAsync(accessScope, evt.JobId);
                 if (idleJob is not null && idleJob.Status == JobStatuses.Running)
                 {
                     var needsHuman = JobLifecycle.ParseAgentEndNeedsHuman(evt.Data);
                     idleJob.Status = JobLifecycle.StatusAfterAgentEnd(needsHuman);
-                    await jobs.UpdateAsync(idleJob);
+                    await jobs.UpdateAsync(accessScope, idleJob);
                     _logger.LogInformation(
                         "Job {JobId} → {Status} (agent turn complete, needsHuman={NeedsHuman})",
                         evt.JobId, idleJob.Status, needsHuman);
@@ -218,39 +232,39 @@ public class JobEventProcessor : BackgroundService
             {
                 if (IsBlockingExtensionUiRequest(evt.Data))
                 {
-                    var hitlJob = await jobs.GetByIdAsync(evt.JobId);
+                    var hitlJob = await jobs.GetByIdAsync(accessScope, evt.JobId);
                     if (hitlJob is not null && hitlJob.Status == JobStatuses.Running)
                     {
                         hitlJob.Status = JobStatuses.WaitingHuman;
-                        await jobs.UpdateAsync(hitlJob);
+                        await jobs.UpdateAsync(accessScope, hitlJob);
                         _logger.LogInformation("Job {JobId} → WaitingHuman (HITL dialog)", evt.JobId);
                     }
                 }
             }
             else if (evt.EventType is "worker.follow_up" or "worker.hitl_respond")
             {
-                var activeJob = await jobs.GetByIdAsync(evt.JobId);
+                var activeJob = await jobs.GetByIdAsync(accessScope, evt.JobId);
                 if (activeJob is not null && activeJob.Status is JobStatuses.Paused or JobStatuses.WaitingHuman)
                 {
                     activeJob.Status = JobStatuses.Running;
-                    await jobs.UpdateAsync(activeJob);
+                    await jobs.UpdateAsync(accessScope, activeJob);
                     _logger.LogInformation("Job {JobId} → Running ({Event})", evt.JobId, evt.EventType);
                 }
             }
             else if (evt.EventType == "git.branch-pushed")
             {
-                await TryUpdateJobGitAsync(evt, jobs);
+                await TryUpdateJobGitAsync(accessScope, evt, jobs);
             }
             else if (evt.EventType == "job.handoff")
             {
-                await TryApplyJobHandoffAsync(evt, jobs);
+                await TryApplyJobHandoffAsync(accessScope, evt, jobs);
             }
             return;
         }
 
         _logger.LogInformation("Lifecycle event: {Type} for job {JobId}", evt.EventType, evt.JobId);
 
-        var job = await jobs.GetByIdAsync(evt.JobId);
+        var job = await jobs.GetByIdAsync(accessScope, evt.JobId);
         if (job is null)
         {
             _logger.LogWarning("Job {JobId} not found in DB for lifecycle update", evt.JobId);
@@ -295,7 +309,7 @@ public class JobEventProcessor : BackgroundService
 
         if (evt.EventType == "worker.completed")
         {
-            await jobs.CompleteWithHandoffAsync(job);
+            await jobs.CompleteWithHandoffAsync(AccessScope.Of(job), job);
             _logger.LogInformation("Job {JobId} update complete ({Status} + handoff)", evt.JobId, job.Status);
 
             await TryGenerateJobSummaryAsync(scope, job, ct);
@@ -303,7 +317,7 @@ public class JobEventProcessor : BackgroundService
         else
         {
             _logger.LogInformation("Updating job {JobId} status to {Status}", evt.JobId, job.Status);
-            await jobs.UpdateAsync(job);
+            await jobs.UpdateAsync(AccessScope.Of(job), job);
             _logger.LogInformation("Job {JobId} update complete", evt.JobId);
 
             if (evt.EventType is "worker_error" or "worker.error")
@@ -337,7 +351,7 @@ public class JobEventProcessor : BackgroundService
             await TryDeleteSandboxAsync(scope, job, ct);
     }
 
-    private async Task HandlePrPipelineEventAsync(IServiceScope scope, JobEventMessage evt, CancellationToken ct)
+    private async Task HandlePrPipelineEventAsync(IServiceScope scope, AccessScope accessScope, JobEventMessage evt, CancellationToken ct)
     {
         var prHandler = scope.ServiceProvider.GetRequiredService<PrEventHandler>();
         var jobs = scope.ServiceProvider.GetRequiredService<JobRepository>();
@@ -350,7 +364,7 @@ public class JobEventProcessor : BackgroundService
             return;
         }
 
-        var job = await jobs.GetByIdAsync(evt.JobId);
+        var job = await jobs.GetByIdAsync(accessScope, evt.JobId);
         if (job is null) return;
 
         if (evt.EventType == "pr.merged")
@@ -449,26 +463,26 @@ public class JobEventProcessor : BackgroundService
         }
     }
 
-    private static async Task TryUpdateJobGitAsync(JobEventMessage evt, JobRepository jobs)
+    private static async Task TryUpdateJobGitAsync(AccessScope accessScope, JobEventMessage evt, JobRepository jobs)
     {
-        var job = await jobs.GetByIdAsync(evt.JobId);
+        var job = await jobs.GetByIdAsync(accessScope, evt.JobId);
         if (job is null) return;
 
         JobLifecycle.ApplyGitPush(job, evt.Data);
-        await jobs.UpdateGitFieldsAsync(job);
+        await jobs.UpdateGitFieldsAsync(accessScope, job);
     }
 
-    private static async Task TryApplyJobHandoffAsync(JobEventMessage evt, JobRepository jobs)
+    private static async Task TryApplyJobHandoffAsync(AccessScope accessScope, JobEventMessage evt, JobRepository jobs)
     {
-        var job = await jobs.GetByIdAsync(evt.JobId);
+        var job = await jobs.GetByIdAsync(accessScope, evt.JobId);
         if (job is null) return;
         if (job.Status is JobStatuses.Completed or JobStatuses.Failed or JobStatuses.Cancelled)
             return;
         if (JobLifecycle.ApplyHandoff(job, evt.Data))
-            await jobs.UpdateHandoffFieldsAsync(job);
+            await jobs.UpdateHandoffFieldsAsync(AccessScope.Of(job), job);
     }
 
-    private static async Task TryUpdateJobModelAsync(JobEventMessage evt, JobRepository jobs)
+    private static async Task TryUpdateJobModelAsync(AccessScope scope, JobEventMessage evt, JobRepository jobs)
     {
         using var doc = JsonDocument.Parse(evt.Data ?? "{}");
         string? model = null;
@@ -485,15 +499,15 @@ public class JobEventProcessor : BackgroundService
         if (string.IsNullOrWhiteSpace(model)) return;
 
         var modelId = model.Contains('/') ? model.Split('/').Last() : model;
-        var job = await jobs.GetByIdAsync(evt.JobId);
+        var job = await jobs.GetByIdAsync(scope, evt.JobId);
         if (job is null || job.Model == modelId) return;
 
         job.Model = modelId;
-        await jobs.UpdateAsync(job);
+        await jobs.UpdateAsync(AccessScope.Of(job), job);
     }
 
     /// <summary>Reads message.usage from a "message_end" event and accumulates it onto the job's running totals.</summary>
-    private static async Task TryAccumulateUsageAsync(JobEventMessage evt, JobRepository jobs)
+    private static async Task TryAccumulateUsageAsync(AccessScope scope, JobEventMessage evt, JobRepository jobs)
     {
         try
         {
@@ -510,7 +524,7 @@ public class JobEventProcessor : BackgroundService
             var cacheWriteTokens = Read("cacheWriteTokens");
             if (inputTokens == 0 && outputTokens == 0 && cacheReadTokens == 0 && cacheWriteTokens == 0) return;
 
-            await jobs.IncrementUsageAsync(evt.JobId, inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens);
+            await jobs.IncrementUsageAsync(scope, evt.JobId, inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens);
         }
         catch (JsonException)
         {
@@ -547,7 +561,7 @@ public class JobEventProcessor : BackgroundService
             {
                 job.ResultSummary = summary;
                 var jobs = scope.ServiceProvider.GetRequiredService<JobRepository>();
-                await jobs.UpdateAsync(job);
+                await jobs.UpdateAsync(AccessScope.Of(job), job);
                 _logger.LogInformation("Job {JobId} summary generated: {Summary}", job.Id, summary);
             }
         }

@@ -3,6 +3,17 @@ using Orchestra.Domain.Models;
 
 namespace Orchestra.Data;
 
+/// <summary>
+/// Principals and users.
+///
+/// <para><b>This repository deliberately does not take an <see cref="AccessScope"/>.</b> It is the layer
+/// that <i>constructs</i> one: <c>ICurrentPrincipal</c> resolves a tenant and a principal through these
+/// methods before any scope exists, so requiring a scope here would be circular. Every method instead
+/// takes <c>tenantId</c> explicitly and leads with it, which gives the same predicate — the difference is
+/// only that the compiler cannot enforce it, so this file is small on purpose and stays that way.</para>
+///
+/// <para>Reachable only from tenant/principal resolution. Nothing in the request path should call it.</para>
+/// </summary>
 public class PrincipalRepository
 {
     private readonly IDbConnectionFactory _factory;

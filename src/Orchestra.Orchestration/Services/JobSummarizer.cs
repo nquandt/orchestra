@@ -41,12 +41,15 @@ public class JobSummarizer
 
         try
         {
-            var events = (await _events.GetByJobIdAsync(job.Id)).ToList();
+            // Summarization acts on an already-loaded job.
+            var scope = AccessScope.Of(job);
+
+            var events = (await _events.GetByJobIdAsync(scope, job.Id)).ToList();
             if (events.Count == 0)
                 return job.Status == JobStatuses.Completed ? "✓ Job completed" : $"✗ Job {job.Status}";
 
             // Generate structured summary (stats)
-            var structuredSummary = GenerateStructuredSummary(job, events);
+            var structuredSummary = GenerateStructuredSummary(scope, job, events);
 
             // Generate AI narrative (non-blocking)
             string? taskTitle = null;
@@ -54,7 +57,7 @@ public class JobSummarizer
             {
                 try
                 {
-                    var task = await _tasks.GetByIdAsync(job.TaskId);
+                    var task = await _tasks.GetByIdAsync(scope, job.TaskId);
                     taskTitle = task?.Title;
                 }
                 catch (Exception ex)
@@ -84,7 +87,7 @@ public class JobSummarizer
         }
     }
 
-    private string GenerateStructuredSummary(Job job, List<JobEvent> events)
+    private string GenerateStructuredSummary(AccessScope scope, Job job, List<JobEvent> events)
     {
         var summary = new StringBuilder();
         var outcome = JobLifecycle.AnalyzeOutcome(job, events);
@@ -99,7 +102,7 @@ public class JobSummarizer
         {
             try
             {
-                var task = _tasks.GetByIdAsync(job.TaskId).GetAwaiter().GetResult();
+                var task = _tasks.GetByIdAsync(scope, job.TaskId).GetAwaiter().GetResult();
                 taskTitle = task?.Title ?? "";
             }
             catch { }

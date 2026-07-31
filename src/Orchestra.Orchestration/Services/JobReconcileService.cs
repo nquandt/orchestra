@@ -23,17 +23,20 @@ public class JobReconcileService
         JobEventRepository? jobEvents = null,
         CancellationToken ct = default)
     {
+        // Reconciliation acts on an already-loaded job, so its own tenancy is the scope.
+        var scope = AccessScope.Of(job);
+
         var reconciled = false;
 
         if (string.IsNullOrEmpty(job.GitCommitSha) && JobLifecycle.HydrateGitFromEvents(job, events))
         {
-            await jobs.UpdateGitFieldsAsync(job);
+            await jobs.UpdateGitFieldsAsync(scope, job);
             reconciled = true;
         }
 
         if (JobLifecycle.ReconcileTerminalFromEvents(job, events))
         {
-            await jobs.CompleteWithHandoffAsync(job);
+            await jobs.CompleteWithHandoffAsync(scope, job);
             reconciled = true;
         }
         else if (JobStatuses.Active.Any(s => JobStatuses.Is(job.Status, s))
@@ -42,10 +45,10 @@ public class JobReconcileService
             var sandboxState = await _sandbox.TryGetLifecycleStateAsync(job.ContainerId, ct);
             if (JobLifecycle.ReconcileSandboxStopped(job, sandboxState))
             {
-                await jobs.UpdateAsync(job);
+                await jobs.UpdateAsync(scope, job);
                 if (jobEvents != null)
                 {
-                    await jobEvents.AppendAsync(new JobEvent
+                    await jobEvents.AppendAsync(scope, new JobEvent
                     {
                         Id = Guid.NewGuid().ToString("N")[..12],
                         JobId = job.Id,

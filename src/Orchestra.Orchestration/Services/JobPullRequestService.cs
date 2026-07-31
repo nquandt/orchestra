@@ -51,7 +51,7 @@ public class JobPullRequestService
     {
         if (!ShouldAutoCreate(job, handoffData)) return null;
 
-        var prTitle = await ResolvePrTitleAsync(job, tasks, handoffData, ct);
+        var prTitle = await ResolvePrTitleAsync(AccessScope.Of(job), job, tasks, handoffData, ct);
         return await TryCreateAsync(job, jobs, jobEvents, tasks, prTitle, descriptionOverride: null, automated: true, ct);
     }
 
@@ -65,21 +65,24 @@ public class JobPullRequestService
         bool automated = false,
         CancellationToken ct = default)
     {
+        // The job was loaded through a scope; its events, task, and project share its tenant.
+        var scope = AccessScope.Of(job);
+
         if (!string.IsNullOrEmpty(job.PrUrl))
             return new PullRequestResult(job.PrUrl, null, "existing");
 
         if (string.IsNullOrEmpty(job.GitCommitSha))
         {
-            var events = await jobEvents.GetByJobIdAsync(job.Id);
+            var events = await jobEvents.GetByJobIdAsync(scope, job.Id);
             if (JobLifecycle.HydrateGitFromEvents(job, events))
-                await jobs.UpdateAsync(job);
+                await jobs.UpdateAsync(scope, job);
         }
 
         job.WorkBranch ??= JobSessionKinds.IsRemote(job) ? job.Branch : $"orchestra/{job.Id}";
         if (string.IsNullOrEmpty(job.GitCommitSha))
             return null;
 
-        titleOverride ??= await ResolvePrTitleAsync(job, tasks, handoffData: null, ct);
+        titleOverride ??= await ResolvePrTitleAsync(scope, job, tasks, handoffData: null, ct);
 
         if (RepoBranchResolver.IsDefaultBranch(job.Branch))
             await _jobProjects.ResolveJobBranchAsync(job, job.Branch, ct);
@@ -89,7 +92,7 @@ public class JobPullRequestService
         // clone/source branch for remote sessions, so retarget it for the PR).
         if (JobSessionKinds.IsRemote(job) && string.Equals(job.WorkBranch, job.Branch, StringComparison.OrdinalIgnoreCase))
         {
-            var resolved = await _jobProjects.ResolveDefaultBranchAsync(job.RepoUrl, job.ProjectId, job.CredentialName, ct);
+            var resolved = await _jobProjects.ResolveDefaultBranchAsync(scope, job.RepoUrl, job.ProjectId, job.CredentialName, ct);
             if (string.Equals(resolved.Branch, job.WorkBranch, StringComparison.OrdinalIgnoreCase))
             {
                 _logger.LogWarning("Remote session {JobId}: branch {Branch} is the default branch — cannot open PR", job.Id, job.Branch);
@@ -112,7 +115,7 @@ public class JobPullRequestService
 
             job.WorkBranch ??= $"orchestra/{job.Id}";
 
-            await jobEvents.AppendAsync(new JobEvent
+            await jobEvents.AppendAsync(scope, new JobEvent
             {
                 Id = Guid.NewGuid().ToString("N")[..12],
                 JobId = job.Id,
@@ -140,7 +143,7 @@ public class JobPullRequestService
                 job.PrProvider = result.Provider;
                 job.PrStatus = "open";
                 job.PrStatusCheckedAt = DateTime.UtcNow;
-                await jobs.UpdateAsync(job);
+                await jobs.UpdateAsync(scope, job);
             }
 
             _logger.LogInformation("Created PR for job {JobId}: {Url}", job.Id, result.Url);
@@ -149,7 +152,7 @@ public class JobPullRequestService
         catch (Exception ex)
         {
             _logger.LogError(ex, "Failed to create PR for job {JobId}", job.Id);
-            await jobEvents.AppendAsync(new JobEvent
+            await jobEvents.AppendAsync(scope, new JobEvent
             {
                 Id = Guid.NewGuid().ToString("N")[..12],
                 JobId = job.Id,
@@ -174,11 +177,13 @@ public class JobPullRequestService
         string? descriptionOverride = null,
         CancellationToken ct = default)
     {
+        var scope = AccessScope.Of(job);
+
         var snapshot = job.GetRepos();
         if (snapshot.Count == 0) return snapshot;
 
         // Which repos actually pushed? The worker tags multi-repo git events with `repo`.
-        var events = await jobEvents.GetByJobIdAsync(job.Id);
+        var events = await jobEvents.GetByJobIdAsync(scope, job.Id);
         var pushedByRepo = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         foreach (var evt in events.Where(e => e.EventType == "git.branch-pushed"))
         {
@@ -194,7 +199,7 @@ public class JobPullRequestService
             catch { /* malformed event data — ignore */ }
         }
 
-        var title = titleOverride ?? await ResolvePrTitleAsync(job, tasks: null, handoffData: null, ct);
+        var title = titleOverride ?? await ResolvePrTitleAsync(scope, job, tasks: null, handoffData: null, ct);
         var updated = new List<JobRepo>(snapshot);
         var changed = false;
 
@@ -204,7 +209,7 @@ public class JobPullRequestService
             if (!string.IsNullOrEmpty(repo.PrUrl)) continue;               // already has a PR
             if (!pushedByRepo.TryGetValue(repo.Name, out var sha)) continue; // no commits pushed
 
-            var target = await _jobProjects.ResolveDefaultBranchAsync(repo.Url, job.ProjectId, repo.CredentialName ?? job.CredentialName, ct);
+            var target = await _jobProjects.ResolveDefaultBranchAsync(scope, repo.Url, job.ProjectId, repo.CredentialName ?? job.CredentialName, ct);
             if (string.Equals(target.Branch, repo.Branch, StringComparison.OrdinalIgnoreCase))
             {
                 _logger.LogWarning("Job {JobId} repo {Repo}: work branch is the default branch — skipping PR", job.Id, repo.Name);
@@ -241,7 +246,7 @@ public class JobPullRequestService
                 updated[i] = repo with { PrUrl = result.Url };
                 changed = true;
 
-                await jobEvents.AppendAsync(new JobEvent
+                await jobEvents.AppendAsync(scope, new JobEvent
                 {
                     Id = Guid.NewGuid().ToString("N")[..12],
                     JobId = job.Id,
@@ -279,12 +284,13 @@ public class JobPullRequestService
         if (changed)
         {
             job.SetRepos(updated);
-            await jobs.UpdateAsync(job);
+            await jobs.UpdateAsync(scope, job);
         }
         return updated;
     }
 
     private static async Task<string> ResolvePrTitleAsync(
+        AccessScope scope,
         Job job,
         TaskRepository? tasks,
         string? handoffData,
@@ -293,7 +299,7 @@ public class JobPullRequestService
         string? taskTitle = null;
         if (tasks is not null && !string.IsNullOrEmpty(job.TaskId))
         {
-            var task = await tasks.GetByIdAsync(job.TaskId);
+            var task = await tasks.GetByIdAsync(scope, job.TaskId);
             taskTitle = task?.Title;
         }
 

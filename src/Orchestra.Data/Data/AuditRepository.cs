@@ -17,8 +17,9 @@ public class AuditRepository
     /// <summary>
     /// Append an audit event to the tenant-scoped log.
     /// </summary>
-    public async Task AppendAsync(AuditEvent e)
+    public async Task AppendAsync(AccessScope scope, AuditEvent e)
     {
+        e.TenantId = scope.TenantId;
         using var conn = _factory.CreateConnection();
         await conn.ExecuteAsync("""
             INSERT INTO AuditEvents (Id, TenantId, OccurredAt, ActorType, ActorId, Action, SubjectType, SubjectId, BeforeJson, AfterJson, Origin)
@@ -31,16 +32,15 @@ public class AuditRepository
     /// Always filters by TenantId first — the leading predicate that makes cross-tenant leaks impossible.
     /// </summary>
     public async Task<IEnumerable<AuditEvent>> ListAsync(
-        string tenantId,
+        AccessScope scope,
         string? subjectType = null,
         string? subjectId = null,
         string? actorId = null,
         DateTime? since = null,
         DateTime? until = null)
     {
-        var sql = "SELECT * FROM AuditEvents WHERE TenantId = @TenantId";
-        var parameters = new { TenantId = tenantId };
-        var dynamicParams = new DynamicParameters(parameters);
+        var sql = $"SELECT * FROM AuditEvents {ScopeSql.Where()}";
+        var dynamicParams = ScopeSql.Params(scope);
 
         if (!string.IsNullOrEmpty(subjectType))
         {

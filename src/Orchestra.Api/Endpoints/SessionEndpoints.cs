@@ -31,20 +31,20 @@ public static class SessionEndpoints
             TaskRepository tasks,
             ICurrentPrincipal currentPrincipal,
             IAgentJobContext agentContext,
-            SpendLimitEnforcer spendLimits) =>
+            SpendLimitEnforcer spendLimits,
+            IRequestScope scopes) =>
         {
+            var scope = await scopes.GetAsync();
+            if (scope is null) return Results.Unauthorized();
+
             if (CapabilityGuard.Require(agentContext, Capabilities.SessionStart) is { } capError) return capError;
 
             // Same enforcement point as job creation: before a sandbox exists. A session is a Jobs
             // row, so it draws on exactly the same budget.
             var principalForCaps = await currentPrincipal.GetAsync(default);
-            var capTenantId = agentContext.Current?.TenantId ?? principalForCaps?.Tenant.Id;
-            if (capTenantId is not null)
-            {
-                var actorId = agentContext.Current?.AgentPrincipalId ?? principalForCaps?.Principal.Id;
-                if (await spendLimits.CheckAsync(capTenantId, actorId) is { } breach)
-                    return SpendLimitEnforcer.ToResult(breach);
-            }
+            var actorId = agentContext.Current?.AgentPrincipalId ?? principalForCaps?.Principal.Id;
+            if (await spendLimits.CheckAsync(scope, actorId) is { } breach)
+                return SpendLimitEnforcer.ToResult(breach);
 
             // Repo resolution (web-portal-agent.md Phase W3/W4): RepoIds (registry) wins,
             // then the CLI's RepoUrl; neither = a repo-less session (no clone, no git
@@ -58,7 +58,7 @@ public static class SessionEndpoints
                 var credentials = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 foreach (var repoId in req.RepoIds.Distinct())
                 {
-                    var repo = await repos.GetByIdAsync(repoId);
+                    var repo = await repos.GetByIdAsync(scope, repoId);
                     if (repo is null)
                         return Results.BadRequest(new ErrorResponse($"Unknown repo id '{repoId}'"));
                     repoSnapshot.Add(new JobRepo(repo.Name, repo.Url, req.Branch?.Trim() ?? "", repo.CredentialName, repo.Description));
@@ -98,7 +98,7 @@ public static class SessionEndpoints
                 CreatedBy = "remote-session",
                 Status = TaskStatuses.Ready,
             };
-            await tasks.CreateAsync(syntheticTask);
+            await tasks.CreateAsync(scope, syntheticTask);
 
             var session = new Job
             {
@@ -118,12 +118,12 @@ public static class SessionEndpoints
                 Status = JobStatuses.Queued,
                 SessionKind = JobSessionKinds.Remote,
             };
-            await jobs.CreateAsync(session);
+            await jobs.CreateAsync(scope, session);
 
             syntheticTask.AssignedJobId = session.Id;
             syntheticTask.Status = TaskStatuses.Assigned;
             syntheticTask.StartedAt ??= DateTime.UtcNow;
-            await tasks.UpdateAsync(syntheticTask);
+            await tasks.UpdateAsync(scope, syntheticTask);
             await jobProjects.EnsureProjectForJobAsync(session);
 
             provisioner.StartProvisioning(session.Id);
@@ -133,16 +133,22 @@ public static class SessionEndpoints
             .Produces<SessionResponse>(StatusCodes.Status201Created)
             .Produces<ErrorResponse>(StatusCodes.Status400BadRequest);
 
-        app.MapGet("/api/sessions", async (JobRepository jobs) =>
+        app.MapGet("/api/sessions", async (JobRepository jobs, IRequestScope scopes) =>
         {
-            var list = await jobs.ListOrderedAsync(includeArchived: false);
-            return list.Where(JobSessionKinds.IsRemote).Select(s => new SessionResponse(s));
+            var scope = await scopes.GetAsync();
+            if (scope is null) return Results.Unauthorized();
+
+            var list = await jobs.ListOrderedAsync(scope, includeArchived: false);
+            return Results.Ok(list.Where(JobSessionKinds.IsRemote).Select(s => new SessionResponse(s)));
         })
             .Produces<IEnumerable<SessionResponse>>();
 
-        app.MapGet("/api/sessions/{id}", async (string id, JobRepository jobs) =>
+        app.MapGet("/api/sessions/{id}", async (string id, JobRepository jobs, IRequestScope scopes) =>
         {
-            var session = await GetSessionAsync(id, jobs);
+            var scope = await scopes.GetAsync();
+            if (scope is null) return Results.Unauthorized();
+
+            var session = await GetSessionAsync(scope, id, jobs);
             return session is null ? Results.NotFound() : Results.Ok(new SessionResponse(session));
         })
             .Produces<SessionResponse>()
@@ -153,14 +159,22 @@ public static class SessionEndpoints
             string? since,
             JobRepository jobs,
             JobEventRepository events,
+            IRequestScope scopes,
             HttpContext ctx) =>
         {
-            if (await GetSessionAsync(id, jobs) is null)
+            var scope = await scopes.GetAsync();
+            if (scope is null)
+            {
+                ctx.Response.StatusCode = StatusCodes.Status401Unauthorized;
+                return;
+            }
+
+            if (await GetSessionAsync(scope, id, jobs) is null)
             {
                 ctx.Response.StatusCode = StatusCodes.Status404NotFound;
                 return;
             }
-            await JobEndpoints.StreamJobEventsAsync(ctx, id, since, jobs, events);
+            await JobEndpoints.StreamJobEventsAsync(ctx, scope, id, since, jobs, events);
         });
 
         // Persisted event history — attach replays this through the client-side
@@ -168,10 +182,14 @@ public static class SessionEndpoints
         app.MapGet("/api/sessions/{id}/event-log", async (
             string id,
             JobRepository jobs,
-            JobEventRepository jobEvents) =>
+            JobEventRepository jobEvents,
+            IRequestScope scopes) =>
         {
-            if (await GetSessionAsync(id, jobs) is null) return Results.NotFound();
-            var events = await jobEvents.GetByJobIdAsync(id);
+            var scope = await scopes.GetAsync();
+            if (scope is null) return Results.Unauthorized();
+
+            if (await GetSessionAsync(scope, id, jobs) is null) return Results.NotFound();
+            var events = await jobEvents.GetByJobIdAsync(scope, id);
             return Results.Ok(events.Select(e => new JobEventLogEntryDto(
                 e.Id, e.JobId, e.EventType, e.Data, e.CreatedAt)));
         })
@@ -182,10 +200,14 @@ public static class SessionEndpoints
             string id,
             SteerRequest req,
             [FromServices] ServiceBusClient? sbClient,
-            JobRepository jobs) =>
+            JobRepository jobs,
+            IRequestScope scopes) =>
         {
-            if (await GetSessionAsync(id, jobs) is null) return Results.NotFound();
-            return await JobEndpoints.SendJobCommandAsync(id, new { type = "follow_up", text = req.Text, origin = req.Origin }, sbClient, jobs, "follow_up");
+            var scope = await scopes.GetAsync();
+            if (scope is null) return Results.Unauthorized();
+
+            if (await GetSessionAsync(scope, id, jobs) is null) return Results.NotFound();
+            return await JobEndpoints.SendJobCommandAsync(scope, id, new { type = "follow_up", text = req.Text, origin = req.Origin }, sbClient, jobs, "follow_up");
         });
 
         // Add a repo to a running session (web-portal-agent.md Phase W5). Registry-only:
@@ -195,16 +217,20 @@ public static class SessionEndpoints
             AddSessionRepoRequest req,
             JobRepository jobs,
             RepoRepository repos,
-            [FromServices] ServiceBusClient? sbClient) =>
+            [FromServices] ServiceBusClient? sbClient,
+            IRequestScope scopes) =>
         {
-            var session = await GetSessionAsync(id, jobs);
+            var scope = await scopes.GetAsync();
+            if (scope is null) return Results.Unauthorized();
+
+            var session = await GetSessionAsync(scope, id, jobs);
             if (session is null) return Results.NotFound();
             if (string.IsNullOrWhiteSpace(session.Branch))
                 return Results.BadRequest(new ErrorResponse("Can't add a repo to a repo-less session — start a session with a repo first."));
             if (string.IsNullOrWhiteSpace(req.RepoId))
                 return Results.BadRequest(new ErrorResponse("repoId is required"));
 
-            var repo = await repos.GetByIdAsync(req.RepoId);
+            var repo = await repos.GetByIdAsync(scope, req.RepoId);
             if (repo is null)
                 return Results.BadRequest(new ErrorResponse($"Unknown repo id '{req.RepoId}'"));
 
@@ -232,7 +258,7 @@ public static class SessionEndpoints
 
             manifest.Add(new JobRepo(repo.Name, repo.Url, session.Branch, repo.CredentialName, repo.Description));
             session.SetRepos(manifest);
-            await jobs.UpdateAsync(session);
+            await jobs.UpdateAsync(scope, session);
 
             // Tell the worker to clone it before the next turn.
             if (sbClient is not null)
@@ -269,9 +295,13 @@ public static class SessionEndpoints
             string id,
             JobRepository jobs,
             JobEventPublisher eventPublisher,
-            [FromServices] ServiceBusClient? sbClient) =>
+            [FromServices] ServiceBusClient? sbClient,
+            IRequestScope scopes) =>
         {
-            var session = await GetSessionAsync(id, jobs);
+            var scope = await scopes.GetAsync();
+            if (scope is null) return Results.Unauthorized();
+
+            var session = await GetSessionAsync(scope, id, jobs);
             if (session is null) return Results.NotFound();
 
             var shouldSendCancelCommand = session.Status is JobStatuses.Running or JobStatuses.Paused or JobStatuses.WaitingHuman;
@@ -308,9 +338,13 @@ public static class SessionEndpoints
             JobEventRepository jobEvents,
             TaskRepository tasks,
             JobPullRequestService prService,
-            ILogger<Program> logger) =>
+            ILogger<Program> logger,
+            IRequestScope scopes) =>
         {
-            var session = await GetSessionAsync(id, jobs);
+            var scope = await scopes.GetAsync();
+            if (scope is null) return Results.Unauthorized();
+
+            var session = await GetSessionAsync(scope, id, jobs);
             if (session is null) return Results.NotFound();
 
             if (string.IsNullOrWhiteSpace(session.RepoUrl))
@@ -351,9 +385,9 @@ public static class SessionEndpoints
     }
 
     /// <summary>Resolve an id to a remote session; autonomous jobs are invisible here.</summary>
-    private static async Task<Job?> GetSessionAsync(string id, JobRepository jobs)
+    private static async Task<Job?> GetSessionAsync(AccessScope scope, string id, JobRepository jobs)
     {
-        var record = await jobs.GetByIdAsync(id);
+        var record = await jobs.GetByIdAsync(scope, id);
         return record is not null && JobSessionKinds.IsRemote(record) ? record : null;
     }
 

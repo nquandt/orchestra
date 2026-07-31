@@ -19,16 +19,17 @@ public class TaskRepositoryListTests
     {
         var factory = new SqliteConnectionFactory();
         var repo = new TaskRepository(factory);
+        var scope = AccessScope.SystemForTeam("t-tenant", "t-team");
 
-        await repo.CreateAsync(new AgentTask { Id = "t-ready", Title = "Ready", Status = TaskStatuses.Ready });
-        await repo.CreateAsync(new AgentTask { Id = "t-done", Title = "Done", Status = "5" });
+        await repo.CreateAsync(scope, new AgentTask { Id = "t-ready", Title = "Ready", Status = TaskStatuses.Ready });
+        await repo.CreateAsync(scope, new AgentTask { Id = "t-done", Title = "Done", Status = "5" });
 
-        var completed = (await repo.ListAsync(status: "completed")).ToList();
+        var completed = (await repo.ListAsync(scope, status: "completed")).ToList();
         Assert.Single(completed);
         Assert.Equal("t-done", completed[0].Id);
         Assert.Equal(TaskStatuses.Completed, completed[0].Status);
 
-        var ready = (await repo.ListAsync(status: "Ready")).ToList();
+        var ready = (await repo.ListAsync(scope, status: "Ready")).ToList();
         Assert.Single(ready);
         Assert.Equal("t-ready", ready[0].Id);
     }
@@ -43,6 +44,8 @@ public class TaskRepositoryListTests
             conn.Execute("""
                 CREATE TABLE Tasks (
                     Id TEXT PRIMARY KEY,
+                    TenantId TEXT NOT NULL,
+                    TeamId TEXT NOT NULL,
                     ProjectId TEXT NOT NULL,
                     ParentId TEXT,
                     AssignedJobId TEXT,

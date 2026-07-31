@@ -49,7 +49,7 @@ public class AgentIdentityReconciler
     }
 
     public async Task<ReconcileResult> ReconcileAsync(
-        string tenantId,
+        AccessScope scope,
         DeclarationOrigin origin,
         IReadOnlyList<AgentIdentityDeclaration> declarations,
         string? actorPrincipalId,
@@ -77,7 +77,7 @@ public class AgentIdentityReconciler
                 warnings.Add(placement.Warning!);
                 _logger.LogWarning(
                     "Agent identity declaration ignored for tenant {TenantId} from {RepoUrl}: {Reason}",
-                    tenantId, origin.RepoUrl, placement.Warning);
+                    scope.TenantId, origin.RepoUrl, placement.Warning);
                 continue;
             }
 
@@ -96,7 +96,7 @@ public class AgentIdentityReconciler
 
         foreach (var declaration in honoured)
         {
-            var existing = await _identities.GetBySlugAsync(tenantId, declaration.Slug);
+            var existing = await _identities.GetBySlugAsync(scope, declaration.Slug);
             var sourceRef = AgentSourceRef.Format(origin.RepoUrl, origin.CommitSha, declaration.SourcePath);
             var caps = Capabilities.Normalize(declaration.Capabilities).Known;
 
@@ -104,7 +104,7 @@ public class AgentIdentityReconciler
             {
                 var principal = new Principal
                 {
-                    TenantId = tenantId,
+                    TenantId = scope.TenantId,
                     Kind = PrincipalKinds.Agent,
                     DisplayName = string.IsNullOrWhiteSpace(declaration.Name) ? declaration.Slug : declaration.Name,
                     Enabled = true,
@@ -113,7 +113,7 @@ public class AgentIdentityReconciler
                 var identity = new AgentIdentity
                 {
                     PrincipalId = principal.Id,
-                    TenantId = tenantId,
+                    TenantId = scope.TenantId,
                     Slug = declaration.Slug,
                     OwnerTeamId = ResolveOwnerTeam(declaration),
                     Source = AgentIdentitySources.Declared,
@@ -122,11 +122,11 @@ public class AgentIdentityReconciler
                 };
                 identity.SetCapabilities(caps);
 
-                await _identities.CreateAsync(principal, identity);
-                await ReplaceGrantsAsync(tenantId, identity.PrincipalId, declaration, origin, actorPrincipalId);
-                await ApplyLimitsAsync(tenantId, identity.PrincipalId, declaration, actorPrincipalId);
+                await _identities.CreateAsync(scope, principal, identity);
+                await ReplaceGrantsAsync(scope, identity.PrincipalId, declaration, origin, actorPrincipalId);
+                await ApplyLimitsAsync(scope, identity.PrincipalId, declaration, actorPrincipalId);
 
-                await AuditAsync(tenantId, actorPrincipalId, AuditActions.AgentIdentityCreated,
+                await AuditAsync(scope, actorPrincipalId, AuditActions.AgentIdentityCreated,
                     identity.PrincipalId, before: null,
                     after: new { identity.Slug, Capabilities = caps.OrderBy(c => c), identity.SourceRef });
 
@@ -161,16 +161,16 @@ public class AgentIdentityReconciler
             existing.SetCapabilities(caps);
             existing.Enabled = true;
 
-            await _identities.UpdateAsync(existing);
+            await _identities.UpdateAsync(scope, existing);
             if (wasDisabled)
-                await _identities.SetEnabledAsync(tenantId, existing.PrincipalId, true);
+                await _identities.SetEnabledAsync(scope, existing.PrincipalId, true);
 
-            await ReplaceGrantsAsync(tenantId, existing.PrincipalId, declaration, origin, actorPrincipalId);
-            await ApplyLimitsAsync(tenantId, existing.PrincipalId, declaration, actorPrincipalId);
+            await ReplaceGrantsAsync(scope, existing.PrincipalId, declaration, origin, actorPrincipalId);
+            await ApplyLimitsAsync(scope, existing.PrincipalId, declaration, actorPrincipalId);
 
             if (capsChanged)
             {
-                await AuditAsync(tenantId, actorPrincipalId, AuditActions.AgentCapabilitiesChanged,
+                await AuditAsync(scope, actorPrincipalId, AuditActions.AgentCapabilitiesChanged,
                     existing.PrincipalId,
                     before: new { Capabilities = previousCaps.OrderBy(c => c) },
                     after: new { Capabilities = caps.OrderBy(c => c), existing.SourceRef });
@@ -178,7 +178,7 @@ public class AgentIdentityReconciler
 
             if (wasDisabled)
             {
-                await AuditAsync(tenantId, actorPrincipalId, AuditActions.AgentEnabled,
+                await AuditAsync(scope, actorPrincipalId, AuditActions.AgentEnabled,
                     existing.PrincipalId, before: null, after: new { existing.Slug, Reason = "redeclared" });
             }
 
@@ -187,20 +187,20 @@ public class AgentIdentityReconciler
 
         // Identities this repo used to declare and no longer does.
         var honouredSlugs = honoured.Select(d => d.Slug).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        var previouslyDeclared = await _identities.ListDeclaredByRepoAsync(tenantId, origin.RepoUrl);
+        var previouslyDeclared = await _identities.ListDeclaredByRepoAsync(scope, origin.RepoUrl);
         foreach (var stale in previouslyDeclared)
         {
             if (honouredSlugs.Contains(stale.Slug) || !stale.Enabled) continue;
 
-            await _identities.SetEnabledAsync(tenantId, stale.PrincipalId, false);
-            await AuditAsync(tenantId, actorPrincipalId, AuditActions.AgentDisabled,
+            await _identities.SetEnabledAsync(scope, stale.PrincipalId, false);
+            await AuditAsync(scope, actorPrincipalId, AuditActions.AgentDisabled,
                 stale.PrincipalId,
                 before: new { Capabilities = stale.GetCapabilities().OrderBy(c => c), stale.SourceRef },
                 after: new { Reason = "declaration removed from repo", origin.RepoUrl });
 
             _logger.LogInformation(
                 "Disabled agent identity {Slug} for tenant {TenantId}: declaration removed from {RepoUrl}",
-                stale.Slug, tenantId, origin.RepoUrl);
+                stale.Slug, scope.TenantId, origin.RepoUrl);
             disabled.Add(stale.Slug);
         }
 
@@ -222,7 +222,7 @@ public class AgentIdentityReconciler
     /// narrowing a declaration would leave the old, wider grant in place.
     /// </summary>
     private async Task ReplaceGrantsAsync(
-        string tenantId,
+        AccessScope scope,
         string agentPrincipalId,
         AgentIdentityDeclaration declaration,
         DeclarationOrigin origin,
@@ -237,7 +237,7 @@ public class AgentIdentityReconciler
 
         var grant = new AgentGrant
         {
-            TenantId = tenantId,
+            TenantId = scope.TenantId,
             AgentPrincipalId = agentPrincipalId,
             ScopeType = declaration.Scope.ToLowerInvariant(),
             ScopeId = scopeId,
@@ -248,7 +248,7 @@ public class AgentIdentityReconciler
         // Reconciliation runs on every repo sync, so writing an audit event unconditionally would
         // bury real authority changes under a stream of no-op entries — and an append-only log that
         // nobody can read is not evidence. Compare first, and record only actual changes.
-        var existing = (await _identities.ListGrantsAsync(tenantId, agentPrincipalId)).ToList();
+        var existing = (await _identities.ListGrantsAsync(scope, agentPrincipalId)).ToList();
         var unchanged = existing.Count == 1
             && string.Equals(existing[0].ScopeType, grant.ScopeType, StringComparison.OrdinalIgnoreCase)
             && string.Equals(existing[0].ScopeId, grant.ScopeId, StringComparison.Ordinal)
@@ -256,23 +256,23 @@ public class AgentIdentityReconciler
 
         if (unchanged) return;
 
-        await _identities.ReplaceGrantsAsync(tenantId, agentPrincipalId, [grant]);
+        await _identities.ReplaceGrantsAsync(scope, agentPrincipalId, [grant]);
 
         foreach (var revoked in existing)
         {
-            await AuditAsync(tenantId, actorPrincipalId, AuditActions.AgentGrantRevoked,
+            await AuditAsync(scope, actorPrincipalId, AuditActions.AgentGrantRevoked,
                 agentPrincipalId,
                 before: new { revoked.ScopeType, revoked.ScopeId, revoked.Role },
                 after: null);
         }
 
-        await AuditAsync(tenantId, actorPrincipalId, AuditActions.AgentGrantIssued,
+        await AuditAsync(scope, actorPrincipalId, AuditActions.AgentGrantIssued,
             agentPrincipalId, before: null,
             after: new { grant.ScopeType, grant.ScopeId, grant.Role, Source = origin.RepoUrl });
     }
 
     private async Task ApplyLimitsAsync(
-        string tenantId,
+        AccessScope scope,
         string agentPrincipalId,
         AgentIdentityDeclaration declaration,
         string? actorPrincipalId)
@@ -281,7 +281,7 @@ public class AgentIdentityReconciler
 
         var limit = new SpendLimit
         {
-            TenantId = tenantId,
+            TenantId = scope.TenantId,
             SubjectType = SpendSubjectTypes.Principal,
             SubjectId = agentPrincipalId,
             PeriodDays = declaration.PeriodDays ?? 30,
@@ -292,7 +292,7 @@ public class AgentIdentityReconciler
         };
 
         // Same reason as grants: only record a real change, so the audit log stays readable.
-        var existing = (await _identities.ListApplicableAsync(tenantId, agentPrincipalId))
+        var existing = (await _identities.ListApplicableAsync(scope, agentPrincipalId))
             .FirstOrDefault(l =>
                 string.Equals(l.SubjectType, SpendSubjectTypes.Principal, StringComparison.OrdinalIgnoreCase)
                 && string.Equals(l.SubjectId, agentPrincipalId, StringComparison.Ordinal));
@@ -306,8 +306,8 @@ public class AgentIdentityReconciler
 
         if (unchanged) return;
 
-        await _identities.UpsertLimitAsync(limit);
-        await AuditAsync(tenantId, actorPrincipalId,
+        await _identities.UpsertLimitAsync(scope, limit);
+        await AuditAsync(scope, actorPrincipalId,
             existing is null ? AuditActions.SpendLimitCreated : AuditActions.SpendLimitChanged,
             agentPrincipalId,
             before: existing is null
@@ -317,12 +317,12 @@ public class AgentIdentityReconciler
     }
 
     private async Task AuditAsync(
-        string tenantId, string? actorPrincipalId, string action,
+        AccessScope scope, string? actorPrincipalId, string action,
         string subjectId, object? before, object? after)
     {
-        await _audit.AppendAsync(new AuditEvent
+        await _audit.AppendAsync(scope, new AuditEvent
         {
-            TenantId = tenantId,
+            TenantId = scope.TenantId,
             ActorType = actorPrincipalId is null ? ActorTypes.System : ActorTypes.User,
             ActorId = actorPrincipalId ?? SystemActors.Reconciler,
             Action = action,

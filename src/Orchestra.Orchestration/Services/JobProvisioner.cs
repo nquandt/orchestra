@@ -19,6 +19,7 @@ public class JobProvisioner
     private readonly ISandboxService _sandbox;
     private readonly JobTokenService _jobTokens;
     private readonly JobCapabilityResolver _capabilities;
+    private readonly ISystemScopeFactory _scopes;
     private readonly ILogger<JobProvisioner> _logger;
 
     public JobProvisioner(
@@ -30,6 +31,7 @@ public class JobProvisioner
         ISandboxService sandbox,
         JobTokenService jobTokens,
         JobCapabilityResolver capabilities,
+        ISystemScopeFactory scopes,
         ILogger<JobProvisioner> logger)
     {
         _jobs = jobs;
@@ -40,18 +42,23 @@ public class JobProvisioner
         _sandbox = sandbox;
         _jobTokens = jobTokens;
         _capabilities = capabilities;
+        _scopes = scopes;
         _logger = logger;
     }
 
     public async Task ProvisionAsync(string jobId, CancellationToken ct = default)
     {
-        var job = await _jobs.GetByIdAsync(jobId);
+        // Provisioning is driven by a queue message carrying only an id, so the tenant is resolved first.
+        var scope = await _scopes.ForJobAsync(jobId);
+        if (scope is null) return;
+
+        var job = await _jobs.GetByIdAsync(scope, jobId);
         if (job is null) return;
 
         try
         {
             job.Status = JobStatuses.Provisioning;
-            await _jobs.UpdateAsync(job);
+            await _jobs.UpdateAsync(scope, job);
 
             // Repo-less sessions have no repo/branch — nothing to resolve or clone.
             if (!string.IsNullOrWhiteSpace(job.RepoUrl) && RepoBranchResolver.IsDefaultBranch(job.Branch))
@@ -69,7 +76,7 @@ public class JobProvisioner
             job.ContainerHost = info.Host;
             job.ContainerPort = info.Port;
 
-            await _events.AppendAsync(new JobEvent
+            await _events.AppendAsync(scope, new JobEvent
             {
                 Id = Guid.NewGuid().ToString("N")[..12],
                 JobId = job.Id,
@@ -82,9 +89,9 @@ public class JobProvisioner
 
             job.Status = JobStatuses.Running;
             job.StartedAt = DateTime.UtcNow;
-            await _jobs.UpdateAsync(job);
+            await _jobs.UpdateAsync(scope, job);
 
-            await _events.AppendAsync(new JobEvent
+            await _events.AppendAsync(scope, new JobEvent
             {
                 Id = Guid.NewGuid().ToString("N")[..12],
                 JobId = job.Id,
@@ -101,7 +108,7 @@ public class JobProvisioner
             job.Status = JobStatuses.Failed;
             job.ErrorMessage = ex.Message;
             job.CompletedAt = DateTime.UtcNow;
-            await _jobs.UpdateAsync(job);
+            await _jobs.UpdateAsync(scope, job);
             await TaskLifecycle.SyncFromJobAsync(_tasks, job);
         }
     }
@@ -125,8 +132,9 @@ public class JobProvisioner
             return null;
         }
 
-        // Until phase 5 threads AccessScope through the data layer, a job's tenant comes from its
-        // row, which carries the transitional default when nothing set it explicitly (debt D-1).
+        // The job's tenant is now written explicitly at creation (phase 5 removed the transitional
+        // column default that used to supply it). A job with no tenant is a bug, not a default — it
+        // gets no token rather than a token pinned to a guessed tenant.
         var tenantId = job.TenantId;
         if (string.IsNullOrEmpty(tenantId))
         {
@@ -134,7 +142,8 @@ public class JobProvisioner
             return null;
         }
 
-        var resolved = await _capabilities.ResolveAsync(tenantId, job, ct);
+        var scope = AccessScope.Of(job);
+        var resolved = await _capabilities.ResolveAsync(scope, job, ct);
         if (resolved is null)
         {
             _logger.LogError("Job {JobId}: could not resolve an agent identity — cannot mint a job token", job.Id);
@@ -143,7 +152,7 @@ public class JobProvisioner
 
         var token = _jobTokens.Mint(tenantId, job.Id, resolved.AgentPrincipalId, resolved.Capabilities);
 
-        await _events.AppendAsync(new JobEvent
+        await _events.AppendAsync(scope, new JobEvent
         {
             Id = Guid.NewGuid().ToString("N")[..12],
             JobId = job.Id,

@@ -17,6 +17,7 @@ public class PrEventHandler
     private readonly JobEventPublisher _publisher;
     private readonly FailureFollowUpService _failureFollowUps;
     private readonly ReviewFollowUpService _reviewFollowUps;
+    private readonly ISystemScopeFactory _scopes;
     private readonly IConfiguration _config;
     private readonly ILogger<PrEventHandler> _logger;
 
@@ -26,6 +27,7 @@ public class PrEventHandler
         JobEventPublisher publisher,
         FailureFollowUpService failureFollowUps,
         ReviewFollowUpService reviewFollowUps,
+        ISystemScopeFactory scopes,
         IConfiguration config,
         ILogger<PrEventHandler> logger)
     {
@@ -34,6 +36,7 @@ public class PrEventHandler
         _publisher = publisher;
         _failureFollowUps = failureFollowUps;
         _reviewFollowUps = reviewFollowUps;
+        _scopes = scopes;
         _config = config;
         _logger = logger;
     }
@@ -49,12 +52,14 @@ public class PrEventHandler
         JobEventRepository events,
         CancellationToken ct = default)
     {
+        var scope = AccessScope.Of(job);
+
         job.PrUrl = result.Url;
         job.PrId = result.PrId;
         job.PrProvider = result.Provider;
         job.PrStatus = "open";
         job.PrStatusCheckedAt = DateTime.UtcNow;
-        await jobs.UpdateAsync(job);
+        await jobs.UpdateAsync(scope, job);
 
         if (!string.IsNullOrEmpty(job.TaskId))
         {
@@ -78,7 +83,15 @@ public class PrEventHandler
         JobEventRepository events,
         CancellationToken ct = default)
     {
-        var job = await jobs.GetByIdAsync(jobId);
+        // A Service Bus message carries only an id, so the tenant must be resolved before the read.
+        var scope = await _scopes.ForJobAsync(jobId);
+        if (scope is null)
+        {
+            _logger.LogWarning("pr.status-check: job {JobId} not found", jobId);
+            return;
+        }
+
+        var job = await jobs.GetByIdAsync(scope, jobId);
         if (job is null)
         {
             _logger.LogWarning("pr.status-check: job {JobId} not found", jobId);
@@ -91,7 +104,7 @@ public class PrEventHandler
             return;
         }
 
-        await jobs.UpdateAsync(job);
+        await jobs.UpdateAsync(scope, job);
 
         if (job.PrStatus is "merged" or "closed")
             return;
@@ -125,11 +138,11 @@ public class PrEventHandler
         var previous = job.PrStatus;
         job.PrStatus = status.State;
         job.PrStatusCheckedAt = DateTime.UtcNow;
-        await jobs.UpdateAsync(job);
+        await jobs.UpdateAsync(scope, job);
 
         if (status.State == previous)
         {
-            await AppendEventAsync(events, job.Id, "pr.status-checked", new
+            await AppendEventAsync(events, scope, job.Id, "pr.status-checked", new
             {
                 jobId = job.Id,
                 prId = job.PrId,
@@ -144,7 +157,7 @@ public class PrEventHandler
             await OnPrClosedAsync(job, jobs, tasks, events, ct);
         else
         {
-            await AppendEventAsync(events, job.Id, "pr.status-checked", new
+            await AppendEventAsync(events, scope, job.Id, "pr.status-checked", new
             {
                 jobId = job.Id,
                 prId = job.PrId,
@@ -160,10 +173,12 @@ public class PrEventHandler
         JobEventRepository events,
         CancellationToken ct = default)
     {
+        var scope = AccessScope.Of(job);
+
         job.PrStatus = "merged";
         job.PrStatusCheckedAt = DateTime.UtcNow;
-        await jobs.UpdateAsync(job);
-        await AppendEventAsync(events, job.Id, "pr.merged", new
+        await jobs.UpdateAsync(scope, job);
+        await AppendEventAsync(events, scope, job.Id, "pr.merged", new
         {
             jobId = job.Id,
             taskId = job.TaskId,
@@ -184,10 +199,12 @@ public class PrEventHandler
         JobEventRepository events,
         CancellationToken ct = default)
     {
+        var scope = AccessScope.Of(job);
+
         job.PrStatus = "closed";
         job.PrStatusCheckedAt = DateTime.UtcNow;
-        await jobs.UpdateAsync(job);
-        await AppendEventAsync(events, job.Id, "pr.closed", new
+        await jobs.UpdateAsync(scope, job);
+        await AppendEventAsync(events, scope, job.Id, "pr.closed", new
         {
             jobId = job.Id,
             taskId = job.TaskId,
@@ -218,9 +235,9 @@ public class PrEventHandler
         }
     }
 
-    private static async Task AppendEventAsync(JobEventRepository events, string jobId, string eventType, object data)
+    private static async Task AppendEventAsync(JobEventRepository events, AccessScope scope, string jobId, string eventType, object data)
     {
-        await events.AppendAsync(new JobEvent
+        await events.AppendAsync(scope, new JobEvent
         {
             Id = Guid.NewGuid().ToString("N")[..12],
             JobId = jobId,

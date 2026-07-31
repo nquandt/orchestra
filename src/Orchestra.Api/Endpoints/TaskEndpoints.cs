@@ -14,15 +14,18 @@ public static class TaskEndpoints
 {
     public static void Map(IEndpointRouteBuilder app)
     {
-        app.MapPost("/api/tasks", async (CreateTaskRequest req, TaskRepository tasks, ProjectRepository projects, JobRepository jobs, JobEventPublisher eventPublisher, ICurrentPrincipal currentPrincipal, IAgentJobContext agentContext) =>
+        app.MapPost("/api/tasks", async (CreateTaskRequest req, TaskRepository tasks, ProjectRepository projects, JobRepository jobs, JobEventPublisher eventPublisher, ICurrentPrincipal currentPrincipal, IAgentJobContext agentContext, IRequestScope scopes) =>
         {
+            var scope = await scopes.GetAsync();
+            if (scope is null) return Results.Unauthorized();
+
             // Default deny: an agent may only create tasks if its identity holds task.create.
             if (CapabilityGuard.Require(agentContext, Capabilities.TaskCreate) is { } capError) return capError;
 
             var projectId = RootProject.Resolve(req.ProjectId);
             if (!RootProject.IsRoot(projectId))
             {
-                var project = await projects.GetByIdAsync(projectId);
+                var project = await projects.GetByIdAsync(scope, projectId);
                 if (project is null)
                     return Results.BadRequest(new ErrorResponse($"Project not found: {projectId}"));
             }
@@ -56,7 +59,7 @@ public static class TaskEndpoints
                     ? TaskStatuses.Ready
                     : TaskStatuses.Pending,
             };
-            await tasks.CreateAsync(task);
+            await tasks.CreateAsync(scope, task);
 
             // Event-driven scheduler: auto-continue tasks born Ready get provisioned
             // by the Processor; wait-for-human tasks wait for run/approve.
@@ -67,7 +70,7 @@ public static class TaskEndpoints
 
             Job? sourceJob = null;
             if (task.TriggeredByJobId is not null)
-                sourceJob = await jobs.GetByIdAsync(task.TriggeredByJobId);
+                sourceJob = await jobs.GetByIdAsync(scope, task.TriggeredByJobId);
             return Results.Created($"/api/tasks/{task.Id}", ToTaskDto(task, sourceJob));
         })
             .Produces<TaskDto>(StatusCodes.Status201Created)
@@ -76,16 +79,20 @@ public static class TaskEndpoints
         app.MapGet("/api/tasks", async (
             TaskRepository tasks,
             JobRepository jobs,
-            string? projectId, string? status, string? roleId, string? parentId) =>
+            string? projectId, string? status, string? roleId, string? parentId,
+            IRequestScope scopes) =>
         {
-            var list = (await tasks.ListAsync(projectId, status, roleId, parentId)).ToList();
+            var scope = await scopes.GetAsync();
+            if (scope is null) return Results.Unauthorized();
+
+            var list = (await tasks.ListAsync(scope, projectId, status, roleId, parentId)).ToList();
 
             var jobIds = list
                 .SelectMany(t => new[] { t.TriggeredByJobId, t.AssignedJobId })
                 .Where(id => id is not null)
                 .Cast<string>()
                 .Distinct();
-            var jobMap = await jobs.GetByIdsAsync(jobIds);
+            var jobMap = await jobs.GetByIdsAsync(scope, jobIds);
             return Results.Ok(list.Select(t =>
             {
                 jobMap.TryGetValue(t.TriggeredByJobId ?? "", out var sourceJob);
@@ -99,12 +106,16 @@ public static class TaskEndpoints
             TaskRepository tasks,
             JobRepository jobs,
             JobEventPublisher eventPublisher,
-            string? projectId, string? status, string? roleId, string? parentId) =>
+            string? projectId, string? status, string? roleId, string? parentId,
+            IRequestScope scopes) =>
         {
+            var scope = await scopes.GetAsync();
+            if (scope is null) return Results.Unauthorized();
+
             if (!eventPublisher.IsConfigured)
                 return Results.Problem("Service Bus not configured — cannot enqueue PR status checks.");
 
-            var list = (await tasks.ListAsync(projectId, status, roleId, parentId)).ToList();
+            var list = (await tasks.ListAsync(scope, projectId, status, roleId, parentId)).ToList();
             var enqueued = await TaskPrRefreshService.EnqueueStatusChecksAsync(list, jobs, eventPublisher);
             return Results.Accepted(value: new { enqueued });
         });
@@ -112,18 +123,22 @@ public static class TaskEndpoints
         app.MapGet("/api/tasks/{id}", async (
             string id,
             TaskRepository tasks,
-            JobRepository jobs) =>
+            JobRepository jobs,
+            IRequestScope scopes) =>
         {
-            var task = await tasks.GetByIdAsync(id);
+            var scope = await scopes.GetAsync();
+            if (scope is null) return Results.Unauthorized();
+
+            var task = await tasks.GetByIdAsync(scope, id);
             if (task is null) return Results.NotFound();
 
-            var childrenCount = await tasks.CountChildrenAsync(id);
+            var childrenCount = await tasks.CountChildrenAsync(scope, id);
             Job? sourceJob = null;
             Job? assignedJob = null;
             if (task.TriggeredByJobId is not null)
-                sourceJob = await jobs.GetByIdAsync(task.TriggeredByJobId);
+                sourceJob = await jobs.GetByIdAsync(scope, task.TriggeredByJobId);
             if (!string.IsNullOrEmpty(task.AssignedJobId))
-                assignedJob = await jobs.GetByIdAsync(task.AssignedJobId);
+                assignedJob = await jobs.GetByIdAsync(scope, task.AssignedJobId);
             return Results.Ok(ToTaskDto(task, sourceJob, childrenCount, assignedJob));
         })
             .Produces<TaskDto>()
@@ -133,13 +148,17 @@ public static class TaskEndpoints
             string id,
             TaskRepository tasks,
             JobRepository jobs,
-            JobEventPublisher eventPublisher) =>
+            JobEventPublisher eventPublisher,
+            IRequestScope scopes) =>
         {
-            var task = await tasks.GetByIdAsync(id);
+            var scope = await scopes.GetAsync();
+            if (scope is null) return Results.Unauthorized();
+
+            var task = await tasks.GetByIdAsync(scope, id);
             if (task is null) return Results.NotFound();
             var job = string.IsNullOrEmpty(task.AssignedJobId)
                 ? null
-                : await jobs.GetByIdAsync(task.AssignedJobId);
+                : await jobs.GetByIdAsync(scope, task.AssignedJobId);
             if (!TaskPrRefreshService.ShouldCheckPrForTask(task, job))
                 return Results.BadRequest(new { error = "Task has no completed job with an open PR to check." });
 
@@ -150,9 +169,12 @@ public static class TaskEndpoints
             return Results.Accepted(value: new { enqueued });
         });
 
-        app.MapMethods("/api/tasks/{id}", new[] { "PATCH" }, async (string id, [FromBody] UpdateTaskRequest req, TaskRepository tasks, ProjectRepository projects) =>
+        app.MapMethods("/api/tasks/{id}", new[] { "PATCH" }, async (string id, [FromBody] UpdateTaskRequest req, TaskRepository tasks, ProjectRepository projects, IRequestScope scopes) =>
         {
-            var task = await tasks.GetByIdAsync(id);
+            var scope = await scopes.GetAsync();
+            if (scope is null) return Results.Unauthorized();
+
+            var task = await tasks.GetByIdAsync(scope, id);
             if (task is null) return Results.NotFound();
 
             if (req.ProjectId != null && RootProject.Resolve(req.ProjectId) != task.ProjectId)
@@ -161,7 +183,7 @@ public static class TaskEndpoints
                 if (!TaskStatuses.IsAny(task.Status, TaskStatuses.Pending, TaskStatuses.Ready, TaskStatuses.Failed))
                     return Results.BadRequest(new { error = $"Cannot move a task while status is {task.Status} — only Pending/Ready/Failed tasks can change project." });
                 var newProjectId = RootProject.Resolve(req.ProjectId);
-                if (!RootProject.IsRoot(newProjectId) && await projects.GetByIdAsync(newProjectId) is null)
+                if (!RootProject.IsRoot(newProjectId) && await projects.GetByIdAsync(scope, newProjectId) is null)
                     return Results.BadRequest(new { error = $"Project not found: {newProjectId}" });
                 task.ProjectId = newProjectId;
             }
@@ -189,13 +211,16 @@ public static class TaskEndpoints
             if (req.AssignedJobId != null) task.AssignedJobId = req.AssignedJobId;
             if (req.Priority.HasValue) task.Priority = req.Priority.Value;
 
-            await tasks.UpdateAsync(task);
+            await tasks.UpdateAsync(scope, task);
             return Results.Ok(task);
         });
 
-        app.MapPost("/api/tasks/{id}/note", async (string id, NoteTaskRequest req, TaskRepository tasks) =>
+        app.MapPost("/api/tasks/{id}/note", async (string id, NoteTaskRequest req, TaskRepository tasks, IRequestScope scopes) =>
         {
-            var task = await tasks.GetByIdAsync(id);
+            var scope = await scopes.GetAsync();
+            if (scope is null) return Results.Unauthorized();
+
+            var task = await tasks.GetByIdAsync(scope, id);
             if (task is null) return Results.NotFound();
 
             var hasSummary = !string.IsNullOrWhiteSpace(req.Summary);
@@ -219,39 +244,48 @@ public static class TaskEndpoints
             if (hasArtifacts)
                 task.ResultArtifacts = MergeTaskArtifacts(task.ResultArtifacts, req.Artifacts!);
 
-            await tasks.UpdateAsync(task);
+            await tasks.UpdateAsync(scope, task);
             return Results.Ok(task);
         });
 
-        app.MapPost("/api/tasks/{id}/complete", async (string id, CompleteTaskRequest req, TaskRepository tasks, JobEventPublisher eventPublisher) =>
+        app.MapPost("/api/tasks/{id}/complete", async (string id, CompleteTaskRequest req, TaskRepository tasks, JobEventPublisher eventPublisher, IRequestScope scopes) =>
         {
-            var task = await tasks.GetByIdAsync(id);
+            var scope = await scopes.GetAsync();
+            if (scope is null) return Results.Unauthorized();
+
+            var task = await tasks.GetByIdAsync(scope, id);
             if (task is null) return Results.NotFound();
             task.Status = TaskStatuses.Completed;
             task.ResultSummary = req.Summary;
             task.ResultArtifacts = req.Artifacts != null ? JsonSerializer.Serialize(req.Artifacts) : null;
             task.CompletedAt = DateTime.UtcNow;
-            await tasks.UpdateAsync(task);
-            await TaskLifecycle.UnlockDependentsAsync(tasks, task.Id, eventPublisher);
+            await tasks.UpdateAsync(scope, task);
+            await TaskLifecycle.UnlockDependentsAsync(tasks, scope, task.Id, eventPublisher);
             return Results.Ok(task);
         });
 
-        app.MapPost("/api/tasks/{id}/fail", async (string id, FailTaskRequest req, TaskRepository tasks) =>
+        app.MapPost("/api/tasks/{id}/fail", async (string id, FailTaskRequest req, TaskRepository tasks, IRequestScope scopes) =>
         {
-            var task = await tasks.GetByIdAsync(id);
+            var scope = await scopes.GetAsync();
+            if (scope is null) return Results.Unauthorized();
+
+            var task = await tasks.GetByIdAsync(scope, id);
             if (task is null) return Results.NotFound();
             task.Status = TaskStatuses.Failed;
             task.ResultSummary = $"[{req.Severity ?? "rework"}] {req.Reason}";
             task.CompletedAt = DateTime.UtcNow;
-            await tasks.UpdateAsync(task);
+            await tasks.UpdateAsync(scope, task);
             return Results.Ok(task);
         });
 
-        app.MapGet("/api/tasks/{id}/children", async (string id, TaskRepository tasks) =>
+        app.MapGet("/api/tasks/{id}/children", async (string id, TaskRepository tasks, IRequestScope scopes) =>
         {
-            var parent = await tasks.GetByIdAsync(id);
+            var scope = await scopes.GetAsync();
+            if (scope is null) return Results.Unauthorized();
+
+            var parent = await tasks.GetByIdAsync(scope, id);
             if (parent is null) return Results.NotFound();
-            return Results.Ok(await tasks.GetChildrenAsync(id));
+            return Results.Ok(await tasks.GetChildrenAsync(scope, id));
         });
 
         app.MapPost("/api/tasks/{id}/run", async (
@@ -262,30 +296,34 @@ public static class TaskEndpoints
             RepoRepository repos,
             JobRepository jobs,
             JobProjectService jobProjects,
-            JobProvisioningService provisioner) =>
+            JobProvisioningService provisioner,
+            IRequestScope scopes) =>
         {
-            var task = await tasks.GetByIdAsync(id);
+            var scope = await scopes.GetAsync();
+            if (scope is null) return Results.Unauthorized();
+
+            var task = await tasks.GetByIdAsync(scope, id);
             if (task is null) return Results.NotFound();
 
-            var activeJob = await jobs.GetActiveByTaskIdAsync(id);
+            var activeJob = await jobs.GetActiveByTaskIdAsync(scope, id);
             var (ok, error) = TaskJobService.ValidateCanRun(task, activeJob);
             if (!ok) return Results.Conflict(new { error });
 
             if (RootProject.IsRoot(task.ProjectId))
                 return Results.BadRequest(new { error = "Task is unscoped — assign a repo project before running." });
 
-            var project = await projects.GetByIdAsync(task.ProjectId);
+            var project = await projects.GetByIdAsync(scope, task.ProjectId);
             if (project is null)
                 return Results.BadRequest(new { error = "Project not found." });
 
             // Repo registry read-through: first repo of the project's set until
             // multi-repo jobs land (spec/openspecs/projects-and-repos.md Phase C).
-            var repo = (await repos.GetForProjectAsync(project.Id)).FirstOrDefault();
+            var repo = (await repos.GetForProjectAsync(scope, project.Id)).FirstOrDefault();
             if (repo is null && string.IsNullOrWhiteSpace(project.RepoUrl))
                 return Results.BadRequest(new { error = "Project has no repos — link a repo to the project before running." });
 
             var job = TaskJobService.CreateJobFromTask(task, project, req?.Model, repo);
-            await jobs.CreateAsync(job);
+            await jobs.CreateAsync(scope, job);
             await jobProjects.EnsureProjectForJobAsync(job);
             if (RepoBranchResolver.IsDefaultBranch(job.Branch))
             {
@@ -298,7 +336,7 @@ public static class TaskEndpoints
                     job.Status = JobStatuses.Failed;
                     job.ErrorMessage = ex.Message;
                     job.CompletedAt = DateTime.UtcNow;
-                    await jobs.UpdateAsync(job);
+                    await jobs.UpdateAsync(scope, job);
                     return Results.BadRequest(new { error = ex.Message, jobId = job.Id });
                 }
             }
@@ -307,13 +345,13 @@ public static class TaskEndpoints
             task.AssignedJobId = job.Id;
             task.StartedAt ??= DateTime.UtcNow;
             task.CompletedAt = null;
-            await tasks.UpdateAsync(task);
+            await tasks.UpdateAsync(scope, task);
 
             var eventsRepo = app.ServiceProvider.GetRequiredService<IServiceScopeFactory>();
             _ = Task.Run(async () =>
             {
                 using var s = eventsRepo.CreateScope();
-                await s.ServiceProvider.GetRequiredService<JobEventRepository>().AppendAsync(new JobEvent
+                await s.ServiceProvider.GetRequiredService<JobEventRepository>().AppendAsync(scope, new JobEvent
                 {
                     Id = Guid.NewGuid().ToString("N")[..12],
                     JobId = job.Id,
@@ -327,24 +365,27 @@ public static class TaskEndpoints
 
             Job? sourceJob = null;
             if (task.TriggeredByJobId is not null)
-                sourceJob = await jobs.GetByIdAsync(task.TriggeredByJobId);
+                sourceJob = await jobs.GetByIdAsync(scope, task.TriggeredByJobId);
 
             return Results.Created($"/api/jobs/{job.Id}", new { job, task = ToTaskDto(task, sourceJob) });
         });
 
-        app.MapPost("/api/tasks/{id}/approve", async (string id, TaskRepository tasks, JobEventPublisher eventPublisher, IAgentJobContext agentContext) =>
+        app.MapPost("/api/tasks/{id}/approve", async (string id, TaskRepository tasks, JobEventPublisher eventPublisher, IAgentJobContext agentContext, IRequestScope scopes) =>
         {
+            var scope = await scopes.GetAsync();
+            if (scope is null) return Results.Unauthorized();
+
             // Approval is the human gate. An agent may only pass it if its identity explicitly holds
             // task.approve — an Engineer approving its own work is exactly what this prevents.
             if (CapabilityGuard.Require(agentContext, Capabilities.TaskApprove) is { } capError) return capError;
 
-            var task = await tasks.GetByIdAsync(id);
+            var task = await tasks.GetByIdAsync(scope, id);
             if (task is null) return Results.NotFound();
             if (task.Status != TaskStatuses.WaitingHuman)
                 return Results.BadRequest(new { error = "Task is not waiting for human approval." });
 
             task.Status = TaskStatuses.Ready;
-            await tasks.UpdateAsync(task);
+            await tasks.UpdateAsync(scope, task);
 
             // Approval is the human gate — schedule regardless of task mode.
             if (eventPublisher.IsConfigured)
@@ -355,12 +396,15 @@ public static class TaskEndpoints
 
         // Ops recovery: re-request scheduling for every Ready auto-continue task
         // (e.g. after lost messages or a scheduler outage).
-        app.MapPost("/api/tasks/schedule-sweep", async (TaskRepository tasks, JobEventPublisher eventPublisher) =>
+        app.MapPost("/api/tasks/schedule-sweep", async (TaskRepository tasks, JobEventPublisher eventPublisher, IRequestScope scopes) =>
         {
+            var scope = await scopes.GetAsync();
+            if (scope is null) return Results.Unauthorized();
+
             if (!eventPublisher.IsConfigured)
                 return Results.Problem("Service Bus not configured — scheduler unavailable.");
 
-            var ready = (await tasks.ListAsync(status: TaskStatuses.Ready))
+            var ready = (await tasks.ListAsync(scope, status: TaskStatuses.Ready))
                 .Where(t => t.Mode == "auto-continue" && !RootProject.IsRoot(t.ProjectId))
                 .ToList();
             foreach (var t in ready)
@@ -368,16 +412,22 @@ public static class TaskEndpoints
             return Results.Accepted(value: new { enqueued = ready.Count });
         });
 
-        app.MapGet("/api/tasks/{id}/jobs", async (string id, TaskRepository tasks, JobRepository jobs) =>
+        app.MapGet("/api/tasks/{id}/jobs", async (string id, TaskRepository tasks, JobRepository jobs, IRequestScope scopes) =>
         {
-            if (await tasks.GetByIdAsync(id) is null) return Results.NotFound();
-            return Results.Ok(await jobs.ListByTaskIdAsync(id));
+            var scope = await scopes.GetAsync();
+            if (scope is null) return Results.Unauthorized();
+
+            if (await tasks.GetByIdAsync(scope, id) is null) return Results.NotFound();
+            return Results.Ok(await jobs.ListByTaskIdAsync(scope, id));
         });
 
-        app.MapGet("/api/tasks/{id}/usage", async (string id, TaskRepository tasks, JobRepository jobs) =>
+        app.MapGet("/api/tasks/{id}/usage", async (string id, TaskRepository tasks, JobRepository jobs, IRequestScope scopes) =>
         {
-            if (await tasks.GetByIdAsync(id) is null) return Results.NotFound();
-            return Results.Ok(await jobs.GetUsageTotalsByTaskIdAsync(id));
+            var scope = await scopes.GetAsync();
+            if (scope is null) return Results.Unauthorized();
+
+            if (await tasks.GetByIdAsync(scope, id) is null) return Results.NotFound();
+            return Results.Ok(await jobs.GetUsageTotalsByTaskIdAsync(scope, id));
         })
             .Produces<JobUsageTotals>()
             .Produces(StatusCodes.Status404NotFound);

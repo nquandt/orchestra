@@ -3,6 +3,14 @@ using Orchestra.Domain.Models;
 
 namespace Orchestra.Data;
 
+/// <summary>
+/// Tenants themselves.
+///
+/// <para>Like <see cref="PrincipalRepository"/>, this takes no <see cref="AccessScope"/>: resolving which
+/// tenant a request belongs to necessarily precedes having a scope for it. Every method here looks a
+/// tenant up by an identifier the caller already holds and returns only that tenant's own row — it is
+/// never a path to another tenant's <i>data</i>.</para>
+/// </summary>
 public class TenantRepository
 {
     private readonly IDbConnectionFactory _factory;

@@ -61,23 +61,23 @@ public class SpendLimitEnforcer
     /// what" is the question an investigation asks and current-state tables cannot answer.
     /// </summary>
     public async Task<CapBreach?> CheckAsync(
-        string tenantId,
+        AccessScope scope,
         string? actorPrincipalId,
         IEnumerable<string>? teamIds = null,
         CancellationToken ct = default)
     {
-        var limits = (await _identities.ListApplicableAsync(tenantId, actorPrincipalId, teamIds)).ToList();
+        var limits = (await _identities.ListApplicableAsync(scope, actorPrincipalId, teamIds)).ToList();
         if (limits.Count == 0) return null;
 
         foreach (var limit in limits)
         {
-            var breach = await EvaluateAsync(tenantId, actorPrincipalId, limit, ct);
+            var breach = await EvaluateAsync(scope, actorPrincipalId, limit, ct);
             if (breach is null) continue;
 
-            await AuditBreachAsync(tenantId, actorPrincipalId, limit, breach);
+            await AuditBreachAsync(scope, actorPrincipalId, limit, breach);
             _logger.LogWarning(
                 "Cap breach for tenant {TenantId} actor {ActorId}: {LimitName} — {Message}",
-                tenantId, actorPrincipalId ?? "(none)", breach.LimitName, breach.Message);
+                scope.TenantId, actorPrincipalId ?? "(none)", breach.LimitName, breach.Message);
             return breach;
         }
 
@@ -85,7 +85,7 @@ public class SpendLimitEnforcer
     }
 
     private async Task<CapBreach?> EvaluateAsync(
-        string tenantId, string? actorPrincipalId, SpendLimit limit, CancellationToken ct)
+        AccessScope scope, string? actorPrincipalId, SpendLimit limit, CancellationToken ct)
     {
         var isTenantScope = string.Equals(limit.SubjectType, SpendSubjectTypes.Tenant, StringComparison.OrdinalIgnoreCase);
 
@@ -99,8 +99,8 @@ public class SpendLimitEnforcer
         if (limit.MaxConcurrentJobs is > 0)
         {
             var active = isTenantScope
-                ? await _jobs.CountActiveByTenantAsync(tenantId)
-                : await _jobs.CountActiveByActorAsync(tenantId, actorPrincipalId!);
+                ? await _jobs.CountActiveByTenantAsync(scope)
+                : await _jobs.CountActiveByActorAsync(scope, actorPrincipalId!);
 
             if (active >= limit.MaxConcurrentJobs)
             {
@@ -116,8 +116,8 @@ public class SpendLimitEnforcer
         {
             var dayStart = now.AddDays(-1);
             var todayCount = isTenantScope
-                ? await _jobs.CountByTenantSinceAsync(tenantId, dayStart)
-                : await _jobs.CountByActorSinceAsync(tenantId, actorPrincipalId!, dayStart);
+                ? await _jobs.CountByTenantSinceAsync(scope, dayStart)
+                : await _jobs.CountByActorSinceAsync(scope, actorPrincipalId!, dayStart);
 
             if (todayCount >= limit.MaxJobsPerDay)
             {
@@ -135,12 +135,12 @@ public class SpendLimitEnforcer
             var windowStart = now.AddDays(-periodDays);
 
             var spent = isTenantScope
-                ? await _jobs.SumCostByTenantAsync(tenantId, windowStart)
-                : await _jobs.SumCostByActorAsync(tenantId, actorPrincipalId!, windowStart);
+                ? await _jobs.SumCostByTenantAsync(scope, windowStart)
+                : await _jobs.SumCostByActorAsync(scope, actorPrincipalId!, windowStart);
 
             var activeJobs = isTenantScope
-                ? await _jobs.CountActiveByTenantAsync(tenantId)
-                : await _jobs.CountActiveByActorAsync(tenantId, actorPrincipalId!);
+                ? await _jobs.CountActiveByTenantAsync(scope)
+                : await _jobs.CountActiveByActorAsync(scope, actorPrincipalId!);
 
             // The budget check subtracts in-flight commitment, not just recorded spend. CostUsd is
             // written at completion, so SUM(CostUsd) alone lets N concurrent jobs each pass and
@@ -163,11 +163,11 @@ public class SpendLimitEnforcer
     }
 
     private async Task AuditBreachAsync(
-        string tenantId, string? actorPrincipalId, SpendLimit limit, CapBreach breach)
+        AccessScope scope, string? actorPrincipalId, SpendLimit limit, CapBreach breach)
     {
-        await _audit.AppendAsync(new AuditEvent
+        await _audit.AppendAsync(scope, new AuditEvent
         {
-            TenantId = tenantId,
+            TenantId = scope.TenantId,
             ActorType = actorPrincipalId is null ? ActorTypes.System : ActorTypes.Agent,
             ActorId = actorPrincipalId,
             Action = AuditActions.CapBreach,

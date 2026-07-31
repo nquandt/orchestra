@@ -2587,6 +2587,18 @@
           "id": {
             "type": "string"
           },
+          "tenantId": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "teamId": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
           "projectId": {
             "type": "string"
           },
@@ -3271,6 +3283,12 @@
               "string"
             ]
           },
+          "teamId": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
           "projectId": {
             "type": [
               "null",
@@ -3498,6 +3516,18 @@
         "properties": {
           "id": {
             "type": "string"
+          },
+          "tenantId": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "teamId": {
+            "type": [
+              "null",
+              "string"
+            ]
           },
           "jobId": {
             "type": "string"
@@ -3833,6 +3863,18 @@
         "properties": {
           "id": {
             "type": "string"
+          },
+          "tenantId": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "teamId": {
+            "type": [
+              "null",
+              "string"
+            ]
           },
           "name": {
             "type": "string"

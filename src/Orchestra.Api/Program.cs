@@ -58,6 +58,9 @@ builder.Services.AddScoped<TenantRepository>();
 builder.Services.AddScoped<PrincipalRepository>();
 builder.Services.AddScoped<AuditRepository>();
 builder.Services.AddScoped<AgentIdentityRepository>();
+// Resolves an id to its tenant for background work that has no request (phase 5). Singleton because
+// it depends only on the connection factory and holds no per-request state.
+builder.Services.AddSingleton<ISystemScopeFactory, SystemScopeFactory>();
 builder.Services.AddScoped<JobProjectService>();
 builder.Services.AddScoped<JobSummarizer>();
 builder.Services.AddScoped<AiSummaryGenerator>();
@@ -70,6 +73,9 @@ builder.Services.AddScoped<ICurrentPrincipal, CurrentPrincipal>();
 // Agent governance (phase 4). JobTokenOptions is registered by AddOrchestraAuth, which needs it to
 // configure the job-token validation scheme.
 builder.Services.AddScoped<IAgentJobContext, AgentJobContext>();
+// The AccessScope for the current request — covers both human principals and agent job tokens.
+// Registered after both of its dependencies, and scoped so it caches for the request lifetime.
+builder.Services.AddScoped<IRequestScope, RequestScope>();
 builder.Services.AddSingleton<JobTokenService>();
 builder.Services.AddScoped<JobCapabilityResolver>();
 builder.Services.AddScoped<AgentIdentityReconciler>();

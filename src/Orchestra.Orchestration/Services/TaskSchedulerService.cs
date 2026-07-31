@@ -21,6 +21,7 @@ public class TaskSchedulerService
     private readonly JobEventRepository _events;
     private readonly JobProjectService _jobProjects;
     private readonly JobProvisioner _provisioner;
+    private readonly ISystemScopeFactory _scopes;
     private readonly SchedulerOptions _options;
     private readonly ILogger<TaskSchedulerService> _logger;
 
@@ -32,6 +33,7 @@ public class TaskSchedulerService
         JobEventRepository events,
         JobProjectService jobProjects,
         JobProvisioner provisioner,
+        ISystemScopeFactory scopes,
         SchedulerOptions options,
         ILogger<TaskSchedulerService> logger)
     {
@@ -42,19 +44,30 @@ public class TaskSchedulerService
         _events = events;
         _jobProjects = jobProjects;
         _provisioner = provisioner;
+        _scopes = scopes;
         _options = options;
         _logger = logger;
     }
 
     public async Task<ScheduleResult> TryScheduleAsync(string taskId, bool approved, CancellationToken ct = default)
     {
-        var task = await _tasks.GetByIdAsync(taskId);
+        // A task.schedule message carries only an id, so the tenant is resolved before any read.
+        var scope = await _scopes.ForTaskAsync(taskId);
+        if (scope is null)
+            return new(ScheduleDecision.Skip, $"Task {taskId} not found.");
+
+        var task = await _tasks.GetByIdAsync(scope, taskId);
         if (task is null)
             return new(ScheduleDecision.Skip, $"Task {taskId} not found.");
 
-        var activeJob = await _jobs.GetActiveByTaskIdAsync(taskId);
-        var globalActive = await _jobs.CountActiveAsync();
-        var projectActive = await _jobs.CountActiveAsync(task.ProjectId);
+        var activeJob = await _jobs.GetActiveByTaskIdAsync(scope, taskId);
+        // NOTE: "global" is now per-tenant, because every count is tenant-scoped. That is the correct
+        // reading of a concurrency cap on a shared host — one tenant must not consume another's
+        // headroom — and it changes SchedulerOptions.GlobalMaxConcurrentJobs from a deployment-wide
+        // ceiling into a per-tenant one. Phase 7 makes the value itself per-tenant; until then every
+        // tenant gets the same configured ceiling.
+        var globalActive = await _jobs.CountActiveAsync(scope);
+        var projectActive = await _jobs.CountActiveAsync(scope, task.ProjectId);
 
         var decision = SchedulerPolicy.Decide(
             task, approved, activeJob is not null, globalActive, projectActive, _options);
@@ -77,24 +90,24 @@ public class TaskSchedulerService
             return new(decision, reason);
         }
 
-        var project = await _projects.GetByIdAsync(task.ProjectId);
+        var project = await _projects.GetByIdAsync(scope, task.ProjectId);
         if (project is null)
             return new(ScheduleDecision.Skip, $"Project {task.ProjectId} not found.");
 
         // Repo registry read-through: jobs take the first repo in the project's set
         // until multi-repo jobs land (spec/openspecs/projects-and-repos.md Phase C).
-        var repo = (await _repos.GetForProjectAsync(project.Id)).FirstOrDefault();
+        var repo = (await _repos.GetForProjectAsync(scope, project.Id)).FirstOrDefault();
         var job = TaskJobService.CreateJobFromTask(task, project, repo: repo);
-        await _jobs.CreateAsync(job);
+        await _jobs.CreateAsync(scope, job);
         await _jobProjects.EnsureProjectForJobAsync(job);
 
         task.Status = TaskStatuses.Assigned;
         task.AssignedJobId = job.Id;
         task.StartedAt ??= DateTime.UtcNow;
         task.CompletedAt = null;
-        await _tasks.UpdateAsync(task);
+        await _tasks.UpdateAsync(scope, task);
 
-        await _events.AppendAsync(new JobEvent
+        await _events.AppendAsync(scope, new JobEvent
         {
             Id = Guid.NewGuid().ToString("N")[..12],
             JobId = job.Id,

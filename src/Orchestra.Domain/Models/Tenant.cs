@@ -15,5 +15,10 @@ public class Tenant
     public string Status { get; set; } = TenantStatuses.Active;
     /// <summary>Deployment posture: "shared" (many tenants per deployment) or "dedicated" (one per deployment, pinned by config).</summary>
     public string Mode { get; set; } = TenancyModes.Shared;
+    /// <summary>
+    /// The team new rows land in when the writer has no more specific one. Phase 6 replaces this as the
+    /// primary answer with real team membership; it remains the fallback for principals in no team.
+    /// </summary>
+    public string? DefaultTeamId { get; set; }
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
 }

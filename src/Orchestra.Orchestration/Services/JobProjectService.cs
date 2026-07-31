@@ -41,11 +41,14 @@ public class JobProjectService
         if (string.IsNullOrWhiteSpace(job.RepoUrl))
             return null;
 
-        var existing = await _projects.GetByRepoUrlAsync(job.RepoUrl);
+        // The job was loaded through a scope; the project it belongs to is in the same tenant.
+        var scope = AccessScope.Of(job);
+
+        var existing = await _projects.GetByRepoUrlAsync(scope, job.RepoUrl);
         if (existing is not null)
         {
             job.ProjectId = existing.Id;
-            await _jobs.UpdateAsync(job);
+            await _jobs.UpdateAsync(scope, job);
             _logger.LogInformation("Linked job {JobId} to existing project {ProjectId}", job.Id, existing.Id);
             return existing.Id;
         }
@@ -58,9 +61,9 @@ public class JobProjectService
                 ? OrchestraDefaults.DefaultBranch
                 : job.Branch,
         };
-        await _projects.CreateAsync(project);
+        await _projects.CreateAsync(scope, project);
         job.ProjectId = project.Id;
-        await _jobs.UpdateAsync(job);
+        await _jobs.UpdateAsync(scope, job);
         _logger.LogInformation("Created project {ProjectId} for job {JobId} ({Repo})", project.Id, job.Id, job.RepoUrl);
         return project.Id;
     }
@@ -70,21 +73,24 @@ public class JobProjectService
     /// </summary>
     public async Task ResolveJobBranchAsync(Job job, string? requestedBranch, CancellationToken ct = default)
     {
+        var scope = AccessScope.Of(job);
+
         if (!RepoBranchResolver.IsDefaultBranch(requestedBranch))
         {
             job.Branch = requestedBranch!.Trim();
-            await _jobs.UpdateAsync(job);
+            await _jobs.UpdateAsync(scope, job);
             return;
         }
 
         var resolved = await ResolveDefaultBranchAsync(
+            scope,
             job.RepoUrl,
             job.ProjectId,
             job.CredentialName,
             ct);
 
         job.Branch = resolved.Branch;
-        await _jobs.UpdateAsync(job);
+        await _jobs.UpdateAsync(scope, job);
         _logger.LogInformation(
             "Job {JobId} branch resolved to {Branch} via {Source}",
             job.Id, resolved.Branch, resolved.Source);
@@ -92,10 +98,10 @@ public class JobProjectService
         if (!string.IsNullOrEmpty(job.ProjectId)
             && !string.Equals(resolved.Source, "project", StringComparison.OrdinalIgnoreCase))
         {
-            var project = await _projects.GetByIdAsync(job.ProjectId);
+            var project = await _projects.GetByIdAsync(scope, job.ProjectId);
             if (project is not null && ShouldLearnProjectBranch(project.Branch, resolved.Branch))
             {
-                await _projects.UpdateBranchAsync(job.ProjectId, resolved.Branch);
+                await _projects.UpdateBranchAsync(scope, job.ProjectId, resolved.Branch);
                 _logger.LogInformation(
                     "Updated project {ProjectId} branch to {Branch}",
                     job.ProjectId, resolved.Branch);
@@ -107,6 +113,7 @@ public class JobProjectService
     /// Preview default branch for a repo before creating a job.
     /// </summary>
     public async Task<BranchDiscoveryResult> ResolveDefaultBranchAsync(
+        AccessScope scope,
         string repoUrl,
         string? projectId,
         string? credentialName,
@@ -117,8 +124,8 @@ public class JobProjectService
 
         Project? project = null;
         if (!string.IsNullOrEmpty(projectId))
-            project = await _projects.GetByIdAsync(projectId);
-        project ??= await _projects.GetByRepoUrlAsync(repoUrl);
+            project = await _projects.GetByIdAsync(scope, projectId);
+        project ??= await _projects.GetByRepoUrlAsync(scope, repoUrl);
 
         var credential = await _credentials.ResolveCredentialAsync(credentialName, repoUrl, ct);
         var remote = await _branchResolver.DiscoverAsync(repoUrl, credential, ct);

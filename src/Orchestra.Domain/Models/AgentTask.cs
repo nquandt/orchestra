@@ -1,8 +1,12 @@
 namespace Orchestra.Domain.Models;
 
-public class AgentTask
+public class AgentTask : ITenantOwned
 {
     public string Id { get; set; } = Guid.NewGuid().ToString("N")[..12];
+    /// <summary>Owning tenant. Stamped from the <c>AccessScope</c> on write.</summary>
+    public string? TenantId { get; set; }
+    /// <summary>Owning team — inherited from the task's project.</summary>
+    public string? TeamId { get; set; }
     public string ProjectId { get; set; } = RootProject.Id;
     public string? ParentId { get; set; }
     public string? AssignedJobId { get; set; }

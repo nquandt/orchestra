@@ -36,6 +36,18 @@ public class AgentIdentityRepositoryTests
         return await conn.QueryFirstAsync<string>("SELECT TOP 1 Id FROM Tenants ORDER BY CreatedAt");
     }
 
+    /// <summary>
+    /// A system scope over the seeded tenant and its default team. Phase 5 made this the only way to
+    /// reach the data layer at all, so every test builds one before touching a repository.
+    /// </summary>
+    private async Task<AccessScope> SeedScopeAsync()
+    {
+        using var conn = new SqlConnection(_connectionString);
+        var row = await conn.QueryFirstAsync<(string Id, string? DefaultTeamId)>(
+            "SELECT TOP 1 Id, DefaultTeamId FROM Tenants ORDER BY CreatedAt");
+        return AccessScope.SystemForTeam(row.Id, row.DefaultTeamId!);
+    }
+
     private static (Principal, AgentIdentity) NewIdentity(string tenantId, string slug, params string[] caps)
     {
         var principal = new Principal
@@ -62,12 +74,13 @@ public class AgentIdentityRepositoryTests
     public async Task Creates_and_reads_back_an_identity_with_its_capabilities()
     {
         var tenantId = await SeedTenantIdAsync();
+        var scope = await SeedScopeAsync();
         var slug = $"auditor-{Guid.NewGuid():N}"[..20];
         var (principal, identity) = NewIdentity(tenantId, slug, Capabilities.PrOpen, Capabilities.TaskCreate);
 
-        await _repo.CreateAsync(principal, identity);
+        await _repo.CreateAsync(scope, principal, identity);
 
-        var loaded = await _repo.GetBySlugAsync(tenantId, slug);
+        var loaded = await _repo.GetBySlugAsync(scope, slug);
         Assert.NotNull(loaded);
         Assert.Equal(principal.Id, loaded!.PrincipalId);
         Assert.True(loaded.Enabled);
@@ -75,7 +88,7 @@ public class AgentIdentityRepositoryTests
             new[] { Capabilities.PrOpen, Capabilities.TaskCreate }.OrderBy(c => c),
             loaded.GetCapabilities().OrderBy(c => c));
 
-        var byPrincipal = await _repo.GetByPrincipalIdAsync(tenantId, principal.Id);
+        var byPrincipal = await _repo.GetByPrincipalIdAsync(scope, principal.Id);
         Assert.Equal(slug, byPrincipal!.Slug);
     }
 
@@ -83,13 +96,14 @@ public class AgentIdentityRepositoryTests
     public async Task An_identity_is_not_visible_from_another_tenant()
     {
         var tenantId = await SeedTenantIdAsync();
+        var scope = await SeedScopeAsync();
         var slug = $"scoped-{Guid.NewGuid():N}"[..20];
         var (principal, identity) = NewIdentity(tenantId, slug);
-        await _repo.CreateAsync(principal, identity);
+        await _repo.CreateAsync(scope, principal, identity);
 
         // Every query leads with TenantId; a different tenant must see nothing.
-        Assert.Null(await _repo.GetBySlugAsync("othertenant1", slug));
-        Assert.Null(await _repo.GetByPrincipalIdAsync("othertenant1", principal.Id));
+        Assert.Null(await _repo.GetBySlugAsync(AccessScope.System("othertenant1"), slug));
+        Assert.Null(await _repo.GetByPrincipalIdAsync(AccessScope.System("othertenant1"), principal.Id));
     }
 
     [RequiresDockerFact]
@@ -98,13 +112,14 @@ public class AgentIdentityRepositoryTests
         // Principals.Enabled is the kill switch checked at scope construction. Leaving it set would
         // let a "disabled" agent keep authenticating.
         var tenantId = await SeedTenantIdAsync();
+        var scope = await SeedScopeAsync();
         var slug = $"disabled-{Guid.NewGuid():N}"[..20];
         var (principal, identity) = NewIdentity(tenantId, slug, Capabilities.PrOpen);
-        await _repo.CreateAsync(principal, identity);
+        await _repo.CreateAsync(scope, principal, identity);
 
-        await _repo.SetEnabledAsync(tenantId, principal.Id, false);
+        await _repo.SetEnabledAsync(scope, principal.Id, false);
 
-        Assert.False((await _repo.GetBySlugAsync(tenantId, slug))!.Enabled);
+        Assert.False((await _repo.GetBySlugAsync(scope, slug))!.Enabled);
 
         using var conn = new SqlConnection(_connectionString);
         var principalEnabled = await conn.QueryFirstAsync<bool>(
@@ -117,15 +132,16 @@ public class AgentIdentityRepositoryTests
     public async Task Declared_identities_are_found_by_the_repo_that_declared_them()
     {
         var tenantId = await SeedTenantIdAsync();
+        var scope = await SeedScopeAsync();
         var slug = $"declared-{Guid.NewGuid():N}"[..20];
         var (principal, identity) = NewIdentity(tenantId, slug);
-        await _repo.CreateAsync(principal, identity);
+        await _repo.CreateAsync(scope, principal, identity);
 
-        var fromDeclaringRepo = await _repo.ListDeclaredByRepoAsync(tenantId, "https://github.com/acme/service");
+        var fromDeclaringRepo = await _repo.ListDeclaredByRepoAsync(scope, "https://github.com/acme/service");
         Assert.Contains(fromDeclaringRepo, i => i.Slug == slug);
 
         // A different repo must not be able to see — and therefore disable — this identity.
-        var fromOtherRepo = await _repo.ListDeclaredByRepoAsync(tenantId, "https://github.com/acme/other");
+        var fromOtherRepo = await _repo.ListDeclaredByRepoAsync(scope, "https://github.com/acme/other");
         Assert.DoesNotContain(fromOtherRepo, i => i.Slug == slug);
     }
 
@@ -133,11 +149,12 @@ public class AgentIdentityRepositoryTests
     public async Task Grants_replace_cleanly_and_refuse_a_tenant_scope_write_role()
     {
         var tenantId = await SeedTenantIdAsync();
+        var scope = await SeedScopeAsync();
         var slug = $"granted-{Guid.NewGuid():N}"[..20];
         var (principal, identity) = NewIdentity(tenantId, slug);
-        await _repo.CreateAsync(principal, identity);
+        await _repo.CreateAsync(scope, principal, identity);
 
-        await _repo.ReplaceGrantsAsync(tenantId, principal.Id, [
+        await _repo.ReplaceGrantsAsync(scope, principal.Id, [
             new AgentGrant
             {
                 TenantId = tenantId,
@@ -147,13 +164,13 @@ public class AgentIdentityRepositoryTests
                 Role = GrantRoles.Member,
             }]);
 
-        var grants = (await _repo.ListGrantsAsync(tenantId, principal.Id)).ToList();
+        var grants = (await _repo.ListGrantsAsync(scope, principal.Id)).ToList();
         Assert.Single(grants);
         Assert.Equal(GrantScopeTypes.Project, grants[0].ScopeType);
 
         // Replacing narrows rather than accumulating — otherwise a narrowed declaration would leave
         // the old, wider grant in force.
-        await _repo.ReplaceGrantsAsync(tenantId, principal.Id, [
+        await _repo.ReplaceGrantsAsync(scope, principal.Id, [
             new AgentGrant
             {
                 TenantId = tenantId,
@@ -163,13 +180,13 @@ public class AgentIdentityRepositoryTests
                 Role = GrantRoles.Viewer,
             }]);
 
-        grants = (await _repo.ListGrantsAsync(tenantId, principal.Id)).ToList();
+        grants = (await _repo.ListGrantsAsync(scope, principal.Id)).ToList();
         Assert.Single(grants);
         Assert.Equal(GrantScopeTypes.Tenant, grants[0].ScopeType);
 
         // The v1 blast-radius rule is enforced in code, not by a CHECK constraint.
         await Assert.ThrowsAsync<ArgumentException>(() =>
-            _repo.AddGrantAsync(new AgentGrant
+            _repo.AddGrantAsync(scope, new AgentGrant
             {
                 TenantId = tenantId,
                 AgentPrincipalId = principal.Id,
@@ -184,11 +201,12 @@ public class AgentIdentityRepositoryTests
     {
         // The empty-team-list path is the one that would throw on a malformed IN clause.
         var tenantId = await SeedTenantIdAsync();
+        var scope = await SeedScopeAsync();
         var slug = $"limited-{Guid.NewGuid():N}"[..20];
         var (principal, identity) = NewIdentity(tenantId, slug);
-        await _repo.CreateAsync(principal, identity);
+        await _repo.CreateAsync(scope, principal, identity);
 
-        await _repo.UpsertLimitAsync(new SpendLimit
+        await _repo.UpsertLimitAsync(scope, new SpendLimit
         {
             TenantId = tenantId,
             SubjectType = SpendSubjectTypes.Principal,
@@ -198,7 +216,7 @@ public class AgentIdentityRepositoryTests
             MaxJobsPerDay = 40,
         });
 
-        var limits = (await _repo.ListApplicableAsync(tenantId, principal.Id)).ToList();
+        var limits = (await _repo.ListApplicableAsync(scope, principal.Id)).ToList();
         var mine = limits.Single(l => l.SubjectId == principal.Id);
         Assert.Equal(7, mine.PeriodDays);
         Assert.Equal(25m, mine.LimitUsd);
@@ -206,7 +224,7 @@ public class AgentIdentityRepositoryTests
 
         // Upsert updates in place rather than inserting a duplicate (the unique constraint would
         // otherwise throw on the second reconcile).
-        await _repo.UpsertLimitAsync(new SpendLimit
+        await _repo.UpsertLimitAsync(scope, new SpendLimit
         {
             TenantId = tenantId,
             SubjectType = SpendSubjectTypes.Principal,
@@ -215,7 +233,7 @@ public class AgentIdentityRepositoryTests
             LimitUsd = 100m,
         });
 
-        limits = (await _repo.ListApplicableAsync(tenantId, principal.Id)).ToList();
+        limits = (await _repo.ListApplicableAsync(scope, principal.Id)).ToList();
         mine = limits.Single(l => l.SubjectId == principal.Id);
         Assert.Equal(30, mine.PeriodDays);
         Assert.Equal(100m, mine.LimitUsd);
@@ -225,7 +243,8 @@ public class AgentIdentityRepositoryTests
     public async Task Spend_limits_resolve_with_an_explicit_team_list()
     {
         var tenantId = await SeedTenantIdAsync();
-        var limits = await _repo.ListApplicableAsync(tenantId, "someprincipal", ["team01", "team02"]);
+        var scope = await SeedScopeAsync();
+        var limits = await _repo.ListApplicableAsync(scope, "someprincipal", ["team01", "team02"]);
         Assert.NotNull(limits); // The query must execute; an empty result is fine.
     }
 
@@ -234,16 +253,17 @@ public class AgentIdentityRepositoryTests
     {
         // These feed the 429 decision. A broken query here would refuse or admit every job.
         var tenantId = await SeedTenantIdAsync();
+        var scope = await SeedScopeAsync();
         var actorId = Guid.NewGuid().ToString("N")[..12];
         var since = DateTime.UtcNow.AddDays(-30);
 
-        Assert.Equal(0m, await _jobs.SumCostByActorAsync(tenantId, actorId, since));
-        Assert.Equal(0, await _jobs.CountByActorSinceAsync(tenantId, actorId, since));
-        Assert.Equal(0, await _jobs.CountActiveByActorAsync(tenantId, actorId));
+        Assert.Equal(0m, await _jobs.SumCostByActorAsync(scope, actorId, since));
+        Assert.Equal(0, await _jobs.CountByActorSinceAsync(scope, actorId, since));
+        Assert.Equal(0, await _jobs.CountActiveByActorAsync(scope, actorId));
 
-        Assert.True(await _jobs.SumCostByTenantAsync(tenantId, since) >= 0m);
-        Assert.True(await _jobs.CountByTenantSinceAsync(tenantId, since) >= 0);
-        Assert.True(await _jobs.CountActiveByTenantAsync(tenantId) >= 0);
+        Assert.True(await _jobs.SumCostByTenantAsync(scope, since) >= 0m);
+        Assert.True(await _jobs.CountByTenantSinceAsync(scope, since) >= 0);
+        Assert.True(await _jobs.CountActiveByTenantAsync(scope) >= 0);
     }
 
     [RequiresDockerFact]
@@ -251,6 +271,7 @@ public class AgentIdentityRepositoryTests
     {
         // Job token minting reads Job.TenantId. If the column did not map, every mint would fail
         // with "no tenant on the job row" and no sandbox would get a credential.
+        var scope = await SeedScopeAsync();
         var job = new Job
         {
             TaskId = null,
@@ -261,9 +282,9 @@ public class AgentIdentityRepositoryTests
             ActorId = "someprincipal",
             Origin = Origins.Api,
         };
-        await _jobs.CreateAsync(job);
+        await _jobs.CreateAsync(scope, job);
 
-        var loaded = await _jobs.GetByIdAsync(job.Id);
+        var loaded = await _jobs.GetByIdAsync(scope, job.Id);
         Assert.NotNull(loaded);
         Assert.False(string.IsNullOrEmpty(loaded!.TenantId));
     }

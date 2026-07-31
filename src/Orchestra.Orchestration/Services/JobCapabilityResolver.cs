@@ -95,7 +95,7 @@ public class JobCapabilityResolver
     /// never as "unrestricted".
     /// </summary>
     public async Task<ResolvedJobCapabilities?> ResolveAsync(
-        string tenantId,
+        AccessScope scope,
         Job job,
         CancellationToken ct = default)
     {
@@ -105,17 +105,17 @@ public class JobCapabilityResolver
         AgentTask? task = null;
         if (!string.IsNullOrEmpty(job.TaskId))
         {
-            task = await _tasks.GetByIdAsync(job.TaskId);
+            task = await _tasks.GetByIdAsync(scope, job.TaskId);
             roleId = task?.RoleId;
         }
 
         var identity = string.IsNullOrWhiteSpace(roleId)
             ? null
-            : await _identities.GetBySlugAsync(tenantId, roleId!);
+            : await _identities.GetBySlugAsync(scope, roleId!);
 
         if (identity is null)
         {
-            identity = await GetOrCreateBootstrapAsync(tenantId, ct);
+            identity = await GetOrCreateBootstrapAsync(scope, ct);
             if (identity is null) return null;
         }
 
@@ -175,10 +175,11 @@ public class JobCapabilityResolver
     /// failed insert re-reads rather than propagating: the unique constraint on (TenantId, Slug)
     /// means the winner's row is the answer.
     /// </summary>
-    private async Task<AgentIdentity?> GetOrCreateBootstrapAsync(string tenantId, CancellationToken ct)
+    private async Task<AgentIdentity?> GetOrCreateBootstrapAsync(AccessScope scope, CancellationToken ct)
     {
+        var tenantId = scope.TenantId;
         var slug = BootstrapSlug;
-        var existing = await _identities.GetBySlugAsync(tenantId, slug);
+        var existing = await _identities.GetBySlugAsync(scope, slug);
         if (existing is not null) return existing;
 
         var principal = new Principal
@@ -202,7 +203,7 @@ public class JobCapabilityResolver
 
         try
         {
-            await _identities.CreateAsync(principal, identity);
+            await _identities.CreateAsync(scope, principal, identity);
             _logger.LogInformation(
                 "Provisioned bootstrap agent identity {Slug} for tenant {TenantId} with capabilities [{Caps}]",
                 slug, tenantId, string.Join(", ", identity.GetCapabilities().OrderBy(c => c)));
@@ -210,7 +211,7 @@ public class JobCapabilityResolver
         }
         catch (Exception ex)
         {
-            var winner = await _identities.GetBySlugAsync(tenantId, slug);
+            var winner = await _identities.GetBySlugAsync(scope, slug);
             if (winner is not null) return winner;
             _logger.LogError(ex, "Failed to provision bootstrap agent identity for tenant {TenantId}", tenantId);
             return null;

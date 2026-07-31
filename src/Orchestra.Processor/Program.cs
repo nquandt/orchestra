@@ -63,6 +63,10 @@ builder.Services.AddSingleton(schedulerOptions);
 // API, so it mints job-bound tokens too and needs the same dependencies — without these, the first
 // scheduled job fails at DI resolution rather than at build time.
 builder.Services.AddScoped<AgentIdentityRepository>();
+// Required by PrEventHandler, JobProvisioner, and TaskSchedulerService: a Service Bus message carries
+// an id, and the tenant must be resolved before any scoped read. Singleton so it can be injected into
+// the singleton handlers above.
+builder.Services.AddSingleton<ISystemScopeFactory, SystemScopeFactory>();
 
 var jobTokenOptions = JobTokenOptions.FromConfiguration(builder.Configuration);
 if (!jobTokenOptions.IsConfigured && !string.IsNullOrEmpty(kvUri))
