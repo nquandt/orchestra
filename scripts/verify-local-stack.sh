@@ -63,8 +63,13 @@ sql() { # sql <query>  — test setup only, never used to assert a result the AP
     -S localhost -U sa -P "$SQL_PW" -C -d "$DB" -h -1 -W -Q "$1" 2>/dev/null
 }
 
-# Poll until <cmd> succeeds or <secs> elapse. Returns 1 on timeout.
-wait_for() { # wait_for <secs> <cmd...>
+# Poll until <predicate> succeeds or <secs> elapse. Returns 1 on timeout.
+#
+# The predicate is a FUNCTION NAME evaluated in this shell, never a `bash -c` string. An earlier
+# version passed "${OWNER[*]}" into `bash -c`, where word-splitting tore
+# `-H "X-Local-Dev-Subject: local-owner"` into two arguments — so every poll ran unauthenticated,
+# timed out, and reported a lifecycle failure that was really a quoting bug.
+wait_for() { # wait_for <secs> <predicate-fn> [args...]
   local deadline=$(( $(date +%s) + $1 )); shift
   while [ "$(date +%s)" -lt "$deadline" ]; do
     if "$@" >/dev/null 2>&1; then return 0; fi
@@ -72,6 +77,18 @@ wait_for() { # wait_for <secs> <cmd...>
   done
   return 1
 }
+
+worker_running()   { docker ps --format '{{.Names}}' | grep -q "orchestra-worker-$1"; }
+# Durable evidence that a sandbox was provisioned. `docker ps` is racy for autonomous jobs: the
+# worker exits as soon as its turn ends (or fails), so polling for a RUNNING container reports
+# "never provisioned" for a job that provisioned and finished. ContainerId is written at provision
+# time and persists. Interactive sessions stay up on an idle timeout, which is why section 3 can
+# still assert on a live container.
+job_provisioned()  { [ "$(curl -s "${OWNER[@]}" "$API/api/jobs/$1" | jqr '.containerId')" != "null" ]; }
+has_events()       { [ "$(curl -s "${OWNER[@]}" "$API/api/jobs/$1/event-log" | jqr 'length')" != "0" ]; }
+session_events()   { [ "$(curl -s "${OWNER[@]}" "$API/api/sessions/$1/event-log" | jqr 'length')" != "0" ]; }
+job_terminal()     { curl -s "${OWNER[@]}" "$API/api/jobs/$1" | jq -e '.status | test("Completed|Failed|Cancelled")' >/dev/null 2>&1; }
+session_attached() { curl -s "${OWNER[@]}" "$API/api/sessions/$1" | jq -e '.status | test("Running|WaitingHuman")' >/dev/null 2>&1; }
 
 echo "== 0. Stack health and identity =="
 
@@ -159,34 +176,45 @@ REPO_URL="git://git-fixture/fixture.git"
 JOB=$(curl -s "${OWNER[@]}" "${JSON[@]}" \
   -d "{\"repoUrl\":\"$REPO_URL\",\"branch\":\"main\",\"prompt\":\"Append a line to hello.txt and stop.\",\"title\":\"Local stack lifecycle\"}" \
   $API/api/jobs)
-JID=$(echo "$JOB" | jqr '.id')
+# POST /api/jobs returns {job, task}, not a bare job — it auto-creates a synthetic task so the run is
+# attributable. `.id` is null here, which is a script bug, not an API one.
+JID=$(echo "$JOB" | jqr '.job.id')
 
 if [ -z "$JID" ] || [ "$JID" = "null" ]; then
-  no "create job" "POST /api/jobs returned: $JOB"
+  no "create job" "POST /api/jobs returned: $(echo "$JOB" | head -c 300)"
 else
   ok "job created ($JID)"
 
   # 2a. A sandbox is provisioned. This is the step that has never run: the API image had no docker
   #     client, so Process.Start("docker") failed and the job sat in Queued forever.
-  if wait_for 180 bash -c "docker ps --format '{{.Names}}' | grep -q 'orchestra-worker-$JID'"; then
-    ok "sandbox container provisioned (orchestra-worker-$JID)"
+  if wait_for 180 job_provisioned "$JID"; then
+    ok "sandbox provisioned (container $(curl -s "${OWNER[@]}" $API/api/jobs/$JID | jqr '.containerId'))"
   else
-    no "sandbox container provisioned" "no orchestra-worker-$JID after 180s; status=$(curl -s "${OWNER[@]}" $API/api/jobs/$JID | jqr '.status'), error=$(curl -s "${OWNER[@]}" $API/api/jobs/$JID | jqr '.errorMessage')"
+    no "sandbox provisioned" "no containerId after 180s; status=$(curl -s "${OWNER[@]}" $API/api/jobs/$JID | jqr '.status'), error=$(curl -s "${OWNER[@]}" $API/api/jobs/$JID | jqr '.errorMessage')"
   fi
 
   # 2b. The job token actually reached the sandbox. Phase 4's whole point: without it the agent has
   #     no credential and every callback is a 401.
-  TOKEN=$(docker exec "orchestra-worker-$JID" printenv ORCA_TOKEN 2>/dev/null)
+  #     Read via `docker inspect`, not `docker exec` — the container has usually exited by now.
+  TOKEN=$(docker inspect "orchestra-worker-$JID" \
+    --format '{{range .Config.Env}}{{println .}}{{end}}' 2>/dev/null \
+    | sed -n 's/^ORCA_TOKEN=//p' | head -1)
   if [ -n "$TOKEN" ]; then
     ok "sandbox received a job-bound ORCA_TOKEN"
     check "job token is accepted by the API" 200 "$(code -H "Authorization: Bearer $TOKEN" $API/api/jobs/$JID)"
     # The binding is the point of signing the job id rather than trusting ORCA_JOB_ID.
-    OTHER=${SID:-000000000000}
+    #
+    # 403 AND 404 are both correct refusals, and which one you get is a readability question, not a
+    # binding one. RequireJobBinding answers 403 for a job the caller can read but may not act on;
+    # here the target is another principal's private session, which the agent cannot read at all, so
+    # the endpoint's own 404 lands first. That ordering is right — answering 403 would confirm the
+    # session exists to a token with no business knowing.
     if [ -n "$SID" ]; then
-      RC=$(code -X POST -H "Authorization: Bearer $TOKEN" "${JSON[@]}" -d '{"text":"x"}' $API/api/jobs/$OTHER/follow-up)
+      RC=$(code -X POST -H "Authorization: Bearer $TOKEN" "${JSON[@]}" -d '{"text":"x"}' $API/api/jobs/$SID/follow-up)
       case "$RC" in
-        403) ok "job token refused against a different job (403)" ;;
-        *)   no "job token bound to its job" "expected 403 acting on $OTHER, got $RC" ;;
+        403) ok "job token refused against a different job (403 — readable but not actionable)" ;;
+        404) ok "job token refused against a different job (404 — not readable, existence not confirmed)" ;;
+        *)   no "job token bound to its job" "expected 403 or 404 acting on $SID, got $RC" ;;
       esac
     fi
   else
@@ -194,7 +222,7 @@ else
   fi
 
   # 2c. Events flow: worker -> Service Bus -> Processor -> database -> API read.
-  if wait_for 240 bash -c "[ \"\$(curl -s ${OWNER[*]} '$API/api/jobs/$JID/event-log' | jq -r 'length')\" != '0' ]"; then
+  if wait_for 240 has_events "$JID"; then
     N=$(curl -s "${OWNER[@]}" $API/api/jobs/$JID/event-log | jqr 'length')
     ok "events reached the database via Service Bus + Processor ($N events)"
   else
@@ -203,7 +231,7 @@ else
 
   # 2d. Terminal status. Needs a real model to actually finish the turn.
   if [ -n "${FOUNDRY_API_KEY:-}${FOUNDRY_RESOURCE_ID:-}" ]; then
-    if wait_for 600 bash -c "curl -s ${OWNER[*]} '$API/api/jobs/$JID' | jq -e '.status | test(\"Completed|Failed|Cancelled\")' >/dev/null"; then
+    if wait_for 600 job_terminal "$JID"; then
       ok "job reached a terminal status ($(curl -s "${OWNER[@]}" $API/api/jobs/$JID | jqr '.status'))"
     else
       no "job reached a terminal status" "still $(curl -s "${OWNER[@]}" $API/api/jobs/$JID | jqr '.status') after 600s"
@@ -225,7 +253,7 @@ if [ -z "$S2" ] || [ "$S2" = "null" ]; then
   no "create lifecycle session" "$SESS2"
 else
   ok "session created ($S2)"
-  if wait_for 180 bash -c "docker ps --format '{{.Names}}' | grep -q 'orchestra-worker-$S2'"; then
+  if wait_for 180 worker_running "$S2"; then
     ok "session sandbox provisioned"
   else
     no "session sandbox provisioned" "status=$(curl -s "${OWNER[@]}" $API/api/sessions/$S2 | jqr '.status')"
@@ -233,11 +261,11 @@ else
 
   # A follow-up is only meaningful once the session is attachable; before that the endpoint refuses
   # input for everyone including its owner, and the assertion would be about lifecycle, not authority.
-  if wait_for 240 bash -c "curl -s ${OWNER[*]} '$API/api/sessions/$S2' | jq -e '.status | test(\"Running|WaitingHuman\")' >/dev/null"; then
+  if wait_for 240 session_attached "$S2"; then
     ok "session reached an attachable status"
     RC=$(code -X POST "${OWNER[@]}" "${JSON[@]}" -d '{"text":"a follow-up from the owner"}' $API/api/sessions/$S2/follow-up)
     check "owner posts a follow-up" 200 "$RC"
-    if wait_for 60 bash -c "[ \"\$(curl -s ${OWNER[*]} '$API/api/sessions/$S2/event-log' | jq -r 'length')\" != '0' ]"; then
+    if wait_for 60 session_events "$S2"; then
       ok "session transcript replays from the event log"
     else
       no "session transcript replays" "event-log empty"
@@ -255,25 +283,49 @@ echo "== 4. Governance =="
 # A spend limit is inserted directly: there is no API to create one (they are reconciled from repo
 # declarations), and none is seeded, so the enforcement path is live with nothing to enforce. This is
 # test setup, not seeding — the assertion below is still made through the product.
-sql "DELETE FROM SpendLimits WHERE TenantId='seedtenant01' AND SubjectId='$OWNER_ID';
-     INSERT INTO SpendLimits (Id, TenantId, SubjectType, SubjectId, PeriodicLimitUsd, Period, CreatedAt)
-     VALUES (LEFT(REPLACE(CONVERT(nvarchar(36), NEWID()),'-',''),12), 'seedtenant01', 'principal', '$OWNER_ID', 0.00, 'monthly', SYSUTCDATETIME());" >/dev/null
+# MaxJobsPerDay=0 rather than a dollar limit: it breaches deterministically on the next request,
+# where a spend cap would depend on recorded cost. Column names are PeriodDays/LimitUsd/MaxJobsPerDay
+# — getting them wrong makes sqlcmd fail silently and the assertion then reports a product bug that
+# is really a typo.
+sql "DELETE FROM SpendLimits WHERE TenantId='seedtenant01' AND SubjectType='principal' AND SubjectId='$OWNER_ID';
+     INSERT INTO SpendLimits (Id, TenantId, SubjectType, SubjectId, PeriodDays, MaxJobsPerDay)
+     VALUES (LEFT(REPLACE(CONVERT(nvarchar(36), NEWID()),'-',''),12), 'seedtenant01', 'principal', '$OWNER_ID', 30, 0);" >/dev/null
 
 RC=$(code -X POST "${OWNER[@]}" "${JSON[@]}" -d "{\"repoUrl\":\"$REPO_URL\",\"branch\":\"main\",\"prompt\":\"should be refused\"}" $API/api/jobs)
 case "$RC" in
   429) ok "a breached spend limit refuses job creation with 429" ;;
-  *)   no "spend limit refuses with 429" "got $RC: $(cat "$BODY")" ;;
+  *)   no "spend limit refuses with 429" "got $RC: $(head -c 300 "$BODY")" ;;
 esac
-sql "DELETE FROM SpendLimits WHERE TenantId='seedtenant01' AND SubjectId='$OWNER_ID';" >/dev/null
-check "job creation works again once the limit is removed" 200 \
+
+# The same limit, moved to the caller's TEAM. This is the case that was silently inert: both call
+# sites omitted teamIds, so ListApplicableAsync saw an empty team list and skipped every team-scoped
+# cap. Nothing threw; the cap just never fired.
+sql "DELETE FROM SpendLimits WHERE TenantId='seedtenant01';
+     INSERT INTO SpendLimits (Id, TenantId, SubjectType, SubjectId, PeriodDays, MaxJobsPerDay)
+     VALUES (LEFT(REPLACE(CONVERT(nvarchar(36), NEWID()),'-',''),12), 'seedtenant01', 'team', '$TEAM_ID', 30, 0);" >/dev/null
+
+RC=$(code -X POST "${OWNER[@]}" "${JSON[@]}" -d "{\"repoUrl\":\"$REPO_URL\",\"branch\":\"main\",\"prompt\":\"team cap\"}" $API/api/jobs)
+case "$RC" in
+  429) ok "a TEAM-scoped spend limit is enforced (was inert before this work)" ;;
+  *)   no "team-scoped spend limit enforced" "got $RC — CheckAsync is not seeing the scope's teams" ;;
+esac
+
+sql "DELETE FROM SpendLimits WHERE TenantId='seedtenant01';" >/dev/null
+check "job creation works again once the limit is removed" 201 \
   "$(code -X POST "${OWNER[@]}" "${JSON[@]}" -d "{\"repoUrl\":\"$REPO_URL\",\"branch\":\"main\",\"prompt\":\"after limit removed\"}" $API/api/jobs)"
 
 # Capability default-deny, asserted with a REAL job token rather than a constructed one.
+#
+# pr.merge on the agent's OWN job. Deliberately this endpoint and this capability: MergeAuthority runs
+# before the "job has no pull request" 400, so the refusal is unambiguously the capability check and
+# not body validation. It is also the capability that actually gates factory autonomy — a bad merge is
+# the one unrecoverable action (ADR-16, "Provisional").
 if [ -n "${TOKEN:-}" ]; then
-  RC=$(code -X POST -H "Authorization: Bearer $TOKEN" "${JSON[@]}" -d '{"title":"t","body":"b"}' $API/api/jobs/$JID/pr)
+  RC=$(code -X POST -H "Authorization: Bearer $TOKEN" "${JSON[@]}" -d '{}' $API/api/jobs/$JID/pr/merge)
   case "$RC" in
-    403) ok "a capability the token lacks is refused with 403 (default-deny)" ;;
-    *)   sk "capability default-deny" "got $RC — this job's agent identity may hold pr.open; inspect the token's capability claim" ;;
+    403) ok "pr.merge is refused for an agent that does not hold it (default-deny)" ;;
+    400) no "capability default-deny" "got 400 — the agent HOLDS pr.merge and was stopped only by having no PR. Default-deny is not in effect." ;;
+    *)   no "capability default-deny" "expected 403, got $RC: $(head -c 200 "$BODY")" ;;
   esac
 else
   sk "capability default-deny" "no job token was obtained in section 2"

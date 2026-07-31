@@ -32,7 +32,8 @@ public sealed record AccessScope
         AccessScopeKind kind,
         string? principalId,
         IReadOnlyList<string> teamIds,
-        string? writeTeamId)
+        string? writeTeamId,
+        string? boundJobId = null)
     {
         if (string.IsNullOrWhiteSpace(tenantId))
             throw new ArgumentException("AccessScope requires a tenant. There is no tenant-less operation.", nameof(tenantId));
@@ -42,6 +43,7 @@ public sealed record AccessScope
         PrincipalId = principalId;
         TeamIds = teamIds;
         WriteTeamId = writeTeamId;
+        BoundJobId = boundJobId;
     }
 
     /// <summary>The tenant every query is filtered to. Never read from a request (invariant I-1).</summary>
@@ -62,6 +64,23 @@ public sealed record AccessScope
     /// from its job).
     /// </summary>
     public string? WriteTeamId { get; }
+
+    /// <summary>
+    /// The job an agent's token is bound to, or null for every other caller.
+    ///
+    /// <para><b>Why this exists.</b> An agent's reach comes from <c>AgentGrants</c>, not team membership,
+    /// so its scope carries no teams. That is correct — but it left an agent unable to read the very job
+    /// it was minted for: a human-created job defaults to <c>private</c> (ADR-16 decision 7, keyed on
+    /// <c>ActorType</c>), whose readable set is creator-plus-shares, and the agent is neither. Every
+    /// sandbox running <c>orca job status</c> against a human-started job got a 404. Phases 5–6
+    /// introduced that and it was never deployed; only running the stack surfaced it.</para>
+    ///
+    /// <para>This is not a widening. The token's <c>job_id</c> claim is signed by the API that minted it,
+    /// so "may I read job X" is already settled by the credential itself — the sandbox cannot assert an
+    /// arbitrary job id, which is the entire point of ADR-16 decision 10. It grants read of exactly one
+    /// row, never a set, and it is null for humans and for <see cref="System"/> scopes.</para>
+    /// </summary>
+    public string? BoundJobId { get; }
 
     public bool IsSystem => Kind == AccessScopeKind.System;
 
@@ -120,6 +139,29 @@ public sealed record AccessScope
             principalId,
             teams,
             writeTeamId ?? teams.FirstOrDefault());
+    }
+
+    /// <summary>
+    /// An agent presenting a job-bound token. Distinct from <see cref="ForPrincipal"/> so that the job
+    /// binding can only be set by the one caller with a signed claim to justify it — the API's
+    /// request-scope resolver. See <see cref="BoundJobId"/>.
+    /// </summary>
+    public static AccessScope ForAgent(string tenantId, string agentPrincipalId, string boundJobId)
+    {
+        if (string.IsNullOrWhiteSpace(agentPrincipalId))
+            throw new ArgumentException("An agent scope requires a principal id.", nameof(agentPrincipalId));
+        if (string.IsNullOrWhiteSpace(boundJobId))
+            throw new ArgumentException(
+                "An agent scope requires the job its token is bound to. A token carrying no job binding is " +
+                "refused at authentication and must never reach a scope.", nameof(boundJobId));
+
+        return new AccessScope(
+            tenantId,
+            AccessScopeKind.Principal,
+            agentPrincipalId,
+            teamIds: [],
+            writeTeamId: null,
+            boundJobId: boundJobId);
     }
 
     /// <summary>

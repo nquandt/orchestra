@@ -43,6 +43,7 @@ public static class SessionEndpoints
             // row, so it draws on exactly the same budget.
             var principalForCaps = await currentPrincipal.GetAsync(default);
             var actorId = agentContext.Current?.AgentPrincipalId ?? principalForCaps?.Principal.Id;
+            // Team-scoped limits are covered by CheckAsync's fallback to scope.TeamIds.
             if (await spendLimits.CheckAsync(scope, actorId) is { } breach)
                 return SpendLimitEnforcer.ToResult(breach);
 

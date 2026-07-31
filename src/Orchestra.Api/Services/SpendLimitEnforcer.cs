@@ -59,6 +59,14 @@ public class SpendLimitEnforcer
     ///
     /// Every breach is audited whether refused or not, because "was this agent stopped, and by
     /// what" is the question an investigation asks and current-state tables cannot answer.
+    ///
+    /// <para><paramref name="teamIds"/> defaults to the scope's own team list rather than to "no
+    /// teams". Both call sites originally omitted it, which made every <c>team</c>-scoped
+    /// <c>SpendLimit</c> silently inert: the parameter existed, the SQL handled it, and nothing ever
+    /// passed it. Nothing threw — the cap simply never fired, which is the worst way for a governance
+    /// control to fail. Defaulting here means a caller cannot disable team limits by forgetting.
+    /// This is one of the checks ADR-18 decision 3 keeps <c>TeamIds</c> around for: it does not run
+    /// in SQL, so the scope's advisory list is the correct source.</para>
     /// </summary>
     public async Task<CapBreach?> CheckAsync(
         AccessScope scope,
@@ -66,7 +74,8 @@ public class SpendLimitEnforcer
         IEnumerable<string>? teamIds = null,
         CancellationToken ct = default)
     {
-        var limits = (await _identities.ListApplicableAsync(scope, actorPrincipalId, teamIds)).ToList();
+        var limits = (await _identities.ListApplicableAsync(
+            scope, actorPrincipalId, teamIds ?? scope.TeamIds)).ToList();
         if (limits.Count == 0) return null;
 
         foreach (var limit in limits)
@@ -95,8 +104,14 @@ public class SpendLimitEnforcer
 
         var now = DateTime.UtcNow;
 
+        // Each cap below tests `is not null` rather than `is > 0`. Every one of these columns is
+        // nullable, so NULL is how "no such limit" is represented and 0 is a deliberate value meaning
+        // "none allowed" — the way an operator freezes a misbehaving agent without deleting its
+        // identity. Treating 0 as unset made that declaration enforce nothing at all, which is a
+        // governance control failing open: the stricter the setting, the less it did.
+        //
         // MaxConcurrentJobs — no reset time; it clears as jobs finish.
-        if (limit.MaxConcurrentJobs is > 0)
+        if (limit.MaxConcurrentJobs is not null)
         {
             var active = isTenantScope
                 ? await _jobs.CountActiveByTenantAsync(scope)
@@ -112,7 +127,7 @@ public class SpendLimitEnforcer
         }
 
         // MaxJobsPerDay — a rolling 24h window, so it resets 24h after the oldest job in it.
-        if (limit.MaxJobsPerDay is > 0)
+        if (limit.MaxJobsPerDay is not null)
         {
             var dayStart = now.AddDays(-1);
             var todayCount = isTenantScope
@@ -129,7 +144,7 @@ public class SpendLimitEnforcer
         }
 
         // LimitUsd over the rolling period.
-        if (limit.LimitUsd is > 0)
+        if (limit.LimitUsd is not null)
         {
             var periodDays = limit.PeriodDays > 0 ? limit.PeriodDays : 30;
             var windowStart = now.AddDays(-periodDays);

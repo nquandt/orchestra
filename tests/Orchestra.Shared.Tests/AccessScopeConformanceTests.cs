@@ -229,6 +229,34 @@ public class AccessScopeConformanceTests
     }
 
     [Fact]
+    public void Only_an_agent_scope_carries_a_job_binding()
+    {
+        // BoundJobId grants read of exactly one Jobs row on the strength of a signed job_id claim.
+        // Nothing but an agent token can produce one: a human scope leaves it null, so the JobRead
+        // branch referencing it compares Id to NULL and is inert. If ForPrincipal ever gained a way to
+        // set it, that branch would become a way to name any row you like.
+        Assert.Null(AccessScope.ForPrincipal("tenant01", "principal01", ["team01"]).BoundJobId);
+        Assert.Null(AccessScope.System("tenant01").BoundJobId);
+        Assert.Null(AccessScope.SystemForTeam("tenant01", "team01").BoundJobId);
+        Assert.Equal("job_a", AccessScope.ForAgent("tenant01", "agent01", "job_a").BoundJobId);
+
+        // A token with no job binding is refused at authentication; it must not be able to become a
+        // scope with an empty binding, which would compare Id to '' rather than to NULL.
+        Assert.Throws<ArgumentException>(() => AccessScope.ForAgent("tenant01", "agent01", ""));
+        Assert.Throws<ArgumentException>(() => AccessScope.ForAgent("tenant01", "agent01", "   "));
+    }
+
+    [Fact]
+    public void The_job_binding_branch_is_absent_from_a_System_job_read()
+    {
+        // Same reasoning as A_System_scope_read_predicate_is_exactly_the_tenant_predicate: a System
+        // scope must never reference the binding parameter, or background work would start depending
+        // on a value it never sets.
+        var sql = ScopeSql.JobRead(AccessScope.System("tenant01"), "x");
+        Assert.DoesNotContain($"@{ScopeSql.BoundJobParam}", sql, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void Every_OR_in_a_read_predicate_sits_inside_balanced_parentheses()
     {
         // Phase 5 nearly shipped a leak by AND-ing a tenant term onto `(A AND B) OR C`, leaving branch C

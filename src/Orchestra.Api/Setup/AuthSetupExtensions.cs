@@ -60,6 +60,24 @@ public static class AuthSetupExtensions
         var auth = builder.Services.AddAuthentication(SelectorScheme);
         auth.AddMicrosoftIdentityWebApi(builder.Configuration.GetSection("AzureAd"));
 
+        // Whether the Entra validator can ever succeed. Microsoft.Identity.Web validates its options
+        // lazily, on first use, and throws IDW10106 when ClientId is absent — so with no Entra
+        // configuration, forwarding ANY request to it produces a 500 rather than a 401, including
+        // anonymous ones like /health. That made a stack with no Azure account impossible to run:
+        // the API started, reported unhealthy, and every request 500'd in the authentication
+        // middleware before reaching a handler.
+        //
+        // An unconfigured validator cannot authenticate anyone, so declining to forward to it takes
+        // no authority away — it only turns an unhandled exception into the refusal it should have
+        // been.
+        var entraConfigured = !string.IsNullOrWhiteSpace(builder.Configuration["AzureAd:ClientId"]);
+        if (!entraConfigured)
+        {
+            Console.WriteLine(
+                "[orchestra] WARNING: AzureAd:ClientId is not configured — Entra tokens cannot be " +
+                "validated and will be refused with 401. Expected locally; a deployment error anywhere else.");
+        }
+
         // Local-only header identity. Both conditions live in ShouldEnable so there is exactly one
         // place to audit, and neither holds in a deployed environment. See LocalDevAuthentication.cs
         // for why the seam exists at all.
@@ -131,11 +149,17 @@ public static class AuthSetupExtensions
                     && !string.IsNullOrEmpty(context.Request.Headers[LocalDevAuthenticationHandler.SubjectHeader]))
                     return LocalDevAuthenticationHandler.SchemeName;
 
-                if (string.IsNullOrEmpty(token)) return JwtBearerDefaults.AuthenticationScheme;
+                if (string.IsNullOrEmpty(token)) return EntraOr(JobTokenScheme);
 
                 return IsOrchestraIssuedToken(token)
                     ? JobTokenScheme
-                    : JwtBearerDefaults.AuthenticationScheme;
+                    : EntraOr(JobTokenScheme);
+
+                // Route to Entra only when it could possibly validate. When it cannot, fall through
+                // to the job-token scheme, which refuses cleanly with 401 — a token it did not mint
+                // never validates against its signing key. The alternative is IDW10106 as a 500.
+                string EntraOr(string fallback) =>
+                    entraConfigured ? JwtBearerDefaults.AuthenticationScheme : fallback;
             };
         });
 

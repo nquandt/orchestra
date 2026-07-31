@@ -28,6 +28,9 @@ public static class ScopeSql
     /// <summary>Parameter name for the acting principal in row-level rules.</summary>
     public const string PrincipalParam = "ScopePrincipalId";
 
+    /// <summary>Parameter name for the job an agent's token is bound to. Null for every other caller.</summary>
+    public const string BoundJobParam = "ScopeBoundJobId";
+
     /// <summary>
     /// The tenant predicate, optionally qualified by a table alias for joins.
     /// Returned bare (no <c>WHERE</c>/<c>AND</c>) so callers compose it explicitly.
@@ -56,6 +59,10 @@ public static class ScopeSql
         var p = extra is null ? new DynamicParameters() : new DynamicParameters(extra);
         p.Add(TenantParam, scope.TenantId);
         p.Add(PrincipalParam, scope.PrincipalId);
+        // Added unconditionally, and null for everyone but an agent — same reasoning as the principal
+        // above. `Jobs.Id = NULL` is never true, so the JobRead branch that references it is inert for
+        // every other caller rather than conditionally absent from the SQL.
+        p.Add(BoundJobParam, scope.BoundJobId);
         return p;
     }
 
@@ -142,6 +149,11 @@ public static class ScopeSql
     ///
     /// <para><c>private</c> therefore means creator-plus-shares and nothing else, which is the whole
     /// point of the human-session default.</para>
+    ///
+    /// <para>The leading branch is the agent's own job. An agent's scope carries no teams, so without it
+    /// a sandbox could not read the job it was minted for whenever a human started that job — the
+    /// common case, since human-created jobs default to <c>private</c>. It reads one row, identified by
+    /// a signed claim, and is null for every non-agent caller. See <see cref="AccessScope.BoundJobId"/>.</para>
     /// </summary>
     public static string JobRead(AccessScope scope, string alias, string suffix = "")
     {
@@ -151,7 +163,8 @@ public static class ScopeSql
         var a = Prefix(alias);
         return $"""
             {Tenant(alias)} AND (
-                {a}ActorId = @{PrincipalParam}
+                {a}Id = @{BoundJobParam}
+                OR {a}ActorId = @{PrincipalParam}
                 OR EXISTS (SELECT 1 FROM SessionShares ss{suffix}
                            WHERE ss{suffix}.TenantId = @{TenantParam}
                              AND ss{suffix}.PrincipalId = @{PrincipalParam}

@@ -152,6 +152,8 @@ public static class JobEndpoints
             // Budget and rate caps are enforced BEFORE a sandbox is provisioned — refusing after
             // provisioning would already have spent the money the cap exists to protect. The check runs
             // under the caller's own scope: it reads only their tenant's spend.
+            // Team-scoped limits are covered: CheckAsync falls back to scope.TeamIds. See its remarks
+            // — omitting them here is what made team-scoped caps inert.
             var actorId = agentContext.Current?.AgentPrincipalId ?? principal?.Principal.Id;
             if (await spendLimits.CheckAsync(scope, actorId) is { } breach)
                 return SpendLimitEnforcer.ToResult(breach);

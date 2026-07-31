@@ -52,7 +52,12 @@ public sealed class RequestScope : IRequestScope
             // deliberately not children of the hierarchy they act on (ADR-16 decision 4). Its scope
             // therefore carries no teams, and the read predicates resolve its access through the
             // AgentGrants branch instead.
-            return _cached = AccessScope.ForPrincipal(agent.TenantId, agent.AgentPrincipalId);
+            //
+            // The job binding is carried too, because AgentGrants alone does not cover the agent's OWN
+            // job: a human-started job is private, and private means creator-plus-shares. Without this
+            // the sandbox gets a 404 on the job it was minted for. The claim is signed, so it is not a
+            // widening — see AccessScope.BoundJobId.
+            return _cached = AccessScope.ForAgent(agent.TenantId, agent.AgentPrincipalId, agent.JobId);
         }
 
         var info = await _principal.GetAsync(ct);

@@ -10,6 +10,11 @@
 #
 set -eu
 
+# `git daemon` lives in a separate Alpine package and is NOT in the alpine/git image.
+# Without this the container starts, serves nothing, and exits with
+# "git: 'daemon' is not a git command" — which reads like a broken script rather than a missing package.
+command -v git-daemon >/dev/null 2>&1 || apk add --no-cache git-daemon >/dev/null
+
 REPO_DIR=/srv/git/fixture.git
 WORK=/tmp/fixture
 
