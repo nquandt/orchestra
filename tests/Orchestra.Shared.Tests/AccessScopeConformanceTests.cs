@@ -275,6 +275,28 @@ public class AccessScopeConformanceTests
         Assert.Null(ShareRoles.Normalize("owner"));
     }
 
+    [Fact]
+    public void Local_dev_header_authentication_cannot_be_enabled_outside_Development()
+    {
+        // This seam authenticates anyone who sends a header, so the only thing standing between it and
+        // a production credential bypass is this gate. Pinning it here means a later refactor that
+        // "simplifies" it into a single config flag fails loudly rather than quietly.
+        Assert.True(LocalDevAuthGate.ShouldEnable("Development", explicitlyEnabled: true));
+
+        // Configuration alone is never sufficient — a deployed environment cannot opt in.
+        Assert.False(LocalDevAuthGate.ShouldEnable("Production", explicitlyEnabled: true));
+        Assert.False(LocalDevAuthGate.ShouldEnable("Staging", explicitlyEnabled: true));
+        Assert.False(LocalDevAuthGate.ShouldEnable(null, explicitlyEnabled: true));
+
+        // ...and Development alone is not sufficient either: it must be asked for explicitly.
+        Assert.False(LocalDevAuthGate.ShouldEnable("Development", explicitlyEnabled: false));
+
+        // The environment name is matched exactly. "DevelopmentSandbox" is not Development, and a
+        // case-insensitive match would let "PRODUCTION-development" style names through.
+        Assert.False(LocalDevAuthGate.ShouldEnable("DevelopmentSandbox", explicitlyEnabled: true));
+        Assert.False(LocalDevAuthGate.ShouldEnable("development", explicitlyEnabled: true));
+    }
+
     /// <summary>Calls one of the ScopeSql read-predicate builders by name.</summary>
     private static string InvokeReadPredicate(string name, AccessScope scope, string alias)
     {

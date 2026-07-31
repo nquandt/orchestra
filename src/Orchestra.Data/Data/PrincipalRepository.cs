@@ -168,6 +168,17 @@ public class PrincipalRepository
 
             if (!string.IsNullOrWhiteSpace(defaultTeamId))
             {
+                // The first principal into an ownerless team becomes its owner; everyone after is a
+                // member. Without this, a freshly provisioned tenant has no owner anywhere — and since
+                // there is no platform administrator to appoint one (ADR-16 decision 15), nobody could
+                // ever manage membership or read the audit log. Read inside the transaction so two
+                // concurrent first requests cannot both see zero owners.
+                var ownerCount = await conn.ExecuteScalarAsync<int>("""
+                    SELECT COUNT(*) FROM TeamMembers
+                    WHERE TenantId = @TenantId AND TeamId = @TeamId AND Role = @Owner
+                    """, new { principal.TenantId, TeamId = defaultTeamId, Owner = TeamRoles.Owner },
+                    transaction: txn);
+
                 await conn.ExecuteAsync("""
                     INSERT INTO TeamMembers (TeamId, PrincipalId, TenantId, Role, CreatedAt)
                     VALUES (@TeamId, @PrincipalId, @TenantId, @Role, @CreatedAt)
@@ -176,7 +187,7 @@ public class PrincipalRepository
                     TeamId = defaultTeamId,
                     PrincipalId = principal.Id,
                     TenantId = principal.TenantId,
-                    Role = TeamRoles.Member,
+                    Role = ownerCount == 0 ? TeamRoles.Owner : TeamRoles.Member,
                     CreatedAt = DateTime.UtcNow,
                 }, transaction: txn);
             }

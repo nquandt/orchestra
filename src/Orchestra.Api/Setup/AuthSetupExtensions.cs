@@ -60,6 +60,21 @@ public static class AuthSetupExtensions
         var auth = builder.Services.AddAuthentication(SelectorScheme);
         auth.AddMicrosoftIdentityWebApi(builder.Configuration.GetSection("AzureAd"));
 
+        // Local-only header identity. Both conditions live in ShouldEnable so there is exactly one
+        // place to audit, and neither holds in a deployed environment. See LocalDevAuthentication.cs
+        // for why the seam exists at all.
+        var localDevEnabled = LocalDevAuthenticationHandler.ShouldEnable(builder.Environment, builder.Configuration);
+        if (localDevEnabled)
+        {
+            Console.WriteLine(
+                "[orchestra] WARNING: local-dev header authentication is ENABLED. " +
+                $"Any request carrying {LocalDevAuthenticationHandler.SubjectHeader} is authenticated as that subject. " +
+                "This is Development-only and must never be reachable from a deployed environment.");
+
+            auth.AddScheme<Microsoft.AspNetCore.Authentication.AuthenticationSchemeOptions, LocalDevAuthenticationHandler>(
+                LocalDevAuthenticationHandler.SchemeName, _ => { });
+        }
+
         // The job-token scheme validates Orchestra-issued tokens against the symmetric signing key.
         // It is registered even when unconfigured, so that a job token presented to a deployment
         // with no signing key fails validation rather than falling through to the Entra validator.
@@ -108,6 +123,14 @@ public static class AuthSetupExtensions
             options.ForwardDefaultSelector = context =>
             {
                 var token = ExtractToken(context);
+
+                // A real bearer token always wins, so enabling this locally cannot shadow or downgrade
+                // a token-authenticated request — the header is only consulted when there is no token.
+                if (string.IsNullOrEmpty(token)
+                    && localDevEnabled
+                    && !string.IsNullOrEmpty(context.Request.Headers[LocalDevAuthenticationHandler.SubjectHeader]))
+                    return LocalDevAuthenticationHandler.SchemeName;
+
                 if (string.IsNullOrEmpty(token)) return JwtBearerDefaults.AuthenticationScheme;
 
                 return IsOrchestraIssuedToken(token)
