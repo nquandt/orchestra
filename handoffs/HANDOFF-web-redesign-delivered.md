@@ -5,7 +5,7 @@
 **Spec of record:** [`spec/openspecs/web-redesign.md`](../spec/openspecs/web-redesign.md) — 🟢 Delivered,
 with all seven open questions answered and one new one (WQ-08) added and answered
 **Brief this delivers:** [`archive/HANDOFF-web-redesign.md`](archive/HANDOFF-web-redesign.md)
-**State:** 32 commits on `main`, **none pushed**. Do not push — see §7.
+**State:** 34 commits on `main`, **none pushed**. Do not push — see §7.
 
 ---
 
