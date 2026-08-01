@@ -90,11 +90,17 @@ export function Thread({
           autoScroll
           className="relative flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto py-3"
         >
-          <ThreadPrimitive.Empty>
+          {/* Driven from our own converted list rather than from the runtime's
+              `isEmpty`. `ThreadPrimitive.Empty` is deprecated and rendered
+              nothing at all here, and its replacement did no better — an empty
+              transcript showed a blank panel instead of "Connecting to session…".
+              We already know the message count, so asking the runtime for it
+              buys nothing but a dependency on an API that did not work. */}
+          {converted.length === 0 && (
             <div className="flex flex-1 items-center justify-center py-16 text-center text-sm text-muted-foreground">
               {empty}
             </div>
-          </ThreadPrimitive.Empty>
+          )}
 
           <ThreadPrimitive.Messages
             components={{ UserMessage, AssistantMessage }}
