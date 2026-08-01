@@ -1,43 +1,85 @@
 import { useEffect, useRef, useState } from 'react';
+import { getRouteApi } from '@tanstack/react-router';
+import { useQueryClient } from '@tanstack/react-query';
 import {
-  createRemoteSession,
   createEmptyTranscript,
+  createRemoteSession,
   type RemoteSession,
   type TranscriptState,
 } from '@orchestra/agent-client/remote';
+import { Bot, Calendar, GitBranch, GitPullRequest, MessageSquare, Package, Plus, Share2, Square } from 'lucide-react';
 import { getAccessToken, localDevAuthHeaders } from '../auth/msalConfig';
 import {
-  fetchSession, fetchRepos, addSessionRepo, canSteer, isOwner,
-  type Session, type Repo, type Visibility,
+  addSessionRepo,
+  canSteer,
+  isOwner,
+  type Repo,
+  type Session,
+  type Visibility,
 } from '../services/api';
-import { TranscriptFeed } from '../components/TranscriptFeed';
-import { usePolling } from '../hooks/usePolling';
-import { SessionStatusBadge, SESSION_ACTIVE_STATUSES } from '../components/SessionStatus';
-import { VisibilityBadge, SessionSharingPanel } from '../components/SessionSharing';
+import { qk, useRepos, useSession } from '../hooks/queries';
+import { Thread } from '../components/transcript/Thread';
+import { SESSION_ACTIVE_STATUSES, SessionStatusBadge } from '../components/SessionStatus';
+import { SessionSharingDialog, VisibilityBadge } from '../components/SessionSharing';
+import { AccessErrorState } from './RouteStatus';
+import {
+  Alert,
+  Badge,
+  Button,
+  ConfirmDialog,
+  LoadingState,
+  Select,
+  Tooltip,
+} from '../components/ui';
+
+const routeApi = getRouteApi('/sessions/$sessionId');
+
+/** Route entry point — the router owns the param, the view owns the id. */
+export function SessionViewRoute() {
+  const { sessionId } = routeApi.useParams();
+  // Keyed so switching sessions tears the whole view down rather than trying to
+  // reconcile one live SSE attachment into another.
+  return <SessionView key={sessionId} sessionId={sessionId} />;
+}
 
 /**
  * Session detail: attach to a remote session (event-log rehydration, then live
  * SSE) via the same RemoteSession client the TUI uses, and drive it — send
  * follow-ups, create the PR, end it. Closing the page detaches; the session
  * keeps running on its sandbox (spec/openspecs/web-portal-agent.md).
+ *
+ * ## The access rules this page has to express
+ *
+ * Controls are gated on `session.access` (`read | steer | own`), via `canSteer()`
+ * and `isOwner()`. The server refuses every one of these to a viewer anyway, so
+ * this is not the enforcement — it is about never presenting a control whose only
+ * possible outcome is a refusal. Concretely, a viewer must not be offered
+ * **Share**, **Create Pull Request**, **End session**, **Add repo**, or an
+ * enabled composer.
+ *
+ * Nothing fails loudly if one of those gates is dropped in a refactor. The button
+ * appears, the user clicks it, the API 403s, and the only symptom is a confused
+ * colleague — which is why each gate below says which access level it needs
+ * rather than just testing a boolean.
  */
-export function SessionView({ sessionId, onBack }: { sessionId: string; onBack: () => void }) {
+function SessionView({ sessionId }: { sessionId: string }) {
+  const queryClient = useQueryClient();
   const [transcript, setTranscript] = useState<TranscriptState>(createEmptyTranscript);
-  const [meta, setMeta] = useState<Session | null>(null);
-  const [notFound, setNotFound] = useState(false);
   const [connectError, setConnectError] = useState<string | null>(null);
-  const [input, setInput] = useState('');
-  const [sending, setSending] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
   const [creatingPr, setCreatingPr] = useState(false);
   const [ending, setEnding] = useState(false);
+  const [confirmEnd, setConfirmEnd] = useState(false);
   const [showLogs, setShowLogs] = useState(
     () => localStorage.getItem('orchestra.showWorkerLogs') !== 'false',
   );
-  const [repos, setRepos] = useState<Repo[]>([]);
-  const [addingRepo, setAddingRepo] = useState(false);
   const [showAddRepo, setShowAddRepo] = useState(false);
+  const [addingRepo, setAddingRepo] = useState(false);
   const [showSharing, setShowSharing] = useState(false);
   const sessionRef = useRef<RemoteSession | null>(null);
+
+  const { data: meta, isLoading, error } = useSession(sessionId);
+  const { data: repos } = useRepos();
 
   useEffect(() => {
     const session = createRemoteSession({
@@ -45,15 +87,22 @@ export function SessionView({ sessionId, onBack }: { sessionId: string; onBack: 
       jobId: sessionId,
       origin: 'web',
       token: async () => {
-        try { return await getAccessToken(); } catch { return undefined; }
+        try {
+          return await getAccessToken();
+        } catch {
+          return undefined;
+        }
       },
       // Local-dev identity for the SSE stream and the follow-up calls. Empty in every deployed
-      // environment, and never able to displace a bearer token.
+      // environment, and never able to displace a bearer token. Dropping this header here — and
+      // it is easy to drop, because api.ts has its own copy — makes the transcript silently stop
+      // loading on the local stack while every other request keeps working.
       headers: async () => localDevAuthHeaders(),
     });
     sessionRef.current = session;
     const unsubscribe = session.subscribe(() => setTranscript(session.getTranscript()));
-    session.start()
+    session
+      .start()
       .then(() => setTranscript(session.getTranscript()))
       .catch((err) => setConnectError(err instanceof Error ? err.message : String(err)));
     return () => {
@@ -63,56 +112,45 @@ export function SessionView({ sessionId, onBack }: { sessionId: string; onBack: 
     };
   }, [sessionId]);
 
-  usePolling(() => {
-    fetchSession(sessionId)
-      .then((s) => (s ? setMeta(s) : setNotFound(true)))
-      .catch(() => undefined);
-  }, 5000, [sessionId]);
-
-  useEffect(() => {
-    fetchRepos().then(setRepos).catch(() => undefined);
-  }, []);
+  const patchMeta = (patch: Partial<Session>) =>
+    queryClient.setQueryData<Session | null>(qk.session(sessionId), (prev) =>
+      prev ? { ...prev, ...patch } : prev,
+    );
 
   const active = !!meta && SESSION_ACTIVE_STATUSES.has(meta.status);
-  // A viewer-shared session is readable but not steerable. Disabling the composer here is a courtesy,
-  // not the enforcement — the API refuses the follow-up with 403 regardless. Showing an input that
-  // can only fail is the thing worth avoiding.
   const maySteer = canSteer(meta);
-  const composerEnabled = active && maySteer && !sending;
-  const hasRepo = !!meta?.repoUrl;
   const owner = isOwner(meta);
+  const hasRepo = !!meta?.repoUrl;
 
   // Registry repos not already in the session — candidates for mid-session add.
   const sessionRepoUrls = new Set([
     ...(meta?.repoUrl ? [meta.repoUrl.toLowerCase()] : []),
-    ...((meta?.repos ?? []).map((r) => r.url.toLowerCase())),
+    ...(meta?.repos ?? []).map((r) => r.url.toLowerCase()),
   ]);
-  const addableRepos = repos.filter((r) => !sessionRepoUrls.has(r.url.toLowerCase()));
+  const addableRepos = (repos ?? []).filter(
+    (r: Repo) => !sessionRepoUrls.has(r.url.toLowerCase()),
+  );
 
   const handleAddRepo = async (repoId: string) => {
     setAddingRepo(true);
+    setActionError(null);
     try {
       const updated = await addSessionRepo(sessionId, repoId);
-      setMeta(updated);
+      queryClient.setQueryData(qk.session(sessionId), updated);
       setShowAddRepo(false);
     } catch (err) {
-      alert(err instanceof Error ? err.message : 'Failed to add repo');
+      setActionError(err instanceof Error ? err.message : 'Failed to add repo');
     } finally {
       setAddingRepo(false);
     }
   };
 
-  const handleSend = async () => {
-    const text = input.trim();
-    if (!text || !composerEnabled || !sessionRef.current) return;
-    setSending(true);
-    setInput('');
+  const handleSend = async (text: string) => {
+    setActionError(null);
     try {
-      await sessionRef.current.submitFollowUp(text);
+      await sessionRef.current?.submitFollowUp(text);
     } catch (err) {
-      alert(err instanceof Error ? err.message : 'Failed to send message');
-    } finally {
-      setSending(false);
+      setActionError(err instanceof Error ? err.message : 'Failed to send message');
     }
   };
 
@@ -123,24 +161,28 @@ export function SessionView({ sessionId, onBack }: { sessionId: string; onBack: 
     }
     if (!sessionRef.current) return;
     setCreatingPr(true);
+    setActionError(null);
     try {
       const result = await sessionRef.current.createPullRequest();
       if (result.url) {
-        setMeta((prev) => (prev ? { ...prev, prUrl: result.url } : prev));
+        patchMeta({ prUrl: result.url });
         window.open(result.url, '_blank');
       }
     } catch (err) {
-      alert(err instanceof Error ? err.message : 'Failed to create pull request');
+      setActionError(err instanceof Error ? err.message : 'Failed to create pull request');
     } finally {
       setCreatingPr(false);
     }
   };
 
   const handleEnd = async () => {
-    if (!window.confirm('End this session? The worker pushes its final state and exits.')) return;
     setEnding(true);
+    setActionError(null);
     try {
       await sessionRef.current?.abort();
+      setConfirmEnd(false);
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Failed to end session');
     } finally {
       setEnding(false);
     }
@@ -153,167 +195,245 @@ export function SessionView({ sessionId, onBack }: { sessionId: string; onBack: 
     });
   };
 
-  if (notFound) {
+  if (isLoading && !meta) return <LoadingState label="Loading session…" />;
+
+  // `useSession` resolves to null for 404. That is "not readable, and the API
+  // declines to say whether it exists" — so this must read as *not found* and
+  // must not mention permission. See RouteStatus.AccessErrorState.
+  if (error || meta === null) {
     return (
-      <div style={{ padding: '2rem', color: '#8b949e' }}>
-        <button onClick={onBack}>← Back</button>
-        <p>Session {sessionId} not found (it may have been an autonomous job — check Jobs).</p>
-      </div>
+      <AccessErrorState
+        error={error}
+        kind="session"
+        notFoundHint="If you followed a link to an autonomous job rather than an interactive session, look under Jobs — the two use the same kind of id."
+      />
     );
   }
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', height: 'calc(100dvh - 5.5rem)', minHeight: 280, overflow: 'hidden' }}>
-      {/* Header */}
-      <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', padding: '0.5rem 0', borderBottom: '1px solid #333', flexShrink: 0 }}>
-        <button onClick={onBack}>← Back</button>
-        <h2 style={{ margin: 0, fontSize: '1.1rem' }}>Session {sessionId.slice(0, 12)}</h2>
+    <div className="flex h-full flex-col">
+      <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-border pb-2">
+        <h1 className="font-mono text-sm font-semibold">{sessionId.slice(0, 12)}</h1>
         {meta && <SessionStatusBadge status={meta.status} />}
         {meta && <VisibilityBadge visibility={meta.visibility} />}
+        {/* `read-only` is the viewer's cue that the missing controls below are
+            missing on purpose rather than broken. */}
         {meta && !maySteer && (
-          <span style={{ fontSize: '0.75rem', color: '#8b949e' }} title="You were shared this session as a viewer.">
-            read-only
-          </span>
+          <Tooltip content="You were shared this session as a viewer.">
+            <Badge variant="outline">read-only</Badge>
+          </Tooltip>
         )}
         {transcript.status === 'needs_human' && (
-          <span style={{ fontSize: '0.8rem', color: '#f59e0b' }}>Agent needs input ↓</span>
+          <Badge variant="warning" className="font-bold">
+            Agent needs input ↓
+          </Badge>
         )}
-        <div style={{ marginLeft: 'auto', display: 'flex', gap: '0.5rem', alignItems: 'center' }}>
-          <label style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', fontSize: '0.8rem', color: '#8b949e', cursor: 'pointer', userSelect: 'none' }}>
+
+        <div className="ml-auto flex flex-wrap items-center gap-2">
+          <label className="flex cursor-pointer select-none items-center gap-1.5 text-xs text-muted-foreground">
             <input type="checkbox" checked={showLogs} onChange={toggleLogs} />
             Worker logs
           </label>
-          {/* Creator-only: sharing a person's working transcript is deliberately not an
-              administrative power, so a team admin sees no button here either. */}
+
+          {/* own — creator-only: sharing a person's working transcript is deliberately
+              not an administrative power, so a team admin sees no button here either. */}
           {owner && (
-            <button onClick={() => setShowSharing((v) => !v)} title="Manage visibility and shares">
-              {showSharing ? 'Hide sharing' : 'Share'}
-            </button>
+            <Button size="sm" variant="outline" onClick={() => setShowSharing(true)}>
+              <Share2 />
+              Share
+            </Button>
           )}
+
+          {/* steer — opening a PR writes to the repo. */}
           {meta?.repoUrl && maySteer && (
-            <button
-              onClick={handleCreatePr}
-              disabled={creatingPr}
-              style={{ backgroundColor: '#1a7f37', borderColor: '#1a7f37' }}
-            >
-              {creatingPr ? 'Creating PR…' : meta?.prUrl ? '🔀 View Pull Request' : '🔀 Create Pull Request'}
-            </button>
+            <Button size="sm" variant="success" onClick={handleCreatePr} disabled={creatingPr}>
+              <GitPullRequest />
+              {creatingPr ? 'Creating PR…' : meta?.prUrl ? 'View Pull Request' : 'Create Pull Request'}
+            </Button>
           )}
-          {/* A viewer can still follow the PR link — they just cannot open one. */}
+
+          {/* read — a viewer can still follow an existing PR link, they just cannot open one. */}
           {meta?.prUrl && !maySteer && (
-            <a href={meta.prUrl} target="_blank" rel="noreferrer" style={{ color: '#58a6ff', fontSize: '0.8rem' }}>
-              🔀 View Pull Request
-            </a>
+            <Button size="sm" variant="outline" asChild>
+              <a href={meta.prUrl} target="_blank" rel="noreferrer">
+                <GitPullRequest />
+                View Pull Request
+              </a>
+            </Button>
           )}
+
+          {/* steer — ending someone's session is a write. */}
           {active && maySteer && (
-            <button onClick={handleEnd} disabled={ending}>{ending ? 'Ending…' : 'End session'}</button>
+            <Button size="sm" variant="outline" onClick={() => setConfirmEnd(true)}>
+              <Square />
+              End session
+            </Button>
           )}
         </div>
       </div>
 
-      {/* Meta */}
       {meta && (
-        <div style={{ padding: '0.5rem 0', fontSize: '0.8rem', color: '#8b949e', display: 'flex', gap: '1rem', flexWrap: 'wrap', flexShrink: 0, alignItems: 'center' }}>
-          {meta.repos && meta.repos.length > 0
-            ? meta.repos.map((r) => (
-                <span key={r.name}>
-                  📦 {r.name}
-                  {r.prUrl && <> · <a href={r.prUrl} target="_blank" rel="noreferrer" style={{ color: '#58a6ff' }}>PR</a></>}
-                </span>
-              ))
-            : meta.repoUrl
-              ? <>
-                  <span>📦 {meta.repoUrl.split('/').slice(-1)[0]}</span>
-                  <span style={{ fontFamily: 'monospace' }}>🌿 {meta.branch}</span>
-                </>
-              : <span>💬 chat-only (no repo)</span>}
-          {meta.repos && meta.repos.length > 0 && (
-            <span style={{ fontFamily: 'monospace' }}>🌿 {meta.branch}</span>
+        <div className="flex shrink-0 flex-wrap items-center gap-x-4 gap-y-1 py-2 text-xs text-muted-foreground">
+          {meta.repos && meta.repos.length > 0 ? (
+            meta.repos.map((r) => (
+              <span key={r.name} className="inline-flex items-center gap-1">
+                <Package className="size-3.5" />
+                {r.name}
+                {r.prUrl && (
+                  <>
+                    ·
+                    <a
+                      href={r.prUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="text-primary hover:underline"
+                    >
+                      PR
+                    </a>
+                  </>
+                )}
+              </span>
+            ))
+          ) : meta.repoUrl ? (
+            <span className="inline-flex items-center gap-1">
+              <Package className="size-3.5" />
+              {meta.repoUrl.split('/').slice(-1)[0]}
+            </span>
+          ) : (
+            <span className="inline-flex items-center gap-1">
+              <MessageSquare className="size-3.5" />
+              chat-only (no repo)
+            </span>
           )}
-          <span>🤖 {transcript.model || meta.model}</span>
-          <span>Created {new Date(meta.createdAt).toLocaleString()}</span>
-          {/* Adding a repo is a steer-level action (the server checks CanSteer on POST /repos), so a
-              viewer must not be offered it — the button could only ever produce a 403. */}
-          {hasRepo && active && maySteer && (
-            showAddRepo ? (
-              <span style={{ display: 'inline-flex', gap: '0.35rem', alignItems: 'center' }}>
-                <select
+          {meta.branch && (
+            <span className="inline-flex items-center gap-1 font-mono">
+              <GitBranch className="size-3.5" />
+              {meta.branch}
+            </span>
+          )}
+          <span className="inline-flex items-center gap-1">
+            <Bot className="size-3.5" />
+            {transcript.model || meta.model}
+          </span>
+          <span className="inline-flex items-center gap-1">
+            <Calendar className="size-3.5" />
+            {new Date(meta.createdAt).toLocaleString()}
+          </span>
+          {transcript.contextUsage && (
+            <Tooltip
+              content={`${transcript.contextUsage.estimatedTokens.toLocaleString()} of ${transcript.contextUsage.contextWindow.toLocaleString()} tokens, ${transcript.contextUsage.recentIncludedCount} recent messages included`}
+            >
+              <span className="cursor-help">
+                context{' '}
+                {Math.round(
+                  (transcript.contextUsage.estimatedTokens /
+                    Math.max(1, transcript.contextUsage.contextWindow)) *
+                    100,
+                )}
+                %
+              </span>
+            </Tooltip>
+          )}
+
+          {/* steer — the server checks CanSteer on POST /repos, so a viewer must not
+              be offered this: the button could only ever produce a 403. */}
+          {hasRepo &&
+            active &&
+            maySteer &&
+            (showAddRepo ? (
+              <span className="inline-flex items-center gap-1">
+                <Select
+                  className="h-7 w-44 text-xs"
                   disabled={addingRepo}
                   defaultValue=""
                   onChange={(e) => e.target.value && handleAddRepo(e.target.value)}
-                  style={{ fontSize: '0.8rem', backgroundColor: '#161b22', color: '#c9d1d9', border: '1px solid #30363d', borderRadius: 4, padding: '2px' }}
                 >
-                  <option value="" disabled>{addingRepo ? 'Adding…' : 'Select repo…'}</option>
-                  {addableRepos.map((r) => <option key={r.id} value={r.id}>{r.name}</option>)}
-                </select>
-                <button onClick={() => setShowAddRepo(false)} style={{ fontSize: '0.75rem' }}>✕</button>
+                  <option value="" disabled>
+                    {addingRepo ? 'Adding…' : 'Select repo…'}
+                  </option>
+                  {addableRepos.map((r) => (
+                    <option key={r.id} value={r.id}>
+                      {r.name}
+                    </option>
+                  ))}
+                </Select>
+                <Button size="sm" variant="ghost" onClick={() => setShowAddRepo(false)}>
+                  Cancel
+                </Button>
               </span>
             ) : (
-              <button onClick={() => setShowAddRepo(true)} style={{ fontSize: '0.75rem' }} title="Add a registry repo to this session">+ Add repo</button>
-            )
-          )}
-        </div>
-      )}
-
-      {showSharing && meta && owner && (
-        <div style={{ flexShrink: 0 }}>
-          <SessionSharingPanel
-            sessionId={sessionId}
-            visibility={meta.visibility}
-            onVisibilityChange={(v: Visibility) => setMeta((prev) => (prev ? { ...prev, visibility: v } : prev))}
-            onClose={() => setShowSharing(false)}
-          />
+              <Button size="sm" variant="ghost" onClick={() => setShowAddRepo(true)}>
+                <Plus />
+                Add repo
+              </Button>
+            ))}
         </div>
       )}
 
       {connectError && (
-        <div style={{ color: '#f85149', padding: '0.5rem 0', flexShrink: 0 }}>{connectError}</div>
+        <Alert className="mb-2 shrink-0" title="Could not attach to this session">
+          {connectError}
+        </Alert>
+      )}
+      {actionError && (
+        <Alert className="mb-2 shrink-0" onDismiss={() => setActionError(null)}>
+          {actionError}
+        </Alert>
       )}
 
-      <TranscriptFeed
+      <Thread
         messages={transcript.messages}
         showLogs={showLogs}
-        emptyText={meta && !active ? 'Session ended — no transcript recorded' : '⏳ Connecting to session…'}
+        isRunning={transcript.status === 'running'}
+        onSend={handleSend}
+        canSend={active && maySteer}
+        composerPlaceholder={
+          !maySteer
+            ? 'Read-only — ask the owner for collaborator access'
+            : !active
+              ? 'Session ended'
+              : transcript.status === 'needs_human'
+                ? 'Agent needs your input — reply to continue…'
+                : 'Message the agent…'
+        }
+        composerNote={
+          !meta
+            ? 'Loading session…'
+            : !maySteer
+              ? 'Shared with you as a viewer — you can read this transcript but not steer it'
+              : !active
+                ? 'Session ended — transcript is read-only'
+                : transcript.status === 'needs_human'
+                  ? 'Agent is waiting for your answer'
+                  : 'Send a message to the agent'
+        }
+        empty={
+          meta && !active
+            ? 'Session ended — no transcript recorded'
+            : 'Connecting to session…'
+        }
       />
 
-      {/* Composer */}
-      <div style={{ flexShrink: 0, borderTop: '1px solid #333', padding: '0.75rem 0', display: 'flex', flexDirection: 'column', gap: '0.35rem', backgroundColor: '#0d1117' }}>
-        <div style={{ fontSize: '0.75rem', color: '#8b949e' }}>
-          {!meta ? 'Loading session…'
-            : !maySteer ? 'Shared with you as a viewer — you can read this transcript but not steer it'
-            : !active ? 'Session ended — transcript is read-only'
-            : transcript.status === 'needs_human' ? 'Agent is waiting for your answer (⌘/Ctrl+Enter to send)'
-            : 'Send a message to the agent (⌘/Ctrl+Enter to send)'}
-        </div>
-        <div style={{ display: 'flex', gap: '0.5rem' }}>
-          <textarea
-            value={input}
-            onChange={(e) => setInput(e.target.value)}
-            disabled={!composerEnabled}
-            placeholder={!maySteer ? 'Read-only — ask the owner for collaborator access' : !active ? 'Session ended' : transcript.status === 'needs_human' ? 'Agent needs your input — reply to continue…' : 'Message the agent…'}
-            rows={2}
-            style={{
-              flex: 1, resize: 'vertical', minHeight: 44, maxHeight: 120,
-              padding: '8px', backgroundColor: '#161b22', color: '#c9d1d9',
-              border: '1px solid #30363d', borderRadius: 6, fontSize: '0.9rem',
-              opacity: composerEnabled ? 1 : 0.6,
-            }}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
-                e.preventDefault();
-                handleSend();
-              }
-            }}
-          />
-          <button
-            onClick={handleSend}
-            disabled={!composerEnabled || !input.trim()}
-            style={{ alignSelf: 'flex-end', backgroundColor: '#1f6feb', minWidth: 72 }}
-          >
-            {sending ? '…' : 'Send'}
-          </button>
-        </div>
-      </div>
+      {owner && meta && (
+        <SessionSharingDialog
+          sessionId={sessionId}
+          visibility={meta.visibility}
+          open={showSharing}
+          onOpenChange={setShowSharing}
+          onVisibilityChange={(v: Visibility) => patchMeta({ visibility: v })}
+        />
+      )}
+
+      <ConfirmDialog
+        open={confirmEnd}
+        onOpenChange={setConfirmEnd}
+        title="End this session?"
+        description="The worker pushes its final state and exits. The transcript stays readable."
+        confirmLabel="End session"
+        destructive
+        busy={ending}
+        onConfirm={handleEnd}
+      />
     </div>
   );
 }

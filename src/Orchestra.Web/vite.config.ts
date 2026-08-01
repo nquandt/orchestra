@@ -24,6 +24,31 @@ export default defineConfig({
     __DOCKER_IMAGE_ID__: JSON.stringify(dockerImageId),
   },
   plugins: [react(), tailwindcss()],
+  build: {
+    rolldownOptions: {
+      output: {
+        advancedChunks: {
+          groups: [
+            // The chat stack (assistant-ui + the markdown pipeline) is shared by
+            // exactly two lazy routes — the session and job detail views — which
+            // is enough for the bundler to hoist it into the entry chunk, where
+            // it would load on the sessions *list* page and on every other route
+            // that will never render a transcript. Naming it keeps it a separate
+            // chunk that arrives with the pages that actually need it.
+            {
+              name: 'transcript',
+              test: /node_modules[\\/](@assistant-ui|assistant-stream|react-markdown|remark-|mdast-|micromark|unist-|vfile|hast-|unified|devlop|decode-named|character-entities|property-information|space-separated|comma-separated|trim-lines|zwitch|longest-streak|ccount|markdown-table|escape-string-regexp|bail|is-plain-obj|extend)/,
+            },
+            // MSAL is dead weight on the local stack and is only reachable in a
+            // deployed environment, but it is imported during bootstrap so it
+            // cannot be lazy. Splitting it at least keeps it cacheable across
+            // application deploys, since it changes far less often than our code.
+            { name: 'msal', test: /node_modules[\\/]@azure[\\/]msal/ },
+          ],
+        },
+      },
+    },
+  },
   server: {
     port: parseInt(process.env.PORT || '5173'),
     host: true,

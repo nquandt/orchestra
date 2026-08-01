@@ -124,15 +124,22 @@ export async function fetchJobs(opts?: { includeArchived?: boolean }): Promise<J
   if (opts?.includeArchived) params.set('includeArchived', 'true');
   const qs = params.toString();
   const res = await apiFetch(`/api/jobs${qs ? `?${qs}` : ''}`);
-  if (!res.ok) {
-    const err = await res.json().catch(() => ({}));
-    throw new Error(err.detail || err.error || err.title || `Failed to load jobs (${res.status})`);
-  }
+  if (!res.ok) throw await toApiError(res, 'Failed to load jobs');
   return res.json();
 }
 
+/**
+ * One job.
+ *
+ * This used to `return res.json()` without checking `res.ok`, which meant a 404
+ * or 403 was parsed as if it were a Job: the caller got a ProblemDetails object
+ * with no `id` and no `status`, and rendered a detail page of blanks instead of
+ * saying the job was not readable. Under the phase-6 rules a colleague's job is
+ * a routine 404, so that path was reachable by anyone, not just on error.
+ */
 export async function fetchJob(id: string): Promise<Job> {
   const res = await apiFetch(`/api/jobs/${id}`);
+  if (!res.ok) throw await toApiError(res, 'Failed to load job');
   return res.json();
 }
 
@@ -150,11 +157,16 @@ export async function createJob(req: {
     method: 'POST',
     body: JSON.stringify(req),
   });
+  // Unchecked before: a refused creation (a breached spend limit returns 429) was
+  // parsed as a Job, so the portal navigated to a detail page for a job that was
+  // never created instead of showing the refusal.
+  if (!res.ok) throw await toApiError(res, 'Failed to create job');
   return res.json();
 }
 
 export async function cancelJob(id: string): Promise<void> {
-  await apiFetch(`/api/jobs/${id}`, { method: 'DELETE' });
+  const res = await apiFetch(`/api/jobs/${id}`, { method: 'DELETE' });
+  if (!res.ok) throw await toApiError(res, 'Failed to cancel job');
 }
 
 export async function archiveJob(id: string): Promise<Job> {
@@ -222,6 +234,7 @@ export async function subscribeToAllEvents(
 
 export async function fetchModels(): Promise<Model[]> {
   const res = await apiFetch('/api/models');
+  if (!res.ok) throw await toApiError(res, 'Failed to load models');
   return res.json();
 }
 
@@ -230,10 +243,11 @@ export async function fetchModels(): Promise<Model[]> {
 // ---------------------------------------------------------------------------
 
 export async function sendHitlResponse(jobId: string, payload: unknown): Promise<void> {
-  await apiFetch(`/api/jobs/${jobId}/hitl/respond`, {
+  const res = await apiFetch(`/api/jobs/${jobId}/hitl/respond`, {
     method: 'POST',
     body: JSON.stringify({ payload }),
   });
+  if (!res.ok) throw await toApiError(res, 'Failed to send response');
 }
 
 // ---------------------------------------------------------------------------
@@ -247,7 +261,7 @@ export interface GitCredentialInfo {
 
 export async function fetchCredentials(): Promise<GitCredentialInfo[]> {
   const res = await apiFetch('/api/credentials');
-  if (!res.ok) return [];
+  if (!res.ok) throw await toApiError(res, 'Failed to load credentials');
   return res.json();
 }
 
@@ -304,13 +318,14 @@ export interface Project {
 
 export async function fetchProjects(): Promise<Project[]> {
   const res = await apiFetch('/api/projects');
-  if (!res.ok) return [];
+  if (!res.ok) throw await toApiError(res, 'Failed to load projects');
   return res.json();
 }
 
 /** Total cost/tokens across every job in this project (rolled up from all its tasks). */
 export async function fetchProjectUsage(id: string): Promise<JobUsageTotals> {
   const res = await apiFetch(`/api/projects/${id}/usage`);
+  if (!res.ok) throw await toApiError(res, 'Failed to load project usage');
   return res.json();
 }
 
@@ -359,7 +374,7 @@ export interface Repo {
 
 export async function fetchRepos(): Promise<Repo[]> {
   const res = await apiFetch('/api/repos');
-  if (!res.ok) return [];
+  if (!res.ok) throw await toApiError(res, 'Failed to load repos');
   return res.json();
 }
 
@@ -436,7 +451,7 @@ export async function fetchTasks(filters?: {
   if (filters?.roleId) params.set('roleId', filters.roleId);
   const qs = params.toString();
   const res = await apiFetch(`/api/tasks${qs ? `?${qs}` : ''}`);
-  if (!res.ok) return [];
+  if (!res.ok) throw await toApiError(res, 'Failed to load tasks');
   return res.json();
 }
 
@@ -461,12 +476,14 @@ export async function refreshTasksPrStatus(filters?: {
 
 export async function fetchTask(id: string): Promise<AgentTask> {
   const res = await apiFetch(`/api/tasks/${id}`);
+  if (!res.ok) throw await toApiError(res, 'Failed to load task');
   return res.json();
 }
 
 /** Total cost/tokens across every job (session) this task has run, past and present. */
 export async function fetchTaskUsage(id: string): Promise<JobUsageTotals> {
   const res = await apiFetch(`/api/tasks/${id}/usage`);
+  if (!res.ok) throw await toApiError(res, 'Failed to load task usage');
   return res.json();
 }
 
@@ -495,17 +512,19 @@ export async function updateTask(id: string, req: UpdateTaskRequest): Promise<Ag
 }
 
 export async function completeTask(id: string, summary: string, artifacts?: string[]): Promise<void> {
-  await apiFetch(`/api/tasks/${id}/complete`, {
+  const res = await apiFetch(`/api/tasks/${id}/complete`, {
     method: 'POST',
     body: JSON.stringify({ summary, artifacts }),
   });
+  if (!res.ok) throw await toApiError(res, 'Failed to complete task');
 }
 
 export async function failTask(id: string, reason: string, severity: string): Promise<void> {
-  await apiFetch(`/api/tasks/${id}/fail`, {
+  const res = await apiFetch(`/api/tasks/${id}/fail`, {
     method: 'POST',
     body: JSON.stringify({ reason, severity }),
   });
+  if (!res.ok) throw await toApiError(res, 'Failed to fail task');
 }
 
 export async function runTask(id: string, model?: string): Promise<{ job: Job; task: AgentTask }> {
@@ -531,7 +550,7 @@ export async function approveTask(id: string): Promise<AgentTask> {
 
 export async function fetchTaskJobs(taskId: string): Promise<Job[]> {
   const res = await apiFetch(`/api/tasks/${taskId}/jobs`);
-  if (!res.ok) return [];
+  if (!res.ok) throw await toApiError(res, 'Failed to load task jobs');
   return res.json();
 }
 
@@ -765,7 +784,7 @@ export interface JobEventDto {
 
 export async function fetchJobEventLog(jobId: string): Promise<JobEventDto[]> {
   const res = await apiFetch(`/api/jobs/${jobId}/event-log`);
-  if (!res.ok) return [];
+  if (!res.ok) throw await toApiError(res, 'Failed to load event log');
   return res.json();
 }
 
@@ -781,7 +800,7 @@ export async function fetchEvents(params?: {
   if (params?.since) qs.set('since', params.since);
   if (params?.limit) qs.set('limit', String(params.limit));
   const res = await apiFetch(`/api/events${qs.toString() ? '?' + qs : ''}`);
-  if (!res.ok) return [];
+  if (!res.ok) throw await toApiError(res, 'Failed to load events');
   return res.json();
 }
 
@@ -790,10 +809,13 @@ export async function fetchEvents(params?: {
 // ---------------------------------------------------------------------------
 
 export async function steerJob(jobId: string, text: string): Promise<void> {
-  await apiFetch(`/api/jobs/${jobId}/steer`, {
+  const res = await apiFetch(`/api/jobs/${jobId}/steer`, {
     method: 'POST',
     body: JSON.stringify({ text }),
   });
+  // Steering a job you may only read is a 403. Swallowed before, so the message
+  // simply vanished and the user had no way to tell it had not been delivered.
+  if (!res.ok) throw await toApiError(res, 'Failed to steer job');
 }
 
 export async function followUpJob(jobId: string, text: string): Promise<void> {

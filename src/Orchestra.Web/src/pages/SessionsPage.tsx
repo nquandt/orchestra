@@ -1,97 +1,176 @@
 import { useState } from 'react';
 import { Link } from '@tanstack/react-router';
-import { fetchSessions, endSession, type Session } from '../services/api';
-import { SessionStatusBadge, SESSION_ACTIVE_STATUSES } from '../components/SessionStatus';
-import { usePolling } from '../hooks/usePolling';
+import { useMutation, useQueryClient } from '@tanstack/react-query';
+import { ExternalLink, MessagesSquare, Plus } from 'lucide-react';
+import { endSession } from '../services/api';
+import { SESSION_ACTIVE_STATUSES, SessionStatusBadge } from '../components/SessionStatus';
+import { qk, useSessions } from '../hooks/queries';
+import {
+  Alert,
+  Button,
+  EmptyState,
+  LoadingState,
+  PageHeader,
+  Table,
+  TBody,
+  TD,
+  TH,
+  THead,
+  TR,
+} from '../components/ui';
 
 export function SessionsPage() {
-  const [sessions, setSessions] = useState<Session[] | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [endingId, setEndingId] = useState<string | null>(null);
+  const queryClient = useQueryClient();
+  const { data: sessions, error, isLoading } = useSessions();
+  const [confirmEnd, setConfirmEnd] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
 
-  const load = () => {
-    fetchSessions()
-      .then((list) => { setSessions(list); setError(null); })
-      .catch((err) => setError(err instanceof Error ? err.message : String(err)));
-  };
-
-  usePolling(load, 5000);
-
-  const handleEnd = async (id: string) => {
-    if (!window.confirm(`End session ${id}? The worker pushes its final state and exits.`)) return;
-    setEndingId(id);
-    try {
-      await endSession(id);
-      load();
-    } catch (err) {
-      alert(err instanceof Error ? err.message : 'Failed to end session');
-    } finally {
-      setEndingId(null);
-    }
-  };
+  const end = useMutation({
+    mutationFn: endSession,
+    onSuccess: () => {
+      setConfirmEnd(null);
+      setActionError(null);
+      queryClient.invalidateQueries({ queryKey: qk.sessions });
+    },
+    onError: (err: Error) => setActionError(err.message),
+  });
 
   return (
-    <div>
-      <div style={{ display: 'flex', alignItems: 'baseline', gap: '0.75rem', marginBottom: '0.75rem' }}>
-        <h2 style={{ margin: 0, fontSize: '1.1rem' }}>Interactive Sessions</h2>
-        <span style={{ color: '#8b949e', fontSize: '0.8rem' }}>
-          Live agent sessions on cloud sandboxes
-        </span>
-        <Link to="/sessions/new" style={{ marginLeft: 'auto' }}>
-          <button style={{ backgroundColor: '#1f6feb' }}>+ New session</button>
-        </Link>
-      </div>
+    <>
+      <PageHeader
+        title="Sessions"
+        description="Interactive agent sessions running on cloud sandboxes"
+        actions={
+          <Button asChild>
+            <Link to="/sessions/new">
+              <Plus />
+              New session
+            </Link>
+          </Button>
+        }
+      />
 
-      {error && <div style={{ color: '#f85149', marginBottom: '0.75rem' }}>{error}</div>}
-      {sessions === null && !error && <div style={{ color: '#8b949e' }}>Loading…</div>}
-      {sessions !== null && sessions.length === 0 && (
-        <div style={{ color: '#8b949e', padding: '2rem', textAlign: 'center', border: '1px dashed #30363d', borderRadius: 6 }}>
-          No active sessions. Start one from a repo with <code>orca agent tui --remote</code>.
-        </div>
+      {error && (
+        <Alert className="mb-4" title="Could not load sessions">
+          {error.message}
+        </Alert>
+      )}
+      {actionError && (
+        <Alert className="mb-4" onDismiss={() => setActionError(null)}>
+          {actionError}
+        </Alert>
       )}
 
-      {sessions !== null && sessions.length > 0 && (
-        <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.85rem' }}>
-          <thead>
-            <tr style={{ textAlign: 'left', color: '#8b949e', borderBottom: '1px solid #30363d' }}>
-              <th style={{ padding: '6px 8px' }}>Session</th>
-              <th style={{ padding: '6px 8px' }}>Status</th>
-              <th style={{ padding: '6px 8px' }}>Repo</th>
-              <th style={{ padding: '6px 8px' }}>Branch</th>
-              <th style={{ padding: '6px 8px' }}>Model</th>
-              <th style={{ padding: '6px 8px' }}>Created</th>
-              <th style={{ padding: '6px 8px' }}>PR</th>
-              <th style={{ padding: '6px 8px' }} />
-            </tr>
-          </thead>
-          <tbody>
-            {sessions.map((s) => (
-              <tr key={s.id} style={{ borderBottom: '1px solid #21262d' }}>
-                <td style={{ padding: '6px 8px' }}>
-                  <Link to="/sessions/$sessionId" params={{ sessionId: s.id }} style={{ color: '#58a6ff', fontFamily: 'monospace' }}>
-                    {s.id.slice(0, 12)}
-                  </Link>
-                </td>
-                <td style={{ padding: '6px 8px' }}><SessionStatusBadge status={s.status} /></td>
-                <td style={{ padding: '6px 8px' }}>{s.repoUrl ? s.repoUrl.split('/').slice(-1)[0] : '💬 chat-only'}</td>
-                <td style={{ padding: '6px 8px', fontFamily: 'monospace' }}>{s.branch ? `🌿 ${s.branch}` : '—'}</td>
-                <td style={{ padding: '6px 8px' }}>{s.model}</td>
-                <td style={{ padding: '6px 8px', color: '#8b949e' }}>{new Date(s.createdAt).toLocaleString()}</td>
-                <td style={{ padding: '6px 8px' }}>
-                  {s.prUrl && <a href={s.prUrl} target="_blank" rel="noreferrer" style={{ color: '#58a6ff' }}>🔀 PR</a>}
-                </td>
-                <td style={{ padding: '6px 8px', textAlign: 'right' }}>
-                  {SESSION_ACTIVE_STATUSES.has(s.status) && (
-                    <button onClick={() => handleEnd(s.id)} disabled={endingId === s.id} style={{ fontSize: '0.75rem' }}>
-                      {endingId === s.id ? 'Ending…' : 'End'}
-                    </button>
-                  )}
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
+      {isLoading && <LoadingState label="Loading sessions…" />}
+
+      {sessions?.length === 0 && (
+        <EmptyState
+          icon={<MessagesSquare />}
+          title="No sessions yet"
+          description={
+            <>
+              Start one from the portal, or from a repo with{' '}
+              <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-foreground">
+                orca agent tui --remote
+              </code>
+              .
+            </>
+          }
+          action={
+            <Button asChild variant="outline">
+              <Link to="/sessions/new">
+                <Plus />
+                New session
+              </Link>
+            </Button>
+          }
+        />
       )}
-    </div>
+
+      {!!sessions?.length && (
+        <Table>
+          <THead>
+            <TR className="hover:bg-transparent">
+              <TH>Session</TH>
+              <TH>Status</TH>
+              <TH>Repo</TH>
+              <TH>Branch</TH>
+              <TH>Model</TH>
+              <TH>Created</TH>
+              <TH>PR</TH>
+              <TH className="text-right">Actions</TH>
+            </TR>
+          </THead>
+          <TBody>
+            {sessions.map((s) => {
+              const ending = end.isPending && confirmEnd === s.id;
+              return (
+                <TR key={s.id}>
+                  <TD>
+                    <Link
+                      to="/sessions/$sessionId"
+                      params={{ sessionId: s.id }}
+                      className="font-mono text-primary hover:underline"
+                    >
+                      {s.id.slice(0, 12)}
+                    </Link>
+                  </TD>
+                  <TD>
+                    <SessionStatusBadge status={s.status} />
+                  </TD>
+                  <TD className="text-muted-foreground">
+                    {s.repoUrl ? s.repoUrl.split('/').slice(-1)[0] : 'chat-only'}
+                  </TD>
+                  <TD className="font-mono text-xs text-muted-foreground">{s.branch || '—'}</TD>
+                  <TD className="text-muted-foreground">{s.model}</TD>
+                  <TD className="whitespace-nowrap text-xs text-muted-foreground">
+                    {new Date(s.createdAt).toLocaleString()}
+                  </TD>
+                  <TD>
+                    {s.prUrl && (
+                      <a
+                        href={s.prUrl}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="inline-flex items-center gap-1 text-primary hover:underline"
+                      >
+                        <ExternalLink className="size-3.5" />
+                        PR
+                      </a>
+                    )}
+                  </TD>
+                  <TD className="text-right">
+                    {/* The list endpoint does not resolve per-row `access`, so this is
+                        offered on any active session and the API is the authority —
+                        it 403s a session you may only read. The detail page, which
+                        does have `access`, gates the same action properly. */}
+                    {SESSION_ACTIVE_STATUSES.has(s.status) &&
+                      (confirmEnd === s.id ? (
+                        <span className="inline-flex items-center gap-1">
+                          <Button
+                            size="sm"
+                            variant="destructive"
+                            disabled={ending}
+                            onClick={() => end.mutate(s.id)}
+                          >
+                            {ending ? 'Ending…' : 'Confirm'}
+                          </Button>
+                          <Button size="sm" variant="ghost" onClick={() => setConfirmEnd(null)}>
+                            Cancel
+                          </Button>
+                        </span>
+                      ) : (
+                        <Button size="sm" variant="outline" onClick={() => setConfirmEnd(s.id)}>
+                          End
+                        </Button>
+                      ))}
+                  </TD>
+                </TR>
+              );
+            })}
+          </TBody>
+        </Table>
+      )}
+    </>
   );
 }

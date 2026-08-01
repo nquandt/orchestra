@@ -1,9 +1,11 @@
 import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { RouterProvider } from '@tanstack/react-router'
+import { QueryClientProvider } from '@tanstack/react-query'
 import { MsalProvider } from '@azure/msal-react'
 import './index.css'
 import { router } from './router'
+import { createQueryClient } from './lib/queryClient'
 import { initializeMsal } from './auth/msalConfig'
 
 async function bootstrap() {
@@ -28,7 +30,13 @@ async function bootstrap() {
     }
   }
 
-  const app = <RouterProvider router={router} />;
+  // Created after auth config is known, so nothing can issue a query before the
+  // portal knows which identity scheme it is using.
+  const app = (
+    <QueryClientProvider client={createQueryClient()}>
+      <RouterProvider router={router} />
+    </QueryClientProvider>
+  );
 
   createRoot(document.getElementById('root')!).render(
     <StrictMode>

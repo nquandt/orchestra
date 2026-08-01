@@ -1,16 +1,37 @@
-export const SESSION_ACTIVE_STATUSES = new Set(['Queued', 'Provisioning', 'Running', 'Paused', 'WaitingHuman']);
+import { Badge, type BadgeProps } from './ui';
+
+export const SESSION_ACTIVE_STATUSES = new Set([
+  'Queued',
+  'Provisioning',
+  'Running',
+  'Paused',
+  'WaitingHuman',
+]);
+
+/**
+ * Status → tone. Previously a map of eight raw hex values re-derived here and
+ * partially duplicated in `Dashboard`; now it maps onto the semantic tokens, so
+ * "running" is the same green everywhere it appears.
+ */
+const TONE: Record<string, BadgeProps['variant']> = {
+  Queued: 'outline',
+  Provisioning: 'warning',
+  Running: 'success',
+  Paused: 'info',
+  WaitingHuman: 'warning',
+  Completed: 'info',
+  Failed: 'destructive',
+  Cancelled: 'default',
+};
 
 export function SessionStatusBadge({ status }: { status: string }) {
-  const colors: Record<string, string> = {
-    Queued: '#666', Provisioning: '#f59e0b', Running: '#22c55e',
-    Paused: '#3b82f6', WaitingHuman: '#f59e0b',
-    Completed: '#06b6d4', Failed: '#ef4444', Cancelled: '#888',
-  };
-  // WaitingHuman is the "agent asked you something" signal — keep it loud.
-  const label = status === 'WaitingHuman' ? '🙋 Needs input' : status === 'Paused' ? 'Waiting for you' : status;
+  // WaitingHuman is the "an agent has asked you something and is blocked" signal.
+  // It is the one status a human must not scroll past, so it keeps its emphasis.
+  const label =
+    status === 'WaitingHuman' ? '🙋 Needs input' : status === 'Paused' ? 'Waiting for you' : status;
   return (
-    <span style={{ padding: '2px 8px', borderRadius: 4, backgroundColor: colors[status] || '#666', color: '#fff', fontSize: '0.8rem', fontWeight: status === 'WaitingHuman' ? 700 : 400 }}>
+    <Badge variant={TONE[status] ?? 'default'} className={status === 'WaitingHuman' ? 'font-bold' : undefined}>
       {label}
-    </span>
+    </Badge>
   );
 }
