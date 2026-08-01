@@ -1,5 +1,6 @@
 import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
+import tailwindcss from '@tailwindcss/vite'
 import { execSync } from 'child_process'
 
 let gitCommitHash = 'unknown'
@@ -22,7 +23,7 @@ export default defineConfig({
     __GIT_COMMIT_DATE__: JSON.stringify(gitCommitDate),
     __DOCKER_IMAGE_ID__: JSON.stringify(dockerImageId),
   },
-  plugins: [react()],
+  plugins: [react(), tailwindcss()],
   server: {
     port: parseInt(process.env.PORT || '5173'),
     host: true,
