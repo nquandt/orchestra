@@ -56,7 +56,10 @@ ok() { echo "  PASS  $1"; pass=$((pass+1)); }
 no() { echo "  FAIL  $1 — $2"; fail=$((fail+1)); }
 sk() { echo "  SKIP  $1 — $2"; skip=$((skip+1)); }
 code() { curl -s -o "$BODY" -w "%{http_code}" "$@"; }
-jqr()  { jq -r "$1" 2>/dev/null; }
+# stderr is deliberately NOT swallowed. An earlier version wrote `2>/dev/null` here, so a missing jq
+# produced an empty string for every extraction and the script reported a dozen confident failures
+# against an API that was answering correctly. A parse error must be loud.
+jqr()  { jq -r "$1"; }
 
 sql() { # sql <query>  — test setup only, never used to assert a result the API should report
   MSYS_NO_PATHCONV=1 $COMPOSE exec -T sqlserver /opt/mssql-tools18/bin/sqlcmd \
@@ -90,6 +93,55 @@ session_events()   { [ "$(curl -s "${OWNER[@]}" "$API/api/sessions/$1/event-log"
 job_terminal()     { curl -s "${OWNER[@]}" "$API/api/jobs/$1" | jq -e '.status | test("Completed|Failed|Cancelled")' >/dev/null 2>&1; }
 session_attached() { curl -s "${OWNER[@]}" "$API/api/sessions/$1" | jq -e '.status | test("Running|WaitingHuman")' >/dev/null 2>&1; }
 
+# ---------------------------------------------------------------------------
+# Preflight.
+#
+# Every assertion below reads its expected value out of a JSON response, so a missing or broken tool
+# does not produce one failure — it produces a dozen, all of them lies about an API that is answering
+# correctly. That happened. Check the tools first and refuse to run without them, because a confident
+# wrong answer is worse than no answer.
+# ---------------------------------------------------------------------------
+preflight_failed=0
+need() { # need <command> <how to fix>
+  if ! command -v "$1" >/dev/null 2>&1; then
+    echo "  MISSING  $1 — $2"
+    preflight_failed=1
+  fi
+}
+
+echo "== Preflight =="
+need curl   "install curl, or run this from Git Bash"
+need jq     "install it (winget install jqlang.jq / brew install jq / apt install jq), then RESTART your shell so PATH picks it up"
+need docker "start Docker Desktop"
+
+# Installed is not the same as working: a jq on PATH that cannot parse is the same failure with a
+# more confusing signature.
+if command -v jq >/dev/null 2>&1 && [ "$(echo '{"a":"ok"}' | jq -r .a 2>/dev/null)" != "ok" ]; then
+  echo "  BROKEN   jq is on PATH but cannot parse JSON"
+  preflight_failed=1
+fi
+
+if [ "$preflight_failed" -ne 0 ]; then
+  echo
+  echo "Preflight failed — not running the regression, because it would report failures that are not real."
+  exit 2
+fi
+
+# The stack itself. A connection refused here is worth one clear line, not thirty.
+if ! curl -fsS -o /dev/null "$API/health" 2>/dev/null; then
+  echo "  UNREACHABLE  $API/health — is the stack up? Run ./dev.sh (and see TESTING-LOCALLY.md)."
+  exit 2
+fi
+
+# The seed is what makes the principals deterministic; without it every identity assertion is
+# meaningless and the first request would silently make itself the tenant owner.
+if [ "$(curl -s "${OWNER[@]}" "$API/api/me" | jq -r '.teams | length' 2>/dev/null)" = "0" ]; then
+  echo "  NOT SEEDED   local-owner is on no team. Run: docker compose up -d seed && docker compose logs seed"
+  exit 2
+fi
+echo "  ok — curl, jq, docker, API reachable, seed applied"
+
+echo
 echo "== 0. Stack health and identity =="
 
 check "GET /health"                      200 "$(code $API/health)"

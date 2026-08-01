@@ -14,6 +14,17 @@ that.
 ## 0. Prerequisites
 
 - **Docker Desktop running.** Everything else lives in containers.
+- **`bash`, `curl`, and `jq` on your PATH.** The regression script reads its expected values out of
+  JSON responses, so `jq` is not optional — it now refuses to run without it rather than reporting
+  failures that are not real. On Windows use **Git Bash**, and if `jq` is missing:
+
+  ```bash
+  winget install jqlang.jq     # then RESTART the shell so PATH picks it up
+  jq --version                 # confirm before running the script
+  ```
+
+  A `jq` installed by WinGet lands on `PATH` only for shells started *afterwards* — an already-open
+  terminal will not see it.
 - ~8 GB free RAM. SQL Server and SQL Edge want ~2 GB each; if the API mysteriously reports unhealthy,
   suspect memory before anything else.
 - ~10 GB free disk.
@@ -201,6 +212,8 @@ docker logs orchestra-worker-<jobid>    # a specific sandbox
 
 | Symptom | Cause |
 |---|---|
+| Script exits with `MISSING jq` | Install it and **restart the shell**. See prerequisites |
+| Many assertions "expected X, got " (empty) | An old copy of the script without the preflight, run without `jq`. Every JSON read returns empty and the failures are not real — `git pull` and re-run |
 | "Failed to initialize Orchestra" | The SPA could not read `/api/auth/config`. Is the API up? |
 | Sign-in page never appears, redirects instead | `Orchestra__LocalDev__AuthEnabled` is not set on the `api` service |
 | Job stuck in `Provisioning` | Docker daemon reachable? Does the API container have a docker client? `docker compose exec api docker --version` |
