@@ -3745,7 +3745,7 @@ export interface components {
             prStatusCheckedAt?: null | string;
             isArchived?: boolean;
             sessionKind?: null | string;
-            visibility?: string;
+            visibility?: null | string;
             /** Format: int64 */
             inputTokens?: number | string;
             /** Format: int64 */
@@ -3982,6 +3982,9 @@ export interface components {
             role: string;
             /** Format: date-time */
             createdAt: string;
+            displayName: string;
+            kind: string;
+            email: null | string;
         };
         UpdateProjectRequest: {
             name: null | string;

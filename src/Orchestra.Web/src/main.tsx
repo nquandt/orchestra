@@ -9,24 +9,32 @@ import { initializeMsal } from './auth/msalConfig'
 async function bootstrap() {
   // Fetch /api/auth/config and initialize the MSAL PublicClientApplication
   // before React renders so every component has auth available from the start.
+  //
+  // Null means the API is using local-dev header auth: there is no Entra tenant, and constructing
+  // MSAL with an empty clientId throws — which is exactly how this used to fail on the local stack,
+  // rendering "Failed to initialize Orchestra" instead of the portal.
   const msalInstance = await initializeMsal();
 
-  // Process any redirect response that came back from Entra ID login.
-  const redirectResult = await msalInstance.handleRedirectPromise();
-  if (redirectResult?.account) {
-    msalInstance.setActiveAccount(redirectResult.account);
-  } else {
-    const accounts = msalInstance.getAllAccounts();
-    if (accounts.length > 0) {
-      msalInstance.setActiveAccount(accounts[0]);
+  if (msalInstance) {
+    // Process any redirect response that came back from Entra ID login.
+    const redirectResult = await msalInstance.handleRedirectPromise();
+    if (redirectResult?.account) {
+      msalInstance.setActiveAccount(redirectResult.account);
+    } else {
+      const accounts = msalInstance.getAllAccounts();
+      if (accounts.length > 0) {
+        msalInstance.setActiveAccount(accounts[0]);
+      }
     }
   }
 
+  const app = <RouterProvider router={router} />;
+
   createRoot(document.getElementById('root')!).render(
     <StrictMode>
-      <MsalProvider instance={msalInstance}>
-        <RouterProvider router={router} />
-      </MsalProvider>
+      {/* MsalProvider is skipped entirely in local-dev mode — it requires an instance, and
+          AuthGuard takes its non-MSAL branch there, so nothing below calls a useMsal hook. */}
+      {msalInstance ? <MsalProvider instance={msalInstance}>{app}</MsalProvider> : app}
     </StrictMode>
   );
 }

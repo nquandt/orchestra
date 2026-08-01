@@ -77,7 +77,8 @@ public static class TeamEndpoints
             if (await teams.GetByIdAsync(scope, id) is null) return Results.NotFound();
 
             var members = await teams.ListMembersAsync(scope, id);
-            return Results.Ok(members.Select(m => new TeamMemberDto(m.PrincipalId, m.Role, m.CreatedAt)));
+            return Results.Ok(members.Select(m =>
+                new TeamMemberDto(m.PrincipalId, m.Role, m.CreatedAt, m.DisplayName, m.Kind, m.Email)));
         })
             .Produces<IEnumerable<TeamMemberDto>>()
             .Produces(StatusCodes.Status404NotFound);
@@ -101,7 +102,10 @@ public static class TeamEndpoints
                 return Results.BadRequest(new ErrorResponse($"role must be one of: {string.Join(", ", TeamRoles.All)}"));
             if (string.IsNullOrWhiteSpace(req.PrincipalId))
                 return Results.BadRequest(new ErrorResponse("principalId is required"));
-            if (await principals.GetByIdAsync(scope.TenantId, req.PrincipalId) is null)
+            // Kept, rather than discarded after the null check: the response has to name the person,
+            // and this is the row that has the name.
+            var principal = await principals.GetByIdAsync(scope.TenantId, req.PrincipalId);
+            if (principal is null)
                 return Results.BadRequest(new ErrorResponse($"Unknown principal '{req.PrincipalId}' in this tenant."));
 
             var before = await teams.GetMemberAsync(scope, id, req.PrincipalId);
@@ -119,7 +123,11 @@ public static class TeamEndpoints
                 Origin = Origins.Api,
             });
 
-            return Results.Ok(new TeamMemberDto(req.PrincipalId, role, before?.CreatedAt ?? DateTime.UtcNow));
+            // Email is omitted rather than looked up: it lives in Users, this response is an
+            // acknowledgement of a write, and the member list is the read path that renders people.
+            return Results.Ok(new TeamMemberDto(
+                req.PrincipalId, role, before?.CreatedAt ?? DateTime.UtcNow,
+                principal.DisplayName, principal.Kind, Email: null));
         })
             .Produces<TeamMemberDto>()
             .Produces<ErrorResponse>(StatusCodes.Status400BadRequest)

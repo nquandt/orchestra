@@ -93,11 +93,37 @@ public class TeamRepository
 
     // --- Membership ---
 
-    public async Task<IEnumerable<TeamMember>> ListMembersAsync(AccessScope scope, string teamId)
+    /// <summary>
+    /// Team members, joined to the identity columns needed to render them.
+    ///
+    /// <para>The join is not a convenience. A membership row carries only a 12-character
+    /// <c>PrincipalId</c>, and nothing else in the API maps one to a person — so a share dialog or a
+    /// member list could only ever display <c>9c6bf6d087de</c>, and adding a member would mean typing
+    /// an opaque id the caller has no way to discover. Team members are exactly the set a human picks
+    /// from, so this is where the names belong.</para>
+    ///
+    /// <para><c>LEFT JOIN Users</c>: agents are principals too and have no <c>Users</c> row, and not
+    /// every identity provider returns an email. Both cases must list, not vanish.</para>
+    ///
+    /// <para>The <c>Principals</c>/<c>Users</c> joins are constrained to the scope's tenant as well as
+    /// the membership row's, so this cannot read a name across a tenant boundary even if a membership
+    /// row were somehow mis-tenanted.</para>
+    /// </summary>
+    public async Task<IEnumerable<TeamMemberDetail>> ListMembersAsync(AccessScope scope, string teamId)
     {
         using var conn = _factory.CreateConnection();
-        return await conn.QueryAsync<TeamMember>(
-            $"SELECT * FROM TeamMembers {ScopeSql.Where()} AND TeamId = @TeamId ORDER BY CreatedAt",
+        return await conn.QueryAsync<TeamMemberDetail>(
+            $"""
+            SELECT tm.TeamId, tm.PrincipalId, tm.TenantId, tm.Role, tm.CreatedAt,
+                   p.DisplayName, p.Kind, u.Email
+            FROM TeamMembers tm
+            INNER JOIN Principals p
+                ON p.Id = tm.PrincipalId AND p.TenantId = @{ScopeSql.TenantParam}
+            LEFT JOIN Users u
+                ON u.PrincipalId = tm.PrincipalId AND u.TenantId = @{ScopeSql.TenantParam}
+            WHERE {ScopeSql.Tenant("tm")} AND tm.TeamId = @TeamId
+            ORDER BY tm.CreatedAt
+            """,
             ScopeSql.Params(scope, new { TeamId = teamId }));
     }
 

@@ -17,11 +17,19 @@ public static class AuthEndpoints
     public static void MapAuthAndHealth(IEndpointRouteBuilder app)
     {
         // --- Auth config (anonymous — consumed by the SPA and CLI to initialize MSAL) ---
-        app.MapGet("/api/auth/config", (IConfiguration cfg) => new
+        app.MapGet("/api/auth/config", (IConfiguration cfg, IHostEnvironment env) => new
         {
             tenantId = cfg["AzureAd:TenantId"],
             clientId = cfg["AzureAd:ClientId"],
-            scopes = new[] { $"api://{cfg["AzureAd:ClientId"]}/user_impersonation" }
+            scopes = new[] { $"api://{cfg["AzureAd:ClientId"]}/user_impersonation" },
+            // Tells the SPA which credential path to use. Without it the portal has no way to know
+            // that MSAL cannot work here, and on a machine with no Entra tenant it fails at bootstrap
+            // with an empty clientId — the portal was unreachable on the local stack for this reason.
+            //
+            // Safe to report: it reveals only that a seam is enabled which is already gated on
+            // Development AND an explicit flag, and anyone can discover it by sending the header.
+            // It grants nothing — LocalDevAuthGate is still the only thing that decides.
+            localDevAuth = LocalDevAuthenticationHandler.ShouldEnable(env, cfg),
         }).AllowAnonymous();
 
         // --- Health ---

@@ -168,6 +168,14 @@ fi
 check "team owner reads the audit log"      200 "$(code "${OWNER[@]}" $API/api/audit)"
 check "plain member: audit -> 403"          403 "$(code "${MEMBER[@]}" $API/api/audit)"
 
+# Team members must carry a display name. Without it the only identifier is a 12-character principal
+# id, and no share picker or member list can be built — you would be asking a human to type an opaque
+# id they have no way to discover. This is the read path the portal renders people from.
+MEMBERS=$(curl -s "${OWNER[@]}" "$API/api/teams/$TEAM_ID/members")
+check "team members carry display names"    "0" "$(echo "$MEMBERS" | jqr '[.[] | select((.displayName // "") == "")] | length')"
+check "human members carry an email"        "0" "$(echo "$MEMBERS" | jqr '[.[] | select(.kind == "user" and (.email // "") == "")] | length')"
+check "team members carry a principal kind" "0" "$(echo "$MEMBERS" | jqr '[.[] | select((.kind // "") == "")] | length')"
+
 echo
 echo "== 2. Job lifecycle: create -> provision -> worker attach -> events -> terminal =="
 echo "   (this is the section nothing covered before; it crosses every component)"

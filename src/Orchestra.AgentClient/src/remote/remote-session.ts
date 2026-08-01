@@ -456,7 +456,10 @@ export class RemoteSession implements AgentSessionClient {
     while (!this.disposed && !this.terminal) {
       this.streamAbort = new AbortController();
       try {
-        const headers: Record<string, string> = { Accept: "text/event-stream" };
+        const headers: Record<string, string> = {
+          Accept: "text/event-stream",
+          ...(await this.resolveHeaders()),
+        };
         const token = await this.resolveToken();
         if (token) headers.Authorization = `Bearer ${token}`;
         const since = this.lastEventId ? `?since=${encodeURIComponent(this.lastEventId)}` : "";
@@ -605,8 +608,21 @@ export class RemoteSession implements AgentSessionClient {
     return t;
   }
 
+  /**
+   * Extra headers for a request. Applied BEFORE Authorization at both call sites, so a real bearer
+   * token can never be displaced by one of these — the same precedence the API's scheme selector uses.
+   */
+  private async resolveHeaders(): Promise<Record<string, string>> {
+    const h = this.opts.headers;
+    if (!h) return {};
+    return typeof h === "function" ? await h() : h;
+  }
+
   private async api(method: string, path: string, body?: unknown): Promise<unknown> {
-    const headers: Record<string, string> = { "Content-Type": "application/json" };
+    const headers: Record<string, string> = {
+      "Content-Type": "application/json",
+      ...(await this.resolveHeaders()),
+    };
     const token = await this.resolveToken();
     if (token) headers.Authorization = `Bearer ${token}`;
     this.debug(`API ${method} ${path} token=${token ? `yes(${token.length})` : "NO"}`);

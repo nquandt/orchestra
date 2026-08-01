@@ -5,11 +5,15 @@ import {
   type RemoteSession,
   type TranscriptState,
 } from '@orchestra/agent-client/remote';
-import { getAccessToken } from '../auth/msalConfig';
-import { fetchSession, fetchRepos, addSessionRepo, type Session, type Repo } from '../services/api';
+import { getAccessToken, localDevAuthHeaders } from '../auth/msalConfig';
+import {
+  fetchSession, fetchRepos, addSessionRepo, canSteer, isOwner,
+  type Session, type Repo, type Visibility,
+} from '../services/api';
 import { TranscriptFeed } from '../components/TranscriptFeed';
 import { usePolling } from '../hooks/usePolling';
 import { SessionStatusBadge, SESSION_ACTIVE_STATUSES } from '../components/SessionStatus';
+import { VisibilityBadge, SessionSharingPanel } from '../components/SessionSharing';
 
 /**
  * Session detail: attach to a remote session (event-log rehydration, then live
@@ -32,6 +36,7 @@ export function SessionView({ sessionId, onBack }: { sessionId: string; onBack: 
   const [repos, setRepos] = useState<Repo[]>([]);
   const [addingRepo, setAddingRepo] = useState(false);
   const [showAddRepo, setShowAddRepo] = useState(false);
+  const [showSharing, setShowSharing] = useState(false);
   const sessionRef = useRef<RemoteSession | null>(null);
 
   useEffect(() => {
@@ -42,6 +47,9 @@ export function SessionView({ sessionId, onBack }: { sessionId: string; onBack: 
       token: async () => {
         try { return await getAccessToken(); } catch { return undefined; }
       },
+      // Local-dev identity for the SSE stream and the follow-up calls. Empty in every deployed
+      // environment, and never able to displace a bearer token.
+      headers: async () => localDevAuthHeaders(),
     });
     sessionRef.current = session;
     const unsubscribe = session.subscribe(() => setTranscript(session.getTranscript()));
@@ -66,8 +74,13 @@ export function SessionView({ sessionId, onBack }: { sessionId: string; onBack: 
   }, []);
 
   const active = !!meta && SESSION_ACTIVE_STATUSES.has(meta.status);
-  const composerEnabled = active && !sending;
+  // A viewer-shared session is readable but not steerable. Disabling the composer here is a courtesy,
+  // not the enforcement — the API refuses the follow-up with 403 regardless. Showing an input that
+  // can only fail is the thing worth avoiding.
+  const maySteer = canSteer(meta);
+  const composerEnabled = active && maySteer && !sending;
   const hasRepo = !!meta?.repoUrl;
+  const owner = isOwner(meta);
 
   // Registry repos not already in the session — candidates for mid-session add.
   const sessionRepoUrls = new Set([
@@ -156,6 +169,12 @@ export function SessionView({ sessionId, onBack }: { sessionId: string; onBack: 
         <button onClick={onBack}>← Back</button>
         <h2 style={{ margin: 0, fontSize: '1.1rem' }}>Session {sessionId.slice(0, 12)}</h2>
         {meta && <SessionStatusBadge status={meta.status} />}
+        {meta && <VisibilityBadge visibility={meta.visibility} />}
+        {meta && !maySteer && (
+          <span style={{ fontSize: '0.75rem', color: '#8b949e' }} title="You were shared this session as a viewer.">
+            read-only
+          </span>
+        )}
         {transcript.status === 'needs_human' && (
           <span style={{ fontSize: '0.8rem', color: '#f59e0b' }}>Agent needs input ↓</span>
         )}
@@ -164,7 +183,14 @@ export function SessionView({ sessionId, onBack }: { sessionId: string; onBack: 
             <input type="checkbox" checked={showLogs} onChange={toggleLogs} />
             Worker logs
           </label>
-          {meta?.repoUrl && (
+          {/* Creator-only: sharing a person's working transcript is deliberately not an
+              administrative power, so a team admin sees no button here either. */}
+          {owner && (
+            <button onClick={() => setShowSharing((v) => !v)} title="Manage visibility and shares">
+              {showSharing ? 'Hide sharing' : 'Share'}
+            </button>
+          )}
+          {meta?.repoUrl && maySteer && (
             <button
               onClick={handleCreatePr}
               disabled={creatingPr}
@@ -173,7 +199,13 @@ export function SessionView({ sessionId, onBack }: { sessionId: string; onBack: 
               {creatingPr ? 'Creating PR…' : meta?.prUrl ? '🔀 View Pull Request' : '🔀 Create Pull Request'}
             </button>
           )}
-          {active && (
+          {/* A viewer can still follow the PR link — they just cannot open one. */}
+          {meta?.prUrl && !maySteer && (
+            <a href={meta.prUrl} target="_blank" rel="noreferrer" style={{ color: '#58a6ff', fontSize: '0.8rem' }}>
+              🔀 View Pull Request
+            </a>
+          )}
+          {active && maySteer && (
             <button onClick={handleEnd} disabled={ending}>{ending ? 'Ending…' : 'End session'}</button>
           )}
         </div>
@@ -200,7 +232,9 @@ export function SessionView({ sessionId, onBack }: { sessionId: string; onBack: 
           )}
           <span>🤖 {transcript.model || meta.model}</span>
           <span>Created {new Date(meta.createdAt).toLocaleString()}</span>
-          {hasRepo && active && (
+          {/* Adding a repo is a steer-level action (the server checks CanSteer on POST /repos), so a
+              viewer must not be offered it — the button could only ever produce a 403. */}
+          {hasRepo && active && maySteer && (
             showAddRepo ? (
               <span style={{ display: 'inline-flex', gap: '0.35rem', alignItems: 'center' }}>
                 <select
@@ -221,6 +255,17 @@ export function SessionView({ sessionId, onBack }: { sessionId: string; onBack: 
         </div>
       )}
 
+      {showSharing && meta && owner && (
+        <div style={{ flexShrink: 0 }}>
+          <SessionSharingPanel
+            sessionId={sessionId}
+            visibility={meta.visibility}
+            onVisibilityChange={(v: Visibility) => setMeta((prev) => (prev ? { ...prev, visibility: v } : prev))}
+            onClose={() => setShowSharing(false)}
+          />
+        </div>
+      )}
+
       {connectError && (
         <div style={{ color: '#f85149', padding: '0.5rem 0', flexShrink: 0 }}>{connectError}</div>
       )}
@@ -235,6 +280,7 @@ export function SessionView({ sessionId, onBack }: { sessionId: string; onBack: 
       <div style={{ flexShrink: 0, borderTop: '1px solid #333', padding: '0.75rem 0', display: 'flex', flexDirection: 'column', gap: '0.35rem', backgroundColor: '#0d1117' }}>
         <div style={{ fontSize: '0.75rem', color: '#8b949e' }}>
           {!meta ? 'Loading session…'
+            : !maySteer ? 'Shared with you as a viewer — you can read this transcript but not steer it'
             : !active ? 'Session ended — transcript is read-only'
             : transcript.status === 'needs_human' ? 'Agent is waiting for your answer (⌘/Ctrl+Enter to send)'
             : 'Send a message to the agent (⌘/Ctrl+Enter to send)'}
@@ -244,7 +290,7 @@ export function SessionView({ sessionId, onBack }: { sessionId: string; onBack: 
             value={input}
             onChange={(e) => setInput(e.target.value)}
             disabled={!composerEnabled}
-            placeholder={!active ? 'Session ended' : transcript.status === 'needs_human' ? 'Agent needs your input — reply to continue…' : 'Message the agent…'}
+            placeholder={!maySteer ? 'Read-only — ask the owner for collaborator access' : !active ? 'Session ended' : transcript.status === 'needs_human' ? 'Agent needs your input — reply to continue…' : 'Message the agent…'}
             rows={2}
             style={{
               flex: 1, resize: 'vertical', minHeight: 44, maxHeight: 120,

@@ -30,6 +30,26 @@ public class TeamMember
 }
 
 /// <summary>
+/// A team member with the identity columns needed to render them — display name, kind, and email.
+///
+/// <para>Separate from <see cref="TeamMember"/> rather than added to it, because these fields come
+/// from a join and are not part of the membership row. Anything that writes a membership works with
+/// <see cref="TeamMember"/>; only the read path that has to show a human a person uses this.</para>
+///
+/// <para><see cref="Email"/> is nullable twice over: an agent principal has no <c>Users</c> row at
+/// all, and not every identity provider returns an email claim.</para>
+/// </summary>
+public class TeamMemberDetail : TeamMember
+{
+    public string DisplayName { get; set; } = string.Empty;
+
+    /// <summary>user | agent | system. Lets a client distinguish a colleague from a bot.</summary>
+    public string Kind { get; set; } = PrincipalKinds.User;
+
+    public string? Email { get; set; }
+}
+
+/// <summary>
 /// Team roles. <c>owner</c> and <c>admin</c> may manage membership and create projects;
 /// <c>member</c> may create work inside the team's projects.
 /// </summary>

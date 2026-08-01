@@ -16,7 +16,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/AnonymousTypeOfstringAndstringAndString[]"
+                  "$ref": "#/components/schemas/AnonymousTypeOfstringAndstringAndString[]Andboolean"
                 }
               }
             }
@@ -3389,11 +3389,12 @@
           }
         }
       },
-      "AnonymousTypeOfstringAndstringAndString[]": {
+      "AnonymousTypeOfstringAndstringAndString[]Andboolean": {
         "required": [
           "tenantId",
           "clientId",
-          "scopes"
+          "scopes",
+          "localDevAuth"
         ],
         "type": "object",
         "properties": {
@@ -3417,6 +3418,9 @@
             "items": {
               "type": "string"
             }
+          },
+          "localDevAuth": {
+            "type": "boolean"
           }
         }
       },
@@ -5169,7 +5173,10 @@
         "required": [
           "principalId",
           "role",
-          "createdAt"
+          "createdAt",
+          "displayName",
+          "kind",
+          "email"
         ],
         "type": "object",
         "properties": {
@@ -5182,6 +5189,18 @@
           "createdAt": {
             "type": "string",
             "format": "date-time"
+          },
+          "displayName": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "email": {
+            "type": [
+              "null",
+              "string"
+            ]
           }
         }
       },

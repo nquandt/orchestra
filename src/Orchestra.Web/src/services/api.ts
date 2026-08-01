@@ -1,4 +1,4 @@
-import { getAccessToken } from '../auth/msalConfig';
+import { getAccessToken, localDevAuthHeaders } from '../auth/msalConfig';
 import type { components } from '@orchestra/api-contract';
 
 // ADR-14: types generated from the Orchestra.Api OpenAPI document. Regenerate with
@@ -26,9 +26,11 @@ async function apiFetch(path: string, init?: RequestInit): Promise<Response> {
     // No authenticated user — the API will return 401.
   }
 
+  // Local-dev identity headers are applied FIRST so a real bearer token always wins, mirroring the
+  // API's own scheme selector. They are empty unless the API reported localDevAuth.
   const authHeader: Record<string, string> = token
     ? { Authorization: `Bearer ${token}` }
-    : {};
+    : localDevAuthHeaders();
 
   return fetch(`${API_BASE}${path}`, {
     ...init,
@@ -38,6 +40,41 @@ async function apiFetch(path: string, init?: RequestInit): Promise<Response> {
       ...(init?.headers as Record<string, string> | undefined),
     },
   });
+}
+
+/**
+ * An API refusal, carrying the status so callers can tell the two apart.
+ *
+ * The 404/403 split is a deliberate part of the access-control design (ADR-18 decision 4), and it
+ * only means anything if the client preserves it:
+ *
+ * - **404** — the row is not readable by you. It may or may not exist; the API declines to say,
+ *   because confirming existence is itself a leak. Render "not found", never "no permission".
+ * - **403** — you can read it but may not do this. Say so plainly; the user can ask for access.
+ *
+ * Collapsing these into one "request failed" is how a client re-leaks what the API worked to hide,
+ * by telling a user that something they cannot see nevertheless exists.
+ */
+export class ApiError extends Error {
+  constructor(
+    readonly status: number,
+    message: string,
+  ) {
+    super(message);
+    this.name = 'ApiError';
+  }
+
+  /** Not readable. Do not imply the resource exists. */
+  get isNotFound(): boolean { return this.status === 404; }
+
+  /** Readable, but this action is not permitted. */
+  get isForbidden(): boolean { return this.status === 403; }
+}
+
+/** Reads the API's error body, which uses `error`/`detail`/`title` depending on the endpoint. */
+async function toApiError(res: Response, fallback: string): Promise<ApiError> {
+  const body = await res.json().catch(() => ({}));
+  return new ApiError(res.status, body.error || body.detail || body.title || `${fallback} (${res.status})`);
 }
 
 // ---------------------------------------------------------------------------
@@ -511,6 +548,18 @@ export interface SessionRepo {
   prUrl?: string | null;
 }
 
+/** Who else in the tenant may read this transcript (access-control phase 6). */
+export type Visibility = 'private' | 'team' | 'project';
+
+/**
+ * What the caller may do with a session: read < steer < own.
+ *
+ * The API sends this so a client can hide controls it would only get a 403 from, rather than
+ * letting the user discover the rule by being refused. Treat an absent value as the weakest
+ * (`read`) — never as permission.
+ */
+export type SessionAccess = 'read' | 'steer' | 'own';
+
 export interface Session {
   id: string;
   repoUrl: string;
@@ -522,6 +571,17 @@ export interface Session {
   completedAt?: string | null;
   /** Present for multi-repo sessions (Phase W4); null/absent for single/no-repo. */
   repos?: SessionRepo[] | null;
+  visibility?: Visibility;
+  /** Only populated by GET /api/sessions/{id} — the list endpoint does not resolve per-row access. */
+  access?: SessionAccess | null;
+}
+
+export function canSteer(s: Session | null | undefined): boolean {
+  return s?.access === 'steer' || s?.access === 'own';
+}
+
+export function isOwner(s: Session | null | undefined): boolean {
+  return s?.access === 'own';
 }
 
 /** Add a repo to a running session (Phase W5): registry id, applied at the next turn boundary. */
@@ -577,6 +637,115 @@ export async function endSession(id: string): Promise<void> {
     const err = await res.json().catch(() => ({}));
     throw new Error(err.detail || err.error || `Failed to end session (${res.status})`);
   }
+}
+
+// ---------------------------------------------------------------------------
+// Session visibility and sharing (access control phase 6 / 8)
+//
+// Both are creator-only. A remote session is a person's working transcript, and the authority to
+// expose it is deliberately NOT an administrative one — a team admin cannot share your session
+// (ADR-18, rejected alternatives). Expect 403 for anyone but the owner.
+// ---------------------------------------------------------------------------
+
+export type ShareRole = 'viewer' | 'collaborator';
+
+export interface SessionShare {
+  principalId: string;
+  role: ShareRole;
+  grantedByPrincipalId?: string | null;
+  createdAt: string;
+}
+
+export async function setSessionVisibility(id: string, visibility: Visibility): Promise<Session> {
+  const res = await apiFetch(`/api/sessions/${id}`, {
+    method: 'PATCH',
+    body: JSON.stringify({ visibility }),
+  });
+  if (!res.ok) throw await toApiError(res, 'Failed to change visibility');
+  return res.json();
+}
+
+export async function fetchSessionShares(id: string): Promise<SessionShare[]> {
+  const res = await apiFetch(`/api/sessions/${id}/shares`);
+  if (!res.ok) throw await toApiError(res, 'Failed to load shares');
+  return res.json();
+}
+
+export async function shareSession(id: string, principalId: string, role: ShareRole): Promise<SessionShare> {
+  const res = await apiFetch(`/api/sessions/${id}/shares`, {
+    method: 'POST',
+    body: JSON.stringify({ principalId, role }),
+  });
+  // A `collaborator` share additionally requires the grantee to hold project read, checked here AND
+  // again at every use — so this can legitimately fail with 400 for a person you can otherwise see.
+  if (!res.ok) throw await toApiError(res, 'Failed to share session');
+  return res.json();
+}
+
+export async function revokeSessionShare(id: string, principalId: string): Promise<void> {
+  const res = await apiFetch(`/api/sessions/${id}/shares/${principalId}`, { method: 'DELETE' });
+  if (!res.ok) throw await toApiError(res, 'Failed to revoke share');
+}
+
+// ---------------------------------------------------------------------------
+// Identity and teams
+// ---------------------------------------------------------------------------
+
+export interface MeTeam { id: string; name: string; slug: string; role: string }
+
+export interface Me {
+  principalId: string;
+  displayName: string;
+  email?: string | null;
+  tenant: { id: string; name: string; slug: string; mode: string; status: string };
+  teams: MeTeam[];
+  roles: string[];
+  capabilities: string[];
+}
+
+export async function fetchMe(): Promise<Me> {
+  const res = await apiFetch('/api/me');
+  if (!res.ok) throw await toApiError(res, 'Failed to load identity');
+  return res.json();
+}
+
+export interface Team { id: string; name: string; slug: string; createdAt: string }
+
+export interface TeamMember {
+  principalId: string;
+  role: string;
+  createdAt: string;
+  displayName: string;
+  /** user | agent | system — lets a picker separate colleagues from bots. */
+  kind: string;
+  email?: string | null;
+}
+
+export async function fetchTeams(): Promise<Team[]> {
+  const res = await apiFetch('/api/teams');
+  if (!res.ok) throw await toApiError(res, 'Failed to load teams');
+  return res.json();
+}
+
+export async function fetchTeamMembers(teamId: string): Promise<TeamMember[]> {
+  const res = await apiFetch(`/api/teams/${teamId}/members`);
+  if (!res.ok) throw await toApiError(res, 'Failed to load team members');
+  return res.json();
+}
+
+export async function addTeamMember(teamId: string, principalId: string, role: string): Promise<TeamMember> {
+  const res = await apiFetch(`/api/teams/${teamId}/members`, {
+    method: 'POST',
+    body: JSON.stringify({ principalId, role }),
+  });
+  if (!res.ok) throw await toApiError(res, 'Failed to add member');
+  return res.json();
+}
+
+export async function removeTeamMember(teamId: string, principalId: string): Promise<void> {
+  const res = await apiFetch(`/api/teams/${teamId}/members/${principalId}`, { method: 'DELETE' });
+  // 409 is the last-owner refusal: nothing above a team can restore one, so it is not removable.
+  if (!res.ok) throw await toApiError(res, 'Failed to remove member');
 }
 
 // ---------------------------------------------------------------------------

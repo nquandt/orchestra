@@ -63,6 +63,19 @@ export interface RemoteSessionOptions {
   apiUrl: string;
   /** Static token, or a resolver invoked per request (CLI auth cache / Azure credential). */
   token?: string | (() => Promise<string | undefined>);
+  /**
+   * Extra headers on every request, including the SSE stream.
+   *
+   * Exists for credential paths that are not bearer tokens. The local stack is the current one: the
+   * API's Development-only header seam identifies the caller by `X-Local-Dev-Subject`, and without a
+   * way to send it the web portal cannot attach to a session on a machine with no Entra tenant.
+   *
+   * Streaming uses `fetch`, not `EventSource`, which is what makes arbitrary headers possible here at
+   * all — worth knowing before anyone "simplifies" the stream loop.
+   *
+   * Never overrides `Authorization`: a real token always wins, mirroring the server's selector.
+   */
+  headers?: Record<string, string> | (() => Promise<Record<string, string>>);
   /** Attach to an existing session instead of creating one (`--attach <id>`): replays the event log, then resumes SSE. */
   jobId?: string;
   repoUrl?: string;

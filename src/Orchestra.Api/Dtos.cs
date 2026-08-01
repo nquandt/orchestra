@@ -30,7 +30,16 @@ record UpdateSessionRequest(string Visibility);
 // --- Phase 6: teams, grants, audit ---
 record TeamDto(string Id, string Name, string Slug, DateTime CreatedAt);
 record CreateTeamRequest(string Name, string? Slug = null);
-record TeamMemberDto(string PrincipalId, string Role, DateTime CreatedAt);
+/// <summary>
+/// A team member, with enough identity to render them.
+///
+/// <para><c>DisplayName</c>, <c>Kind</c> and <c>Email</c> are here because a bare 12-character
+/// <c>PrincipalId</c> is unusable in a UI: nothing else in the API resolves one to a person, so a
+/// member list or a share picker could only show an opaque id, and adding a member would mean typing
+/// one the caller cannot discover. <c>Email</c> is null for agents and for providers that return no
+/// email claim.</para>
+/// </summary>
+record TeamMemberDto(string PrincipalId, string Role, DateTime CreatedAt, string DisplayName, string Kind, string? Email);
 record AddTeamMemberRequest(string PrincipalId, string Role);
 record ProjectGrantDto(string PrincipalId, string Role, string? GrantedByPrincipalId, DateTime CreatedAt);
 record CreateProjectGrantRequest(string PrincipalId, string Role);
