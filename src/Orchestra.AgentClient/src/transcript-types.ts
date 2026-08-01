@@ -12,6 +12,19 @@ export interface TranscriptMessage {
   model?: string;
   toolName?: string;
   toolArgs?: string;
+  /**
+   * The harness's tool-call id, kept so `tool_execution_update` / `_end` can find
+   * the message that `tool_execution_start` created.
+   *
+   * `reduceHarnessEvent` reduces **one event per call**, so any correlation held
+   * in a local variable is gone by the time the next event arrives. The assistant
+   * path already works around this by re-finding its in-flight message from the
+   * transcript; tool calls had no equivalent, so every tool rendered twice — once
+   * from `start` with arguments and no result, once from `end` with a result and
+   * no arguments. Persisting the id on the message is what lets the same
+   * rebuild-from-state trick work for tools.
+   */
+  toolCallId?: string;
   isStreaming?: boolean;
   isError?: boolean;
   logLevel?: "info" | "error";

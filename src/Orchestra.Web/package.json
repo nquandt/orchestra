@@ -14,8 +14,6 @@
     "test:watch": "vitest"
   },
   "dependencies": {
-    "@assistant-ui/react": "^0.15.1",
-    "@assistant-ui/react-markdown": "^0.14.8",
     "@azure/msal-browser": "^3",
     "@azure/msal-react": "^2",
     "@orchestra/agent-client": "workspace:*",

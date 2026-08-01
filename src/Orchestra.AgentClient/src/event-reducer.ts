@@ -59,6 +59,17 @@ export function reduceHarnessEvent(state: TranscriptState, event: HarnessEvent):
     assistantModel = lastAssistant.model ?? "";
   }
 
+  // The same rebuild, for tool calls. Without it `toolsByCallId` is always empty
+  // when `tool_execution_update`/`_end` arrive — this function reduces one event
+  // per call, so the map that `tool_execution_start` populated belongs to a call
+  // that has already returned. The result was that every tool call produced two
+  // rows: the `start` message with arguments and no result, then a second one
+  // from `end` with the result and no arguments. Visible in the portal and the
+  // TUI alike, for as long as both have existed.
+  for (const m of next.messages) {
+    if (m.role === "tool" && m.toolCallId) toolsByCallId.set(m.toolCallId, m.id);
+  }
+
   switch (event.type) {
     case "harness.started":
       next.status = "idle";
@@ -165,6 +176,7 @@ export function reduceHarnessEvent(state: TranscriptState, event: HarnessEvent):
         role: "tool",
         content: "",
         toolName: event.toolName,
+        toolCallId: event.toolCallId,
         toolArgs: JSON.stringify(event.args).slice(0, 500),
         timestamp: event.timestamp,
         isStreaming: true,
@@ -188,6 +200,7 @@ export function reduceHarnessEvent(state: TranscriptState, event: HarnessEvent):
           role: "tool",
           content: event.result.slice(0, 4000),
           toolName: event.toolName,
+          toolCallId: event.toolCallId,
           timestamp: event.timestamp,
           isError: event.isError,
           isStreaming: false,

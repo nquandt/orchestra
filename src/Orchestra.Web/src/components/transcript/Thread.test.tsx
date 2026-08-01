@@ -8,25 +8,59 @@ const msg = (
   m: Partial<TranscriptMessage> & { id: string; role: TranscriptMessage['role'] },
 ): TranscriptMessage => ({ content: '', timestamp: 0, ...m });
 
+const baseProps: Parameters<typeof Thread>[0] = {
+  messages: [],
+  showLogs: true,
+  isRunning: false,
+  onSend: async () => {},
+  canSend: true,
+  composerPlaceholder: 'Message the agent…',
+  composerNote: 'Send a message to the agent',
+  empty: 'Connecting to session…',
+};
+
 function renderThread(props: Partial<Parameters<typeof Thread>[0]> = {}) {
   const onSend = vi.fn(async () => {});
-  render(
-    <Thread
-      messages={[]}
-      showLogs
-      isRunning={false}
-      onSend={onSend}
-      canSend
-      composerPlaceholder="Message the agent…"
-      composerNote="Send a message to the agent"
-      empty="Connecting to session…"
-      {...props}
-    />,
-  );
-  return { onSend };
+  const { rerender } = render(<Thread {...baseProps} onSend={onSend} {...props} />);
+  return { onSend, rerender };
 }
 
 describe('Thread', () => {
+  /**
+   * The test that sent assistant-ui back.
+   *
+   * A live transcript mounts empty (RemoteSession has not replayed the event log
+   * yet) and fills in afterwards, and then keeps growing token by token while the
+   * agent streams. Under assistant-ui's `useExternalStoreRuntime` neither update
+   * ever reached the DOM: the runtime core's own message count went up, but
+   * `ThreadPrimitive.Messages` never re-rendered, so the page stayed frozen on
+   * whatever existed at mount — which for a real session is nothing at all.
+   *
+   * Both assertions are the whole product working or not, so they are pinned
+   * separately from any question of how the thread is implemented.
+   */
+  it('renders messages that arrive after mounting empty', () => {
+    const { rerender } = renderThread({ messages: [] });
+    expect(screen.getByText('Connecting to session…')).toBeInTheDocument();
+    rerender(
+      <Thread
+        {...baseProps}
+        messages={[msg({ id: 'a1', role: 'assistant', content: 'late arrival' })]}
+      />,
+    );
+    expect(screen.getByText('late arrival')).toBeInTheDocument();
+  });
+
+  it('grows an assistant message as it streams', () => {
+    const streaming = (text: string) => [
+      msg({ id: 'a1', role: 'assistant', content: text, isStreaming: true }),
+    ];
+    const { rerender } = renderThread({ messages: streaming('Hel') });
+    expect(screen.getByText('Hel')).toBeInTheDocument();
+    rerender(<Thread {...baseProps} messages={streaming('Hello there')} />);
+    expect(screen.getByText('Hello there')).toBeInTheDocument();
+  });
+
   it('shows the empty state when there is no transcript', () => {
     // Regression: the runtime's own isEmpty rendered nothing, so a freshly
     // opened session showed a blank panel instead of "Connecting to session…".

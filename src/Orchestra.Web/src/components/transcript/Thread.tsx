@@ -1,33 +1,46 @@
-import {
-  AssistantRuntimeProvider,
-  ComposerPrimitive,
-  MessagePrimitive,
-  ThreadPrimitive,
-  useAuiState,
-  useExternalStoreRuntime,
-  type ThreadMessageLike,
-} from '@assistant-ui/react';
 import { ArrowDown, Bot, SendHorizontal, User } from 'lucide-react';
-import { useMemo, type ReactNode } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import type { TranscriptMessage } from '@orchestra/agent-client/remote';
 import { cn } from '../../lib/cn';
-import { Button } from '../ui';
-import { toThreadMessages } from './adapter';
-import { OriginBadge, TextPart, TOOL_COMPONENTS } from './parts';
+import { Badge, Button, Textarea } from '../ui';
+import { toThreadMessages, type ThreadPart, type UiMessage } from './adapter';
+import { SystemNotePart, TextPart, ToolPart, WorkerLogPart } from './parts';
+import { SYSTEM_NOTE_TOOL, WORKER_LOG_TOOL } from './adapter';
 
 /**
- * The agent transcript as a chat surface, via assistant-ui's external-store
- * runtime.
+ * The agent transcript as a chat surface.
  *
- * `useExternalStoreRuntime` is the adapter that does **not** require handing
- * state ownership over, which is the only reason assistant-ui is usable here at
- * all: transcript state belongs to `RemoteSession` from `@orchestra/agent-client`,
- * which replays the event log and then resumes the SSE stream, and which the TUI
- * shares. assistant-ui renders that state; it does not own it, and no message
- * ever round-trips through an assistant-ui store.
+ * ## Why this is not assistant-ui
+ *
+ * The spec (`spec/openspecs/web-redesign.md`) proposed assistant-ui over
+ * `useExternalStoreRuntime`, and that was the right shape: Orchestra owns
+ * transcript state in `RemoteSession`, which replays the event log and then
+ * resumes an SSE stream, and the external-store runtime is the adapter that
+ * renders someone else's state without taking ownership of it.
+ *
+ * It does not work at the versions available. `useExternalStoreRuntime` updates
+ * its runtime core correctly when the `messages` array changes — the core's own
+ * `thread.getState().messages` goes from 1 to 3 — but `ThreadPrimitive.Messages`
+ * never re-renders, so the UI is frozen at whatever was present on first mount.
+ * For a live agent transcript that is total: the thread mounts empty, the event
+ * log replays, and nothing ever appears.
+ *
+ * This was reproduced in about thirty lines using only assistant-ui's own API,
+ * with no Orchestra code involved, on both **0.15.1** and **0.14.29**, under
+ * React 19.2. Since the failure is in the rendering primitives rather than in
+ * the store adapter, there was no configuration of ours that could route around
+ * it.
+ *
+ * So the goal survives and the library does not. Everything assistant-ui was
+ * chosen to provide is still here and is now ours: turn grouping, collapsed tool
+ * and log affordances, streaming carets, markdown with copy-able code, and
+ * auto-scroll that yields to the user. `adapter.ts` still speaks in message
+ * parts, so the shape assistant-ui wanted is intact if a fixed release makes it
+ * worth revisiting — see the handoff.
  *
  * The transcript is deliberately **not** in TanStack Query. It is push, not poll;
- * Query owns the metadata around it (session, repos, identity). Putting a stream
- * behind a cache means two things believing they own one truth.
+ * Query owns the metadata around it. Putting a stream behind a cache means two
+ * things believing they own one truth.
  */
 export function Thread({
   messages,
@@ -39,7 +52,7 @@ export function Thread({
   composerNote,
   empty,
 }: {
-  messages: import('@orchestra/agent-client/remote').TranscriptMessage[];
+  messages: TranscriptMessage[];
   showLogs: boolean;
   isRunning: boolean;
   onSend: (text: string) => Promise<void>;
@@ -55,75 +68,89 @@ export function Thread({
   composerNote: ReactNode;
   empty: ReactNode;
 }) {
-  const converted = useMemo(
-    () => toThreadMessages(messages, { showLogs }),
-    [messages, showLogs],
-  );
+  const turns = useMemo(() => toThreadMessages(messages, { showLogs }), [messages, showLogs]);
+  const viewportRef = useRef<HTMLDivElement>(null);
 
-  const runtime = useExternalStoreRuntime<ThreadMessageLike>({
-    messages: converted,
-    isRunning,
-    // `isDisabled` disables the composer input itself, which is what we want for
-    // a viewer: the box is visibly unavailable rather than accepting text that
-    // cannot be sent.
-    isDisabled: !canSend,
-    convertMessage: (m) => m,
-    onNew: async (message) => {
-      // Belt and braces. `isDisabled` already prevents the composer submitting,
-      // but `onNew` is the only place a message can actually leave the client, so
-      // the access check is repeated at the boundary rather than trusted from the
-      // component that rendered the button.
-      if (!canSend) return;
-      const text = message.content
-        .filter((p): p is { type: 'text'; text: string } => p.type === 'text')
-        .map((p) => p.text)
-        .join('\n')
-        .trim();
-      if (text) await onSend(text);
-    },
-  });
+  /**
+   * Whether the viewport is pinned to the bottom.
+   *
+   * This is a **ref, not state**, and that is load-bearing. Auto-scrolling writes
+   * `scrollTop`, which fires a scroll event, which re-reads the position. If that
+   * read set React state, every scroll would re-render, every render would
+   * re-scroll, and the two would drive each other: the first version of this
+   * hung the page hard enough that the tab stopped responding. Nothing here needs
+   * to re-render when the position changes — only the jump-to-latest button does,
+   * and it gets its own state, set from the same handler and only when the value
+   * actually flips.
+   */
+  const stuckRef = useRef(true);
+  const [showJump, setShowJump] = useState(false);
+
+  const onScroll = useCallback(() => {
+    const el = viewportRef.current;
+    if (!el) return;
+    const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 48;
+    stuckRef.current = atBottom;
+    setShowJump((prev) => (prev === !atBottom ? prev : !atBottom));
+  }, []);
+
+  // Keyed on the content, not on every render, so a render caused by anything
+  // else cannot yank the viewport. A layout effect so the scroll lands in the
+  // same frame as the new content and there is no visible jump.
+  useLayoutEffect(() => {
+    const el = viewportRef.current;
+    if (el && stuckRef.current) el.scrollTop = el.scrollHeight;
+  }, [turns]);
+
+  const scrollToBottom = () => {
+    const el = viewportRef.current;
+    if (!el) return;
+    stuckRef.current = true;
+    setShowJump(false);
+    el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
+  };
 
   return (
-    <AssistantRuntimeProvider runtime={runtime}>
-      <ThreadPrimitive.Root className="flex min-h-0 flex-1 flex-col">
-        <ThreadPrimitive.Viewport
-          autoScroll
-          className="relative flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto py-3"
-        >
-          {/* Driven from our own converted list rather than from the runtime's
-              `isEmpty`. `ThreadPrimitive.Empty` is deprecated and rendered
-              nothing at all here, and its replacement did no better — an empty
-              transcript showed a blank panel instead of "Connecting to session…".
-              We already know the message count, so asking the runtime for it
-              buys nothing but a dependency on an API that did not work. */}
-          {converted.length === 0 && (
-            <div className="flex flex-1 items-center justify-center py-16 text-center text-sm text-muted-foreground">
-              {empty}
-            </div>
-          )}
+    <div className="flex min-h-0 flex-1 flex-col">
+      <div
+        ref={viewportRef}
+        onScroll={onScroll}
+        className="relative flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto py-3"
+      >
+        {turns.length === 0 ? (
+          <div className="flex flex-1 items-center justify-center py-16 text-center text-sm text-muted-foreground">
+            {empty}
+          </div>
+        ) : (
+          turns.map((turn) => <Turn key={turn.id} turn={turn} />)
+        )}
 
-          <ThreadPrimitive.Messages
-            components={{ UserMessage, AssistantMessage }}
-          />
+        {/* Keeps the last message clear of the composer. */}
+        <div className="min-h-2 shrink-0" />
+      </div>
 
-          {/* Reserves space so the last message is never flush against the composer. */}
-          <div className="min-h-4 shrink-0" />
+      {showJump && turns.length > 0 && (
+        <div className="relative">
+          <Button
+            variant="outline"
+            size="icon"
+            aria-label="Scroll to latest"
+            onClick={scrollToBottom}
+            className="absolute -top-11 left-1/2 -translate-x-1/2 rounded-full bg-card shadow-lg"
+          >
+            <ArrowDown />
+          </Button>
+        </div>
+      )}
 
-          <ThreadPrimitive.ScrollToBottom asChild>
-            <Button
-              variant="outline"
-              size="icon"
-              aria-label="Scroll to latest"
-              className="sticky bottom-2 self-center rounded-full bg-card shadow-lg disabled:invisible"
-            >
-              <ArrowDown />
-            </Button>
-          </ThreadPrimitive.ScrollToBottom>
-        </ThreadPrimitive.Viewport>
-
-        <Composer note={composerNote} placeholder={composerPlaceholder} canSend={canSend} />
-      </ThreadPrimitive.Root>
-    </AssistantRuntimeProvider>
+      <Composer
+        note={composerNote}
+        placeholder={composerPlaceholder}
+        canSend={canSend}
+        isRunning={isRunning}
+        onSend={onSend}
+      />
+    </div>
   );
 }
 
@@ -140,44 +167,58 @@ function Avatar({ children, className }: { children: ReactNode; className?: stri
   );
 }
 
-function UserMessage() {
-  return (
-    <MessagePrimitive.Root className="flex gap-2.5">
-      <Avatar className="bg-role-user/20 text-role-user">
-        <User />
-      </Avatar>
-      <div className="min-w-0 flex-1">
-        <div className="mb-0.5 flex items-center gap-1.5 text-xs text-muted-foreground">
-          <span className="font-medium text-foreground">You</span>
-          <MessageOrigin />
-        </div>
-        <div className="rounded-lg rounded-tl-sm bg-secondary/60 px-3 py-2 text-sm whitespace-pre-wrap break-words">
-          <MessagePrimitive.Parts />
+function Turn({ turn }: { turn: UiMessage }) {
+  if (turn.role === 'user') {
+    const text = turn.parts.map((p) => (p.type === 'text' ? p.text : '')).join('');
+    return (
+      <div className="flex gap-2.5">
+        <Avatar className="bg-role-user/20 text-role-user">
+          <User />
+        </Avatar>
+        <div className="min-w-0 flex-1">
+          <div className="mb-0.5 flex items-center gap-1.5 text-xs text-muted-foreground">
+            <span className="font-medium text-foreground">You</span>
+            {/* Which client sent this follow-up. What makes a session driven from
+                both the portal and a TUI legible rather than confusing. */}
+            {turn.origin && <Badge variant="outline">from {turn.origin}</Badge>}
+          </div>
+          <div className="whitespace-pre-wrap break-words rounded-lg rounded-tl-sm bg-secondary/60 px-3 py-2 text-sm">
+            {text}
+          </div>
         </div>
       </div>
-    </MessagePrimitive.Root>
-  );
-}
+    );
+  }
 
-function MessageOrigin() {
-  // Selects a primitive rather than an object, per useAuiState's contract — an
-  // object literal here would allocate a new reference and re-render on every
-  // store update, which during a stream is every delta.
-  const origin = useAuiState((s) => s.message.metadata?.custom?.origin);
-  return <OriginBadge origin={origin} />;
-}
-
-function AssistantMessage() {
   return (
-    <MessagePrimitive.Root className="flex gap-2.5">
+    <div className="flex gap-2.5">
       <Avatar className="bg-role-assistant/20 text-role-assistant">
         <Bot />
       </Avatar>
       <div className="min-w-0 flex-1">
-        <div className="mb-0.5 text-xs font-medium text-foreground">Agent</div>
-        <MessagePrimitive.Parts components={{ Text: TextPart, tools: TOOL_COMPONENTS }} />
+        <div className="mb-0.5 flex items-center gap-1.5 text-xs">
+          <span className="font-medium text-foreground">Agent</span>
+          {turn.model && <span className="text-muted-foreground">{turn.model}</span>}
+        </div>
+        {turn.parts.map((part, i) => (
+          <Part key={`${turn.id}:${i}`} part={part} streaming={turn.isStreaming && i === turn.parts.length - 1} />
+        ))}
       </div>
-    </MessagePrimitive.Root>
+    </div>
+  );
+}
+
+function Part({ part, streaming }: { part: ThreadPart; streaming: boolean }) {
+  if (part.type === 'text') return <TextPart text={part.text} streaming={streaming} />;
+  if (part.toolName === WORKER_LOG_TOOL) return <WorkerLogPart result={part.result} isError={part.isError} />;
+  if (part.toolName === SYSTEM_NOTE_TOOL) return <SystemNotePart result={part.result} isError={part.isError} />;
+  return (
+    <ToolPart
+      toolName={part.toolName}
+      argsText={part.argsText}
+      result={part.result}
+      isError={part.isError}
+    />
   );
 }
 
@@ -185,37 +226,74 @@ function Composer({
   note,
   placeholder,
   canSend,
+  isRunning,
+  onSend,
 }: {
   note: ReactNode;
   placeholder: string;
   canSend: boolean;
+  isRunning: boolean;
+  onSend: (text: string) => Promise<void>;
 }) {
+  const [text, setText] = useState('');
+  const [sending, setSending] = useState(false);
+  const inputRef = useRef<HTMLTextAreaElement>(null);
+
+  useEffect(() => {
+    if (canSend) inputRef.current?.focus();
+  }, [canSend]);
+
+  const submit = async () => {
+    const body = text.trim();
+    // The access check lives here, at the only point a message can leave the
+    // client, rather than only on the button that normally triggers it.
+    if (!body || !canSend || sending) return;
+    setSending(true);
+    setText('');
+    try {
+      await onSend(body);
+    } finally {
+      setSending(false);
+    }
+  };
+
   return (
     <div className="shrink-0 border-t border-border bg-background pb-3 pt-2">
-      <div className="mb-1.5 text-xs text-muted-foreground">{note}</div>
-      <ComposerPrimitive.Root className="flex items-end gap-2">
-        <ComposerPrimitive.Input
+      <div className="mb-1.5 flex items-center gap-2 text-xs text-muted-foreground">
+        <span>{note}</span>
+        {isRunning && <span className="text-warning">agent is working…</span>}
+        {canSend && <span className="ml-auto opacity-70">⌘/Ctrl+Enter to send</span>}
+      </div>
+      <div className="flex items-end gap-2">
+        <Textarea
+          ref={inputRef}
           rows={2}
-          autoFocus={canSend}
+          value={text}
+          disabled={!canSend}
           placeholder={placeholder}
-          submitOnEnter={false}
-          className={cn(
-            'max-h-40 min-h-11 flex-1 resize-y rounded-md border border-input bg-card px-2.5 py-2 text-sm',
-            'placeholder:text-muted-foreground/70 focus:border-ring focus:outline-none',
-            'disabled:cursor-not-allowed disabled:opacity-60',
-          )}
+          onChange={(e) => setText(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
+              e.preventDefault();
+              void submit();
+            }
+          }}
+          className="max-h-40 min-h-11 flex-1"
         />
-        {/* Rendered only when steering is permitted. A disabled Send would still
-            advertise an action a viewer cannot take; absent is the honest state. */}
+        {/* Rendered only when steering is permitted. A disabled Send still
+            advertises an action a viewer cannot take; absent is the honest state. */}
         {canSend && (
-          <ComposerPrimitive.Send asChild>
-            <Button className="mb-0.5" aria-label="Send message">
-              <SendHorizontal />
-              Send
-            </Button>
-          </ComposerPrimitive.Send>
+          <Button
+            className="mb-0.5"
+            aria-label="Send message"
+            disabled={!text.trim() || sending}
+            onClick={() => void submit()}
+          >
+            <SendHorizontal />
+            {sending ? 'Sending…' : 'Send'}
+          </Button>
         )}
-      </ComposerPrimitive.Root>
+      </div>
     </div>
   );
 }

@@ -8,6 +8,7 @@
  */
 
 import { ServiceBusClient } from "@azure/service-bus";
+import { serviceBusClientOptions } from "./sb-transport.js";
 
 /** Open a short-lived Service Bus connection and emit a single worker.error. */
 export async function reportStartupFailure(
@@ -21,11 +22,7 @@ export async function reportStartupFailure(
     return;
   }
 
-  const WebSocket = (await import("ws")).default;
-  const client = new ServiceBusClient(sbConn, {
-    webSocketOptions: { webSocket: WebSocket as unknown as typeof globalThis.WebSocket },
-    retryOptions: { maxRetries: 2, retryDelayInMs: 2000, timeoutInMs: 15000 },
-  });
+  const client = new ServiceBusClient(sbConn, await serviceBusClientOptions(sbConn));
   const sender = client.createSender("job-events");
   const data = { type: "worker.error", jobId, error, phase };
   await sender.sendMessages({

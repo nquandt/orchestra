@@ -8,9 +8,7 @@ const msg = (m: Partial<TranscriptMessage> & { id: string; role: TranscriptMessa
   ...m,
 });
 
-/** The tool-call parts the adapter emits, narrowed for assertions. */
-type ToolPart = { type: 'tool-call'; toolName: string; result?: unknown; isError?: boolean; argsText?: string };
-const parts = (m: { content: unknown }) => m.content as ({ type: string } & Partial<ToolPart> & { text?: string })[];
+const parts = (m: { parts: unknown }) => m.parts as ({ type: string; toolName?: string; result?: string; isError?: boolean; text?: string })[];
 
 describe('toThreadMessages', () => {
   it('renders nothing for an empty transcript', () => {
@@ -130,14 +128,14 @@ describe('toThreadMessages', () => {
       [msg({ id: '1', role: 'assistant', content: 'partial', isStreaming: true })],
       { showLogs: true },
     );
-    expect(out[0].status).toMatchObject({ type: 'running' });
+    expect(out[0].isStreaming).toBe(true);
   });
 
   it('carries the origin of a user message so multi-client sessions stay legible', () => {
     const out = toThreadMessages([msg({ id: '1', role: 'user', content: 'hi', origin: 'tui' })], {
       showLogs: true,
     });
-    expect(out[0].metadata?.custom?.origin).toBe('tui');
+    expect(out[0].origin).toBe('tui');
   });
 
   it('gives every message a stable, unique id', () => {

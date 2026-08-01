@@ -1,15 +1,8 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { useNavigate } from '@tanstack/react-router';
-import {
-  createSession,
-  fetchModels,
-  fetchProjects,
-  fetchRepos,
-  DEFAULT_MODEL,
-  type Model,
-  type Project,
-  type Repo,
-} from '../services/api';
+import { createSession, DEFAULT_MODEL } from '../services/api';
+import { useModels, useProjects, useRepos } from '../hooks/queries';
+import { Alert, Button, Card, Field, Input, PageHeader, Select, Textarea } from '../components/ui';
 
 function defaultBranchName(): string {
   const ts = new Date();
@@ -23,9 +16,9 @@ function defaultBranchName(): string {
  */
 export function NewSessionPage() {
   const navigate = useNavigate();
-  const [projects, setProjects] = useState<Project[]>([]);
-  const [repos, setRepos] = useState<Repo[]>([]);
-  const [models, setModels] = useState<Model[]>([]);
+  const { data: projects = [] } = useProjects();
+  const { data: repos = [] } = useRepos();
+  const { data: models = [] } = useModels();
 
   const [projectId, setProjectId] = useState('');
   const [selectedRepoIds, setSelectedRepoIds] = useState<string[]>([]);
@@ -36,17 +29,12 @@ export function NewSessionPage() {
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  useEffect(() => {
-    fetchProjects().then(setProjects).catch(() => undefined);
-    fetchRepos().then(setRepos).catch(() => undefined);
-    fetchModels().then(setModels).catch(() => undefined);
-  }, []);
-
   const hasRepo = selectedRepoIds.length > 0;
 
-  const toggleRepo = (id: string) => {
-    setSelectedRepoIds((prev) => (prev.includes(id) ? prev.filter((r) => r !== id) : [...prev, id]));
-  };
+  const toggleRepo = (id: string) =>
+    setSelectedRepoIds((prev) =>
+      prev.includes(id) ? prev.filter((r) => r !== id) : [...prev, id],
+    );
 
   const handleProjectChange = (id: string) => {
     setProjectId(id);
@@ -77,93 +65,115 @@ export function NewSessionPage() {
 
   const canCreate = !creating && (!hasRepo || !!branch.trim());
 
-  const fieldStyle = { display: 'flex', flexDirection: 'column' as const, gap: '0.3rem' };
-  const labelStyle = { fontSize: '0.8rem', color: '#8b949e' };
-  const inputStyle = {
-    padding: '8px', backgroundColor: '#161b22', color: '#c9d1d9',
-    border: '1px solid #30363d', borderRadius: 6, fontSize: '0.9rem',
-  };
-
   return (
-    <div style={{ maxWidth: 640 }}>
-      <h2 style={{ fontSize: '1.1rem', marginTop: 0 }}>New session</h2>
-      <p style={{ color: '#8b949e', fontSize: '0.85rem', marginTop: '-0.4rem' }}>
-        Starts an interactive agent on a cloud sandbox. Pick a repo to work on code
-        (the agent commits to the branch every turn), or no repo for a chat-only session.
-      </p>
+    <div className="max-w-2xl">
+      <PageHeader
+        title="New session"
+        description="Starts an interactive agent on a cloud sandbox. Pick a repo to work on code (the agent commits to the branch every turn), or no repo for a chat-only session."
+      />
 
-      <div style={{ display: 'flex', flexDirection: 'column', gap: '0.9rem' }}>
-        <div style={fieldStyle}>
-          <label style={labelStyle}>Project (optional — pre-fills repo and model)</label>
-          <select value={projectId} onChange={(e) => handleProjectChange(e.target.value)} style={inputStyle}>
+      <div className="flex flex-col gap-4">
+        <Field label="Project (optional — pre-fills repo and model)">
+          <Select value={projectId} onChange={(e) => handleProjectChange(e.target.value)}>
             <option value="">—</option>
-            {projects.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
-          </select>
-        </div>
+            {projects.map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.name}
+              </option>
+            ))}
+          </Select>
+        </Field>
 
-        <div style={fieldStyle}>
-          <label style={labelStyle}>
-            Repositories {hasRepo ? `(${selectedRepoIds.length} selected)` : '— none selected = chat-only session'}
-          </label>
-          <div style={{ ...inputStyle, maxHeight: 180, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '0.3rem' }}>
-            {repos.length === 0 && <span style={{ color: '#6e7681', fontSize: '0.8rem' }}>No repos registered — add some on the Repos page.</span>}
+        <Field
+          label={`Repositories ${
+            hasRepo
+              ? `(${selectedRepoIds.length} selected)`
+              : '— none selected means a chat-only session'
+          }`}
+          hint={
+            selectedRepoIds.length > 1
+              ? 'Multi-repo: the agent works all selected repos on one branch; a PR opens per changed repo.'
+              : undefined
+          }
+        >
+          <Card className="flex max-h-48 flex-col gap-1.5 overflow-y-auto p-2.5">
+            {repos.length === 0 && (
+              <span className="text-xs text-muted-foreground">
+                No repos registered — add some on the Repos page.
+              </span>
+            )}
             {repos.map((r) => (
-              <label key={r.id} style={{ display: 'flex', gap: '0.4rem', alignItems: 'baseline', cursor: 'pointer', fontSize: '0.85rem' }}>
-                <input type="checkbox" checked={selectedRepoIds.includes(r.id)} onChange={() => toggleRepo(r.id)} />
+              <label key={r.id} className="flex cursor-pointer items-baseline gap-2 text-sm">
+                <input
+                  type="checkbox"
+                  checked={selectedRepoIds.includes(r.id)}
+                  onChange={() => toggleRepo(r.id)}
+                />
                 <span>{r.name}</span>
-                {r.description && <span style={{ color: '#6e7681', fontSize: '0.75rem' }}>— {r.description}</span>}
+                {r.description && (
+                  <span className="text-xs text-muted-foreground">{r.description}</span>
+                )}
               </label>
             ))}
-          </div>
-          {selectedRepoIds.length > 1 && (
-            <span style={{ fontSize: '0.75rem', color: '#6e7681' }}>
-              Multi-repo: the agent works all selected repos on one branch; a PR opens per changed repo.
-            </span>
-          )}
-        </div>
+          </Card>
+        </Field>
 
         {hasRepo && (
-          <div style={fieldStyle}>
-            <label style={labelStyle}>Session branch (created from the trunk if it doesn't exist; never the default branch)</label>
-            <input value={branch} onChange={(e) => setBranch(e.target.value)} style={{ ...inputStyle, fontFamily: 'monospace' }} />
-          </div>
+          <Field label="Session branch (created from the trunk if it does not exist; never the default branch)">
+            <Input
+              value={branch}
+              onChange={(e) => setBranch(e.target.value)}
+              className="font-mono"
+            />
+          </Field>
         )}
 
-        <div style={fieldStyle}>
-          <label style={labelStyle}>Model</label>
-          <select value={model} onChange={(e) => setModel(e.target.value)} style={inputStyle}>
+        <Field label="Model">
+          <Select value={model} onChange={(e) => setModel(e.target.value)}>
             {!models.some((m) => m.id === model) && <option value={model}>{model}</option>}
-            {models.map((m) => <option key={m.id} value={m.id}>{m.name || m.id}</option>)}
-          </select>
-        </div>
+            {models.map((m) => (
+              <option key={m.id} value={m.id}>
+                {m.name || m.id}
+              </option>
+            ))}
+          </Select>
+        </Field>
 
-        <div style={fieldStyle}>
-          <label style={labelStyle}>Title (optional)</label>
-          <input value={title} onChange={(e) => setTitle(e.target.value)} style={inputStyle} placeholder={hasRepo ? `Remote session on ${branch}` : 'Chat session (no repo)'} />
-        </div>
+        <Field label="Title (optional)">
+          <Input
+            value={title}
+            onChange={(e) => setTitle(e.target.value)}
+            placeholder={hasRepo ? `Remote session on ${branch}` : 'Chat session (no repo)'}
+          />
+        </Field>
 
-        <div style={fieldStyle}>
-          <label style={labelStyle}>Opening message (optional — leave empty to start with a blank chat)</label>
-          <textarea
+        <Field label="Opening message (optional — leave empty to start with a blank chat)">
+          <Textarea
             value={prompt}
             onChange={(e) => setPrompt(e.target.value)}
             rows={4}
-            style={{ ...inputStyle, resize: 'vertical' }}
             placeholder="What should the agent start on?"
           />
-        </div>
+        </Field>
 
-        {error && <div style={{ color: '#f85149', fontSize: '0.85rem' }}>{error}</div>}
+        {error && (
+          <Alert title="Could not start the session" onDismiss={() => setError(null)}>
+            {error}
+          </Alert>
+        )}
 
-        <div style={{ display: 'flex', gap: '0.5rem' }}>
-          <button
-            onClick={handleCreate}
-            disabled={!canCreate}
-            style={{ backgroundColor: '#1f6feb', padding: '8px 20px' }}
-          >
+        <div className="flex gap-2">
+          <Button size="lg" onClick={handleCreate} disabled={!canCreate}>
             {creating ? 'Starting…' : 'Start session'}
-          </button>
-          <button onClick={() => navigate({ to: '/sessions', search: {} })} disabled={creating}>Cancel</button>
+          </Button>
+          <Button
+            size="lg"
+            variant="ghost"
+            onClick={() => navigate({ to: '/sessions' })}
+            disabled={creating}
+          >
+            Cancel
+          </Button>
         </div>
       </div>
     </div>

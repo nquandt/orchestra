@@ -1,19 +1,26 @@
-import type { TextMessagePartComponent, ToolCallMessagePartComponent } from '@assistant-ui/react';
 import { ChevronRight, Info, ScrollText, Wrench } from 'lucide-react';
 import { useState, type ReactNode } from 'react';
 import { cn } from '../../lib/cn';
-import { Badge } from '../ui';
 import { Markdown } from './Markdown';
-import { SYSTEM_NOTE_TOOL, WORKER_LOG_TOOL } from './adapter';
 
-export const TextPart: TextMessagePartComponent = ({ text, status }) => (
-  <>
-    <Markdown content={text} />
-    {status?.type === 'running' && (
-      <span className="animate-caret ml-0.5 inline-block h-[1em] w-0.5 translate-y-0.5 bg-primary" />
-    )}
-  </>
-);
+export function TextPart({ text, streaming }: { text: string; streaming?: boolean }) {
+  return (
+    <>
+      <Markdown content={text} />
+      {streaming && (
+        <span className="animate-caret ml-0.5 inline-block h-[1em] w-0.5 translate-y-0.5 bg-primary" />
+      )}
+    </>
+  );
+}
+
+/** The props every collapsible part takes, mirroring a tool-call message part. */
+interface PartProps {
+  toolName?: string;
+  argsText?: string;
+  result?: string;
+  isError?: boolean;
+}
 
 /**
  * The shared shell for everything that is "the agent did a thing" rather than
@@ -88,7 +95,7 @@ function Pre({ text, error }: { text: string; error?: boolean }) {
 }
 
 /** A real agent tool call. */
-export const ToolPart: ToolCallMessagePartComponent = ({ toolName, argsText, result, isError }) => (
+export const ToolPart = ({ toolName, argsText, result, isError }: PartProps) => (
   <Collapsible
     icon={<Wrench />}
     label={toolName}
@@ -118,7 +125,7 @@ export const ToolPart: ToolCallMessagePartComponent = ({ toolName, argsText, res
  * line that says how much there is, without moving it away from the tool call it
  * explains.
  */
-export const WorkerLogPart: ToolCallMessagePartComponent = ({ result, isError }) => {
+export const WorkerLogPart = ({ result, isError }: PartProps) => {
   const text = typeof result === 'string' ? result : String(result ?? '');
   const lines = text ? text.split('\n').length : 0;
   return (
@@ -135,7 +142,7 @@ export const WorkerLogPart: ToolCallMessagePartComponent = ({ result, isError })
 };
 
 /** A system note — "attached to session", "context compacted", and friends. */
-export const SystemNotePart: ToolCallMessagePartComponent = ({ result, isError }) => {
+export const SystemNotePart = ({ result, isError }: PartProps) => {
   const text = typeof result === 'string' ? result : String(result ?? '');
   return isError ? (
     <Collapsible icon={<Info />} label="system" tone="error" defaultOpen>
@@ -149,17 +156,3 @@ export const SystemNotePart: ToolCallMessagePartComponent = ({ result, isError }
   );
 };
 
-export const TOOL_COMPONENTS = {
-  by_name: {
-    [WORKER_LOG_TOOL]: WorkerLogPart,
-    [SYSTEM_NOTE_TOOL]: SystemNotePart,
-  },
-  Fallback: ToolPart,
-};
-
-export function OriginBadge({ origin }: { origin?: unknown }) {
-  if (typeof origin !== 'string' || !origin) return null;
-  // Which client sent this follow-up. This is what makes a session driven from
-  // both the portal and a TUI legible rather than confusing.
-  return <Badge variant="outline">from {origin}</Badge>;
-}
