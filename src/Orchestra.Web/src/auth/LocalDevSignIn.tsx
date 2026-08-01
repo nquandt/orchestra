@@ -1,5 +1,7 @@
 import { useState } from 'react';
 import { getLocalDevSubject, setLocalDevSubject } from './msalConfig';
+import { cn } from '../lib/cn';
+import { Alert, Button, Input } from '../components/ui';
 
 /**
  * Sign-in for the local stack, standing in for the Entra redirect.
@@ -35,75 +37,68 @@ export function LocalDevSignIn() {
   };
 
   return (
-    <div style={{
-      minHeight: '100vh', display: 'flex', alignItems: 'center', justifyContent: 'center',
-      fontFamily: 'sans-serif', color: '#c9d1d9', backgroundColor: '#0d1117', padding: '1rem',
-    }}>
-      <div style={{ maxWidth: 520, width: '100%' }}>
-        <h1 style={{ fontSize: '1.15rem', display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+    <div className="flex min-h-dvh items-center justify-center bg-background p-4 text-foreground">
+      <div className="w-full max-w-lg">
+        <h1 className="flex items-center gap-2 text-lg font-semibold">
           <span>🎵</span> Orchestra — local sign-in
         </h1>
 
-        <div style={{
-          border: '1px solid #9e6a03', backgroundColor: '#2d2000', color: '#d29922',
-          borderRadius: 6, padding: '0.6rem 0.75rem', fontSize: '0.8rem', margin: '0.75rem 0',
-        }}>
-          <strong>Development only.</strong> This API is running header authentication, so anyone who
-          can reach it can act as any subject. It is refused outside Development and never enabled in
-          a deployment.
-        </div>
+        <Alert tone="warning" className="my-3" title="Development only">
+          This API is running header authentication, so anyone who can reach it can act as any
+          subject. It is refused outside Development and never enabled in a deployment.
+        </Alert>
 
         {current && (
-          <p style={{ fontSize: '0.8rem', color: '#8b949e' }}>
-            Currently signed in as <code style={{ color: '#58a6ff' }}>{current}</code>. Pick another to switch.
+          <p className="text-sm text-muted-foreground">
+            Currently signed in as{' '}
+            <code className="rounded bg-muted px-1 py-0.5 font-mono text-foreground">{current}</code>.
+            Pick another to switch.
           </p>
         )}
 
-        <p style={{ fontSize: '0.8rem', color: '#8b949e' }}>
-          Sign in as one of the seeded people. To see the access-control rules actually working, be two
-          of them at once — open a second browser profile or a private window.
+        <p className="mt-1 text-sm text-muted-foreground">
+          Sign in as one of the seeded people. To see the access-control rules actually working, be
+          two of them at once — open a second browser profile or a private window.
         </p>
 
-        <div style={{ display: 'flex', flexDirection: 'column', gap: '0.4rem', margin: '0.75rem 0' }}>
+        <div className="my-3 flex flex-col gap-1.5">
           {SEEDED.map((p) => (
             <button
               key={p.subject}
               onClick={() => signIn(p.subject)}
-              style={{
-                textAlign: 'left', padding: '0.5rem 0.75rem', borderRadius: 6,
-                border: `1px solid ${p.subject === current ? '#1f6feb' : '#30363d'}`,
-                backgroundColor: '#161b22', color: '#c9d1d9', cursor: 'pointer',
-              }}
+              className={cn(
+                'rounded-lg border bg-card px-3 py-2 text-left transition-colors hover:border-ring/60',
+                p.subject === current ? 'border-primary' : 'border-border',
+              )}
             >
-              <div style={{ fontWeight: 600, fontSize: '0.85rem' }}>{p.name}</div>
-              <div style={{ fontSize: '0.72rem', color: '#8b949e' }}>
-                <code>{p.subject}</code> — {p.note}
+              <div className="text-sm font-semibold">{p.name}</div>
+              <div className="text-xs text-muted-foreground">
+                <code className="font-mono">{p.subject}</code> — {p.note}
               </div>
             </button>
           ))}
         </div>
 
         <form
-          onSubmit={(e) => { e.preventDefault(); if (custom.trim()) signIn(custom.trim()); }}
-          style={{ display: 'flex', gap: '0.4rem' }}
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (custom.trim()) signIn(custom.trim());
+          }}
+          className="flex gap-2"
         >
-          <input
+          <Input
             value={custom}
             onChange={(e) => setCustom(e.target.value)}
             placeholder="…or any other subject (creates a new person)"
-            style={{
-              flex: 1, padding: '0.45rem', borderRadius: 6, border: '1px solid #30363d',
-              backgroundColor: '#161b22', color: '#c9d1d9', fontSize: '0.8rem',
-            }}
           />
-          <button type="submit" disabled={!custom.trim()} style={{ backgroundColor: '#1f6feb' }}>
+          <Button type="submit" disabled={!custom.trim()}>
             Sign in
-          </button>
+          </Button>
         </form>
-        <div style={{ fontSize: '0.7rem', color: '#6e7681', marginTop: '0.4rem' }}>
+        <p className="mt-2 text-xs text-muted-foreground/80">
           An unrecognised subject is provisioned on first request and joins the default team as a
           plain member.
-        </div>
+        </p>
       </div>
     </div>
   );

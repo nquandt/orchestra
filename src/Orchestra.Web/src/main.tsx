@@ -49,6 +49,11 @@ async function bootstrap() {
 
 bootstrap().catch(err => {
   // Minimal error page if auth config can't be loaded (e.g. API unreachable).
+  //
+  // The one place in the app allowed to name a colour. This runs before React
+  // mounts and, on an early enough failure, before the stylesheet has applied —
+  // so a design token would resolve to nothing and the message would be invisible
+  // against the page. A literal is the only thing guaranteed to render here.
   document.getElementById('root')!.innerHTML = `
     <div style="padding:2rem;color:#ef4444;font-family:sans-serif">
       <strong>Failed to initialize Orchestra</strong><br/>${String(err.message)}

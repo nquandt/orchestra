@@ -1,49 +1,94 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
+import { useQueries, useQueryClient } from '@tanstack/react-query';
+import { Check, FolderGit2, Plus } from 'lucide-react';
 import {
-  createProject, fetchModels, fetchProjects, fetchProjectUsage, fetchRepos, formatCost, updateProject,
-  type Model, type Project, type Repo,
+  createProject,
+  fetchProjectUsage,
+  formatCost,
+  updateProject,
+  type Model,
+  type Project,
+  type Repo,
 } from '../services/api';
+import { qk, useModels, useProjects, useRepos } from '../hooks/queries';
+import { cn } from '../lib/cn';
+import {
+  Alert,
+  Badge,
+  Button,
+  Card,
+  EmptyState,
+  Field,
+  Input,
+  LoadingState,
+  PageHeader,
+  Select,
+  Table,
+  TBody,
+  TD,
+  TH,
+  THead,
+  TR,
+} from '../components/ui';
 
 const ROOT_PROJECT_ID = '000000000000';
 
 export function ProjectsPage() {
-  const [projects, setProjects] = useState<Project[]>([]);
-  const [repos, setRepos] = useState<Repo[]>([]);
-  const [models, setModels] = useState<Model[]>([]);
+  const queryClient = useQueryClient();
+  const { data: projects, isLoading, error } = useProjects();
+  const { data: repos = [] } = useRepos();
+  const { data: models = [] } = useModels();
   const [showForm, setShowForm] = useState(false);
   const [editing, setEditing] = useState<Project | null>(null);
-  const [costByProject, setCostByProject] = useState<Record<string, number>>({});
 
-  const load = async () => {
-    const list = await fetchProjects();
-    setProjects(list);
-    const totals = await Promise.all(list.map((p) => fetchProjectUsage(p.id).catch(() => null)));
-    setCostByProject(Object.fromEntries(
-      list.map((p, i) => [p.id, Number(totals[i]?.costUsd ?? 0)]),
-    ));
-  };
-
-  useEffect(() => {
-    load();
-    fetchRepos().then(setRepos);
-    fetchModels().then(setModels);
-  }, []);
+  // One query per project rather than a loop in an effect, so each rollup caches
+  // and retries on its own and a single failure does not blank the column.
+  const usage = useQueries({
+    queries: (projects ?? []).map((p) => ({
+      queryKey: ['project-usage', p.id] as const,
+      queryFn: () => fetchProjectUsage(p.id),
+      staleTime: 60_000,
+    })),
+  });
+  const costFor = (i: number) => Number(usage[i]?.data?.costUsd ?? 0);
 
   const repoName = (id: string) => repos.find((r) => r.id === id)?.name ?? id;
 
+  const reload = () => {
+    queryClient.invalidateQueries({ queryKey: qk.projects });
+    queryClient.invalidateQueries({ queryKey: ['project-usage'] });
+  };
+
   return (
-    <div>
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1rem' }}>
-        <div>
-          <h2 style={{ marginBottom: '0.25rem' }}>Projects</h2>
-          <span style={{ color: '#8b949e', fontSize: '0.85rem' }}>
-            Business-level groupings — each project links the repos its agents work in.
-          </span>
-        </div>
-        <button onClick={() => { setEditing(null); setShowForm(!showForm); }}>
-          {showForm ? 'Cancel' : '+ New Project'}
-        </button>
-      </div>
+    <>
+      <PageHeader
+        title="Projects"
+        description="Business-level groupings — each project links the repos its agents work in."
+        actions={
+          <Button
+            variant={showForm ? 'ghost' : 'default'}
+            onClick={() => {
+              setEditing(null);
+              setShowForm((v) => !v);
+            }}
+          >
+            {showForm ? (
+              'Cancel'
+            ) : (
+              <>
+                <Plus />
+                New project
+              </>
+            )}
+          </Button>
+        }
+      />
+
+      {error && (
+        <Alert className="mb-4" title="Could not load projects">
+          {error.message}
+        </Alert>
+      )}
 
       {(showForm || editing) && (
         <ProjectForm
@@ -51,67 +96,104 @@ export function ProjectsPage() {
           project={editing}
           repos={repos}
           models={models}
-          onDone={() => { setShowForm(false); setEditing(null); load(); }}
+          onDone={() => {
+            setShowForm(false);
+            setEditing(null);
+            reload();
+          }}
         />
       )}
 
-      <table style={{ width: '100%', borderCollapse: 'collapse' }}>
-        <thead>
-          <tr>
-            <th style={th}>Name</th>
-            <th style={th}>Repos</th>
-            <th style={th}>Default model</th>
-            <th style={th}>Default mode</th>
-            <th style={th}>Cost</th>
-            <th style={th}>Created</th>
-            <th style={th}>Actions</th>
-          </tr>
-        </thead>
-        <tbody>
-          {projects.map((p) => (
-            <tr key={p.id} style={{ borderBottom: '1px solid #333' }}>
-              <td style={{ ...td, fontWeight: 600 }}>
-                {p.name}
-                {p.id === ROOT_PROJECT_ID && (
-                  <span style={{ marginLeft: '0.5rem', color: '#6e7681', fontWeight: 400, fontSize: '0.8rem' }}>
-                    (default for unassigned tasks)
-                  </span>
-                )}
-              </td>
-              <td style={td}>
-                {p.repoIds.length > 0 ? (
-                  <div style={{ display: 'flex', gap: '0.35rem', flexWrap: 'wrap' }}>
-                    {p.repoIds.map((id) => (
-                      <span key={id} style={chip}>{repoName(id)}</span>
-                    ))}
-                  </div>
-                ) : p.repoUrl ? (
-                  <span style={{ fontFamily: 'monospace', fontSize: '0.8rem', color: '#8b949e' }}>{p.repoUrl}</span>
-                ) : (
-                  <span style={{ color: '#6e7681' }}>none</span>
-                )}
-              </td>
-              <td style={td}>{p.defaultModel}</td>
-              <td style={td}>{p.defaultMode}</td>
-              <td style={td}>{formatCost(costByProject[p.id])}</td>
-              <td style={td}>{new Date(p.createdAt).toLocaleDateString()}</td>
-              <td style={td}>
-                {p.id !== ROOT_PROJECT_ID && (
-                  <button onClick={() => { setShowForm(false); setEditing(p); }}>Edit</button>
-                )}
-              </td>
-            </tr>
-          ))}
-          {projects.length === 0 && (
-            <tr><td colSpan={7} style={{ ...td, textAlign: 'center', color: '#888' }}>No projects yet</td></tr>
-          )}
-        </tbody>
-      </table>
-    </div>
+      {isLoading && <LoadingState label="Loading projects…" />}
+
+      {projects?.length === 0 && !showForm && (
+        <EmptyState
+          icon={<FolderGit2 />}
+          title="No projects yet"
+          description="A project groups the repos an agent works in, and supplies the default model and mode for its tasks."
+          action={
+            <Button variant="outline" onClick={() => setShowForm(true)}>
+              <Plus />
+              New project
+            </Button>
+          }
+        />
+      )}
+
+      {!!projects?.length && (
+        <Table>
+          <THead>
+            <TR className="hover:bg-transparent">
+              <TH>Name</TH>
+              <TH>Repos</TH>
+              <TH>Default model</TH>
+              <TH>Default mode</TH>
+              <TH>Cost</TH>
+              <TH>Created</TH>
+              <TH className="text-right">Actions</TH>
+            </TR>
+          </THead>
+          <TBody>
+            {projects.map((p, i) => (
+              <TR key={p.id}>
+                <TD className="font-medium">
+                  {p.name}
+                  {p.id === ROOT_PROJECT_ID && (
+                    <span className="ml-2 text-xs font-normal text-muted-foreground">
+                      default for unassigned tasks
+                    </span>
+                  )}
+                </TD>
+                <TD>
+                  {p.repoIds.length > 0 ? (
+                    <div className="flex flex-wrap gap-1">
+                      {p.repoIds.map((id) => (
+                        <Badge key={id} variant="outline">
+                          {repoName(id)}
+                        </Badge>
+                      ))}
+                    </div>
+                  ) : p.repoUrl ? (
+                    <span className="font-mono text-xs text-muted-foreground">{p.repoUrl}</span>
+                  ) : (
+                    <span className="text-muted-foreground/60">none</span>
+                  )}
+                </TD>
+                <TD className="text-muted-foreground">{p.defaultModel}</TD>
+                <TD className="text-muted-foreground">{p.defaultMode}</TD>
+                <TD className="font-mono text-xs">{formatCost(costFor(i))}</TD>
+                <TD className="whitespace-nowrap text-xs text-muted-foreground">
+                  {new Date(p.createdAt).toLocaleDateString()}
+                </TD>
+                <TD className="text-right">
+                  {p.id !== ROOT_PROJECT_ID && (
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      onClick={() => {
+                        setShowForm(false);
+                        setEditing(p);
+                      }}
+                    >
+                      Edit
+                    </Button>
+                  )}
+                </TD>
+              </TR>
+            ))}
+          </TBody>
+        </Table>
+      )}
+    </>
   );
 }
 
-function ProjectForm({ project, repos, models, onDone }: {
+function ProjectForm({
+  project,
+  repos,
+  models,
+  onDone,
+}: {
   project: Project | null;
   repos: Repo[];
   models: Model[];
@@ -149,78 +231,84 @@ function ProjectForm({ project, repos, models, onDone }: {
   };
 
   return (
-    <form onSubmit={handleSubmit} style={{ marginBottom: '1.5rem', padding: '1rem', border: '1px solid #444', borderRadius: '8px' }}>
-      <h3 style={{ marginTop: 0 }}>{project ? `Edit ${project.name}` : 'New Project'}</h3>
-      {error && (
-        <div style={{ marginBottom: '0.75rem', padding: '0.5rem 0.75rem', border: '1px solid #f85149', borderRadius: '6px', color: '#f85149', fontSize: '0.85rem' }}>
-          {error}
-        </div>
-      )}
-      <div style={{ marginBottom: '0.5rem' }}>
-        <label>Name</label>
-        <input value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g. Checkout revamp" style={input} required />
-      </div>
-      <div style={{ marginBottom: '0.5rem' }}>
-        <label>Repos (agents clone these when tasks run)</label>
-        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.4rem', marginTop: '4px' }}>
-          {repos.map((r) => {
-            const selected = repoIds.includes(r.id);
-            return (
-              <button
-                key={r.id}
-                type="button"
-                onClick={() => toggleRepo(r.id)}
-                title={r.url}
-                style={{
-                  ...chip,
-                  cursor: 'pointer',
-                  border: selected ? '1px solid #58a6ff' : '1px solid #444',
-                  backgroundColor: selected ? '#0d419d' : '#1a1a1a',
-                  color: selected ? '#c9d1d9' : '#8b949e',
-                }}
-              >
-                {selected ? '✓ ' : ''}{r.name}
-              </button>
-            );
-          })}
-          {repos.length === 0 && (
-            <span style={{ color: '#8b949e', fontSize: '0.85rem' }}>
-              No repos registered — add them on the Repos tab first.
-            </span>
-          )}
-        </div>
-        {repoIds.length > 1 && (
-          <div style={{ color: '#d29922', fontSize: '0.8rem', marginTop: '0.35rem' }}>
-            Multiple repos linked — jobs currently clone the first one; multi-repo jobs are coming.
+    <Card className="mb-6">
+      <form onSubmit={handleSubmit} className="flex flex-col gap-3 p-4">
+        <h2 className="text-sm font-semibold">
+          {project ? `Edit ${project.name}` : 'New project'}
+        </h2>
+        {error && <Alert onDismiss={() => setError(null)}>{error}</Alert>}
+
+        <Field label="Name">
+          <Input
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            placeholder="e.g. Checkout revamp"
+            required
+          />
+        </Field>
+
+        <Field
+          label="Repos (agents clone these when tasks run)"
+          hint={
+            repoIds.length > 1
+              ? 'Multiple repos linked — jobs currently clone the first one; multi-repo jobs are coming.'
+              : undefined
+          }
+        >
+          <div className="flex flex-wrap gap-1.5">
+            {repos.map((r) => {
+              const selected = repoIds.includes(r.id);
+              return (
+                <button
+                  key={r.id}
+                  type="button"
+                  onClick={() => toggleRepo(r.id)}
+                  title={r.url}
+                  className={cn(
+                    'inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-xs transition-colors',
+                    selected
+                      ? 'border-primary bg-primary/20 text-foreground'
+                      : 'border-border text-muted-foreground hover:border-ring/40 hover:text-foreground',
+                  )}
+                >
+                  {selected && <Check className="size-3" />}
+                  {r.name}
+                </button>
+              );
+            })}
+            {repos.length === 0 && (
+              <span className="text-sm text-muted-foreground">
+                No repos registered — add them on the Repos page first.
+              </span>
+            )}
           </div>
-        )}
-      </div>
-      <div style={{ display: 'flex', gap: '0.5rem', marginBottom: '0.75rem' }}>
-        <div style={{ flex: 1 }}>
-          <label>Default model</label>
-          <select value={defaultModel} onChange={(e) => setDefaultModel(e.target.value)} style={input}>
-            <option value="">Platform default</option>
-            {models.map((m) => (
-              <option key={m.id} value={m.id}>{m.name} ({m.provider})</option>
-            ))}
-          </select>
+        </Field>
+
+        <div className="grid gap-3 sm:grid-cols-2">
+          <Field label="Default model">
+            <Select value={defaultModel} onChange={(e) => setDefaultModel(e.target.value)}>
+              <option value="">Platform default</option>
+              {models.map((m) => (
+                <option key={m.id} value={m.id}>
+                  {m.name} ({m.provider})
+                </option>
+              ))}
+            </Select>
+          </Field>
+          <Field label="Default mode">
+            <Select value={defaultMode} onChange={(e) => setDefaultMode(e.target.value)}>
+              <option value="wait-for-human">wait-for-human</option>
+              <option value="auto-continue">auto-continue</option>
+            </Select>
+          </Field>
         </div>
-        <div style={{ flex: 1 }}>
-          <label>Default mode</label>
-          <select value={defaultMode} onChange={(e) => setDefaultMode(e.target.value)} style={input}>
-            <option value="wait-for-human">wait-for-human</option>
-            <option value="auto-continue">auto-continue</option>
-          </select>
+
+        <div>
+          <Button type="submit" disabled={submitting}>
+            {submitting ? 'Saving…' : project ? 'Save changes' : 'Create project'}
+          </Button>
         </div>
-      </div>
-      <button type="submit" disabled={submitting}>
-        {submitting ? 'Saving…' : project ? 'Save changes' : 'Create project'}
-      </button>
-    </form>
+      </form>
+    </Card>
   );
 }
-
-const th: React.CSSProperties = { textAlign: 'left', padding: '8px', borderBottom: '2px solid #444' };
-const td: React.CSSProperties = { padding: '8px' };
-const input: React.CSSProperties = { width: '100%', padding: '6px', marginTop: '4px', backgroundColor: '#1a1a1a', color: '#fff', border: '1px solid #444', borderRadius: '4px' };
-const chip: React.CSSProperties = { padding: '2px 10px', borderRadius: '12px', backgroundColor: '#21262d', border: '1px solid #30363d', fontSize: '0.8rem', color: '#c9d1d9' };

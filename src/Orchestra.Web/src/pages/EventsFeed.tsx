@@ -1,17 +1,24 @@
-import { useState, useEffect, useRef, useCallback } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import { Link } from '@tanstack/react-router';
+import { Activity, ChevronDown, ChevronUp } from 'lucide-react';
 import { fetchEvents, subscribeToAllEvents, type JobEventDto } from '../services/api';
+import { cn } from '../lib/cn';
+import {
+  Alert, Button, Card, EmptyState, Input, LoadingState, PageHeader, Select,
+} from '../components/ui';
 
 // ─── Category definitions ─────────────────────────────────────────────────────
 
-const CATEGORIES: Record<string, { types: string[]; color: string; icon: string }> = {
-  job:     { types: ['job.created','job.running','job.completed','job.failed','job.cancelled'], color: '#3b82f6', icon: '🔵' },
-  sandbox: { types: ['sandbox.created','sandbox.deleted'], color: '#a855f7', icon: '🟣' },
-  agent:   { types: ['agent_start','agent_end','turn_start','turn_end'], color: '#22c55e', icon: '🤖' },
-  message: { types: ['message_start','message_end','message_update'], color: '#c9d1d9', icon: '💬' },
-  tool:    { types: ['tool_execution_start','tool_execution_end','tool_execution_update'], color: '#f59e0b', icon: '⚙️' },
-  task:    { types: ['task.created','task.ready','task.assigned','task.completed','task.failed'], color: '#14b8a6', icon: '📋' },
-  error:   { types: ['shim_event','worker_error','agent_log'], color: '#ef4444', icon: '❌' },
+// Category → semantic class, so the feed uses the same palette as everything else
+// instead of its own seven hex values.
+const CATEGORIES: Record<string, { types: string[]; cls: string }> = {
+  job:     { types: ['job.created','job.running','job.completed','job.failed','job.cancelled'], cls: 'text-info' },
+  sandbox: { types: ['sandbox.created','sandbox.deleted'], cls: 'text-role-tool' },
+  agent:   { types: ['agent_start','agent_end','turn_start','turn_end'], cls: 'text-success' },
+  message: { types: ['message_start','message_end','message_update'], cls: 'text-foreground' },
+  tool:    { types: ['tool_execution_start','tool_execution_end','tool_execution_update'], cls: 'text-warning' },
+  task:    { types: ['task.created','task.ready','task.assigned','task.completed','task.failed'], cls: 'text-success' },
+  error:   { types: ['shim_event','worker_error','agent_log'], cls: 'text-destructive' },
 };
 
 function categorize(eventType: string): string {
@@ -21,14 +28,8 @@ function categorize(eventType: string): string {
   return 'other';
 }
 
-function categoryColor(eventType: string): string {
-  const cat = categorize(eventType);
-  return CATEGORIES[cat]?.color ?? '#666';
-}
-
-function categoryIcon(eventType: string): string {
-  const cat = categorize(eventType);
-  return CATEGORIES[cat]?.icon ?? 'ℹ️';
+function categoryClass(eventType: string): string {
+  return CATEGORIES[categorize(eventType)]?.cls ?? 'text-muted-foreground';
 }
 
 // ─── Summary extraction ───────────────────────────────────────────────────────
@@ -44,7 +45,7 @@ function summarize(evt: JobEventDto): string {
       case 'tool_execution_start':
         return d.tool?.name || d.toolName || d.name || '';
       case 'tool_execution_end':
-        return d.isError ? '❌ error' : '✓ done';
+        return d.isError ? 'error' : 'done';
       case 'agent_end':
         return 'agent completed';
       case 'agent_start':
@@ -86,103 +87,51 @@ function absoluteTime(iso: string): string {
 
 // ─── Row component ────────────────────────────────────────────────────────────
 
-function EventRow({
-  evt,
-}: {
-  evt: JobEventDto;
-}) {
+function EventRow({ evt }: { evt: JobEventDto }) {
   const [expanded, setExpanded] = useState(false);
-  const color = categoryColor(evt.eventType);
-  const icon = categoryIcon(evt.eventType);
   const summary = summarize(evt);
 
   let prettyData = evt.data;
-  try { prettyData = JSON.stringify(JSON.parse(evt.data), null, 2); } catch {}
+  try {
+    prettyData = JSON.stringify(JSON.parse(evt.data), null, 2);
+  } catch {
+    /* not JSON — show it raw */
+  }
 
   return (
-    <div
-      style={{
-        borderBottom: '1px solid #21262d',
-        padding: '0.35rem 0.5rem',
-        cursor: 'pointer',
-        fontFamily: 'monospace',
-        fontSize: '0.8rem',
-        lineHeight: '1.4',
-      }}
-      onClick={() => setExpanded(e => !e)}
-    >
-      <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center', flexWrap: 'wrap' }}>
-        {/* Timestamp */}
+    <div className="border-b border-border/60 font-mono text-xs last:border-b-0">
+      <button
+        type="button"
+        onClick={() => setExpanded((e) => !e)}
+        aria-expanded={expanded}
+        className="flex w-full flex-wrap items-center gap-2 px-2 py-1.5 text-left transition-colors hover:bg-accent/40"
+      >
         <span
-          style={{ color: '#8b949e', minWidth: '60px', flexShrink: 0 }}
+          className="w-16 shrink-0 text-muted-foreground"
           title={absoluteTime(evt.createdAt)}
         >
           {relativeTime(evt.createdAt)}
         </span>
-
-        {/* Icon + Type badge */}
-        <span style={{ flexShrink: 0 }}>{icon}</span>
-        <span
-          style={{
-            color,
-            fontWeight: 600,
-            minWidth: '180px',
-            flexShrink: 0,
-          }}
-        >
+        <span className={cn('w-48 shrink-0 font-semibold', categoryClass(evt.eventType))}>
           {evt.eventType}
         </span>
-
-        {/* Job ID */}
         <Link
           to="/jobs/$jobId"
           params={{ jobId: evt.jobId }}
-          style={{
-            background: 'none',
-            border: 'none',
-            color: '#58a6ff',
-            cursor: 'pointer',
-            fontFamily: 'monospace',
-            fontSize: '0.8rem',
-            padding: 0,
-            flexShrink: 0,
-            textDecoration: 'underline',
-          }}
           title="Open job"
+          onClick={(e) => e.stopPropagation()}
+          className="shrink-0 text-primary hover:underline"
         >
-          {evt.jobId}
+          {evt.jobId.slice(0, 12)}
         </Link>
-
-        {/* Summary */}
-        {summary && (
-          <span style={{ color: '#8b949e', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-            {summary}
-          </span>
-        )}
-
-        {/* Expand indicator */}
-        <span style={{ marginLeft: 'auto', color: '#444', flexShrink: 0 }}>
-          {expanded ? '▲' : '▼'}
+        {summary && <span className="truncate text-muted-foreground">{summary}</span>}
+        <span className="ml-auto shrink-0 text-muted-foreground/50">
+          {expanded ? <ChevronUp className="size-3.5" /> : <ChevronDown className="size-3.5" />}
         </span>
-      </div>
+      </button>
 
-      {/* Expanded raw data */}
       {expanded && (
-        <pre
-          style={{
-            margin: '0.4rem 0 0 0',
-            padding: '0.5rem',
-            backgroundColor: '#0d1117',
-            borderRadius: '4px',
-            overflow: 'auto',
-            maxHeight: '300px',
-            fontSize: '0.75rem',
-            color: '#c9d1d9',
-            whiteSpace: 'pre-wrap',
-            wordBreak: 'break-all',
-          }}
-          onClick={e => e.stopPropagation()}
-        >
+        <pre className="mx-2 mb-2 max-h-72 overflow-auto whitespace-pre-wrap break-all rounded-md bg-background p-2 text-[0.7rem] leading-relaxed">
           {prettyData}
         </pre>
       )}
@@ -202,16 +151,19 @@ export function EventsFeed() {
   const [live, setLive] = useState(true);
   const [loading, setLoading] = useState(true);
   const [total, setTotal] = useState(0);
-  const containerRef = useRef<HTMLDivElement>(null);
+  const [error, setError] = useState<string | null>(null);
 
-  // Load initial events
+  // Load initial events. `fetchEvents` now throws rather than returning [] on
+  // failure, so a broken feed reads as an error instead of as "no activity".
   useEffect(() => {
     setLoading(true);
-    fetchEvents({ limit: 100 }).then(evts => {
-      setEvents(evts);
-      setTotal(evts.length);
-      setLoading(false);
-    });
+    fetchEvents({ limit: 100 })
+      .then((evts) => {
+        setEvents(evts);
+        setTotal(evts.length);
+      })
+      .catch((e) => setError(e instanceof Error ? e.message : String(e)))
+      .finally(() => setLoading(false));
   }, []);
 
   // Live subscription
@@ -231,13 +183,16 @@ export function EventsFeed() {
 
   // Load more
   const loadMore = useCallback(async () => {
-    const oldest = events[events.length - 1];
-    if (!oldest) return;
-    const more = await fetchEvents({ since: '1970-01-01', limit: 100 });
-    setEvents(prev => {
-      const ids = new Set(prev.map(e => e.id));
-      return [...prev, ...more.filter(e => !ids.has(e.id))];
-    });
+    if (events.length === 0) return;
+    try {
+      const more = await fetchEvents({ since: '1970-01-01', limit: 100 });
+      setEvents((prev) => {
+        const ids = new Set(prev.map((e) => e.id));
+        return [...prev, ...more.filter((e) => !ids.has(e.id))];
+      });
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    }
   }, [events]);
 
   // Filter
@@ -257,110 +212,103 @@ export function EventsFeed() {
   const jobIds = [...new Set(events.map(e => e.jobId))].slice(0, 50);
 
   return (
-    <div>
-      {/* Header */}
-      <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', marginBottom: '0.75rem', flexWrap: 'wrap' }}>
-        <h2 style={{ margin: 0 }}>Events</h2>
-        <span style={{ color: '#8b949e', fontSize: '0.85rem' }}>
-          {loading ? 'Loading...' : `${filtered.length} of ${total}`}
-        </span>
-        <div style={{ marginLeft: 'auto', display: 'flex', gap: '0.5rem', alignItems: 'center' }}>
-          <button
-            onClick={() => setLive(l => !l)}
-            style={{
-              backgroundColor: live ? '#238636' : '#21262d',
-              borderColor: live ? '#238636' : '#444',
-              color: '#c9d1d9',
-              fontSize: '0.8rem',
-            }}
+    <>
+      <PageHeader
+        title="Events"
+        description={
+          loading ? 'Loading…' : `Showing ${filtered.length} of ${total} events`
+        }
+        actions={
+          <Button
+            variant={live ? 'success' : 'outline'}
+            size="sm"
+            onClick={() => setLive((l) => !l)}
           >
             {live ? '● Live' : '○ Paused'}
-          </button>
-        </div>
-      </div>
+          </Button>
+        }
+      />
 
-      {/* Category filter */}
-      <div style={{ display: 'flex', gap: '0.25rem', flexWrap: 'wrap', marginBottom: '0.5rem' }}>
-        {CATEGORY_FILTERS.map(cat => (
+      {error && (
+        <Alert className="mb-4" title="Could not load events" onDismiss={() => setError(null)}>
+          {error}
+        </Alert>
+      )}
+
+      {/*
+        Every row here is filtered per event by job readability (ADR-18): before
+        access-control phase 6 this feed was filtered per tenant, which made it the
+        way around every other rule — a colleague's private transcript scrolled
+        past in plain sight. Nothing in this component enforces that; it is the
+        server's job, and this comment exists so nobody adds a "show everything"
+        toggle believing it would be a client-side convenience.
+      */}
+
+      <div className="mb-2 flex flex-wrap gap-1">
+        {CATEGORY_FILTERS.map((cat) => (
           <button
             key={cat}
             onClick={() => setCategoryFilter(cat)}
-            style={{
-              padding: '3px 10px',
-              fontSize: '0.78rem',
-              backgroundColor: categoryFilter === cat ? '#21262d' : 'transparent',
-              borderColor: categoryFilter === cat
-                ? (CATEGORIES[cat]?.color ?? '#58a6ff')
-                : '#333',
-              color: categoryFilter === cat
-                ? (CATEGORIES[cat]?.color ?? '#58a6ff')
-                : '#8b949e',
-              fontWeight: categoryFilter === cat ? 600 : 400,
-            }}
+            className={cn(
+              'rounded-full border px-2.5 py-1 text-xs transition-colors',
+              categoryFilter === cat
+                ? cn('border-current font-semibold', CATEGORIES[cat]?.cls ?? 'text-primary')
+                : 'border-border text-muted-foreground hover:border-ring/40 hover:text-foreground',
+            )}
           >
-            {cat === 'All' ? 'All' : `${CATEGORIES[cat]?.icon ?? ''} ${cat}`}
+            {cat}
           </button>
         ))}
       </div>
 
-      {/* Job + Search filters */}
-      <div style={{ display: 'flex', gap: '0.5rem', marginBottom: '0.75rem', flexWrap: 'wrap' }}>
-        <select
+      <div className="mb-3 flex flex-wrap gap-2">
+        <Select
           value={jobFilter}
-          onChange={e => setJobFilter(e.target.value)}
-          style={{
-            padding: '4px 8px', backgroundColor: '#1a1a1a', color: '#c9d1d9',
-            border: '1px solid #444', borderRadius: '4px', fontSize: '0.8rem',
-          }}
+          onChange={(e) => setJobFilter(e.target.value)}
+          className="w-52"
         >
           <option value="">All jobs</option>
-          {jobIds.map(id => (
-            <option key={id} value={id}>{id}</option>
+          {jobIds.map((id) => (
+            <option key={id} value={id}>
+              {id}
+            </option>
           ))}
-        </select>
-        <input
-          type="text"
-          placeholder="Search events..."
+        </Select>
+        <Input
+          type="search"
+          placeholder="Search events…"
           value={search}
-          onChange={e => setSearch(e.target.value)}
-          style={{
-            flex: 1, padding: '4px 8px', backgroundColor: '#1a1a1a', color: '#c9d1d9',
-            border: '1px solid #444', borderRadius: '4px', fontSize: '0.8rem',
-            minWidth: '150px',
-          }}
+          onChange={(e) => setSearch(e.target.value)}
+          className="min-w-40 flex-1"
         />
       </div>
 
-      {/* Event list */}
-      <div
-        ref={containerRef}
-        style={{
-          border: '1px solid #21262d',
-          borderRadius: '6px',
-          backgroundColor: '#0d1117',
-          maxHeight: 'calc(100vh - 280px)',
-          overflow: 'auto',
-        }}
-      >
-        {loading && (
-          <div style={{ padding: '2rem', textAlign: 'center', color: '#8b949e' }}>Loading events...</div>
-        )}
+      <Card className="max-h-[calc(100dvh-16rem)] overflow-auto">
+        {loading && <LoadingState label="Loading events…" />}
         {!loading && filtered.length === 0 && (
-          <div style={{ padding: '2rem', textAlign: 'center', color: '#8b949e' }}>
-            No events yet. Submit a job to see activity here.
-          </div>
+          <EmptyState
+            className="border-0"
+            icon={<Activity />}
+            title={events.length === 0 ? 'No events yet' : 'No events match these filters'}
+            description={
+              events.length === 0
+                ? 'Start a job or a session and its activity appears here.'
+                : 'Try a different category, job, or search term.'
+            }
+          />
         )}
-        {filtered.map(evt => (
+        {filtered.map((evt) => (
           <EventRow key={evt.id} evt={evt} />
         ))}
-      </div>
+      </Card>
 
-      {/* Load more */}
       {!loading && events.length >= 100 && (
-        <div style={{ marginTop: '0.5rem', textAlign: 'center' }}>
-          <button onClick={loadMore} style={{ fontSize: '0.85rem' }}>Load more</button>
+        <div className="mt-3 text-center">
+          <Button variant="outline" size="sm" onClick={loadMore}>
+            Load more
+          </Button>
         </div>
       )}
-    </div>
+    </>
   );
 }

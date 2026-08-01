@@ -36,16 +36,8 @@ function MsalGuard({ children }: { children: React.ReactNode }) {
 
   if (!isAuthenticated) {
     return (
-      <div style={{
-        display: 'flex',
-        alignItems: 'center',
-        justifyContent: 'center',
-        height: '100vh',
-        color: '#8b949e',
-        fontFamily: 'sans-serif',
-        gap: '0.5rem',
-      }}>
-        <span style={{ fontSize: '1.25rem' }}>🎵</span>
+      <div className="flex h-dvh items-center justify-center gap-2 text-muted-foreground">
+        <span className="text-xl">🎵</span>
         <span>Redirecting to sign-in…</span>
       </div>
     );

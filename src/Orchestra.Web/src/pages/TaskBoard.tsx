@@ -26,6 +26,10 @@ import {
   type Model,
 } from '../services/api';
 import { usePolling } from '../hooks/usePolling';
+import { cn } from '../lib/cn';
+import {
+  Badge, Button, Card, Dialog, DialogContent, DialogTitle, PageHeader, type BadgeProps,
+} from '../components/ui';
 
 const COLUMNS: { key: TaskStatus | 'active'; label: string; statuses: TaskStatus[] }[] = [
   { key: 'Pending', label: 'Pending', statuses: ['Pending'] },
@@ -102,32 +106,35 @@ export function TaskBoard() {
     tasks.filter((t) => statuses.includes(t.status as TaskStatus));
 
   return (
-    <div>
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1rem' }}>
-        <h2 style={{ margin: 0 }}>Task Board</h2>
-        <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center' }}>
-          <button
-            type="button"
-            onClick={() => void refreshPrStatus()}
-            disabled={refreshingPr}
-            title="Poll GitHub/ADO for merged or closed PRs and update In Review tasks"
-          >
-            {refreshingPr ? 'Refreshing…' : 'Refresh PRs'}
-          </button>
-          <button onClick={() => setShowForm(!showForm)}>
-            {showForm ? 'Cancel' : '+ Create Task'}
-          </button>
-        </div>
-      </div>
+    <>
+      <PageHeader
+        title="Tasks"
+        description="The work graph — what the factory intends to do, and what it is doing now."
+        actions={
+          <>
+            <Button
+              variant="outline"
+              onClick={() => void refreshPrStatus()}
+              disabled={refreshingPr}
+              title="Poll GitHub/ADO for merged or closed PRs and update In Review tasks"
+            >
+              {refreshingPr ? 'Refreshing…' : 'Refresh PRs'}
+            </Button>
+            <Button variant={showForm ? 'ghost' : 'default'} onClick={() => setShowForm(!showForm)}>
+              {showForm ? 'Cancel' : 'Create task'}
+            </Button>
+          </>
+        }
+      />
 
-      <div style={{ display: 'flex', gap: '0.75rem', marginBottom: '1rem', flexWrap: 'wrap' }}>
-        <select value={filterRole} onChange={(e) => setFilterRole(e.target.value)} style={selectStyle}>
+      <div className="mb-4 flex flex-wrap items-center gap-2">
+        <select value={filterRole} onChange={(e) => setFilterRole(e.target.value)} className={cn(controlCls, "w-auto")}>
           <option value="">All Roles</option>
           {ROLES.map((r) => (
             <option key={r} value={r}>{r}</option>
           ))}
         </select>
-        <select value={filterStatus} onChange={(e) => setFilterStatus(e.target.value)} style={selectStyle}>
+        <select value={filterStatus} onChange={(e) => setFilterStatus(e.target.value)} className={cn(controlCls, "w-auto")}>
           <option value="">All Statuses</option>
           {STATUSES.map((s) => (
             <option key={s} value={s}>
@@ -136,20 +143,18 @@ export function TaskBoard() {
           ))}
         </select>
         {projects.length > 0 && (
-          <select value={filterProjectId} onChange={(e) => setFilterProjectId(e.target.value)} style={selectStyle}>
+          <select value={filterProjectId} onChange={(e) => setFilterProjectId(e.target.value)} className={cn(controlCls, "w-auto")}>
             <option value="">All Projects</option>
             {projects.map((p) => (
               <option key={p.id} value={p.id}>{p.name} ({p.id})</option>
             ))}
           </select>
         )}
-        <span style={{ color: '#8b949e', fontSize: '0.85rem', alignSelf: 'center' }}>
+        <span className="text-xs text-muted-foreground">
           {tasks.length} task{tasks.length !== 1 ? 's' : ''}
         </span>
         {refreshMessage && (
-          <span style={{ color: '#8b949e', fontSize: '0.85rem', alignSelf: 'center' }}>
-            {refreshMessage}
-          </span>
+          <span className="text-xs text-muted-foreground">{refreshMessage}</span>
         )}
       </div>
 
@@ -159,24 +164,19 @@ export function TaskBoard() {
         />
       )}
 
-      <div style={{
-        display: 'grid',
-        gridTemplateColumns: `repeat(${COLUMNS.length}, minmax(220px, 1fr))`,
-        gap: '0.75rem',
-        minHeight: '400px',
-        overflowX: 'auto',
-      }}>
+      <div
+        className="grid min-h-96 gap-3 overflow-x-auto"
+        style={{ gridTemplateColumns: `repeat(${COLUMNS.length}, minmax(220px, 1fr))` }}
+      >
         {COLUMNS.map((col) => {
           const colTasks = tasksByColumn(col.statuses);
           return (
-            <div key={col.key} style={columnStyle}>
-              <div style={columnHeaderStyle}>
+            <div key={col.key} className={columnCls}>
+              <div className={columnHeaderCls}>
                 <span>{col.label}</span>
-                <span style={{ backgroundColor: '#30363d', padding: '0 6px', borderRadius: '10px', fontSize: '0.75rem' }}>
-                  {colTasks.length}
-                </span>
+                <Badge variant="outline">{colTasks.length}</Badge>
               </div>
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem', padding: '0.5rem' }}>
+              <div className="flex flex-col gap-2 p-2">
                 {colTasks.map((task) => (
                   <TaskCard
                     key={task.id}
@@ -189,9 +189,7 @@ export function TaskBoard() {
                   />
                 ))}
                 {colTasks.length === 0 && (
-                  <div style={{ color: '#484f58', fontSize: '0.8rem', textAlign: 'center', padding: '1rem' }}>
-                    No tasks
-                  </div>
+                  <div className="p-4 text-center text-xs text-muted-foreground/60">No tasks</div>
                 )}
               </div>
             </div>
@@ -210,7 +208,7 @@ export function TaskBoard() {
           onUpdated={() => { loadTasks(); }}
         />
       )}
-    </div>
+    </>
   );
 }
 
@@ -226,39 +224,28 @@ function TaskCard({
   const children = allTasks.filter((t) => t.parentId === task.id);
 
   return (
-    <div
-      style={{
-        backgroundColor: '#161b22',
-        border: '1px solid #30363d',
-        borderRadius: '6px',
-        padding: '0.6rem',
-        cursor: 'pointer',
-        transition: 'border-color 0.15s',
-      }}
+    <Card
       onClick={onOpen}
-      onMouseEnter={(e) => { e.currentTarget.style.borderColor = '#58a6ff'; }}
-      onMouseLeave={(e) => { e.currentTarget.style.borderColor = '#30363d'; }}
+      className="cursor-pointer rounded-md p-2.5 transition-colors hover:border-ring/60"
     >
-      <div style={{ fontSize: '0.85rem', fontWeight: 500, color: '#c9d1d9', lineHeight: 1.3, marginBottom: '0.3rem' }}>
-        {task.title}
-      </div>
-      <div style={{ display: 'flex', gap: '0.3rem', flexWrap: 'wrap', marginBottom: '0.25rem' }}>
+      <div className="mb-1 text-sm font-medium leading-snug">{task.title}</div>
+      <div className="mb-1 flex flex-wrap gap-1">
         {task.roleId && <RoleBadge role={task.roleId} />}
         <StatusBadge status={task.status} />
         {task.mode === 'auto-continue' && (
-          <span style={{ ...badgeBase, backgroundColor: '#1f3d2a', color: '#3fb950' }}>auto</span>
+          <span className="inline-flex items-center rounded-md bg-success/15 px-1.5 py-0.5 text-xs font-medium text-success">auto</span>
         )}
       </div>
-      <div style={{ fontSize: '0.7rem', color: '#484f58' }}>
+      <div className="text-[0.7rem] text-muted-foreground/70">
         {task.id} · {new Date(task.createdAt).toLocaleString()}
         {children.length > 0 && <span> · {children.length} child{children.length !== 1 ? 'ren' : ''}</span>}
       </div>
       {task.sourceJob && (
-        <div style={{ fontSize: '0.7rem', marginTop: '0.25rem' }}>
+        <div className="mt-1 text-[0.7rem]">
           <TaskCreatedBy task={task} compact />
         </div>
       )}
-    </div>
+    </Card>
   );
 }
 
@@ -440,41 +427,41 @@ function TaskDetailModal({
   const showApprove = status === 'WaitingHuman';
 
   return (
-    <div style={modalOverlayStyle} onClick={onClose}>
-      <div style={modalPanelStyle} onClick={(e) => e.stopPropagation()}>
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: '1rem' }}>
+    <Dialog open onOpenChange={(open) => !open && onClose()}>
+      <DialogContent className="max-h-[90dvh] w-[min(720px,100%)] max-w-none overflow-y-auto">
+        <div className="mb-4 flex items-start justify-between">
           <div>
-            <h3 style={{ margin: 0, color: '#c9d1d9' }}>Task Details</h3>
+            <DialogTitle>Task details</DialogTitle>
             {task && (
-              <div style={{ fontSize: '0.8rem', color: '#8b949e', marginTop: '0.25rem' }}>
+              <div className="mt-1 text-xs text-muted-foreground">
                 {task.id}
                 {task.projectId && <span> · project {task.projectId}</span>}
                 {typeof task.childrenCount === 'number' && <span> · {task.childrenCount} direct children</span>}
               </div>
             )}
           </div>
-          <button type="button" onClick={onClose} style={ghostButtonStyle}>✕</button>
+          <button type="button" onClick={onClose} className="border border-border bg-transparent">✕</button>
         </div>
 
-        {loading && <div style={{ color: '#8b949e' }}>Loading…</div>}
-        {error && <div style={{ color: '#f85149', marginBottom: '0.75rem', fontSize: '0.85rem' }}>{error}</div>}
+        {loading && <div className="text-muted-foreground">Loading…</div>}
+        {error && <div className="mb-3 text-sm text-destructive">{error}</div>}
 
         {!loading && task && (
           <>
             <div style={{ display: 'grid', gap: '0.75rem', marginBottom: '1rem' }}>
               <Field label="Title">
-                <input value={title} onChange={(e) => setTitle(e.target.value)} style={inputStyle} />
+                <input value={title} onChange={(e) => setTitle(e.target.value)} className={controlCls} />
               </Field>
               <Field label="Description">
                 <textarea
                   value={description}
                   onChange={(e) => setDescription(e.target.value)}
-                  style={{ ...inputStyle, minHeight: '100px', resize: 'vertical' }}
+                  className={cn(controlCls, "min-h-24 resize-y")}
                 />
               </Field>
               <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.75rem' }}>
                 <Field label="Status">
-                  <select value={status} onChange={(e) => setStatus(e.target.value as TaskStatus)} style={inputStyle}>
+                  <select value={status} onChange={(e) => setStatus(e.target.value as TaskStatus)} className={controlCls}>
                     {STATUSES.map((s) => (
                       <option key={s} value={s}>
                         {s === 'WaitingHuman' ? 'Waiting Human' : s === 'InReview' ? 'In Review' : s}
@@ -487,11 +474,11 @@ function TaskDetailModal({
                     type="number"
                     value={priority}
                     onChange={(e) => setPriority(parseInt(e.target.value, 10) || 100)}
-                    style={inputStyle}
+                    className={controlCls}
                   />
                 </Field>
                 <Field label="Role">
-                  <select value={roleId} onChange={(e) => setRoleId(e.target.value)} style={inputStyle}>
+                  <select value={roleId} onChange={(e) => setRoleId(e.target.value)} className={controlCls}>
                     <option value="">None</option>
                     {ROLES.map((r) => (
                       <option key={r} value={r}>{r}</option>
@@ -499,7 +486,7 @@ function TaskDetailModal({
                   </select>
                 </Field>
                 <Field label="Mode">
-                  <select value={mode} onChange={(e) => setMode(e.target.value)} style={inputStyle}>
+                  <select value={mode} onChange={(e) => setMode(e.target.value)} className={controlCls}>
                     <option value="wait-for-human">Wait for Human</option>
                     <option value="auto-continue">Auto Continue</option>
                   </select>
@@ -511,7 +498,7 @@ function TaskDetailModal({
                     onChange={(e) => setProjectId(e.target.value)}
                     disabled={!['Pending', 'Ready', 'Failed'].includes(status)}
                     title={!['Pending', 'Ready', 'Failed'].includes(status) ? 'Only Pending/Ready/Failed tasks can change project' : undefined}
-                    style={inputStyle}
+                    className={controlCls}
                   >
                     {projects.map((p) => (
                       <option key={p.id} value={p.id}>{p.name}</option>
@@ -520,7 +507,7 @@ function TaskDetailModal({
                 </Field>
               </div>
 
-              <div style={{ fontSize: '0.8rem', color: '#8b949e', display: 'grid', gap: '0.25rem' }}>
+              <div className="grid gap-1 text-xs text-muted-foreground">
                 <div>
                   <TaskCreatedBy task={task} /> · {new Date(task.createdAt).toLocaleString()}
                 </div>
@@ -532,7 +519,7 @@ function TaskDetailModal({
                 {task.assignedJobId && (
                   <div>
                     Assigned job:{' '}
-                    <Link to="/jobs/$jobId" params={{ jobId: task.assignedJobId }} style={{ color: '#58a6ff' }}>
+                    <Link to="/jobs/$jobId" params={{ jobId: task.assignedJobId }} className="text-primary hover:underline">
                       {task.assignedJobId}
                     </Link>
                   </div>
@@ -540,7 +527,7 @@ function TaskDetailModal({
                 {task.assignedJob?.prUrl && (
                   <div>
                     PR ({task.assignedJob.prStatus ?? 'open'}):{' '}
-                    <a href={task.assignedJob.prUrl} target="_blank" rel="noreferrer" style={{ color: '#58a6ff' }}>
+                    <a href={task.assignedJob.prUrl} target="_blank" rel="noreferrer" className="text-primary hover:underline">
                       {task.assignedJob.prUrl}
                     </a>
                   </div>
@@ -549,12 +536,12 @@ function TaskDetailModal({
 
               <Field label="Agent notes">
                 {resultSummary ? (
-                  <div style={{ ...inputStyle, backgroundColor: '#0d1117', minHeight: 'auto', whiteSpace: 'pre-wrap' }}>
+                  <div className={cn(controlCls, "whitespace-pre-wrap bg-background")}>
                     {resultSummary}
                   </div>
                 ) : (
-                  <div style={{ ...inputStyle, backgroundColor: '#0d1117', minHeight: 'auto', color: '#6e7681', fontStyle: 'italic' }}>
-                    No agent notes yet — agents should run <code style={{ color: '#8b949e' }}>orca task note --summary &quot;...&quot;</code> before exiting.
+                  <div className={cn(controlCls, "bg-background italic text-muted-foreground")}>
+                    No agent notes yet — agents should run <code className="text-muted-foreground">orca task note --summary &quot;...&quot;</code> before exiting.
                   </div>
                 )}
               </Field>
@@ -563,7 +550,7 @@ function TaskDetailModal({
                 <Field label={`Child tasks (${children.length})`}>
                   <div style={{ display: 'flex', flexDirection: 'column', gap: '0.35rem' }}>
                     {children.map((c) => (
-                      <div key={c.id} style={{ fontSize: '0.8rem', color: '#c9d1d9' }}>
+                      <div key={c.id} className="text-xs">
                         ↳ {c.title} <StatusBadge status={c.status} />
                       </div>
                     ))}
@@ -576,10 +563,10 @@ function TaskDetailModal({
                   <div style={{ display: 'flex', flexDirection: 'column', gap: '0.35rem' }}>
                     {jobHistory.map((j) => (
                       <div key={j.id} style={{ fontSize: '0.8rem' }}>
-                        <Link to="/jobs/$jobId" params={{ jobId: j.id }} style={{ color: '#58a6ff' }}>
+                        <Link to="/jobs/$jobId" params={{ jobId: j.id }} className="text-primary hover:underline">
                           {j.id}
                         </Link>
-                        <span style={{ color: '#8b949e' }}> · {j.status} · {j.model} · {formatCost(j.costUsd)}</span>
+                        <span className="text-muted-foreground"> · {j.status} · {j.model} · {formatCost(j.costUsd)}</span>
                       </div>
                     ))}
                   </div>
@@ -588,43 +575,43 @@ function TaskDetailModal({
             </div>
 
             {showComplete && (
-              <div style={actionPanelStyle}>
+              <div className={actionPanelCls}>
                 <Field label="Completion notes">
                   <textarea
                     value={completeSummary}
                     onChange={(e) => setCompleteSummary(e.target.value)}
                     placeholder="What was accomplished?"
-                    style={{ ...inputStyle, minHeight: '70px' }}
+                    className={cn(controlCls, "min-h-16 resize-y")}
                   />
                 </Field>
                 <div style={{ display: 'flex', gap: '0.5rem' }}>
                   <button type="button" onClick={handleComplete} disabled={saving}>Confirm complete</button>
-                  <button type="button" onClick={() => setShowComplete(false)} style={ghostButtonStyle}>Cancel</button>
+                  <button type="button" onClick={() => setShowComplete(false)} className="border border-border bg-transparent">Cancel</button>
                 </div>
               </div>
             )}
 
             {showFail && (
-              <div style={actionPanelStyle}>
+              <div className={actionPanelCls}>
                 <Field label="Failure reason">
                   <textarea
                     value={failReason}
                     onChange={(e) => setFailReason(e.target.value)}
                     placeholder="Why did this task fail?"
-                    style={{ ...inputStyle, minHeight: '70px' }}
+                    className={cn(controlCls, "min-h-16 resize-y")}
                     required
                   />
                 </Field>
                 <div style={{ display: 'flex', gap: '0.5rem' }}>
                   <button type="button" onClick={handleFail} disabled={saving}>Confirm fail</button>
-                  <button type="button" onClick={() => setShowFail(false)} style={ghostButtonStyle}>Cancel</button>
+                  <button type="button" onClick={() => setShowFail(false)} className="border border-border bg-transparent">Cancel</button>
                 </div>
               </div>
             )}
 
             {showRun && (
               <Field label="Model">
-                <select value={model} onChange={(e) => setModel(e.target.value)} style={inputStyle}>
+                <select value={model} onChange={(e) => setModel(e.target.value)} className={controlCls}>
                   {models.length === 0 && <option value="">Loading models…</option>}
                   {models.map((m) => (
                     <option key={m.id} value={m.id}>{m.name} ({m.provider})</option>
@@ -640,7 +627,7 @@ function TaskDetailModal({
                 </button>
               )}
               {showApprove && (
-                <button type="button" onClick={handleApprove} disabled={saving} style={ghostButtonStyle}>
+                <button type="button" onClick={handleApprove} disabled={saving} className="border border-border bg-transparent">
                   Approve &amp; re-queue
                 </button>
               )}
@@ -649,27 +636,27 @@ function TaskDetailModal({
               </button>
               {!showComplete && !showFail && status !== 'Completed' && status !== 'Failed' && status !== 'Cancelled' && (
                 <>
-                  <button type="button" onClick={() => { setShowComplete(true); setShowFail(false); }} style={ghostButtonStyle}>
+                  <button type="button" onClick={() => { setShowComplete(true); setShowFail(false); }} className="border border-border bg-transparent">
                     Mark completed
                   </button>
-                  <button type="button" onClick={() => { setShowFail(true); setShowComplete(false); }} style={ghostButtonStyle}>
+                  <button type="button" onClick={() => { setShowFail(true); setShowComplete(false); }} className="border border-border bg-transparent">
                     Mark failed
                   </button>
                 </>
               )}
-              <button type="button" onClick={onClose} style={ghostButtonStyle}>Close</button>
+              <button type="button" onClick={onClose} className="border border-border bg-transparent">Close</button>
             </div>
           </>
         )}
-      </div>
-    </div>
+      </DialogContent>
+    </Dialog>
   );
 }
 
 function Field({ label, children }: { label: string; children: React.ReactNode }) {
   return (
-    <label style={{ display: 'block' }}>
-      <span style={{ display: 'block', fontSize: '0.75rem', color: '#8b949e', marginBottom: '0.25rem' }}>{label}</span>
+    <label className="block">
+      <span className="mb-1 block text-xs text-muted-foreground">{label}</span>
       {children}
     </label>
   );
@@ -688,14 +675,14 @@ function TaskCreatedBy({ task, compact = false }: { task: AgentTask; compact?: b
           <Link
             to="/jobs/$jobId"
             params={{ jobId }}
-            style={{ color: '#58a6ff' }}
+            className="text-primary hover:underline"
             title={task.sourceJob.promptPreview || undefined}
             onClick={(e) => e.stopPropagation()}
           >
             {label}
           </Link>
           {task.sourceJob && !compact && (
-            <span style={{ color: '#6e7681' }}> ({jobId})</span>
+            <span className="text-muted-foreground/70"> ({jobId})</span>
           )}
         </span>
       );
@@ -763,19 +750,19 @@ function CreateTaskForm({ onCreated }: { onCreated: () => void }) {
 
   return (
     <form onSubmit={handleSubmit} style={{ marginBottom: '1rem', padding: '1rem', border: '1px solid #444', borderRadius: '8px' }}>
-      {error && <div style={{ color: '#f85149', marginBottom: '0.5rem', fontSize: '0.85rem' }}>{error}</div>}
+      {error && <div className="mb-2 text-sm text-destructive">{error}</div>}
       <div style={{ marginBottom: '0.5rem' }}>
         <label>Title</label>
-        <input value={title} onChange={(e) => setTitle(e.target.value)} placeholder="Task title..." style={inputStyle} required />
+        <input value={title} onChange={(e) => setTitle(e.target.value)} placeholder="Task title..." className={controlCls} required />
       </div>
       <div style={{ marginBottom: '0.5rem' }}>
         <label>Description</label>
-        <textarea value={description} onChange={(e) => setDescription(e.target.value)} placeholder="What should the agent do?" style={{ ...inputStyle, minHeight: '80px' }} required />
+        <textarea value={description} onChange={(e) => setDescription(e.target.value)} placeholder="What should the agent do?" className={cn(controlCls, "min-h-20 resize-y")} required />
       </div>
       {projects.length > 0 && (
         <div style={{ marginBottom: '0.5rem' }}>
           <label>Project</label>
-          <select value={projectId} onChange={(e) => setProjectId(e.target.value)} style={inputStyle}>
+          <select value={projectId} onChange={(e) => setProjectId(e.target.value)} className={controlCls}>
             <option value="">None</option>
             {projects.map((p) => (
               <option key={p.id} value={p.id}>{p.name} ({p.id})</option>
@@ -786,7 +773,7 @@ function CreateTaskForm({ onCreated }: { onCreated: () => void }) {
       <div style={{ display: 'flex', gap: '0.75rem', marginBottom: '0.5rem' }}>
         <div style={{ flex: 1 }}>
           <label>Role</label>
-          <select value={roleId} onChange={(e) => setRoleId(e.target.value)} style={inputStyle}>
+          <select value={roleId} onChange={(e) => setRoleId(e.target.value)} className={controlCls}>
             <option value="">None</option>
             {ROLES.map((r) => (
               <option key={r} value={r}>{r}</option>
@@ -795,7 +782,7 @@ function CreateTaskForm({ onCreated }: { onCreated: () => void }) {
         </div>
         <div style={{ flex: 1 }}>
           <label>Mode</label>
-          <select value={mode} onChange={(e) => setMode(e.target.value)} style={inputStyle}>
+          <select value={mode} onChange={(e) => setMode(e.target.value)} className={controlCls}>
             <option value="wait-for-human">Wait for Human</option>
             <option value="auto-continue">Auto Continue</option>
           </select>
@@ -808,120 +795,40 @@ function CreateTaskForm({ onCreated }: { onCreated: () => void }) {
   );
 }
 
+const STATUS_TONE: Record<string, BadgeProps['variant']> = {
+  Pending: 'outline',
+  Ready: 'warning',
+  Assigned: 'success',
+  WaitingHuman: 'info',
+  InReview: 'info',
+  Completed: 'info',
+  Failed: 'destructive',
+  Cancelled: 'default',
+};
+
 function StatusBadge({ status }: { status: string }) {
-  const colors: Record<string, string> = {
-    Pending: '#666',
-    Ready: '#f59e0b',
-    Assigned: '#22c55e',
-    WaitingHuman: '#3b82f6',
-    InReview: '#a855f7',
-    Completed: '#06b6d4',
-    Failed: '#ef4444',
-    Cancelled: '#888',
-  };
   return (
-    <span style={{ ...badgeBase, backgroundColor: colors[status] || '#666' }}>
+    <Badge variant={STATUS_TONE[status] ?? 'default'}>
       {status === 'WaitingHuman' ? 'Waiting' : status === 'InReview' ? 'In Review' : status}
-    </span>
+    </Badge>
   );
 }
 
 function RoleBadge({ role }: { role: string }) {
-  const colors: Record<string, string> = {
-    'product-owner': '#8957e5',
-    architect: '#da3633',
-    engineer: '#1f6feb',
-    reviewer: '#bf8700',
-    integrator: '#238636',
-  };
-  return (
-    <span style={{ ...badgeBase, backgroundColor: colors[role] || '#30363d' }}>
-      {role}
-    </span>
-  );
+  return <Badge variant="outline">{role}</Badge>;
 }
 
-const badgeBase: React.CSSProperties = {
-  padding: '1px 6px',
-  borderRadius: '3px',
-  color: '#fff',
-  fontSize: '0.7rem',
-  fontWeight: 500,
-  whiteSpace: 'nowrap',
-};
+/**
+ * Class constants replacing the eleven `React.CSSProperties` objects this file
+ * used to carry. Kept as named constants rather than inlined so the board's
+ * repeated chrome still has one definition each.
+ */
+const controlCls =
+  'w-full rounded-md border border-input bg-card px-2.5 py-1.5 text-sm text-foreground ' +
+  'placeholder:text-muted-foreground/70 focus:border-ring focus:outline-none ' +
+  'disabled:cursor-not-allowed disabled:opacity-60';
 
-const columnStyle: React.CSSProperties = {
-  backgroundColor: '#0d1117',
-  border: '1px solid #21262d',
-  borderRadius: '8px',
-  minHeight: '300px',
-  display: 'flex',
-  flexDirection: 'column',
-};
-
-const columnHeaderStyle: React.CSSProperties = {
-  padding: '0.6rem 0.75rem',
-  borderBottom: '1px solid #21262d',
-  fontSize: '0.85rem',
-  fontWeight: 600,
-  color: '#c9d1d9',
-  display: 'flex',
-  justifyContent: 'space-between',
-  alignItems: 'center',
-};
-
-const selectStyle: React.CSSProperties = {
-  padding: '4px 8px',
-  backgroundColor: '#161b22',
-  color: '#c9d1d9',
-  border: '1px solid #30363d',
-  borderRadius: '4px',
-  fontSize: '0.8rem',
-};
-
-const inputStyle: React.CSSProperties = {
-  width: '100%',
-  padding: '6px',
-  marginTop: '4px',
-  backgroundColor: '#1a1a1a',
-  color: '#fff',
-  border: '1px solid #444',
-  borderRadius: '4px',
-  boxSizing: 'border-box',
-};
-
-const modalOverlayStyle: React.CSSProperties = {
-  position: 'fixed',
-  inset: 0,
-  backgroundColor: 'rgba(1, 4, 9, 0.75)',
-  display: 'flex',
-  alignItems: 'center',
-  justifyContent: 'center',
-  padding: '1rem',
-  zIndex: 1000,
-};
-
-const modalPanelStyle: React.CSSProperties = {
-  width: 'min(720px, 100%)',
-  maxHeight: '90vh',
-  overflowY: 'auto',
-  backgroundColor: '#161b22',
-  border: '1px solid #30363d',
-  borderRadius: '12px',
-  padding: '1.25rem',
-  boxShadow: '0 16px 48px rgba(0,0,0,0.45)',
-};
-
-const actionPanelStyle: React.CSSProperties = {
-  marginBottom: '0.75rem',
-  padding: '0.75rem',
-  border: '1px solid #30363d',
-  borderRadius: '8px',
-  backgroundColor: '#0d1117',
-};
-
-const ghostButtonStyle: React.CSSProperties = {
-  backgroundColor: 'transparent',
-  border: '1px solid #30363d',
-  color: '#c9d1d9',
-};
+const columnCls = 'flex min-h-72 flex-col rounded-xl border border-border bg-card/40';
+const columnHeaderCls =
+  'flex items-center justify-between border-b border-border px-3 py-2 text-sm font-semibold';
+const actionPanelCls = 'mb-3 rounded-lg border border-border bg-background p-3';
