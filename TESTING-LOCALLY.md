@@ -97,17 +97,13 @@ in a deployment.
 **private/incognito window** for another. (Identity is stored in `localStorage`, which private windows
 keep separate.)
 
-To switch identity in a window: sign out is not wired up yet, so run this in the browser console:
+**To switch identity in a window:** click your name in the top-right and choose **Switch identity**.
+That returns you to the picker. (This used to require typing into the browser console, because the
+header only rendered an identity under MSAL and showed nothing at all on the local stack.)
 
-```js
-localStorage.setItem('orchestra.localDevSubject', 'local-member'); location.reload();
-```
-
-…or clear the key to get the picker back:
-
-```js
-localStorage.removeItem('orchestra.localDevSubject'); location.reload();
-```
+The menu also shows which tenant you are in and which teams you belong to with your role in each —
+worth a glance when a rule does not behave the way you expect, because team membership is what most
+of them turn on.
 
 ---
 
@@ -120,20 +116,21 @@ This is the part worth your attention. Each step has an **expected** result; a m
 1. As **Local Owner** → **Sessions** → **New session**.
    Tick the **`fixture`** repository (the seed registers it), give it any opening message, and
    **Start session**. Leaving the repo unticked gives a chat-only session, which also works.
-2. **Expect:** the session opens with a **🔒 Private** badge next to the status.
-3. **Expect:** within ~30s the status moves `Provisioning` → `Running`, and the transcript shows
-   `Attached to session … transcript rehydrated`. That means a container was provisioned on your
-   Docker daemon and the worker called back through Service Bus.
+2. **Expect:** the session opens with a **Private** badge (a padlock) next to the status.
+3. **Expect:** within ~30s the status moves `Provisioning` → `Running`, and the transcript shows a
+   collapsed **worker** row. Expand it to see `Attached to session …`. That means a container was
+   provisioned on your Docker daemon and the worker called back through Service Bus.
 4. Copy the URL.
 5. In a **private window**, sign in as **Local Outsider** and open that URL.
-   **Expect:** *"Session … not found"*.
+   **Expect:** a **"Session not found"** panel, with a hint that the id might belong to a job.
    **This wording is load-bearing.** It must not say "no permission" — telling someone they lack
-   access to something confirms the thing exists.
+   access to something confirms the thing exists. The same applies at `/jobs/<id>`, which must say
+   **"Job not found"** for a job you cannot read rather than rendering a detail page of blanks.
 
 ### 4.2 Sharing
 
 6. Back as **Local Owner**, click **Share**.
-   **Expect:** a panel with visibility, an empty "Shared with", and a person picker listing
+   **Expect:** a dialog with visibility, an empty "Shared with", and a person picker listing
    **Local Admin** and **Local Member** *by name and email*.
    **Expect:** it does **not** list you, and does **not** list Local Outsider (not on your team).
 7. Add **Local Member** as **can view**.
@@ -144,16 +141,20 @@ This is the part worth your attention. Each step has an **expected** result; a m
    **Expect:** the message box is disabled and says *"Shared with you as a viewer — you can read this
    transcript but not steer it"*.
 9. As Owner, change the member's role to **can steer**.
-   **Expect:** after reload, the member can now type and send.
+   **Expect:** after reload, the member can now type and send, the read-only badge is gone, and
+   **End session** has appeared.
+   **Expect:** **Share** is still absent for them. Sharing is creator-only, so a collaborator cannot
+   re-share your transcript — this is the rule most likely to be broken by accident, because
+   "can steer" sounds like it should cover it.
 10. As Owner, **Remove** the share.
     **Expect:** the member gets "not found" again.
 
 ### 4.3 Visibility
 
-11. As Owner, set visibility to **👥 Team**.
+11. As Owner, set visibility to **Team**.
     **Expect:** Local Member can read it (they are on the team) — *without* any share.
     **Expect:** Local Outsider still gets "not found".
-12. Set it back to **🔒 Private**.
+12. Set it back to **Private**.
     **Expect:** Local Member loses it again.
 
 ### 4.4 Things that should be refused
@@ -176,10 +177,10 @@ This is the part worth your attention. Each step has an **expected** result; a m
 
 ### 4.5 An autonomous job
 
-15. **Jobs** → **New Job**, repo `git://git-fixture/fixture.git`, branch `main`, any prompt.
+15. **Jobs** → **New job**, repo `git://git-fixture/fixture.git`, branch `main`, any prompt.
 16. **Expect:** it provisions a sandbox and produces events.
-    **Expect it to end in `Failed`** unless you have configured Foundry — there is no model, so the
-    agent cannot complete a turn. Everything up to the model call is real.
+    **Expect it to end in `Failed`** unless you have configured Foundry (§6) — there is no model, so
+    the agent cannot complete a turn. Everything up to the model call is real.
 
 ---
 
@@ -233,16 +234,33 @@ docker ps -aq --filter 'name=orchestra-worker-' | xargs -r docker rm -f
 
 ## 7. Optional: a real agent turn
 
-Everything above works without a model. To see an agent actually think:
+Everything above works without a model. To see an agent actually think, call a tool, and write into
+the transcript:
 
 ```bash
 cp .env.example .env
 # fill in FOUNDRY_RESOURCE_ID, FOUNDRY_PROJECT_ID, FOUNDRY_API_KEY
+# FOUNDRY_PROJECT_ID is often the same string as FOUNDRY_RESOURCE_ID
 docker compose up -d --build api processor
 ```
 
-Then re-run a job or session; it should now reach `Completed`, and
-`scripts/verify-local-stack.sh` will stop reporting the terminal-status assertion as SKIP.
+Then re-run a job, or open a session and send it a message. A session starts idle and waits for
+input — its opening prompt does not begin a turn on its own, so an empty transcript there is
+expected until you say something.
+
+Check which deployments your project actually has before assuming a model name works. The portal's
+model dropdown is populated from this same list:
+
+```bash
+curl -s -H "api-key: $FOUNDRY_API_KEY"   "https://$FOUNDRY_RESOURCE_ID.services.ai.azure.com/api/projects/$FOUNDRY_PROJECT_ID/deployments?api-version=v1"   | jq -r '.value[] | select(.capabilities.chat_completion=="true") | .name'
+```
+
+**What this used to hide.** Until 2026-08-01 no agent turn had ever run on this stack, and not
+because of the missing model: the worker forced AMQP-over-WebSockets, which the Service Bus emulator
+does not speak, so every sandbox exited 1 within a second of starting. The regression's agent-turn
+assertion is skipped for the *other* reason ("FOUNDRY_* not configured"), so the two gaps concealed
+each other, and configuring a model alone would not have helped. Both are fixed. If a worker dies
+instantly again, read `docker logs orchestra-worker-<jobId>` before suspecting the model.
 
 ---
 

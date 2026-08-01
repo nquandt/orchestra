@@ -1,17 +1,17 @@
 # HANDOFF — Orchestra: current state and the road to product-ready
 
-**Date:** 2026-07-31
-**Status:** access control phases 1–6 shipped (plus phase 8's CLI half), **and the local stack now runs end to end**. **21 commits on `main`, none pushed** — deliberately, see §4.
+**Date:** 2026-08-01
+**Status:** access control phases 1–6 shipped (plus phase 8's CLI half), the local stack runs end to end, **and the web portal has been redesigned**. **32 commits on `main`, none pushed** — deliberately, see §4.
 **This is the front door.** Start here. Everything else is linked from it.
 
 | Document | Covers |
 |---|---|
 | [`TESTING-LOCALLY.md`](TESTING-LOCALLY.md) | **Start here to see it work.** Bring the whole stack up on one machine and drive the access-control rules by hand, with two people, in a browser |
-| [`handoffs/HANDOFF-web-redesign.md`](handoffs/HANDOFF-web-redesign.md) · [`handoffs/PROMPT-web-redesign.md`](handoffs/PROMPT-web-redesign.md) | **Next work item.** Front-end redesign brief and a ready-to-paste prompt for the agent taking it |
-| [`handoffs/HANDOFF-local-stack.md`](handoffs/HANDOFF-local-stack.md) | **Most recent.** The local stack, the four bugs running it found, and what an Azure gate must still cover |
+| [`handoffs/HANDOFF-web-redesign-delivered.md`](handoffs/HANDOFF-web-redesign-delivered.md) | **Most recent.** The portal redesign: what shipped, the four bugs it found, and how the access-control affordances were verified |
+| [`handoffs/HANDOFF-local-stack.md`](handoffs/HANDOFF-local-stack.md) | The local stack, the four bugs running it found, and what an Azure gate must still cover |
 | [`handoffs/HANDOFF-access-control-phase7.md`](handoffs/HANDOFF-access-control-phase7.md) | Access-control brief — what phases 1–6 built, what 7 inherits, the traps |
 | [`handoffs/HANDOFF-access-control.md`](handoffs/HANDOFF-access-control.md) | Plan of record for phases 7–8: invariants, closed decisions, product calls |
-| [`handoffs/archive/`](handoffs/archive/) | Delivered briefs (access control 4–6, web portal). Their "things that will bite you" sections are still accurate |
+| [`handoffs/archive/`](handoffs/archive/) | Delivered briefs (access control 4–6, web portal, web redesign). Their "things that will bite you" sections are still accurate |
 | [`spec/README.md`](spec/README.md) · [`spec/roadmap.md`](spec/roadmap.md) · [`spec/decisions.md`](spec/decisions.md) | Document map · sequencing · ADRs (**16** access control, **17** `AccessScope` plumbing, **18** phase-6 row-level rules, **19** local stack + agent job binding) |
 
 ---
@@ -26,8 +26,9 @@ Framing that still governs every boundary decision: Orchestra is **three product
 
 - `dotnet build Orchestra.slnx` clean.
 - **226/226** `Orchestra.Shared.Tests`, including Docker-backed integration tests against the real baseline.
-- **42/0/2** `scripts/verify-local-stack.sh` against the full compose stack from a cold database.
-- CLI 70/70. Web `typecheck` and `bundle` clean. `api-types.ts` regenerated and verified.
+- **45/0/2** `scripts/verify-local-stack.sh` against the full compose stack from a cold database.
+- CLI 70/70. Web `typecheck`, `bundle` and **`test` (22)** clean. AgentClient 34/34. `api-types.ts` regenerated and verified.
+- **A real agent turn now runs locally** against Azure AI Foundry — see [`TESTING-LOCALLY.md`](TESTING-LOCALLY.md) §7. Until 2026-08-01 it never had, for a reason unrelated to the missing model.
 - **One pre-existing failure**: `src/Orchestra.Worker/src/bootstrap/git-env.test.ts` (Windows backslash escaping). Confirmed against a clean tree.
 - Two-user session-sharing walkthrough passes **26/26** against a live API on an empty database (`scripts/verify-access-control-phase6.sh`).
 
@@ -73,7 +74,7 @@ Ordered by what I would actually do next. A recommendation, not a decree.
    headed by real identity and cross-tenant isolation at the endpoint layer, which are the two I would
    not deploy without.
 
-1c. **Web portal redesign.** Spec: [`spec/openspecs/web-redesign.md`](spec/openspecs/web-redesign.md) (Proposed). Brief and prompt in [`handoffs/`](handoffs/). A design system, navigation that survives detail routes, assistant-ui for the transcript, and TanStack Query — chosen by the owner as the next piece of work after local testing. Supersedes the never-started `web-ui-revamp.md`.
+1c. ~~**Web portal redesign.**~~ **Done** — [`spec/openspecs/web-redesign.md`](spec/openspecs/web-redesign.md) is 🟢 Delivered and WQ-01…08 are resolved. A design system on Tailwind v4 + Radix, navigation on every route, TanStack Query, route-level code splitting, and a rebuilt transcript. **assistant-ui was rejected on evidence** (WQ-08): its rendering primitives do not re-render on message changes at 0.15.1 or 0.14.29 under React 19.2, reproduced in ~30 lines of its own API. Details in [`handoffs/HANDOFF-web-redesign-delivered.md`](handoffs/HANDOFF-web-redesign-delivered.md).
 
 2. **Access control phase 8 — the web half.** ~~Share dialog and visibility badge in `SessionView.tsx`~~ and 403/404 handling in `services/api.ts` **shipped 2026-08-01**. Still outstanding: team and grant management, agent admin with spend dashboards, audit views.
 

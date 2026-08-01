@@ -1,525 +1,141 @@
-# Web UI Navigation & Routing Architecture
+# Web UI navigation and routing
 
-## Overview
+**Status:** 🟢 Current as of 2026-08-01 (web redesign).
+**Spec of record for the redesign:** [`openspecs/web-redesign.md`](openspecs/web-redesign.md).
 
-The Orchestra Web UI uses **TanStack Router** for client-side routing, enabling URL-based navigation across all pages. Each tab corresponds to a unique URL, allowing users to bookmark, share, and navigate using browser history.
+This document is the **map, not a wish list**. If you change the route table, change this with it or
+move it to [`archive/`](archive/) — the standing rule for every spec in this repo.
 
-## Vision
+## Properties that must survive any change
 
-- **Shareable URLs** — Users can share direct links to specific views (e.g., `/jobs/abc123`)
-- **Bookmarkable Tabs** — Each view has a permanent URL for quick access
-- **Browser History** — Back/forward buttons work naturally (no manual state management)
-- **Deep Linking** — Users can load the app at any route
-- **Type-Safe** — Route parameters are validated at compile time via TypeScript
-- **Version Visibility** — App version is always displayed for support and debugging
+- **Shareable URLs** — every view has a permanent address (`/sessions/abc123`).
+- **Browser history** — back and forward work without manual state.
+- **Deep linking** — the app can be loaded at any route, and detail routes are the ones people
+  actually paste to each other.
+- **Type-safe params** — route parameters are checked at compile time.
+- **Navigation on every route** — including detail pages. See "The shell" below; this one was
+  violated for most of the portal's life and is the reason the redesign happened.
 
-## Route Structure
+## Route table
 
-### Primary Routes
+| Path | Component | Group | Notes |
+|---|---|---|---|
+| `/` | — | — | Redirects to `/sessions` via `beforeLoad` |
+| `/sessions` | `SessionsPage` | Work | Interactive agent sessions |
+| `/sessions/new` | `NewSessionPage` | Work | Declared before `$sessionId` |
+| `/sessions/$sessionId` | `SessionView` | Work | Transcript, sharing, PR, end session |
+| `/jobs` | `Dashboard` | Work | Autonomous runs, with the new-job form |
+| `/jobs/$jobId` | `JobView` | Work | Transcript, steer/follow-up, cancel, archive |
+| `/tasks` | `TaskBoard` | Work | Kanban. Accepts `?task=<id>` to open a task |
+| `/projects` | `ProjectsPage` | Catalog | |
+| `/repos` | `ReposPage` | Catalog | |
+| `/events` | `EventsFeed` | Activity | Live SSE feed, filtered **per event** by job readability |
+| `/teams` | `TeamsPage` | Organisation | Placeholder — see "Homes for unbuilt surfaces" |
+| `/audit` | `AuditPage` | Organisation | Placeholder |
+| `/agents` | `AgentsPage` | Organisation | Placeholder |
 
-| Path | Component | Purpose | Nav Tab |
-|------|-----------|---------|---------|
-| `/jobs` | Dashboard | List all jobs with creation form | Jobs |
-| `/jobs/:jobId` | JobView | Detailed job status, conversation, logs | — (detail view) |
-| `/tasks` | TaskBoard | Kanban board of tasks across statuses | Tasks |
-| `/events` | EventsFeed | Real-time event stream from all jobs | Events |
+Anything unmatched renders the root route's `notFoundComponent`. Note that this is **not** the same
+as a resource 404 — see "The two kinds of not-found" below.
 
-### Default Behavior
+### Root redirect
 
-- Root path `/` redirects to `/jobs`
-- Pressing browser back from `/jobs/:jobId` returns to `/jobs`
+`/` redirects in `beforeLoad`, not by calling `navigate()` while rendering. Redirecting from a render
+body fires navigation as a side effect of rendering, which strict mode runs twice.
 
-### Route Parameters
+### `/sessions/new` vs `/sessions/$sessionId`
 
-**Job ID Parameter** — Used for accessing job details:
+The static route is declared first. TanStack Router ranks static segments above dynamic ones anyway,
+so this is belt and braces — but relying on that silently is how `/sessions/new` becomes a detail
+page for a session called "new".
 
-```typescript
-// Route definition
-path: '/jobs/$jobId'
+## The shell
 
-// Navigation
-navigate({ to: '/jobs/$jobId', params: { jobId: 'abc-123' } })
+`AppShell` renders a sidebar and a header on **every** route. This is the structural fix the redesign
+existed for: the previous tab strip was hidden on detail routes by the regex
+`!/^\/(jobs|sessions)\/./`, which removed all navigation from the session view — the page users spend
+the most time on.
 
-// Access in component
-const { jobId } = jobDetailRoute.useParams()
-```
+- **Sidebar**, grouped and weighted: **Work** (Sessions, Jobs, Tasks), **Catalog** (Projects, Repos),
+  **Activity** (Events), **Organisation** (Teams, Audit, Agents). Collapses to an icon rail below
+  Tailwind's `lg` breakpoint — one DOM tree, not a second mobile layout.
+- **Breadcrumbs** in the header, so **up** exists as a concept distinct from **back**. They are not
+  the same affordance: arriving at a session from a link in the events feed and pressing Back returns
+  you to the feed, not to the list the page belongs under.
+- **Identity menu**, working under both MSAL and the local-dev header seam. It branches on
+  `isLocalDevAuth()` the same way `AuthGuard` does, so only the MSAL subtree calls `useMsal` — a
+  component that calls it unconditionally will crash the local stack, where `main.tsx` skips
+  `MsalProvider` entirely.
+- The shell owns the viewport height and `<main>` is the only scroll container, which is what lets
+  the session view be `h-full` with an internally scrolling transcript instead of the
+  `calc(100dvh - 5.5rem)` magic number it used to carry.
 
-The `$jobId` syntax indicates a dynamic segment that becomes a required parameter.
+## The two kinds of not-found
 
-## Version Display
+Keep these distinct; conflating them leaks information the API deliberately withholds.
 
-### Implementation
+1. **No such route** — `/nonsense`. Rendered by `NotFoundPage`. Nothing to do with authorization.
+2. **A resource you cannot read** — `/sessions/<someone-elses-id>`. The API answers **404**, meaning
+   "not readable, and we decline to say whether it exists" (ADR-18 decision 4). Rendered by
+   `AccessErrorState`, whose copy must never contain "permission", "access" or "allowed": telling
+   someone they lack access to a thing tells them the thing exists.
 
-The version display combines multiple build identifiers to provide full traceability:
+`AccessErrorState` also handles **403** — readable, but this action is not permitted — which *is*
+safe to state plainly, because the server has already confirmed readability.
 
-```typescript
-// src/App.tsx
-import { version } from '../package.json'
+## Homes for unbuilt surfaces
 
-// At build time, these globals are injected by Vite
-// - __GIT_COMMIT_HASH__: short commit hash (e.g., "abc1234")
-// - __DOCKER_IMAGE_ID__: Docker image ID if available (e.g., "sha256:abc...")
-// - __GIT_COMMIT_DATE__: commit date (e.g., "2026-06-05 10:30:00")
-// - __APP_BUILD_TIME__: build timestamp (e.g., "2026-06-05T10:30:00.000Z")
-```
+`/teams`, `/audit` and `/agents` are marked "soon" in the sidebar and render a placeholder naming the
+`orca` command that does the job today. They exist so those surfaces land as pages when phase 8
+builds them, rather than as three more top-level tabs.
 
-### Display Format
+They deliberately **make no API call**. The audit log is readable only by a team owner, so a page
+that fetched it would 403 for most people who can see the nav entry — offering a control that can
+only fail is the pattern the rest of the portal is careful to avoid.
 
-**Main Display (always visible):**
-```
-v0.0.0 (git: abc1234)
-```
+## Code splitting
 
-Or if Docker build:
-```
-v0.0.0 (docker: sha256:abc...)
-```
+Every page is loaded with `lazyRouteComponent`, and `defaultPreload: 'intent'` fetches a route's
+chunk on link hover, so the split is invisible in normal navigation. Two chunk groups are named
+explicitly in `vite.config.ts`:
 
-**Tooltip (on hover):**
-```
-Version: 0.0.0
-git: abc1234
-Date: 2026-06-05 10:30:00
-Built: 6/5/2026, 10:30:00 AM
-```
+- **`transcript`** — the markdown pipeline, shared by the session and job views. Shared by exactly
+  two lazy routes, which is enough for the bundler to hoist it into the entry chunk where it would
+  load on every route that never renders a transcript.
+- **`msal`** — imported during bootstrap so it cannot be lazy, but split to stay cacheable across
+  deploys since it changes far less often than our code.
 
-### Styling
+## Adding a route
 
-- **Position:** Top-right corner of main header
-- **Styling:** Monospace font, small text (0.75rem)
-- **Color:** #666 (secondary gray) with hover effect
-- **Tooltip:** Dark popup on hover, positioned above version display
-- **Cursor:** Help cursor to indicate interactivity
+1. Create the page component with a **named** export.
+2. Add a `createRoute` entry in `router.tsx` using `lazyRouteComponent(() => import(...), 'Name')`.
+3. Add it to `rootRoute.addChildren([...])`.
+4. If it is a primary view, add it to `NAV` in `components/shell/nav.ts` — the breadcrumb's section
+   labels are derived from that same list.
+5. Update the route table above.
 
-### Updating Version
+## Search params
 
-Update the `version` field in `src/Orchestra.Web/package.json`:
-
-```json
-{
-  "name": "orchestra-web",
-  "version": "0.1.0"
-}
-```
-
-This version is automatically displayed at runtime without requiring a rebuild.
-
-### Build Configuration
-
-Version info is injected at build time via `vite.config.ts`:
-
-```typescript
-// Git commit info (extracted during build)
-let gitCommitHash = execSync('git rev-parse --short HEAD').toString().trim()
-let gitCommitDate = execSync('git log -1 --format=%ai').toString().trim()
-
-// Docker image ID (from environment variable)
-const dockerImageId = process.env.DOCKER_IMAGE_ID || 'unknown'
-
-// Inject as build-time globals
-export default defineConfig({
-  define: {
-    __GIT_COMMIT_HASH__: JSON.stringify(gitCommitHash),
-    __GIT_COMMIT_DATE__: JSON.stringify(gitCommitDate),
-    __DOCKER_IMAGE_ID__: JSON.stringify(dockerImageId),
-    __APP_BUILD_TIME__: JSON.stringify(new Date().toISOString()),
-  },
-})
-```
-
-### Docker Builds
-
-When building with Docker, pass the image ID:
-
-```bash
-# Using image hash
-DOCKER_IMAGE_ID=$(docker build -q .) npm run build
-
-# Or in Dockerfile
-ARG DOCKER_IMAGE_ID=unknown
-ENV DOCKER_IMAGE_ID=$DOCKER_IMAGE_ID
-RUN npm run build
-
-# Build with image ID
-docker build --build-arg DOCKER_IMAGE_ID=myimage:v0.1.0 .
-```
-
-See `Dockerfile.example` for a complete Docker build example.
-
-### Git-Based Builds
-
-When building locally or in CI/CD without Docker:
-
-1. Automatically extracts git commit hash: `git rev-parse --short HEAD`
-2. Extracts commit date: `git log -1 --format=%ai`
-3. Displays git hash in version indicator
-4. Includes full metadata in tooltip
-
-No additional configuration needed — the build process automatically detects git repo.
-
-## Navigation Patterns
-
-### Tab Navigation (Buttons)
+Declare them with `validateSearch` even when the component reads them another way. `TaskBoard` reads
+`?task=` off `window.location.search`, and an undeclared search param is not guaranteed to survive
+navigation — the deep link from a job to its task depends on it.
 
 ```typescript
-const navigate = useNavigate()
-
-<button onClick={() => navigate({ to: '/jobs' })}>
-  Jobs
-</button>
+validateSearch: (search: Record<string, unknown>) => ({
+  task: typeof search.task === 'string' ? search.task : undefined,
+}),
 ```
 
-Tabs are rendered conditionally — hidden when viewing detail pages like `/jobs/:jobId`.
-
-### Link Navigation
-
-For inline links to routes:
-
-```typescript
-import { Link } from '@tanstack/react-router'
-
-<Link 
-  to="/jobs/$jobId" 
-  params={{ jobId: event.jobId }}
-  style={{ color: '#58a6ff', textDecoration: 'underline' }}
->
-  {event.jobId}
-</Link>
-```
-
-### Programmatic Navigation
-
-```typescript
-const navigate = useNavigate()
-
-// Simple navigation
-navigate({ to: '/tasks' })
-
-// With parameters
-navigate({ to: '/jobs/$jobId', params: { jobId: selectedId } })
-
-// With search params (query string)
-navigate({ to: '/jobs', search: { filter: 'running' } })
-```
-
-## Router Architecture
-
-### File Organization
-
-```
-src/
-├── router.tsx          # Router configuration & route tree
-├── App.tsx             # Root component with layout
-├── main.tsx            # Bootstrap with RouterProvider
-└── pages/
-    ├── Dashboard.tsx
-    ├── JobView.tsx
-    ├── TaskBoard.tsx
-    └── EventsFeed.tsx
-```
-
-### Router Setup
-
-```typescript
-// src/router.tsx
-import { RootRoute, Route, createRouter } from '@tanstack/react-router'
-
-// Define routes
-const rootRoute = new RootRoute({ component: Root })
-
-const jobsRoute = new Route({
-  getParentRoute: () => rootRoute,
-  path: '/jobs',
-  component: Dashboard,
-})
-
-const jobDetailRoute = new Route({
-  getParentRoute: () => rootRoute,
-  path: '/jobs/$jobId',
-  component: JobDetailView,
-})
-
-// Build route tree
-const routeTree = rootRoute.addChildren([
-  jobsRoute,
-  jobDetailRoute,
-  tasksRoute,
-  eventsRoute,
-])
-
-// Create router
-export const router = createRouter({ routeTree })
-
-// Register with TypeScript for type safety
-declare module '@tanstack/react-router' {
-  interface Register {
-    router: typeof router
-  }
-}
-```
-
-### Root Component
-
-```typescript
-// src/App.tsx
-function App() {
-  const navigate = useNavigate()
-  const location = useLocation()
-
-  // Render layout
-  return (
-    <div>
-      <header>
-        {/* Logo, title, version */}
-      </header>
-
-      {/* Tab navigation (hidden on detail routes) */}
-      {!location.pathname.includes('/jobs/') && (
-        <nav>
-          <TabButton label="Jobs" />
-          <TabButton label="Tasks" />
-          <TabButton label="Events" />
-        </nav>
-      )}
-
-      {/* Render active route */}
-      <Outlet />
-    </div>
-  )
-}
-```
-
-## Adding New Routes
-
-### Step 1: Create Page Component
-
-```typescript
-// src/pages/MyPage.tsx
-export function MyPage() {
-  return <div>My Page</div>
-}
-```
-
-### Step 2: Define Route in router.tsx
-
-```typescript
-const myRoute = new Route({
-  getParentRoute: () => rootRoute,
-  path: '/mypage',
-  component: MyPage,
-})
-```
-
-### Step 3: Add to Route Tree
-
-```typescript
-const routeTree = rootRoute.addChildren([
-  // ... existing routes
-  myRoute,
-])
-```
-
-### Step 4: Add Navigation (Optional)
-
-Update tab navigation in `App.tsx` if it's a primary view:
-
-```typescript
-<TabButton 
-  label="My Page" 
-  active={currentTab === 'mypage'} 
-  onClick={() => navigate({ to: '/mypage' })} 
-/>
-```
-
-## Type Safety
-
-TanStack Router provides full TypeScript support:
-
-- Route paths are checked at definition time
-- Parameters are type-safe — passing wrong params causes compile error
-- Component props are inferred from route definition
-- IDE autocomplete works for route paths and params
-
-Example:
-
-```typescript
-// ✅ Correct — TypeScript knows jobId is required
-navigate({ to: '/jobs/$jobId', params: { jobId: 'abc' } })
-
-// ❌ Error — missing required parameter
-navigate({ to: '/jobs/$jobId', params: {} })
-
-// ❌ Error — unknown route
-navigate({ to: '/invalid' })
-```
-
-## Search Params (Query Strings)
-
-For optional filtering or state:
-
-```typescript
-// Define in route
-const jobsRoute = new Route({
-  getParentRoute: () => rootRoute,
-  path: '/jobs',
-  component: Dashboard,
-  validateSearch: (search) => ({
-    filter: search.filter || 'all',
-    sort: search.sort || 'created',
-  }),
-})
-
-// Navigate with search
-navigate({ to: '/jobs', search: { filter: 'running', sort: 'updated' } })
-
-// Access in component
-const search = jobsRoute.useSearch()
-console.log(search.filter) // 'running'
-```
-
-## Performance & Best Practices
-
-### Code Splitting
-
-Vite automatically code-splits by route. Each route is loaded on-demand.
-
-### Preloading
-
-Default preload strategy is `'intent'` — routes are preloaded when the user hovers over a link.
-
-```typescript
-export const router = createRouter({ 
-  routeTree,
-  defaultPreload: 'intent',  // 'intent' | 'render' | false
-})
-```
-
-### Route Transitions
-
-For smoother UX, consider showing a loading indicator during navigation:
-
-```typescript
-const [isPending, startTransition] = useTransition()
-
-const handleNavigate = () => {
-  startTransition(() => {
-    navigate({ to: '/new-route' })
-  })
-}
-```
-
-## Testing Routes
-
-### Unit Testing
-
-```typescript
-import { render } from '@testing-library/react'
-import { RouterProvider } from '@tanstack/react-router'
-import { router } from './router'
-
-test('renders dashboard at /jobs', () => {
-  router.navigate({ to: '/jobs' })
-  const { getByText } = render(
-    <RouterProvider router={router} />
-  )
-  expect(getByText('Jobs')).toBeInTheDocument()
-})
-```
-
-### Manual Testing
-
-```bash
-# Start dev server
-npm run dev
-
-# Navigate manually
-# http://localhost:5173/jobs
-# http://localhost:5173/jobs/abc123
-# http://localhost:5173/tasks
-# http://localhost:5173/events
-```
-
-## Troubleshooting
-
-### Version Display Issues
-
-**Problem:** Version shows "unknown" for Docker/Git hash.
-
-**Solution:**
-- For **git builds:** Ensure you're in a git repository. Run `git log` to verify.
-- For **Docker builds:** Pass `DOCKER_IMAGE_ID` as build argument: `docker build --build-arg DOCKER_IMAGE_ID=myimage:v1.0.0 .`
-- Check `vite.config.ts` is correctly configured with `define` plugin
-- Run `npm run build` to regenerate build-time variables
-
-**Problem:** Tooltip shows "unknown" for dates/times.
-
-**Solution:**
-- Git date info requires `git log` command availability
-- Build time is captured at build start — check build logs
-- In non-git environments (Docker), these values may remain unknown
-
-### Route Not Found
-
-**Problem:** Navigating to a route results in 404 or blank page.
-
-**Solution:**
-1. Check route is defined in `router.tsx`
-2. Verify route is added to `rootRoute.addChildren()`
-3. Confirm component exists and exports default/named export
-4. Run `npm run build` to check TypeScript errors
-
-### Parameters Not Working
-
-**Problem:** Route params don't appear in component.
-
-**Solution:**
-```typescript
-// ✅ Correct — use useParams()
-const { jobId } = jobDetailRoute.useParams()
-
-// ❌ Wrong — trying to access from props
-function JobView(props) {
-  // props.jobId won't exist
-}
-```
-
-### Navigation Not Updating URL
-
-**Problem:** `navigate()` is called but URL doesn't change.
-
-**Solution:**
-1. Ensure you're in a React component (not a utility function)
-2. Use `useNavigate()` hook, not navigation outside React
-3. Check route path matches exactly (including `$` for params)
-
-## Related Documents
-
-- [events-feed-ui.md](./events-feed-ui.md) — Events feed implementation details
-- [architecture.md](./architecture.md) — System architecture overview
-- [src/Orchestra.Web/README.md](../src/Orchestra.Web/README.md) — Development guide
-
-## Migration Notes
-
-This routing system replaces the previous tab-based state management:
-
-**Before (useState):**
-```typescript
-const [tab, setTab] = useState<Tab>('jobs')
-const handleSelectJob = (id: string) => {
-  setSelectedJobId(id)
-  setTab('jobs')
-}
-```
-
-**After (Router):**
-```typescript
-const navigate = useNavigate()
-navigate({ to: '/jobs/$jobId', params: { jobId: id } })
-```
-
-Benefits:
-- ✅ URL reflects current view
-- ✅ Browser history works naturally
-- ✅ URLs are shareable
-- ✅ Deep linking works
-- ✅ Type-safe parameters
+## Version display
+
+The header shows `v<version> (git|docker: <hash>)` with a tooltip carrying the full hash, commit date
+and build time. Values are injected at build time by `vite.config.ts` as `__GIT_COMMIT_HASH__`,
+`__GIT_COMMIT_DATE__`, `__DOCKER_IMAGE_ID__` and `__APP_BUILD_TIME__`; `version` comes from
+`package.json`. Docker builds pass `DOCKER_IMAGE_ID` as a build arg, and "unknown" simply means the
+build had no git repo and no image id.
+
+## Related documents
+
+- [`openspecs/web-redesign.md`](openspecs/web-redesign.md) — the redesign spec and its decisions
+- [`openspecs/web-portal-agent.md`](openspecs/web-portal-agent.md) — the portal's session surfaces
+- [`decisions.md`](decisions.md) — ADR-14 (generated API contract), ADR-18 (the 404/403 seam)
+- [`../TESTING-LOCALLY.md`](../TESTING-LOCALLY.md) — the human walkthrough this must keep true

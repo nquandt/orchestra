@@ -1,9 +1,10 @@
 # OpenSpec: Web portal redesign — a design system, real navigation, and a first-class agent surface
 
-**Status:** 🔵 Proposed (2026-08-01)
+**Status:** 🟢 Delivered (2026-08-01). All seven open questions are answered below.
 **Owner:** Orchestra platform
 **Date:** 2026-08-01
-**Handoff:** [`handoffs/HANDOFF-web-redesign.md`](../../handoffs/HANDOFF-web-redesign.md)
+**Delivered handoff:** [`handoffs/HANDOFF-web-redesign-delivered.md`](../../handoffs/HANDOFF-web-redesign-delivered.md)
+**Original brief:** [`handoffs/archive/HANDOFF-web-redesign.md`](../../handoffs/archive/HANDOFF-web-redesign.md)
 **Supersedes:** `web-ui-revamp.md` (Proposed 2026-07-15, never started) — now in
 [`spec/archive/`](../archive/). Its direction was right and is absorbed below; what changed is
 scope. That spec explicitly said *"not a rewrite of routing or state management"*, and this one
@@ -179,17 +180,42 @@ against Azure SQL.
 - `scripts/verify-local-stack.sh` is API-level and should be unaffected. If a UI change makes it fail,
   something structural broke.
 
-## Open questions
+## Open questions — resolved
 
-| # | Question | Notes |
+| # | Question | Answer |
 |---|---|---|
-| WQ-01 | Tailwind, or something else? | Recommendation above is Tailwind, chosen for assistant-ui/shadcn compatibility rather than taste. Rejecting it means accepting the cost of restyling their components |
-| WQ-02 | Radix **Primitives** or Radix **Themes**? | Themes is faster to a polished look and more opinionated; Primitives plus shadcn-style local copies is more work and more control. Themes also fits Tailwind less naturally |
-| WQ-03 | Where do worker logs go? | The central question — see above. Affects the assistant-ui adapter shape |
-| WQ-04 | Build the missing phase-8 surfaces now, or leave homes for them? | The owner scoped this as visual. Leaving homes is cheaper; building them means the redesign ships a complete product surface instead of a partial one |
-| WQ-05 | Light theme? | Only if near-free with the chosen tooling |
-| WQ-06 | Do web tests arrive with this? | There are none today. A redesign is the cheapest moment to add them and the most dangerous moment not to — but it widens scope |
-| WQ-07 | Code splitting | The bundle is already over threshold and this adds three libraries. Route-level splitting is the obvious answer; confirm it lands with the redesign rather than after |
+| WQ-01 | Tailwind, or something else? | **Tailwind v4.** Its CSS-first `@theme` also makes the tokens literally one file, which is goal 1. (The compatibility argument for it — that assistant-ui and shadcn ship Tailwind components — turned out to be moot: see WQ-08.) |
+| WQ-02 | Radix **Primitives** or **Themes**? | **Primitives**, wrapped shadcn-style. Themes ships its own styling layer and would have left two theme systems to reconcile. Roughly eight components: Button, Badge, Alert, Card, Dialog, DropdownMenu, Field/Input/Select/Textarea, Table, Tooltip, plus Feedback and Page helpers |
+| WQ-03 | Where do worker logs go? | **They stay interleaved in the thread**, restyled as a quiet collapsed part that shows a line count, with the existing `localStorage` toggle intact. The ordering *is* the debugging information — which log lines fell between which tool call and which piece of assistant text. A drawer keeps every line and throws that away. What was wrong was the *weight*, not the position |
+| WQ-04 | Build the missing phase-8 surfaces, or leave homes? | **Leave homes.** `/teams`, `/audit` and `/agents` are marked "soon" and render a placeholder pointing at the `orca` command. They make no API call, so they cannot 403 for someone who can see the nav entry |
+| WQ-05 | Light theme? | **No.** The `:root` / `@theme inline` split makes adding one a single block later, but "the tokens allow it" is not "somebody has looked at every page in it" |
+| WQ-06 | Do web tests arrive with this? | **Yes, but scoped.** vitest + testing-library, covering the transcript adapter and the access-control gating on the composer — the two things this work was most likely to break silently. 22 tests. The list pages have no coverage, and that is a stated debt rather than an implied one |
+| WQ-07 | Code splitting | **Landed with the redesign**, not after. Every route uses `lazyRouteComponent`; `transcript` and `msal` are named chunk groups. One 807 kB chunk with a Vite size warning became entry 306 kB + ui 137 kB + transcript 161 kB (lazy) + msal 264 kB, with no warning |
+| WQ-08 | *(new)* assistant-ui | **Rejected — it does not work at the versions available.** See below |
+
+### WQ-08: assistant-ui was rejected on evidence
+
+The spec proposed assistant-ui over `useExternalStoreRuntime`, and the reasoning was sound: Orchestra
+owns transcript state in `RemoteSession`, and the external-store runtime is the adapter that renders
+someone else's state without taking ownership of it.
+
+**It does not update.** The runtime core tracks the `messages` array correctly — its own
+`thread.getState().messages` goes from 1 to 3 — but `ThreadPrimitive.Messages` never re-renders. The
+UI is frozen at whatever existed on first mount, which for a live transcript is nothing at all: the
+thread mounts empty, the event log replays, and the page stays blank.
+
+Reproduced in about thirty lines using only assistant-ui's own API, with no Orchestra code involved,
+on **0.15.1** and **0.14.29**, under React 19.2. Because the failure is in the rendering primitives
+rather than the store adapter, no configuration on our side could route around it.
+
+The goal survived; the library did not. Turn grouping, collapsed tool and log affordances, streaming
+carets, markdown with copyable code, and auto-scroll that yields to the user are all implemented
+directly, in roughly 150 lines. `adapter.ts` still emits a `text` / `tool-call` part model, so the
+shape assistant-ui wanted is intact if a fixed release makes it worth revisiting. Two tests pin the
+behaviour that sent it back: messages arriving after an empty mount, and a message growing while it
+streams.
+
+Side effect: the transcript chunk is 161 kB instead of 410 kB.
 
 ## Related docs
 
