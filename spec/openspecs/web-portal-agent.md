@@ -239,9 +239,11 @@ Attach already tolerates it; make it deliberate:
 
 ## Follow-ups (post-W5)
 
-- **UI revamp** → [web-ui-revamp.md](web-ui-revamp.md): the sessions UI reused
+- **UI revamp** → [web-redesign.md](web-redesign.md): the sessions UI reused
   the Jobs view styling; move to a shadcn "New York"/zinc component system,
-  simpler chat layout, richer markdown, inline file previews.
+  simpler chat layout, richer markdown, inline file previews. *(Was
+  `web-ui-revamp.md`, superseded 2026-08-01 and now in [`../archive/`](../archive/web-ui-revamp.md);
+  the successor also covers navigation, TanStack Query, and assistant-ui.)*
 - **Interactive message handling (shipped 2026-07-15):** the web composer now
   echoes the user's message immediately and serializes follow-up delivery so
   messages reach the worker in send order (`RemoteSession` optimistic echo +

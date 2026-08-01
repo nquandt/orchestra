@@ -7,6 +7,7 @@
 | Document | Covers |
 |---|---|
 | [`TESTING-LOCALLY.md`](TESTING-LOCALLY.md) | **Start here to see it work.** Bring the whole stack up on one machine and drive the access-control rules by hand, with two people, in a browser |
+| [`handoffs/HANDOFF-web-redesign.md`](handoffs/HANDOFF-web-redesign.md) · [`handoffs/PROMPT-web-redesign.md`](handoffs/PROMPT-web-redesign.md) | **Next work item.** Front-end redesign brief and a ready-to-paste prompt for the agent taking it |
 | [`handoffs/HANDOFF-local-stack.md`](handoffs/HANDOFF-local-stack.md) | **Most recent.** The local stack, the four bugs running it found, and what an Azure gate must still cover |
 | [`handoffs/HANDOFF-access-control-phase7.md`](handoffs/HANDOFF-access-control-phase7.md) | Access-control brief — what phases 1–6 built, what 7 inherits, the traps |
 | [`handoffs/HANDOFF-access-control.md`](handoffs/HANDOFF-access-control.md) | Plan of record for phases 7–8: invariants, closed decisions, product calls |
@@ -72,7 +73,11 @@ Ordered by what I would actually do next. A recommendation, not a decree.
    headed by real identity and cross-tenant isolation at the endpoint layer, which are the two I would
    not deploy without.
 
-2. **Access control phase 8 — the web half.** Phases 1–6 are enforced but invisible: nothing in the portal shows visibility, shares, teams, or grants. Share dialog and visibility badge in `SessionView.tsx`, team and grant management, agent admin with spend dashboards and audit views, 403/404 handling in `services/api.ts`. `api-types.ts` already carries every DTO this needs, so there is no server work in front of it.
+1c. **Web portal redesign.** Spec: [`spec/openspecs/web-redesign.md`](spec/openspecs/web-redesign.md) (Proposed). Brief and prompt in [`handoffs/`](handoffs/). A design system, navigation that survives detail routes, assistant-ui for the transcript, and TanStack Query — chosen by the owner as the next piece of work after local testing. Supersedes the never-started `web-ui-revamp.md`.
+
+2. **Access control phase 8 — the web half.** ~~Share dialog and visibility badge in `SessionView.tsx`~~ and 403/404 handling in `services/api.ts` **shipped 2026-08-01**. Still outstanding: team and grant management, agent admin with spend dashboards, audit views.
+
+   Note the correction: this item used to claim "no server work in front of it". **That was wrong.** `TeamMemberDto` carried only a 12-character `principalId` and nothing in the API mapped one to a person, so a share picker could only ever show an opaque id. It now carries `displayName`/`kind`/`email`. Check the same assumption before starting the remaining surfaces.
 
    Also carries debt **D-4**: retire the `CreatedBy` dual-write. The worker reads it as `JOB_CREATED_BY` to detect continuation jobs (`Orchestra.Worker/src/config.ts`), so the column and that worker contract must change in lockstep. It is also the natural moment to fix agent-created sessions having no owner (phase-7 handoff §3).
 

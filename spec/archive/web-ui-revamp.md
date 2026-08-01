@@ -1,6 +1,13 @@
-# OpenSpec (TODO): Web UI revamp — cleaner, calmer session/chat surface
+# OpenSpec (ARCHIVED — superseded): Web UI revamp — cleaner, calmer session/chat surface
 
-**Status:** Proposed (not started)
+> **⚠️ Archived 2026-08-01, superseded by [`../openspecs/web-redesign.md`](../openspecs/web-redesign.md).**
+> Never started. Its direction — shadcn "New York" on zinc, calmer chat, syntax-highlighted code,
+> collapsed tool/log affordances, inline file and diff previews, sessions-before-jobs migration order —
+> is carried forward there rather than dropped. The one thing that changed is scope: this document
+> excluded routing and state management ("restyle within TanStack Router"), and the successor lifts
+> that exclusion deliberately, adding TanStack Query and a migration off the router's deprecated API.
+
+**Status:** Superseded (was: Proposed, not started)
 **Owner:** Orchestra web
 **Date:** 2026-07-15
 
