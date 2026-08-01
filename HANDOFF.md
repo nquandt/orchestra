@@ -6,6 +6,7 @@
 
 | Document | Covers |
 |---|---|
+| [`TESTING-LOCALLY.md`](TESTING-LOCALLY.md) | **Start here to see it work.** Bring the whole stack up on one machine and drive the access-control rules by hand, with two people, in a browser |
 | [`handoffs/HANDOFF-local-stack.md`](handoffs/HANDOFF-local-stack.md) | **Most recent.** The local stack, the four bugs running it found, and what an Azure gate must still cover |
 | [`handoffs/HANDOFF-access-control-phase7.md`](handoffs/HANDOFF-access-control-phase7.md) | Access-control brief — what phases 1–6 built, what 7 inherits, the traps |
 | [`handoffs/HANDOFF-access-control.md`](handoffs/HANDOFF-access-control.md) | Plan of record for phases 7–8: invariants, closed decisions, product calls |

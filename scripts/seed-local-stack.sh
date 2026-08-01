@@ -104,7 +104,25 @@ OUTSIDER_TEAMS=$(curl -sS -H "X-Local-Dev-Subject: $OUTSIDER_SUB" "$API/api/me" 
   || die "outsider is still on $OUTSIDER_TEAMS team(s) — the control case would assert nothing"
 
 # ---------------------------------------------------------------------------
-# 5. Emit the ids the regression script reads.
+# 5. Register the fixture repository.
+#
+#    The portal's "New session" picks repos from the REGISTRY (repoIds), not from a
+#    free-text URL. With an empty registry the only session you can start from the
+#    UI is a repo-less one, so the whole repo half of the product is unreachable by
+#    hand even though the API path works. Registering it here is what makes the
+#    portal walkthrough in TESTING-LOCALLY.md actually possible.
+# ---------------------------------------------------------------------------
+REPO_CODE=$(as_owner -o /tmp/repo.json -w '%{http_code}' -X POST \
+  -d '{"url":"git://git-fixture/fixture.git","name":"fixture","defaultBranch":"main","description":"Local fixture repo served by the git-fixture container."}' \
+  "$API/api/repos")
+case "$REPO_CODE" in
+  200|201) log "registered the fixture repo" ;;
+  409)     log "fixture repo already registered (idempotent re-run)" ;;
+  *)       log "WARNING: could not register the fixture repo ($REPO_CODE): $(cat /tmp/repo.json)" ;;
+esac
+
+# ---------------------------------------------------------------------------
+# 6. Emit the ids the regression script reads.
 # ---------------------------------------------------------------------------
 cat > /tmp/seed.env <<EOF
 TEAM_ID=$TEAM_ID

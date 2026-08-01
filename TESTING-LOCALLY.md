@@ -1,0 +1,245 @@
+# Testing Orchestra locally
+
+**What this is:** everything you need to bring up the full stack on one machine and check it by hand.
+No Azure account, no secrets, nothing deployed.
+
+**Why it exists:** access-control phases 1–6, the local stack, and phase 8's web half are all
+committed and **unpushed**, and no human has driven any of it. This is the walkthrough that changes
+that.
+
+**Time:** ~15 minutes the first time (image builds dominate), ~3 minutes after that.
+
+---
+
+## 0. Prerequisites
+
+- **Docker Desktop running.** Everything else lives in containers.
+- ~8 GB free RAM. SQL Server and SQL Edge want ~2 GB each; if the API mysteriously reports unhealthy,
+  suspect memory before anything else.
+- ~10 GB free disk.
+- Nothing else on ports **5013**, **1433**, **5672**, **5300**, **10000**.
+
+You do **not** need: an Azure subscription, Entra, a Foundry key, or any `.env` file.
+
+---
+
+## 1. Bring it up
+
+```bash
+cd C:/repos/orchestra
+docker compose down -v          # only if you have run it before — wipes the local database
+./dev.sh
+```
+
+`./dev.sh` builds every image (including the `orchestra-worker` sandbox image), starts the stack, and
+waits for the seed. **The first run builds the API image from scratch, which includes a full SPA
+build — expect 8–12 minutes.** Later runs are seconds.
+
+You are done when it prints the seed:
+
+```
+[dev] Seed:
+    [seed] owner   principal=...
+    [seed] team    seedteam0001 (owner role: owner)
+    [seed] promoted ... to admin
+    [seed] removed ... from the default team (team-less control case)
+    [seed] seed complete
+```
+
+### The automated check (run this first)
+
+```bash
+bash scripts/verify-local-stack.sh
+```
+
+**Expect `45 passed, 0 failed, 2 skipped`.** If that is green, the plumbing is fine and anything odd
+you then see by hand is a UI problem, not an infrastructure one. The two skips are expected and
+explained in the script's own output.
+
+---
+
+## 2. The people
+
+The seed creates four fixed identities. They exist to make the rules demonstrable:
+
+| Sign in as | Who they are | Why they exist |
+|---|---|---|
+| **Local Owner** | owns the default team | can read the audit log, can manage membership |
+| **Local Admin** | team admin | can manage membership, but is not the session owner |
+| **Local Member** | plain member | the colleague who should *not* see your private session |
+| **Local Outsider** | on **no team** | the control case — nothing reaches them except an explicit share |
+
+**Local Outsider is the important one.** Every "and nobody else can see it" claim is meaningless
+without someone who genuinely has no path to the row.
+
+---
+
+## 3. Sign in
+
+Open **http://localhost:5013**.
+
+You will get an Orchestra sign-in page with four buttons. This is a **Development-only** header
+identity seam standing in for Entra — the API refuses it outside Development and it is never enabled
+in a deployment.
+
+**To be two people at once**, which is the entire point: use a normal window for one person and a
+**private/incognito window** for another. (Identity is stored in `localStorage`, which private windows
+keep separate.)
+
+To switch identity in a window: sign out is not wired up yet, so run this in the browser console:
+
+```js
+localStorage.setItem('orchestra.localDevSubject', 'local-member'); location.reload();
+```
+
+…or clear the key to get the picker back:
+
+```js
+localStorage.removeItem('orchestra.localDevSubject'); location.reload();
+```
+
+---
+
+## 4. The walkthrough — what to actually check
+
+This is the part worth your attention. Each step has an **expected** result; a mismatch is a bug.
+
+### 4.1 A private session is really private
+
+1. As **Local Owner** → **Sessions** → **New session**.
+   Tick the **`fixture`** repository (the seed registers it), give it any opening message, and
+   **Start session**. Leaving the repo unticked gives a chat-only session, which also works.
+2. **Expect:** the session opens with a **🔒 Private** badge next to the status.
+3. **Expect:** within ~30s the status moves `Provisioning` → `Running`, and the transcript shows
+   `Attached to session … transcript rehydrated`. That means a container was provisioned on your
+   Docker daemon and the worker called back through Service Bus.
+4. Copy the URL.
+5. In a **private window**, sign in as **Local Outsider** and open that URL.
+   **Expect:** *"Session … not found"*.
+   **This wording is load-bearing.** It must not say "no permission" — telling someone they lack
+   access to something confirms the thing exists.
+
+### 4.2 Sharing
+
+6. Back as **Local Owner**, click **Share**.
+   **Expect:** a panel with visibility, an empty "Shared with", and a person picker listing
+   **Local Admin** and **Local Member** *by name and email*.
+   **Expect:** it does **not** list you, and does **not** list Local Outsider (not on your team).
+7. Add **Local Member** as **can view**.
+   **Expect:** they appear under "Shared with".
+8. In the private window, switch to **local-member** and reload that session URL.
+   **Expect:** the transcript is readable, a **read-only** badge appears, and there is **no** Share,
+   Create Pull Request, End session, or Add repo button.
+   **Expect:** the message box is disabled and says *"Shared with you as a viewer — you can read this
+   transcript but not steer it"*.
+9. As Owner, change the member's role to **can steer**.
+   **Expect:** after reload, the member can now type and send.
+10. As Owner, **Remove** the share.
+    **Expect:** the member gets "not found" again.
+
+### 4.3 Visibility
+
+11. As Owner, set visibility to **👥 Team**.
+    **Expect:** Local Member can read it (they are on the team) — *without* any share.
+    **Expect:** Local Outsider still gets "not found".
+12. Set it back to **🔒 Private**.
+    **Expect:** Local Member loses it again.
+
+### 4.4 Things that should be refused
+
+13. The audit log. **Do not just open `/api/audit` in a browser tab** — a raw tab sends no identity
+    header, so you would get `401` and learn nothing. Use curl:
+
+    ```bash
+    # Owner owns the default team, so the audit log is open to them.
+    curl -s -o /dev/null -w '%{http_code}\n' -H 'X-Local-Dev-Subject: local-owner'  http://localhost:5013/api/audit   # 200
+    # A plain member may not read it.
+    curl -s -o /dev/null -w '%{http_code}\n' -H 'X-Local-Dev-Subject: local-member' http://localhost:5013/api/audit   # 403
+    # And read it properly — your share and visibility changes should all be in here.
+    curl -s -H 'X-Local-Dev-Subject: local-owner' http://localhost:5013/api/audit | jq '.[] | {action, subjectType, beforeJson, afterJson}'
+    ```
+
+14. **Expect** that at no point does a colleague see your private session in the **Sessions** list or
+    the **Events** feed. The events feed is worth a look specifically: before phase 6 it was the way
+    around every other rule, because it was filtered per tenant rather than per event.
+
+### 4.5 An autonomous job
+
+15. **Jobs** → **New Job**, repo `git://git-fixture/fixture.git`, branch `main`, any prompt.
+16. **Expect:** it provisions a sandbox and produces events.
+    **Expect it to end in `Failed`** unless you have configured Foundry — there is no model, so the
+    agent cannot complete a turn. Everything up to the model call is real.
+
+---
+
+## 5. What a clean run does *not* prove
+
+Do not read a green run as "ready to deploy". The full list is the divergence register in
+[`spec/openspecs/local-stack.md`](spec/openspecs/local-stack.md); the two that matter most:
+
+- **Identity is fake.** No token validation, no real claim mapping, no `dedicated`-mode tenant
+  pinning. The header seam stands in for Entra.
+- **There is only one tenant.** Cross-tenant isolation — the headline claim of the whole design —
+  cannot be exercised here at the endpoint layer. It is covered at the data layer by tests against a
+  real database, and it needs an Azure gate to be proven end to end.
+
+Also unproven locally: ACA sandbox isolation, Key Vault and secret rotation, git credentials, and —
+importantly — **migrating a database that already has data**, which is exactly the thing that makes
+deploying these commits require a reset.
+
+---
+
+## 6. If something breaks
+
+```bash
+docker compose ps                       # what is actually up
+docker compose logs --tail=100 api      # the usual suspect
+docker compose logs --tail=100 processor
+docker compose logs seed                # who got created, in what order
+docker logs orchestra-worker-<jobid>    # a specific sandbox
+```
+
+| Symptom | Cause |
+|---|---|
+| "Failed to initialize Orchestra" | The SPA could not read `/api/auth/config`. Is the API up? |
+| Sign-in page never appears, redirects instead | `Orchestra__LocalDev__AuthEnabled` is not set on the `api` service |
+| Job stuck in `Provisioning` | Docker daemon reachable? Does the API container have a docker client? `docker compose exec api docker --version` |
+| Agent gets 401 on every call | `Orchestra__JobToken__SigningKey` must be **identical** on `api` and `processor` |
+| Worker cannot reach `api`/`servicebus-emulator` | `Sandbox__Docker__Network` must name the compose network |
+| API "unhealthy", no clear error | Usually memory — SQL Server got OOM-killed. Check `docker stats` |
+
+Full reset:
+
+```bash
+docker compose down -v --remove-orphans
+docker ps -aq --filter 'name=orchestra-worker-' | xargs -r docker rm -f
+./dev.sh
+```
+
+---
+
+## 7. Optional: a real agent turn
+
+Everything above works without a model. To see an agent actually think:
+
+```bash
+cp .env.example .env
+# fill in FOUNDRY_RESOURCE_ID, FOUNDRY_PROJECT_ID, FOUNDRY_API_KEY
+docker compose up -d --build api processor
+```
+
+Then re-run a job or session; it should now reach `Completed`, and
+`scripts/verify-local-stack.sh` will stop reporting the terminal-status assertion as SKIP.
+
+---
+
+## 8. When you are done
+
+Two decisions are waiting on you, and neither is an agent's to make:
+
+1. **Whether to push.** Pushing `main` auto-deploys, and deploying these commits **requires dropping
+   and recreating the cloud database** (`HANDOFF.md` §4). That is sanctioned by ADR-16 §12 at this
+   point in the project's life, but it is destructive and outward-facing.
+2. **Whether CI is worth verifying.** `.github/workflows/local-stack.yml` has never run — CI triggers
+   only on `pull_request`. Opening a throwaway PR would prove it without deploying anything (the
+   deploy workflow's paths filter is `src/**`, and a PR does not trigger it regardless).
