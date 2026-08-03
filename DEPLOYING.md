@@ -38,46 +38,54 @@ wanted (LQ-04).
 
 ---
 
-## 1. Stop CI from deploying to the *old* environment
+## 1. Keep CI away from the old environment while you work
 
-**Do this first. It is the one step whose order actually matters.**
+`.github/workflows/deploy-azure.yml` triggers on `push` to `main` for `src/**`, `infra/**`,
+`deploy.sh` and the workflow itself, and reads its target from
+`secrets.ORCHESTRA_AZURE_RESOURCE_GROUP`. Push the unpushed commits with that secret unchanged and
+**CI deploys this branch onto the old environment** — the outcome this runbook exists to avoid.
 
-`.github/workflows/deploy-azure.yml` triggers on `push` to `main` for paths `src/**`, `infra/**`,
-`deploy.sh` and the workflow itself. It reads the target from
-`secrets.ORCHESTRA_AZURE_RESOURCE_GROUP`.
-
-There are 36 unpushed commits. If you push them with that secret still pointing at the current
-resource group, **CI will deploy this branch straight onto the old environment** — the exact outcome
-this runbook exists to avoid, and the one that needs the database drop.
-
-Pick one, before pushing anything:
-
-- **Repoint CI** — update the `ORCHESTRA_AZURE_RESOURCE_GROUP` repository secret (and
-  `ORCHESTRA_API_URL`, and anything else in §3 that changed) to the new environment. Then a push
-  deploys where you want.
-- **Or disable the workflow** while you deploy by hand, and repoint it afterwards.
-
-Verify before pushing:
+You are deploying the first round by hand, so the only rule is: **do not push until §6.** For belt and
+braces, disable the workflow while you work:
 
 ```bash
-gh secret list                       # confirm what CI will target
-gh workflow list                     # confirm deploy-azure.yml state
+gh workflow disable deploy-azure.yml
 ```
+
+All the `ORCHESTRA_*` and `AZURE_*` secrets are **repository**-level (the `production` environment has
+none of its own and no protection rules), so there is one place to change them, in §6.
 
 ---
 
-## 2. Create the resource group
+## 2. Create the resource group, and give CI access to it
 
-`deploy.sh` runs `az deployment group create`, which requires the group to exist already — it does
-not create it.
+`deploy.sh` runs `az deployment group create`, which needs the group to exist — it does not create it.
 
 ```bash
 az group create -n <new-rg> -l <region>
 ```
 
+**Then grant the CI service principal Contributor on the new group.** This is the step most easily
+missed: the principal behind `AZURE_CLIENT_ID` has rights on the *old* resource group, and nothing
+about creating a new one carries them over. Without it CI's first run fails after login.
+
+```bash
+# The object id of the SP behind the AZURE_CLIENT_ID secret
+CI_SP=$(az ad sp show --id <AZURE_CLIENT_ID> --query id -o tsv)
+
+az role assignment create \
+  --assignee-object-id "$CI_SP" \
+  --assignee-principal-type ServicePrincipal \
+  --role Contributor \
+  --scope "/subscriptions/<sub-id>/resourceGroups/<new-rg>"
+```
+
+The **OIDC federated credential needs no change** — it is scoped to the repository, branch and
+environment, not to a resource group. `AZURE_CLIENT_ID` and `AZURE_TENANT_ID` stay as they are.
+
 ---
 
-## 3. Point local deploy config at it
+## 3. Point local deploy config at the new group
 
 ```bash
 cp deploy.env.example deploy.local.env    # gitignored
@@ -95,32 +103,47 @@ ORCHESTRA_ENTRA_APP_CLIENT_ID=...       # reused
 ORCHESTRA_ENTRA_TENANT_ID=...           # reused
 ```
 
-Leave `ORCHESTRA_API_URL` unset for now — the new API has a new FQDN, and `--infra` will tell you
-what it is.
+Leave `ORCHESTRA_API_URL` and `ORCHESTRA_SANDBOX_WORKER_MI_CLIENT_ID` unset. **Neither is knowable
+until `--infra` has run** — that is why the GitHub secrets are updated in §6 rather than up front.
 
 ---
 
-## 4. Deploy
+## 4. Deploy from your own account — and why it must be first
 
 ```bash
 ./deploy.sh                 # infra + worker + api + processor + entra
 ```
 
-Or step by step, which is easier to read when something fails:
+Or stepwise, which is easier to read when something fails:
 
 ```bash
 ./deploy.sh --infra           # Bicep: SQL, Service Bus, Key Vault, ACR, Container Apps, sandbox group, RBAC
-./deploy.sh --job-token-key   # create the agent job-token signing key (both apps fail fast without it)
+./deploy.sh --job-token-key   # agent job-token signing key; both apps fail fast without it
 ./deploy.sh --worker          # worker image + sandbox disk
 ./deploy.sh --api             # API image (includes the SPA build) + entra
 ./deploy.sh --processor
 ```
 
+**The first deploy has to come from an account with Owner or User Access Administrator, and yours is
+that account.** Two things in this deploy assign roles, and a CI service principal normally cannot:
+
+- Bicep's `manageRbacAssignments`, which `deploy.sh` resolves from `auto`. On an empty group there is
+  no `api` container app to inspect, so it resolves to **true** and Bicep creates the role assignments.
+- The sandbox data-plane roles in `step_roles`, via the `aca` CLI. That function **skips itself when
+  it detects GitHub Actions**, with a comment saying these are "managed out-of-band (once, by an
+  owner)".
+
+This is why the local-first order is not just convenient, it is the intended split. After this run,
+`auto` finds the Contributor assignment and resolves to **false**, so CI will not attempt role
+assignments on subsequent deploys. The design already anticipates exactly this handover.
+
 Then:
 
-- Note the API FQDN from the `--infra` output and set `ORCHESTRA_API_URL` in `deploy.local.env`.
-- **Add that FQDN as a redirect URI on the Entra app registration**, alongside the existing one. Sign-in
-  fails with an Entra error rather than an Orchestra one if you skip this, which is easy to misread.
+- Note the API FQDN and the worker MI client id from the `--infra` output.
+- **Add the new API FQDN as a redirect URI on the Entra app registration**, alongside the old one.
+  Skip this and sign-in fails with an *Entra* error rather than an Orchestra one, which is easy to
+  misread as a broken deploy.
+- Set `ORCHESTRA_API_URL` in `deploy.local.env` now that you know it.
 
 ---
 
@@ -139,7 +162,47 @@ ORCA_API_URL=https://<new-api-fqdn> ./orca team members <teamId>
 
 ---
 
-## 6. Prove it — the Azure gate
+## 6. Hand over to CI
+
+Only now, with real values in hand, update the **repository** secrets:
+
+| Secret | New value |
+|---|---|
+| `ORCHESTRA_AZURE_RESOURCE_GROUP` | `<new-rg>` |
+| `ORCHESTRA_AZURE_LOCATION` | the new region, if it changed |
+| `ORCHESTRA_API_URL` | the new API FQDN |
+| `ORCHESTRA_SANDBOX_WORKER_MI_CLIENT_ID` | from the `--infra` output |
+| `ORCHESTRA_SANDBOX_GROUP` | only if you changed it |
+| `ORCHESTRA_FOUNDRY_RESOURCE` / `_PROJECT` | only if you created a new Foundry |
+
+`AZURE_CLIENT_ID`, `AZURE_TENANT_ID` and `ORCHESTRA_AZURE_SUBSCRIPTION_ID` are unchanged.
+
+```bash
+gh secret set ORCHESTRA_AZURE_RESOURCE_GROUP
+gh secret set ORCHESTRA_API_URL
+gh secret set ORCHESTRA_SANDBOX_WORKER_MI_CLIENT_ID
+gh secret list                                  # confirm the update timestamps moved
+gh workflow enable deploy-azure.yml
+```
+
+Then push.
+
+**What that first push will do:** the workflow picks its target from changed paths, and these commits
+touch `infra/**`, so it resolves to **`full`** — infra, worker, api, processor and entra. That is
+heavier than needed (you have just deployed all of it), but it is the right shape: it re-runs Bicep
+idempotently against the group you just created, skips the RBAC it cannot do, and proves the CI path
+end to end on an environment you have already verified by hand. Watch it:
+
+```bash
+gh run watch
+```
+
+If it fails at the Azure login or the first `az` call, the Contributor assignment from §2 is the first
+thing to check.
+
+---
+
+## 7. Prove it — the Azure gate
 
 This is the part the local stack cannot do, and the reason a second environment was wanted at all.
 Full table in [`handoffs/HANDOFF-local-stack.md`](handoffs/HANDOFF-local-stack.md) §5. In priority
@@ -171,7 +234,7 @@ braces.
 
 ---
 
-## 7. Configured nowhere, and therefore inert
+## 8. Configured nowhere, and therefore inert
 
 Carried over from [`HANDOFF.md`](HANDOFF.md) §4 — none of these are bugs, but all are worth knowing
 before you conclude the new environment "works":
@@ -186,7 +249,7 @@ before you conclude the new environment "works":
 
 ---
 
-## 8. Retiring the old environment
+## 9. Retiring the old environment
 
 Not part of this runbook, and deliberately not automated. Keep the old resource group until the new
 one has been exercised properly — at minimum §6's first two items and a two-identity walkthrough.
