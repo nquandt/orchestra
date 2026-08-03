@@ -422,9 +422,42 @@ IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = 'UX_JobEvents_ServiceBusId
         WHERE ServiceBusMessageId IS NOT NULL;
 ```
 
+## 🔬 Verify in the running system, not only in a test
+
+**Principle:** a test disagreeing with the product is not proof the product is wrong. Find out which
+one is lying before you act on it.
+
+This has now cost real work twice, in both directions:
+
+- **A green test hid a broken product.** The local-stack regression reported the agent-turn assertion
+  as `SKIP` because `FOUNDRY_*` was unconfigured. That was true, and it was also concealing a second,
+  unrelated failure — the worker forced AMQP-over-WebSockets, which the Service Bus emulator cannot
+  speak, so **no agent turn had ever run locally**. Configuring a model would not have helped. When a
+  check is skipped, the stated reason is not necessarily the only thing wrong.
+
+- **A red test condemned a working library.** A component suite asserted synchronously immediately
+  after `rerender()`, against a library that commits asynchronously. It looked exactly like a
+  component that never re-rendered. On that basis assistant-ui was declared broken, removed, and
+  reimplemented by hand — before a browser check showed it working fine. Two genuine bugs were hiding
+  behind the wrong diagnosis.
+
+**In practice:**
+
+- Before concluding a dependency is broken, reproduce it in the actual running product. A minimal
+  reproduction that differs from the real call site can pass or fail for reasons unrelated to the bug
+  (see the `memo`-comparator trap in `src/Orchestra.Web/README.md`).
+- Prefer `findBy*`/`waitFor` over `getBy*` for anything asynchronous. A sync read of async state is
+  the single most common way to manufacture a false negative.
+- Bugs found by *running* the system still outnumber bugs found by reading it, by a wide margin. See
+  the "things that will bite you" section of any handoff in `handoffs/`.
+
+---
+
 ## Spec documents
 
 - `spec/README.md` — document map
 - `spec/events-and-git.md` — events, git branches, PR flow
 - `spec/infra.md` — Aspire, Dockerfiles, cloud topology
 - `spec/TODO-public-ification.md` — public repo + JSR publish checklist
+- `spec/ui-navigation.md` — web route table and app shell
+- `src/Orchestra.Web/README.md` — **web conventions and traps**; read before touching the portal

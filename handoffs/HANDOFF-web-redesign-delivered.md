@@ -31,7 +31,7 @@ two things that must not be undone.
 | Code blocks | Plain monospace | Shiki-highlighted, lazily loaded, with copy |
 | Tool output | Monospace blob | Diffs render as diffs, path lists as trees, files highlighted |
 | Tests | None | 37 web + 6 agent-client |
-| Bundle | One 807 kB chunk, over Vite's warning | 306 entry / 137 ui / 161 transcript (lazy) / 264 msal, no warning |
+| Bundle | One 807 kB chunk, over Vite's warning | 305 entry / 137 ui / 264 msal + lazy route, markdown and Shiki chunks; no warning |
 
 ---
 
@@ -118,10 +118,6 @@ That is the piece the brief warned would fail silently, so it is pinned rather t
 - **Nothing in the new shell may call `useMsal()` unconditionally.** `main.tsx` skips `MsalProvider`
   entirely under local-dev auth. `UserMenu` branches on `isLocalDevAuth()` the same way `AuthGuard`
   does; copy that pattern.
-
-- **The auto-scroll "stuck to bottom" flag is a ref on purpose.** As state it produced a
-  render → scroll → render loop that hung the tab hard enough to stop responding to the debugger. The
-  comment says so; please leave it a ref.
 
 - **`TaskBoard.tsx` is the least-reworked file here.** It was converted in place — style constants to
   class constants, its two badges to the shared `Badge`, its hand-rolled modal to the Radix Dialog —

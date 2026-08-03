@@ -1,278 +1,197 @@
-# Orchestra Web UI
+# Orchestra Web
 
-The Orchestra Web UI is a React + TypeScript application for monitoring and managing distributed agent orchestration jobs, tasks, and events.
+The portal: React + TypeScript, served by `Orchestra.Api` in a deployment and by Vite in
+development. Monitors and drives jobs, interactive agent sessions, tasks and events.
 
-## Technology Stack
+**Read [§ Traps](#traps) before changing the transcript or anything access-control shaped.** Every
+item there is something that has already gone wrong, silently, at least once.
 
-- **Framework:** React 19.2
-- **Language:** TypeScript 6.0
-- **Build Tool:** Vite 8.0
-- **Routing:** TanStack Router
-- **Styling:** CSS-in-JS (inline styles)
+## Stack
 
-## Project Structure
+| Concern | Choice |
+|---|---|
+| Framework | React 19.2 |
+| Build | Vite 8 (Rolldown) |
+| Styling | **Tailwind v4**, tokens in `src/index.css` |
+| Primitives | **Radix Primitives**, wrapped shadcn-style in `src/components/ui/` |
+| Routing | **TanStack Router**, functional API, every route lazy |
+| Server state | **TanStack Query** for polled data |
+| Chat | **assistant-ui** over `useExternalStoreRuntime` |
+| Highlighting | **Shiki**, grammars loaded on demand |
+| Tests | **vitest** + testing-library |
 
-```
-src/
-├── App.tsx                 # Root component with layout & routing
-├── main.tsx               # Application entry point
-├── router.tsx             # TanStack Router configuration
-├── index.css              # Global styles
-├── pages/
-│   ├── Dashboard.tsx      # Jobs list view
-│   ├── JobView.tsx        # Individual job details
-│   ├── TaskBoard.tsx      # Task kanban board
-│   └── EventsFeed.tsx     # Real-time event stream
-└── services/
-    └── api.ts             # API client
-```
+Decisions and their reasoning: [`spec/openspecs/web-redesign.md`](../../spec/openspecs/web-redesign.md).
+Route table and shell: [`spec/ui-navigation.md`](../../spec/ui-navigation.md).
 
-## Running the Application
+## Commands
+
+Use **bun**, not npm.
 
 ```bash
-# Development server (with HMR)
-npm run dev
-
-# Build for production
-npm run build
-
-# Preview production build
-npm run preview
-
-# Lint code
-npm lint
+bun run dev         # Vite dev server, port 5173 (or $PORT)
+bun run typecheck   # tsc -b
+bun run test        # vitest run
+bun run bundle      # vite build
+bun run build       # typecheck && bundle
+bun run lint
 ```
 
-The dev server runs on port 5173 (or `$PORT` environment variable).
+`bun run typecheck` **and** `bun run bundle` are both required before calling a change done: the
+bundle step catches browser-bundle breakage the typecheck misses.
 
-## Routing Architecture
+The dev server proxies `/api` to `http://localhost:5013` (see `vite.config.ts`), so bring the stack up
+with [`../../TESTING-LOCALLY.md`](../../TESTING-LOCALLY.md) first, or the portal boots to
+"Failed to initialize Orchestra".
 
-### URL-Based Navigation
+## Conventions
 
-All navigation in the application is URL-based, powered by TanStack Router. This provides:
+### No component may name a colour
 
-- **Bookmarkable URLs** — Users can share direct links to any section
-- **Browser history** — Back/forward buttons work naturally
-- **Deep linking** — Load the app at any route
-- **Type-safe params** — Route parameters are type-checked at compile time
+`src/index.css` is the only place a colour is defined. Components use semantic utilities —
+`bg-card`, `text-muted-foreground`, `border-border`, `text-success` — and never a hex value.
+If you need one that does not exist, add a token and a variant, do not inline it.
 
-### Routes
+The one sanctioned exception is the pre-React bootstrap error page in `main.tsx`, which runs before
+the stylesheet applies; it says so in a comment. `grep -rE '#[0-9a-f]{6}' src` should return that and
+nothing else.
 
-| Path | Component | Purpose |
-|------|-----------|---------|
-| `/jobs` | Dashboard | List all jobs with filters and creation form |
-| `/jobs/:jobId` | JobView | View detailed job status, conversation, and logs |
-| `/tasks` | TaskBoard | Kanban board of tasks across all statuses |
-| `/events` | EventsFeed | Real-time event stream from all jobs |
+### Primitives, not per-call-site controls
 
-### Default Route
+Import from `src/components/ui`. There is a `Dialog` and a `ConfirmDialog`: **do not reintroduce
+`window.confirm()` or `alert()`.** `confirm` blocks the event loop, and `alert` throws away the text
+of the failure the moment it is dismissed. Failures render as an in-page `<Alert>` next to the thing
+that failed.
 
-The root path `/` automatically redirects to `/jobs`.
+### Distinguish empty from broken
 
-## Version Display
+A failed fetch must not render as an empty list. `services/api.ts` throws a typed `ApiError` rather
+than returning `[]`, and pages render `EmptyState` for empty and `Alert` for failed. Several fetchers
+used to swallow both.
 
-The application displays a version indicator in the top-right corner combining package version with build metadata.
+### Adding a route
 
-**Display format:** `v{version} ({source}: {hash})`
+1. Named export from `src/pages/`.
+2. `createRoute` in `src/router.tsx` with `lazyRouteComponent(() => import('./pages/X'), 'X')`.
+3. Add to `rootRoute.addChildren([...])`.
+4. If it is a primary view, add it to `NAV` in `components/shell/nav.ts` — breadcrumb labels derive
+   from that list.
+5. Update the route table in [`spec/ui-navigation.md`](../../spec/ui-navigation.md).
 
-Example: `v0.0.0 (git: abc1234)`
+Declare search params with `validateSearch` even if the component reads them another way; undeclared
+params are not guaranteed to survive navigation.
 
-### Version Sources
+## Traps
 
-- **Package version** — From `package.json` `version` field
-- **Git commit hash** — Auto-detected from git repository (`git rev-parse --short HEAD`)
-- **Docker image ID** — Passed via `DOCKER_IMAGE_ID` environment variable at build time
-- **Commit date** — From git log (`git log -1 --format=%ai`)
-- **Build time** — Captured at build start
+### assistant-ui: `MESSAGE_COMPONENTS` must stay a module constant
 
-### Hover Tooltip
+`ThreadPrimitive.Messages` is wrapped in `memo` with a comparator that compares the **individual
+components inside** the `components` object, not the object itself. Pass a fresh object literal
+holding stable components and the comparator reports "nothing changed" on every render, so the list
+never re-renders after mounting. Since the transcript mounts before `RemoteSession` has replayed the
+event log, that means **an empty transcript, forever, with no error**.
 
-Hover over the version indicator to see full build metadata:
-```
-Version: 0.0.0
-git: abc1234def5
-Date: 2026-06-05 10:30:00
-Built: 6/5/2026, 10:30:00 AM
-```
+The inverse accidentally works: an unstable object whose members are *also* unstable (inline arrows)
+makes the comparator see a change. That is why a minimal reproduction can render correctly while the
+real component does not — do not trust a repro that differs in this.
 
-### Updating Version
+### assistant-ui: React StrictMode breaks it
 
-```json
-// src/Orchestra.Web/package.json
-{
-  "version": "0.1.0"
-}
-```
+Under StrictMode's simulated unmount/remount, the runtime core keeps its messages —
+`thread.getState()` is right, and so is the store scope's `thread.messages.length` — but
+`ThreadPrimitive.Messages` renders nothing. Confirmed on **0.15.1** and **0.15.2** under React 19.2.
 
-### Docker Builds
+`StrictMode` is therefore off in `main.tsx`, with the reasoning inline. **Production was never
+affected** — React strips StrictMode from production builds — which is exactly what made this hard to
+see: the symptom appears only where we work. Re-test the transcript by hand before re-enabling it.
 
-Pass image ID to build:
+### assistant-ui: tests must `await`
 
-```bash
-docker build --build-arg DOCKER_IMAGE_ID=myimage:v0.1.0 .
-```
+assistant-ui commits message changes asynchronously. A synchronous `getByText` immediately after
+`render`/`rerender` sees the *previous* list and is indistinguishable from a component that never
+re-rendered. Use `findBy*` or `waitFor` for anything runtime-dependent; reserve `getBy*` for chrome we
+render ourselves.
 
-See `Dockerfile.example` for complete Docker configuration.
+Getting this wrong once produced a confident, wrong conclusion that the library was broken, and it was
+removed and reimplemented by hand before the real causes were found. `Thread.test.tsx` opens with a
+note saying so.
 
-## Navigation Guide
+### The tab-hidden poll pause is a cost control
 
-### Tab Navigation
+`refetchIntervalInBackground: false` in `lib/queryClient.ts` is set **explicitly**, with a comment,
+even though it is the library default. An idle background tab used to poll every 5 seconds and hold
+Azure SQL awake — against a serverless database billed for staying up. The failure mode is a cloud
+invoice, and no test catches it. Do not "tidy away" the explicit setting.
 
-Tabs are implemented as buttons that use `useNavigate()` to update the URL:
+### The transcript is push, and must never go into TanStack Query
 
-```typescript
-const navigate = useNavigate()
-<button onClick={() => navigate({ to: '/jobs' })}>Jobs</button>
-```
+`RemoteSession` from `@orchestra/agent-client` owns transcript state: it replays the event log, then
+resumes an SSE stream, and it is shared with the TUI. Query owns the *polled* metadata around it
+(session, job, repos, identity). Putting a stream behind a cache means two things believing they own
+one truth.
 
-### Link Navigation
+### `localDevAuthHeaders()` has to reach two places
 
-For clickable elements that link to routes:
+`apiFetch` in `services/api.ts`, **and** the `headers` option passed to `createRemoteSession` in
+`SessionView`. Drop the second and the transcript silently stops loading on the local stack while
+every other request keeps working.
 
-```typescript
-import { Link } from '@tanstack/react-router'
+### Nothing may call `useMsal()` unconditionally
 
-<Link to="/jobs/$jobId" params={{ jobId: id }}>
-  View Job {id}
-</Link>
-```
+`main.tsx` skips `MsalProvider` entirely under local-dev header auth. Components that can render in
+that mode must branch on `isLocalDevAuth()` first, the way `AuthGuard` and `UserMenu` do.
 
-### Programmatic Navigation
+### Access-control affordances fail open
 
-```typescript
-const navigate = useNavigate()
+This is the one where nothing errors, no test fails, and the only symptom is a colleague being
+offered a button that 403s.
 
-// Navigate to a route
-navigate({ to: '/jobs' })
+- Controls are gated on `session.access` (`read | steer | own`) via `canSteer()` / `isOwner()`.
+  A viewer must not be offered **Share, Create Pull Request, End session, Add repo**, or an enabled
+  composer. Each gate carries a comment naming the level it needs.
+- **Sharing and visibility are creator-only** (`own`), not `steer`. A collaborator cannot re-share
+  your transcript, and a team admin cannot share it for you. This is deliberate (ADR-18).
+- **404 must render as "not found", never as "no permission".** 404 means "not readable, and the API
+  declines to say whether it exists" — naming permission tells the user the thing exists. 403 *may*
+  be stated plainly, because the server has already confirmed readability. Both live in
+  `AccessErrorState` (`pages/RouteStatus.tsx`) so the decision is made once.
+- `Thread.test.tsx` has a `Thread access control` block pinning the viewer state. Keep it.
 
-// Navigate with params
-navigate({ to: '/jobs/$jobId', params: { jobId: 'abc123' } })
-```
+Drive [`../../TESTING-LOCALLY.md`](../../TESTING-LOCALLY.md) §4 with two identities before calling any
+change to these done.
 
-## Building Routes
+### Tool output rendering is chosen by shape, not tool name
 
-All routes are defined in `src/router.tsx`:
+`parts.tsx` sniffs the *content*: unified diffs get the diff renderer, path listings get the tree,
+file contents get Shiki. Agents disagree on whether it is `edit_file`, `apply_patch` or `str_replace`,
+but a diff always has hunk headers. Everything falls back to monospace, which is never wrong, only
+plain. The sniffs are deliberately conservative and tested against what they must **not** claim —
+prose mentioning diffs, `+`/`-` bullet lists, and columnar output like `ls -la`.
 
-```typescript
-// Define a route
-const jobsRoute = new Route({
-  getParentRoute: () => rootRoute,
-  path: '/jobs',
-  component: Dashboard,
-})
+## Bundle
 
-// Add to route tree
-const routeTree = rootRoute.addChildren([
-  jobsRoute,
-  jobDetailRoute,
-  tasksRoute,
-  eventsRoute,
-])
+Route-level splitting via `lazyRouteComponent`, plus two named chunk groups in `vite.config.ts`:
+`transcript` (the markdown pipeline, shared by the two detail routes) and `msal`.
 
-// Create router
-export const router = createRouter({ routeTree })
-```
+Initial load is roughly: entry 305 kB + ui 137 kB + msal 264 kB + router 23 kB + CSS 35 kB.
+Shiki's engine and each language grammar are separate chunks fetched on first use, so a transcript
+with no code costs nothing. Shiki uses the **JavaScript regex engine**, not Oniguruma, which avoids a
+~620 kB WASM payload.
 
-## API Integration
-
-The application connects to a backend API server via the `/api` proxy defined in `vite.config.ts`.
-
-**API endpoints are configured via environment variables:**
-
-```bash
-# Aspire: looks for services__api__https__0 or services__api__http__0
-# Fallback: http://localhost:5013
-```
-
-All API calls are defined in `src/services/api.ts`.
-
-## Development Workflow
-
-### Adding a New Page
-
-1. Create component in `src/pages/NewPage.tsx`
-2. Export as a named export
-3. Add route in `src/router.tsx`:
-   ```typescript
-   const newRoute = new Route({
-     getParentRoute: () => rootRoute,
-     path: '/new',
-     component: NewPage,
-   })
-   ```
-4. Add to route tree and nav tabs in `App.tsx`
-
-### Navigation Changes
-
-- **Tab navigation:** Edit `TabButton` rendering in `App.tsx`
-- **Route structure:** Modify `src/router.tsx`
-- **URL formatting:** Change `path` property in route definitions
-
-### Styling
-
-Currently uses inline CSS-in-JS objects. For consistency, style objects are defined as constants:
-
-```typescript
-const th: React.CSSProperties = { 
-  textAlign: 'left', 
-  padding: '8px', 
-  borderBottom: '2px solid #444' 
-}
-```
-
-## Type Safety
-
-This project uses TypeScript with strict mode enabled. All:
-- Routes are type-checked by TanStack Router
-- Route parameters must match defined paths
-- API responses are typed via service definitions
-- Component props are explicitly typed
-
-## Browser Support
-
-The application uses standard React 19 and browser APIs. Target support:
-- Chrome/Edge 90+
-- Firefox 88+
-- Safari 14+
-
-## Performance Considerations
-
-- **Code splitting:** Vite automatically splits code by route
-- **Lazy loading:** Routes use default preload strategy
-- **API polling:** Most pages auto-refresh (check individual components)
-- **Real-time:** EventsFeed uses WebSocket subscriptions where available
+Keep `bun run bundle` free of Vite's chunk-size warning.
 
 ## Testing
 
-Currently no automated tests are configured. To add tests:
+`bun run test`. Coverage is deliberately narrow and aimed at what fails silently:
 
-1. Install testing library:
-   ```bash
-   npm install -D vitest @testing-library/react
-   ```
+- `components/transcript/adapter.test.ts` — transcript grouping and the WQ-03 worker-log behaviour.
+- `components/transcript/Thread.test.tsx` — rendering, and the **access-control gating**.
+- `components/transcript/Diff.test.ts` — diff parsing and the content sniffs.
 
-2. Configure in `vite.config.ts`
-3. Create `.test.tsx` files alongside components
+There is no coverage of the list pages or the router; that is a known debt, not an oversight.
 
-## Troubleshooting
+## See also
 
-### Routes Not Working
-- Ensure route is added to route tree in `router.tsx`
-- Check TypeScript compilation: `npm run build`
-- Verify browser history is enabled (no hash routing)
-
-### API Calls Failing
-- Check dev server is running (`npm run dev`)
-- Verify backend API URL in `vite.config.ts` proxy
-- Check browser Network tab for failed requests
-
-### Styling Issues
-- Inline styles are scoped per component
-- Use existing color variables (#58a6ff for links, #8b949e for secondary text)
-- Check `index.css` for global styles (currently dark theme)
-
-## See Also
-
-- [Architecture Document](../../docs/architecture/ui.md) — Detailed UI architecture and design decisions
-- [TanStack Router Docs](https://tanstack.com/router/latest/docs/overview) — Official routing documentation
-- Backend API Documentation — See orchestration patterns and API specs
+- [`../../TESTING-LOCALLY.md`](../../TESTING-LOCALLY.md) — bring up the stack and drive it by hand
+- [`spec/ui-navigation.md`](../../spec/ui-navigation.md) — route table, shell, the two not-founds
+- [`spec/openspecs/web-redesign.md`](../../spec/openspecs/web-redesign.md) — the redesign and its decisions
+- [`handoffs/HANDOFF-web-redesign-delivered.md`](../../handoffs/HANDOFF-web-redesign-delivered.md)
