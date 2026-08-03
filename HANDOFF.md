@@ -7,6 +7,7 @@
 | Document | Covers |
 |---|---|
 | [`TESTING-LOCALLY.md`](TESTING-LOCALLY.md) | **Start here to see it work.** Bring the whole stack up on one machine and drive the access-control rules by hand, with two people, in a browser |
+| [`DEPLOYING.md`](DEPLOYING.md) | **Read before pushing.** Standing up a fresh resource group instead of resetting the current database — and the CI secret that will otherwise deploy to the old one |
 | [`handoffs/HANDOFF-web-redesign-delivered.md`](handoffs/HANDOFF-web-redesign-delivered.md) | **Most recent.** The portal redesign: what shipped, the four bugs it found, and how the access-control affordances were verified |
 | [`handoffs/HANDOFF-local-stack.md`](handoffs/HANDOFF-local-stack.md) | The local stack, the four bugs running it found, and what an Azure gate must still cover |
 | [`handoffs/HANDOFF-access-control-phase7.md`](handoffs/HANDOFF-access-control-phase7.md) | Access-control brief — what phases 1–6 built, what 7 inherits, the traps |
@@ -74,6 +75,11 @@ Ordered by what I would actually do next. A recommendation, not a decree.
    headed by real identity and cross-tenant isolation at the endpoint layer, which are the two I would
    not deploy without.
 
+   **[`DEPLOYING.md`](DEPLOYING.md) is the runbook for this**, and it doubles as the answer to §4:
+   deploying into a *new* resource group avoids the database reset entirely, because a new database is
+   empty and the baseline applies as intended. It is also reversible — the current environment keeps
+   running until you choose to retire it.
+
 1c. ~~**Web portal redesign.**~~ **Done** — [`spec/openspecs/web-redesign.md`](spec/openspecs/web-redesign.md) is 🟢 Delivered and WQ-01…08 are resolved. A design system on Tailwind v4 + Radix, navigation on every route, TanStack Query, route-level code splitting, and a rebuilt transcript. **assistant-ui was rejected on evidence** (WQ-08): its rendering primitives do not re-render on message changes at 0.15.1 or 0.14.29 under React 19.2, reproduced in ~30 lines of its own API. Details in [`handoffs/HANDOFF-web-redesign-delivered.md`](handoffs/HANDOFF-web-redesign-delivered.md).
 
 2. **Access control phase 8 — the web half.** ~~Share dialog and visibility badge in `SessionView.tsx`~~ and 403/404 handling in `services/api.ts` **shipped 2026-08-01**. Still outstanding: team and grant management, agent admin with spend dashboards, audit views.
@@ -126,7 +132,12 @@ Ordered by what I would actually do next. A recommendation, not a decree.
 
 **Nothing is pushed. Pushing to `main` auto-deploys** (`gh run list --workflow deploy-azure.yml`; the paths filter is `src/**`, so spec-only pushes do not deploy).
 
-**Deploying phases 1–6 requires dropping and recreating the cloud database.** Not optional, and not a soft failure:
+**There are two ways forward, and the second is now preferred — see [`DEPLOYING.md`](DEPLOYING.md).**
+Deploying *onto this environment* requires dropping and recreating the cloud database. Deploying into
+a *fresh resource group* does not, because a new database is empty. Everything below describes the
+first option, and remains true if you choose it.
+
+**Deploying phases 1–6 onto the existing environment requires dropping and recreating the cloud database.** Not optional, and not a soft failure:
 
 > `001_baseline.sql` is a *new* script name, so DbUp will happily run it against the existing deployed database. Every `IF OBJECT_ID(...) IS NULL` guard then sees the old tables and skips them — so `Jobs`, `Tasks`, and the rest keep their old shape with **no `TenantId` column**. Migration reports success, the app starts, and every request fails with `Invalid column name 'TenantId'`.
 
