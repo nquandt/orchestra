@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/react';
+import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import type { TranscriptMessage } from '@orchestra/agent-client/remote';
@@ -25,21 +25,42 @@ function renderThread(props: Partial<Parameters<typeof Thread>[0]> = {}) {
   return { onSend, rerender };
 }
 
+/**
+ * ## Read this before adding a test here
+ *
+ * **assistant-ui commits message changes asynchronously.** The external store
+ * notifies, `useSyncExternalStore` schedules, and React commits on a later tick.
+ * A synchronous `getByText` immediately after `render`/`rerender` therefore sees
+ * the *previous* message list and looks exactly like a frozen UI.
+ *
+ * That cost this project a wrong decision: an earlier version of this suite
+ * asserted synchronously, concluded assistant-ui did not re-render at all, and
+ * the library was ripped out and reimplemented by hand on the strength of it. It
+ * works fine. **Always use `findBy*` or `waitFor` for anything that depends on
+ * the runtime**, and reserve `getBy*` for chrome we render ourselves (the
+ * composer, its note, the empty state).
+ */
 describe('Thread', () => {
-  /**
-   * The test that sent assistant-ui back.
-   *
-   * A live transcript mounts empty (RemoteSession has not replayed the event log
-   * yet) and fills in afterwards, and then keeps growing token by token while the
-   * agent streams. Under assistant-ui's `useExternalStoreRuntime` neither update
-   * ever reached the DOM: the runtime core's own message count went up, but
-   * `ThreadPrimitive.Messages` never re-rendered, so the page stayed frozen on
-   * whatever existed at mount — which for a real session is nothing at all.
-   *
-   * Both assertions are the whole product working or not, so they are pinned
-   * separately from any question of how the thread is implemented.
-   */
-  it('renders messages that arrive after mounting empty', () => {
+  it('shows the empty state when there is no transcript', () => {
+    renderThread();
+    expect(screen.getByText('Connecting to session…')).toBeInTheDocument();
+  });
+
+  it('renders user and assistant turns', async () => {
+    renderThread({
+      messages: [
+        msg({ id: '1', role: 'user', content: 'do the thing' }),
+        msg({ id: '2', role: 'assistant', content: 'done the thing' }),
+      ],
+    });
+    expect(await screen.findByText('do the thing')).toBeInTheDocument();
+    expect(await screen.findByText('done the thing')).toBeInTheDocument();
+    expect(screen.queryByText('Connecting to session…')).not.toBeInTheDocument();
+  });
+
+  it('renders messages that arrive after mounting empty', async () => {
+    // The real sequence: the thread mounts before RemoteSession has replayed the
+    // event log, and fills in afterwards.
     const { rerender } = renderThread({ messages: [] });
     expect(screen.getByText('Connecting to session…')).toBeInTheDocument();
     rerender(
@@ -48,36 +69,17 @@ describe('Thread', () => {
         messages={[msg({ id: 'a1', role: 'assistant', content: 'late arrival' })]}
       />,
     );
-    expect(screen.getByText('late arrival')).toBeInTheDocument();
+    expect(await screen.findByText('late arrival')).toBeInTheDocument();
   });
 
-  it('grows an assistant message as it streams', () => {
+  it('grows an assistant message as it streams', async () => {
     const streaming = (text: string) => [
       msg({ id: 'a1', role: 'assistant', content: text, isStreaming: true }),
     ];
     const { rerender } = renderThread({ messages: streaming('Hel') });
-    expect(screen.getByText('Hel')).toBeInTheDocument();
+    expect(await screen.findByText('Hel')).toBeInTheDocument();
     rerender(<Thread {...baseProps} messages={streaming('Hello there')} />);
-    expect(screen.getByText('Hello there')).toBeInTheDocument();
-  });
-
-  it('shows the empty state when there is no transcript', () => {
-    // Regression: the runtime's own isEmpty rendered nothing, so a freshly
-    // opened session showed a blank panel instead of "Connecting to session…".
-    renderThread();
-    expect(screen.getByText('Connecting to session…')).toBeInTheDocument();
-  });
-
-  it('renders user and assistant turns', () => {
-    renderThread({
-      messages: [
-        msg({ id: '1', role: 'user', content: 'do the thing' }),
-        msg({ id: '2', role: 'assistant', content: 'done the thing' }),
-      ],
-    });
-    expect(screen.getByText('do the thing')).toBeInTheDocument();
-    expect(screen.getByText('done the thing')).toBeInTheDocument();
-    expect(screen.queryByText('Connecting to session…')).not.toBeInTheDocument();
+    expect(await screen.findByText('Hello there')).toBeInTheDocument();
   });
 
   it('renders a tool call collapsed, and expands it on click', async () => {
@@ -85,10 +87,10 @@ describe('Thread', () => {
     renderThread({
       messages: [msg({ id: '1', role: 'tool', toolName: 'read_file', content: 'FILE BODY' })],
     });
-    expect(screen.getByText('read_file')).toBeInTheDocument();
+    const trigger = await screen.findByRole('button', { name: /read_file/ });
     expect(screen.queryByText('FILE BODY')).not.toBeInTheDocument();
-    await user.click(screen.getByRole('button', { name: /read_file/ }));
-    expect(screen.getByText('FILE BODY')).toBeInTheDocument();
+    await user.click(trigger);
+    expect(await screen.findByText('FILE BODY')).toBeInTheDocument();
   });
 
   it('renders worker logs in the thread, collapsed, with a line count (WQ-03)', async () => {
@@ -99,17 +101,21 @@ describe('Thread', () => {
         msg({ id: '2', role: 'log', content: 'line two' }),
       ],
     });
-    expect(screen.getByText('2 lines')).toBeInTheDocument();
+    expect(await screen.findByText('2 lines')).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: /worker/ }));
-    expect(screen.getByText(/line one/)).toBeInTheDocument();
+    expect(await screen.findByText(/line one/)).toBeInTheDocument();
   });
 
-  it('hides worker logs when the toggle is off', () => {
+  it('hides worker logs when the toggle is off', async () => {
     renderThread({
       showLogs: false,
-      messages: [msg({ id: '1', role: 'log', content: 'noise' })],
+      messages: [
+        msg({ id: '1', role: 'assistant', content: 'visible text' }),
+        msg({ id: '2', role: 'log', content: 'noise' }),
+      ],
     });
-    expect(screen.queryByText(/line/)).not.toBeInTheDocument();
+    expect(await screen.findByText('visible text')).toBeInTheDocument();
+    expect(screen.queryByText(/noise/)).not.toBeInTheDocument();
   });
 });
 
@@ -123,22 +129,28 @@ describe('Thread', () => {
  * a reskin, so it is pinned here rather than left to review.
  */
 describe('Thread access control', () => {
-  it('offers an enabled composer and a Send button to someone who may steer', () => {
+  it('offers an enabled composer and a Send button to someone who may steer', async () => {
     renderThread({ canSend: true });
-    expect(screen.getByPlaceholderText('Message the agent…')).toBeEnabled();
+    await waitFor(() =>
+      expect(screen.getByPlaceholderText('Message the agent…')).toBeEnabled(),
+    );
     expect(screen.getByRole('button', { name: /send message/i })).toBeInTheDocument();
   });
 
-  it('disables the composer and removes Send for a viewer', () => {
+  it('disables the composer and removes Send for a viewer', async () => {
     renderThread({
       canSend: false,
       composerPlaceholder: 'Read-only — ask the owner for collaborator access',
       composerNote: 'Shared with you as a viewer — you can read this transcript but not steer it',
     });
 
-    expect(
-      screen.getByPlaceholderText('Read-only — ask the owner for collaborator access'),
-    ).toBeDisabled();
+    // `isDisabled` reaches the composer through the runtime, so this is one of
+    // the assertions that must wait.
+    await waitFor(() =>
+      expect(
+        screen.getByPlaceholderText('Read-only — ask the owner for collaborator access'),
+      ).toBeDisabled(),
+    );
 
     // Absent, not merely disabled: a greyed-out Send still advertises an action
     // this person cannot take.
@@ -153,13 +165,14 @@ describe('Thread access control', () => {
   });
 
   it('never calls onSend for a viewer, even if the composer is driven directly', async () => {
-    // Belt and braces, matching the adapter's own re-check: `onNew` is the only
-    // place a message can leave the client, so the gate is asserted at that
-    // boundary and not just on the button that normally triggers it.
+    // Belt and braces, matching the runtime adapter's own re-check: `onNew` is
+    // the only place a message can leave the client, so the gate is asserted at
+    // that boundary and not just on the button that normally triggers it.
     const user = userEvent.setup();
     const { onSend } = renderThread({ canSend: false });
     const input = screen.getByPlaceholderText('Message the agent…');
     await user.type(input, 'let me in{Enter}');
+    await new Promise((r) => setTimeout(r, 50));
     expect(onSend).not.toHaveBeenCalled();
   });
 });

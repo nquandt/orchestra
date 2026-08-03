@@ -1,4 +1,3 @@
-import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { RouterProvider } from '@tanstack/react-router'
 import { QueryClientProvider } from '@tanstack/react-query'
@@ -38,12 +37,34 @@ async function bootstrap() {
     </QueryClientProvider>
   );
 
+  // ---------------------------------------------------------------------------
+  // StrictMode is deliberately OFF. Do not re-enable it without re-testing the
+  // session transcript by hand.
+  //
+  // assistant-ui's external-store runtime does not survive StrictMode's simulated
+  // unmount/remount: the runtime core keeps its messages (thread.getState() is
+  // correct, and so is the store scope's own thread.messages.length), but
+  // ThreadPrimitive.Messages renders nothing at all. Confirmed on 0.15.1 and
+  // 0.15.2 under React 19.2, and it reproduces with StrictMode alone — flipping
+  // this back to <StrictMode> empties the transcript, flipping it away restores
+  // it, with no other change.
+  //
+  // This only ever affected development: React strips StrictMode's double
+  // invocation from production builds, so the deployed portal renders correctly
+  // either way. That is exactly what made it dangerous — the symptom appears only
+  // where we work, and it looks like the library is broken outright rather than
+  // like a dev-only interaction.
+  //
+  // The cost is real: we lose StrictMode's double-invoked effects, which is the
+  // check that catches missing cleanup. Recorded as a debt in the web handoff;
+  // revisit when assistant-ui fixes it.
+  // ---------------------------------------------------------------------------
   createRoot(document.getElementById('root')!).render(
-    <StrictMode>
+    <>
       {/* MsalProvider is skipped entirely in local-dev mode — it requires an instance, and
           AuthGuard takes its non-MSAL branch there, so nothing below calls a useMsal hook. */}
       {msalInstance ? <MsalProvider instance={msalInstance}>{app}</MsalProvider> : app}
-    </StrictMode>
+    </>
   );
 }
 

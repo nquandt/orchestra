@@ -184,38 +184,73 @@ against Azure SQL.
 
 | # | Question | Answer |
 |---|---|---|
-| WQ-01 | Tailwind, or something else? | **Tailwind v4.** Its CSS-first `@theme` also makes the tokens literally one file, which is goal 1. (The compatibility argument for it — that assistant-ui and shadcn ship Tailwind components — turned out to be moot: see WQ-08.) |
+| WQ-01 | Tailwind, or something else? | **Tailwind v4.** The original argument holds: assistant-ui and shadcn both ship Tailwind components. Its CSS-first `@theme` also makes the tokens literally one file, which is goal 1. |
 | WQ-02 | Radix **Primitives** or **Themes**? | **Primitives**, wrapped shadcn-style. Themes ships its own styling layer and would have left two theme systems to reconcile. Roughly eight components: Button, Badge, Alert, Card, Dialog, DropdownMenu, Field/Input/Select/Textarea, Table, Tooltip, plus Feedback and Page helpers |
 | WQ-03 | Where do worker logs go? | **They stay interleaved in the thread**, restyled as a quiet collapsed part that shows a line count, with the existing `localStorage` toggle intact. The ordering *is* the debugging information — which log lines fell between which tool call and which piece of assistant text. A drawer keeps every line and throws that away. What was wrong was the *weight*, not the position |
 | WQ-04 | Build the missing phase-8 surfaces, or leave homes? | **Leave homes.** `/teams`, `/audit` and `/agents` are marked "soon" and render a placeholder pointing at the `orca` command. They make no API call, so they cannot 403 for someone who can see the nav entry |
 | WQ-05 | Light theme? | **No.** The `:root` / `@theme inline` split makes adding one a single block later, but "the tokens allow it" is not "somebody has looked at every page in it" |
 | WQ-06 | Do web tests arrive with this? | **Yes, but scoped.** vitest + testing-library, covering the transcript adapter and the access-control gating on the composer — the two things this work was most likely to break silently. 22 tests. The list pages have no coverage, and that is a stated debt rather than an implied one |
 | WQ-07 | Code splitting | **Landed with the redesign**, not after. Every route uses `lazyRouteComponent`; `transcript` and `msal` are named chunk groups. One 807 kB chunk with a Vite size warning became entry 306 kB + ui 137 kB + transcript 161 kB (lazy) + msal 264 kB, with no warning |
-| WQ-08 | *(new)* assistant-ui | **Rejected — it does not work at the versions available.** See below |
+| WQ-08 | *(new)* assistant-ui | **Adopted.** An earlier revision of this spec recorded it as rejected. That was wrong — see below |
 
-### WQ-08: assistant-ui was rejected on evidence
+### WQ-08: assistant-ui, and a correction
 
-The spec proposed assistant-ui over `useExternalStoreRuntime`, and the reasoning was sound: Orchestra
-owns transcript state in `RemoteSession`, and the external-store runtime is the adapter that renders
-someone else's state without taking ownership of it.
+assistant-ui is used, over `useExternalStoreRuntime`, exactly as originally proposed:
+`RemoteSession` keeps ownership of transcript state and assistant-ui renders it.
 
-**It does not update.** The runtime core tracks the `messages` array correctly — its own
-`thread.getState().messages` goes from 1 to 3 — but `ThreadPrimitive.Messages` never re-renders. The
-UI is frozen at whatever existed on first mount, which for a live transcript is nothing at all: the
-thread mounts empty, the event log replays, and the page stays blank.
+**An earlier revision of this document claimed the library was broken and had to be replaced by a
+hand-written thread. That claim was false and has been withdrawn.** It rested on a test that asserted
+synchronously immediately after `rerender()`. assistant-ui commits message changes asynchronously —
+the external store notifies, `useSyncExternalStore` schedules, React commits on a later tick — so a
+synchronous read sees the previous list and is indistinguishable from a component that never
+re-rendered. With `findBy*`/`waitFor` the same assertions pass.
 
-Reproduced in about thirty lines using only assistant-ui's own API, with no Orchestra code involved,
-on **0.15.1** and **0.14.29**, under React 19.2. Because the failure is in the rendering primitives
-rather than the store adapter, no configuration on our side could route around it.
+Two real defects were hiding behind that wrong conclusion, and both are now fixed:
 
-The goal survived; the library did not. Turn grouping, collapsed tool and log affordances, streaming
-carets, markdown with copyable code, and auto-scroll that yields to the user are all implemented
-directly, in roughly 150 lines. `adapter.ts` still emits a `text` / `tool-call` part model, so the
-shape assistant-ui wanted is intact if a fixed release makes it worth revisiting. Two tests pin the
-behaviour that sent it back: messages arriving after an empty mount, and a message growing while it
-streams.
+1. **An unstable `components` object on `ThreadPrimitive.Messages`.** That primitive is wrapped in
+   `memo` with a comparator that compares the *individual* component identities rather than the
+   object. Passing a fresh object literal holding stable components makes the comparator report
+   "unchanged" on every render, so the list never re-renders after mounting — and it mounts before
+   the event log has replayed, so it renders an empty thread forever. Fixed by hoisting the object to
+   a module constant, with a comment at `MESSAGE_COMPONENTS` explaining why it must stay there.
 
-Side effect: the transcript chunk is 161 kB instead of 410 kB.
+   Note the trap: an *unstable* components object whose members are also unstable accidentally works,
+   because the comparator then sees a change. That is why a minimal reproduction rendered correctly
+   while the real component did not.
+
+2. **assistant-ui does not survive React StrictMode.** Under StrictMode's simulated unmount/remount
+   the runtime core keeps its messages — `thread.getState()` is correct, and so is the store scope's
+   `thread.messages.length` — but `ThreadPrimitive.Messages` renders nothing. Reproduced on **0.15.1**
+   and **0.15.2** under React 19.2, with StrictMode as the only variable. StrictMode is therefore off
+   in `main.tsx`, with the reasoning recorded there.
+
+   This only ever affected development: React strips StrictMode from production builds, so a deployed
+   portal renders correctly either way. That is precisely what made it dangerous — the symptom
+   appeared only where we work, and looked like an outright library failure.
+
+**The lesson worth keeping:** the first conclusion was reached from a test rather than from the
+running product, and it was confidently written into this spec. `Thread.test.tsx` now carries a note
+at the top of its suite explaining why every runtime-dependent assertion must await.
+
+### Syntax highlighting and rich tool output
+
+Delivered rather than deferred, reversing an earlier decision to skip them:
+
+- **Shiki** highlights fenced code blocks. Grammars and the highlighter are `import()`ed on first use,
+  so a transcript with no code costs nothing. The **JavaScript regex engine** is used instead of
+  Oniguruma, which avoids a ~620 kB WASM payload for a chat surface.
+- **Unified diffs render as diffs** — per-file header with added/removed counts, old/new line gutters,
+  and additions and removals as distinct kinds of line. Auto-expanded, because a diff is the thing you
+  actually want to read.
+- **Path listings render as a tree.**
+- **Tool rows name the file they touched**, parsed from the call's arguments, so a row reads
+  `write src/router.tsx` rather than just `write`.
+
+Which renderer is used is chosen from the **shape of the output**, not the tool's name: agents differ
+on whether it is `edit_file`, `apply_patch` or `str_replace`, but a unified diff always has hunk
+headers. Everything falls back to monospace text, which is never wrong, only plain. The sniffing is
+covered by tests, including the cases it must *not* claim — prose that mentions diffs, bulleted lists
+starting with `+`/`-`, and columnar output like `ls -la`.
 
 ## Related docs
 

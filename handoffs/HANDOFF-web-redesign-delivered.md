@@ -14,6 +14,11 @@ with all seven open questions answered and one new one (WQ-08) added and answere
 A portal with a design system, navigation that exists everywhere, a chat surface that behaves like
 one, and — for the first time — an agent turn that actually runs on the local stack.
 
+The transcript is built on **assistant-ui** over `useExternalStoreRuntime`, as the spec proposed.
+An intermediate commit removed it on a mistaken diagnosis and reimplemented the thread by hand; that
+was reverted once the real causes were found. WQ-08 in the spec has the full account, and §3 has the
+two things that must not be undone.
+
 | | Before | After |
 |---|---|---|
 | Styling | 100% inline styles; six hex values re-typed across ~15 files | Tailwind v4, one token file. `grep -rE '#[0-9a-f]{6}' src` returns **one** hit, the pre-React bootstrap error page, commented to say why |
@@ -22,8 +27,10 @@ one, and — for the first time — an agent turn that actually runs on the loca
 | Identity | MSAL-only, so invisible on the local stack | Works in both modes, with a "Switch identity" menu |
 | Router | Deprecated class API, no splitting | `createRoute`, every page lazy |
 | Server state | `usePolling` + `useState`, several `.catch(() => undefined)` | TanStack Query |
-| Chat | Bespoke per-role list | Grouped turns, collapsed tools/logs, streaming carets |
-| Tests | None | 22 web + 6 agent-client |
+| Chat | Bespoke per-role list | assistant-ui: grouped turns, collapsed tools/logs, streaming carets |
+| Code blocks | Plain monospace | Shiki-highlighted, lazily loaded, with copy |
+| Tool output | Monospace blob | Diffs render as diffs, path lists as trees, files highlighted |
+| Tests | None | 37 web + 6 agent-client |
 | Bundle | One 807 kB chunk, over Vite's warning | 306 entry / 137 ui / 161 transcript (lazy) / 264 msal, no warning |
 
 ---
@@ -78,10 +85,22 @@ That is the piece the brief warned would fail silently, so it is pinned rather t
 
 ## 3. Things that will bite you
 
-- **assistant-ui is not here, and re-adding it will not work.** See WQ-08 in the spec. `useExternal
-  StoreRuntime`'s core updates but `ThreadPrimitive.Messages` never re-renders; reproduced in ~30
-  lines of its own API on 0.15.1 and 0.14.29 under React 19.2. If you try again, run
-  `Thread.test.tsx`'s first two tests before anything else — they are exactly this failure.
+- **`MESSAGE_COMPONENTS` in `Thread.tsx` must stay a module constant.** `ThreadPrimitive.Messages`
+  is `memo`'d with a comparator that compares the *individual* components inside the object, not the
+  object. Inline it and the comparator reports "unchanged" forever, so the list never re-renders after
+  mounting — and it mounts before the event log has replayed, so the transcript stays empty. Nothing
+  errors. The comment above the constant explains it; do not "simplify" it away.
+
+- **StrictMode is off in `main.tsx`, deliberately.** assistant-ui's external-store runtime does not
+  survive StrictMode's simulated remount: the core and the store scope both hold the right messages
+  and `ThreadPrimitive.Messages` renders nothing. Confirmed on 0.15.1 and 0.15.2 under React 19.2.
+  Production is unaffected (React strips StrictMode there), which is what made it hard to see. Do not
+  re-enable without opening a session and checking the transcript by hand.
+
+- **Anything in `Thread.test.tsx` that depends on the runtime must `await`.** assistant-ui commits
+  message changes asynchronously. A synchronous `getByText` right after `rerender()` sees the previous
+  list and looks exactly like a component that never re-rendered — that misreading cost this project
+  a wrong decision once already. The suite carries a note saying so.
 
 - **`refetchIntervalInBackground: false` in `lib/queryClient.ts` is a cost control, not a default to
   tidy away.** An idle background tab used to poll every 5s and hold Azure SQL awake. It is set
@@ -138,15 +157,9 @@ Found by running the system, as usual. All fixed, all with regression tests.
 
 ## 5. What I deliberately left
 
-- **Syntax highlighting in code blocks.** Every usable highlighter is tens of kilobytes of grammars,
-  and the deferred file-explorer / diff-review work will need one too. Picking one for chat alone
-  risks shipping two. Code blocks have a language label and copy-to-clipboard; the seam is in
-  `Markdown.tsx`.
 - **A light theme (WQ-05)** — tokens are structured for it, nobody has looked at a page in it.
 - **Phase 8's surfaces (WQ-04)** — homes only.
 - **Tests for the list pages (WQ-06)** — the suite is deliberately narrow.
-- **Inline file and diff previews**, from the carried-forward list. They belong with the
-  file-explorer work rather than bolted onto the tool renderer.
 - **MSAL is still eager** (264 kB). It is needed at bootstrap in any deployed environment, so making
   it lazy only helps local dev.
 
@@ -154,6 +167,8 @@ Found by running the system, as usual. All fixed, all with regression tests.
 
 ## 6. Debts this created
 
+- **D-W0** — **StrictMode is disabled**, so we no longer get its double-invoked effects, which is the
+  check that catches missing cleanup. Blocked on assistant-ui; see §3.
 - **D-W1** — `TaskBoard.tsx` still has ~29 inline `style` objects for layout (no colours). It is the
   one page not rebuilt on the primitives.
 - **D-W2** — `usePolling` still exists and is still used by `TaskBoard` and `useJobTranscript`.
