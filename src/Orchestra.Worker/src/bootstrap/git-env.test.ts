@@ -93,7 +93,11 @@ describe("git-env", () => {
 
     const localConfig = readFileSync(join(repoDir, ".git", "config"), "utf8");
     expect(localConfig).toContain("orchestra-agent@orchestra.dev");
-    expect(localConfig).toContain(`store --file ${orchestraGitCredentialsPath()}`);
+    // Read the value back through git rather than matching raw file text: git escapes
+    // backslashes when it writes the config, so a Windows path never matches literally.
+    expect(
+      execFileSync("git", ["config", "--local", "credential.helper"], { cwd: repoDir, encoding: "utf8" }).trim(),
+    ).toBe(`store --file ${orchestraGitCredentialsPath()}`);
 
     expect(execFileSync("git", ["config", "--local", "user.name"], { cwd: repoDir, encoding: "utf8" }).trim()).toBe(
       "Orchestra Agent",
