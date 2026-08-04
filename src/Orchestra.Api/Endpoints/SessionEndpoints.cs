@@ -408,6 +408,83 @@ public static class SessionEndpoints
             .Produces<ErrorResponse>(StatusCodes.Status400BadRequest)
             .Produces(StatusCodes.Status404NotFound);
 
+        // Read-only filesystem projection of the session's sandbox, for the web file explorer.
+        //
+        // Fire-and-forget on purpose. The worker answers with an `fs_result` event carrying this
+        // `requestId`, which is persisted like any other event and replayed over the SSE stream the
+        // caller is already subscribed to — so the correlation happens in the client, and the API
+        // holds no per-request state. The alternative, awaiting the reply here, would pin the waiter
+        // to one API instance and break the moment the deployment scales out.
+        app.MapPost("/api/sessions/{id}/fs/request", async (
+            string id,
+            FsRequest req,
+            [FromServices] ServiceBusClient? sbClient,
+            SessionAuthorization auth,
+            IRequestScope scopes) =>
+        {
+            var scope = await scopes.GetAsync();
+            if (scope is null) return Results.Unauthorized();
+
+            // Read authority, not steer: these commands only read, and a viewer share can already
+            // read the transcript, which routinely contains the same file contents verbatim. Holding
+            // the explorer to a higher bar than the transcript would protect nothing.
+            var access = await auth.ResolveAsync(scope, id);
+            if (!access.CanRead) return Results.NotFound();
+            var session = access.Session!;
+
+            if (!FsOps.IsKnown(req.Op))
+                return Results.BadRequest(new ErrorResponse(
+                    $"Unknown fs op '{req.Op}' — expected one of {string.Join(", ", FsOps.All)}."));
+
+            // A request that will never be replied to leaves the browser waiting on a requestId
+            // forever, so both unanswerable cases are refused here — but they are refused
+            // *differently*, because they are not the same thing to the person reading the message.
+            //
+            // "Not started yet" and "already over" both mean no worker is listening. Collapsing them
+            // told someone whose sandbox was still booting that it was "gone", which is the opposite
+            // of true and reads as a broken feature rather than a slow one. This is the same
+            // preparing-vs-ended distinction the session view's `phase` makes for the composer.
+            if (session.Status is JobStatuses.Queued or JobStatuses.Provisioning)
+                return Results.BadRequest(new ErrorResponse(
+                    "This session's sandbox is still starting — its files are not readable yet. Try again in a moment."));
+
+            if (session.Status is not (JobStatuses.Running or JobStatuses.Paused or JobStatuses.WaitingHuman))
+                return Results.BadRequest(new ErrorResponse(
+                    "This session is no longer running — its sandbox is gone, so its files cannot be browsed. " +
+                    "The per-turn change summaries in the event log are still available."));
+
+            if (sbClient is null)
+                return Results.BadRequest(new ErrorResponse("Service Bus is not configured — cannot reach the session's worker."));
+
+            var requestId = Guid.NewGuid().ToString("N")[..16];
+            try
+            {
+                var sender = sbClient.CreateSender("job-commands");
+                await sender.SendMessagesAsync([
+                    new ServiceBusMessage(System.Text.Json.JsonSerializer.Serialize(new
+                    {
+                        type = req.Op,
+                        requestId,
+                        path = req.Path,
+                        depth = req.Depth,
+                    }))
+                    {
+                        ApplicationProperties = { ["jobId"] = id }
+                    }
+                ]);
+                await sender.CloseAsync();
+            }
+            catch (Exception ex)
+            {
+                return Results.BadRequest(new ErrorResponse($"Could not reach the session's worker: {ex.Message}"));
+            }
+
+            return Results.Accepted($"/api/sessions/{id}/events", new FsRequestResponse(requestId, req.Op));
+        })
+            .Produces<FsRequestResponse>(StatusCodes.Status202Accepted)
+            .Produces<ErrorResponse>(StatusCodes.Status400BadRequest)
+            .Produces(StatusCodes.Status404NotFound);
+
         // Sessions never auto-PR — this is the explicit /pr command.
         app.MapPost("/api/sessions/{id}/pr", async (
             string id,

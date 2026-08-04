@@ -74,6 +74,34 @@ record AddSessionRepoRequest(string RepoId);
 record CreatePrRequest(string? Title, string? Description);
 record PrCommentRequest(string Body);
 
+// --- Session file explorer ---
+/// <summary>
+/// A read-only filesystem query against a session's live sandbox.
+/// </summary>
+/// <param name="Op">One of <see cref="FsOps.All"/> — list a directory, read a file, or diff.</param>
+/// <param name="Path">Workspace-relative. Null or empty means the workspace root. Containment is
+/// enforced in the sandbox, which is the only place that can resolve symlinks honestly.</param>
+/// <param name="Depth">Recursion depth for <c>fs_list</c>; the worker clamps it.</param>
+record FsRequest(string Op, string? Path = null, int? Depth = null);
+
+/// <summary>
+/// The ticket for an fs query. The answer is not here: it arrives as an <c>fs_result</c> event on
+/// the session's SSE stream carrying this same <paramref name="RequestId"/>.
+/// </summary>
+record FsRequestResponse(string RequestId, string Op);
+
+/// <summary>The fs verbs the worker implements, named once so the API and its errors cannot drift.</summary>
+static class FsOps
+{
+    public const string List = "fs_list";
+    public const string Read = "fs_read";
+    public const string Diff = "fs_diff";
+
+    public static readonly string[] All = [List, Read, Diff];
+
+    public static bool IsKnown(string? op) => op is not null && Array.IndexOf(All, op) >= 0;
+}
+
 // --- OpenAPI response DTOs (ADR-14) ---
 record TaskSourceJobDto(string Id, string Model, string Status, string PromptPreview);
 record TaskAssignedJobDto(string Id, string Status, string? PrUrl, int? PrId, string? PrStatus, string? PrProvider);

@@ -8,6 +8,7 @@ import type { WorkerContext } from "./context.js";
 import { wakeIdleWaiter } from "./hitl.js";
 import { addRepoToSession } from "./add-repo.js";
 import { pushBranchIfChanged } from "./git-handoff.js";
+import { handleFsCommand, isFsCommand } from "./fs-explorer.js";
 import type { JobCommand } from "./types.js";
 
 /** Connect the sender and subscribe to job-commands (no-op when SB disabled). */
@@ -72,6 +73,11 @@ export async function handleJobCommand(ctx: WorkerContext, cmd: JobCommand): Pro
     // whether a session pushes *on its own*, not whether the user may ask for one.
     ctx.log("← Command: push_branch — pushing work branch on request");
     await pushBranchIfChanged(ctx, "user requested push");
+  } else if (isFsCommand(cmd.type)) {
+    // Read-only workspace projection for the web file explorer. Deliberately not
+    // gated on the agent being idle: browsing is an observer action and must not
+    // wait on, or perturb, the turn in flight.
+    await handleFsCommand(ctx, cmd as { type: string; requestId?: string; path?: string; depth?: number });
   } else if (cmd.type === "cancel") {
     await ctx.harness?.abort();
   }

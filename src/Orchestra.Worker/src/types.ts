@@ -25,6 +25,9 @@ export interface JobCommand {
   url?: string;
   branch?: string;
   description?: string;
+  // fs_list / fs_read / fs_diff (file explorer) — `path` is workspace-relative.
+  path?: string;
+  depth?: number;
 }
 
 export interface HitlPayload {

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { getRouteApi } from '@tanstack/react-router';
 import { useQueryClient } from '@tanstack/react-query';
 import {
@@ -7,7 +7,7 @@ import {
   type RemoteSession,
   type TranscriptState,
 } from '@orchestra/agent-client/remote';
-import { Bot, Calendar, GitBranch, GitPullRequest, Loader2, MessageSquare, Package, Plus, Share2, Square, UploadCloud } from 'lucide-react';
+import { Bot, Calendar, FolderTree, GitBranch, GitPullRequest, Loader2, MessageSquare, Package, Plus, Share2, Square, UploadCloud } from 'lucide-react';
 import { getAccessToken, localDevAuthHeaders } from '../auth/msalConfig';
 import {
   addSessionRepo,
@@ -23,6 +23,7 @@ import { Thread } from '../components/transcript/Thread';
 import { SESSION_ACTIVE_STATUSES, SessionStatusBadge } from '../components/SessionStatus';
 import { SessionSharingDialog, VisibilityBadge } from '../components/SessionSharing';
 import { AccessErrorState } from './RouteStatus';
+import { useSessionFs } from '../hooks/useSessionFs';
 import {
   Alert,
   Badge,
@@ -34,6 +35,19 @@ import {
 } from '../components/ui';
 
 const routeApi = getRouteApi('/sessions/$sessionId');
+
+/**
+ * The file explorer, split out of this page's chunk.
+ *
+ * `@pierre/diffs` carries shiki and its full language set, which is most of a
+ * megabyte before compression — statically imported it took SessionView's chunk
+ * from 14 kB to 650 kB, on the one page people reach by deep link. The panel is
+ * opt-in and off by default, so almost nobody should pay for it on load; a
+ * static import would have charged everyone.
+ */
+const SessionFiles = lazy(() =>
+  import('../components/files/SessionFiles').then((m) => ({ default: m.SessionFiles })),
+);
 
 /** Route entry point — the router owns the param, the view owns the id. */
 export function SessionViewRoute() {
@@ -78,7 +92,12 @@ function SessionView({ sessionId }: { sessionId: string }) {
   const [showAddRepo, setShowAddRepo] = useState(false);
   const [addingRepo, setAddingRepo] = useState(false);
   const [showSharing, setShowSharing] = useState(false);
+  const [showFiles, setShowFiles] = useState(
+    () => localStorage.getItem('orchestra.showSessionFiles') === 'true',
+  );
   const sessionRef = useRef<RemoteSession | null>(null);
+
+  const fs = useSessionFs(sessionId);
 
   const { data: meta, isLoading, error } = useSession(sessionId);
   const { data: repos } = useRepos();
@@ -100,6 +119,10 @@ function SessionView({ sessionId }: { sessionId: string }) {
       // it is easy to drop, because api.ts has its own copy — makes the transcript silently stop
       // loading on the local stack while every other request keeps working.
       headers: async () => localDevAuthHeaders(),
+      // The file explorer's traffic shares this stream: `fs_result` replies to
+      // its requests, and the per-turn `fs_changes` summaries. Neither maps to a
+      // transcript event, so `onEvent` never sees them.
+      onRawEvent: fs.deliver,
     });
     sessionRef.current = session;
     const unsubscribe = session.subscribe(() => setTranscript(session.getTranscript()));
@@ -112,7 +135,10 @@ function SessionView({ sessionId }: { sessionId: string }) {
       session.dispose(); // detach — never ends the session
       sessionRef.current = null;
     };
-  }, [sessionId]);
+    // `fs.deliver` is a stable callback with no dependencies of its own, so
+    // listing it here does not cause the session to be rebuilt — it just makes
+    // the dependency honest rather than hiding it behind a ref.
+  }, [sessionId, fs.deliver]);
 
   const patchMeta = (patch: Partial<Session>) =>
     queryClient.setQueryData<Session | null>(qk.session(sessionId), (prev) =>
@@ -427,6 +453,24 @@ function SessionView({ sessionId }: { sessionId: string }) {
                 Add repo
               </Button>
             ))}
+
+          {/* Offered for ended sessions too: the per-turn change summaries are
+              persisted events, so the diff outlives the sandbox even though live
+              browsing does not. */}
+          {hasRepo && (
+            <Button
+              size="sm"
+              variant={showFiles ? 'secondary' : 'ghost'}
+              onClick={() => {
+                const next = !showFiles;
+                setShowFiles(next);
+                localStorage.setItem('orchestra.showSessionFiles', String(next));
+              }}
+            >
+              <FolderTree />
+              Files
+            </Button>
+          )}
         </div>
       )}
 
@@ -441,6 +485,8 @@ function SessionView({ sessionId }: { sessionId: string }) {
         </Alert>
       )}
 
+      <div className="flex min-h-0 flex-1 gap-3">
+        <div className="flex min-w-0 flex-1 flex-col">
       <Thread
         messages={transcript.messages}
         showLogs={showLogs}
@@ -477,6 +523,21 @@ function SessionView({ sessionId }: { sessionId: string }) {
             : 'Connecting to session…'
         }
       />
+        </div>
+
+        {/* No access gate: reading files needs the same authority as reading the
+            transcript, and the API enforces exactly that. A viewer who can see
+            the conversation can see the files it is about. */}
+        {showFiles && (
+          <aside className="flex w-[46%] min-w-0 flex-col overflow-hidden rounded-lg border border-border">
+            <Suspense
+              fallback={<div className="p-4 text-sm text-muted-foreground">Loading the file explorer…</div>}
+            >
+              <SessionFiles sessionId={sessionId} fs={fs} sandboxAlive={active} />
+            </Suspense>
+          </aside>
+        )}
+      </div>
 
       {owner && meta && (
         <SessionSharingDialog
