@@ -30,7 +30,7 @@ export interface paths {
                         [name: string]: unknown;
                     };
                     content: {
-                        "application/json": components["schemas"]["AnonymousTypeOfstringAndstringAndString[]"];
+                        "application/json": components["schemas"]["AnonymousTypeOfstringAndstringAndString[]Andboolean"];
                     };
                 };
             };
@@ -1289,6 +1289,59 @@ export interface paths {
                     "application/json": components["schemas"]["AddSessionRepoRequest"];
                 };
             };
+            responses: {
+                /** @description OK */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["SessionResponse"];
+                    };
+                };
+                /** @description Bad Request */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ErrorResponse"];
+                    };
+                };
+                /** @description Not Found */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/sessions/{id}/push": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    id: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
             responses: {
                 /** @description OK */
                 200: {
@@ -3426,6 +3479,78 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/me/preferences": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description OK */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["UserPreferencesResponse"];
+                    };
+                };
+                /** @description Unauthorized */
+                401: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        put: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": components["schemas"]["UpdateUserPreferencesRequest"];
+                };
+            };
+            responses: {
+                /** @description OK */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["UserPreferencesResponse"];
+                    };
+                };
+                /** @description Unauthorized */
+                401: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/audit": {
         parameters: {
             query?: never;
@@ -3586,10 +3711,11 @@ export interface components {
             service: null | string;
             status: null | string;
         };
-        "AnonymousTypeOfstringAndstringAndString[]": {
+        "AnonymousTypeOfstringAndstringAndString[]Andboolean": {
             tenantId: null | string;
             clientId: null | string;
             scopes: null | string[];
+            localDevAuth: boolean;
         };
         AuditEventDto: {
             id: string;
@@ -3745,6 +3871,7 @@ export interface components {
             prStatusCheckedAt?: null | string;
             isArchived?: boolean;
             sessionKind?: null | string;
+            autoPush?: null | boolean;
             visibility?: null | string;
             /** Format: int64 */
             inputTokens?: number | string;
@@ -4012,6 +4139,13 @@ export interface components {
             /** Format: int32 */
             priority: null | number | string;
             projectId?: null | string;
+        };
+        UpdateUserPreferencesRequest: {
+            sessionAutoPush: null | boolean;
+        };
+        UserPreferencesResponse: {
+            sessionAutoPush: null | boolean;
+            defaultSessionAutoPush: boolean;
         };
     };
     responses: never;

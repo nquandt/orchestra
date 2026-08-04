@@ -168,12 +168,12 @@ public class JobRepository
                 Status, ContainerId, ContainerHost, ContainerPort, CredentialName,
                 ActorType, ActorId, TriggeredByJobId, Origin, Visibility,
                 CreatedBy, CreatedAt, StartedAt, CompletedAt, ResultSummary, ErrorMessage,
-                WorkBranch, GitCommitSha, PrUrl, PrDescription, PrId, PrProvider, PrStatus, PrStatusCheckedAt, SessionKind, ReposJson)
+                WorkBranch, GitCommitSha, PrUrl, PrDescription, PrId, PrProvider, PrStatus, PrStatusCheckedAt, SessionKind, ReposJson, AutoPush)
             VALUES (@Id, @TenantId, @TeamId, @ProjectId, @TaskId, @RepoUrl, @Branch, @Prompt, @Model,
                 @Status, @ContainerId, @ContainerHost, @ContainerPort, @CredentialName,
                 @ActorType, @ActorId, @TriggeredByJobId, @Origin, @Visibility,
                 @CreatedBy, @CreatedAt, @StartedAt, @CompletedAt, @ResultSummary, @ErrorMessage,
-                @WorkBranch, @GitCommitSha, @PrUrl, @PrDescription, @PrId, @PrProvider, @PrStatus, @PrStatusCheckedAt, @SessionKind, @ReposJson)
+                @WorkBranch, @GitCommitSha, @PrUrl, @PrDescription, @PrId, @PrProvider, @PrStatus, @PrStatusCheckedAt, @SessionKind, @ReposJson, @AutoPush)
             """, job);
     }
 

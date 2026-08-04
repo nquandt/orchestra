@@ -32,6 +32,8 @@ public static class SessionEndpoints
             ICurrentPrincipal currentPrincipal,
             IAgentJobContext agentContext,
             SpendLimitEnforcer spendLimits,
+            UserPreferencesRepository prefs,
+            IConfiguration config,
             IRequestScope scopes) =>
         {
             var scope = await scopes.GetAsync();
@@ -101,6 +103,9 @@ public static class SessionEndpoints
             };
             await tasks.CreateAsync(scope, syntheticTask);
 
+            var userPrefs = principal is null ? null : await prefs.GetAsync(principal.Principal.Id);
+            var autoPush = userPrefs?.SessionAutoPush ?? PreferencesEndpoints.ResolveDeploymentAutoPush(config);
+
             var session = new Job
             {
                 TaskId = syntheticTask.Id,
@@ -118,6 +123,11 @@ public static class SessionEndpoints
                 Origin = Origins.Cli,
                 Status = JobStatuses.Queued,
                 SessionKind = JobSessionKinds.Remote,
+                // Resolved once, here, where the requesting human is known: their preference wins,
+                // and the deployment default applies when they have expressed none. The Processor
+                // provisions the sandbox later and cannot make this decision, and a preference
+                // changed mid-session must not alter a session already running.
+                AutoPush = autoPush,
             };
             await jobs.CreateAsync(scope, session);
 

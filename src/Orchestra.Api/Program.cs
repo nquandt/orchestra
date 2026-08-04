@@ -59,6 +59,7 @@ builder.Services.AddScoped<PrincipalRepository>();
 builder.Services.AddScoped<AuditRepository>();
 builder.Services.AddScoped<AgentIdentityRepository>();
 builder.Services.AddScoped<TeamRepository>();
+builder.Services.AddScoped<UserPreferencesRepository>();
 builder.Services.AddScoped<SessionShareRepository>();
 builder.Services.AddScoped<ProjectGrantRepository>();
 // Resolves an id to its tenant for background work that has no request (phase 5). Singleton because
@@ -182,6 +183,7 @@ LogEndpoints.Map(app);
 CredentialEndpoints.Map(app);
 AgentEndpoints.Map(app);
 TeamEndpoints.Map(app);
+PreferencesEndpoints.Map(app);
 AuditEndpoints.Map(app);
 
 // --- SPA fallback (single registration — duplicate causes AmbiguousMatchException → 500) ---

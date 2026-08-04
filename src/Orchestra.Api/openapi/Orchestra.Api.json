@@ -2884,6 +2884,58 @@
         }
       }
     },
+    "/api/me/preferences": {
+      "get": {
+        "tags": [
+          "Orchestra.Api"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UserPreferencesResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized"
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "Orchestra.Api"
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateUserPreferencesRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UserPreferencesResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized"
+          }
+        }
+      }
+    },
     "/api/audit": {
       "get": {
         "tags": [
@@ -4218,6 +4270,12 @@
               "string"
             ]
           },
+          "autoPush": {
+            "type": [
+              "null",
+              "boolean"
+            ]
+          },
           "visibility": {
             "type": [
               "null",
@@ -5399,6 +5457,38 @@
               "null",
               "string"
             ]
+          }
+        }
+      },
+      "UpdateUserPreferencesRequest": {
+        "required": [
+          "sessionAutoPush"
+        ],
+        "type": "object",
+        "properties": {
+          "sessionAutoPush": {
+            "type": [
+              "null",
+              "boolean"
+            ]
+          }
+        }
+      },
+      "UserPreferencesResponse": {
+        "required": [
+          "sessionAutoPush",
+          "defaultSessionAutoPush"
+        ],
+        "type": "object",
+        "properties": {
+          "sessionAutoPush": {
+            "type": [
+              "null",
+              "boolean"
+            ]
+          },
+          "defaultSessionAutoPush": {
+            "type": "boolean"
           }
         }
       }

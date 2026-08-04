@@ -735,6 +735,31 @@ export interface Me {
   capabilities: string[];
 }
 
+/**
+ * Preferences for the signed-in person. `sessionAutoPush` is deliberately tri-state:
+ * `null` means "no explicit choice", which resolves to `defaultSessionAutoPush` — the deployment
+ * default. Collapsing null to false would silently record a choice the user never made.
+ */
+export interface UserPreferences {
+  sessionAutoPush: boolean | null;
+  defaultSessionAutoPush: boolean;
+}
+
+export async function fetchPreferences(): Promise<UserPreferences> {
+  const res = await apiFetch('/api/me/preferences');
+  if (!res.ok) throw await toApiError(res, 'Failed to load preferences');
+  return res.json();
+}
+
+export async function savePreferences(prefs: { sessionAutoPush: boolean | null }): Promise<UserPreferences> {
+  const res = await apiFetch('/api/me/preferences', {
+    method: 'PUT',
+    body: JSON.stringify(prefs),
+  });
+  if (!res.ok) throw await toApiError(res, 'Failed to save preferences');
+  return res.json();
+}
+
 export async function fetchMe(): Promise<Me> {
   const res = await apiFetch('/api/me');
   if (!res.ok) throw await toApiError(res, 'Failed to load identity');

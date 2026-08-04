@@ -48,6 +48,15 @@ public class Job : ITenantOwned
     public string? SessionKind { get; set; }
 
     /// <summary>
+    /// Whether this job may push its work branch on its own. Resolved once at creation from the
+    /// creator's preference, falling back to the deployment default, and then fixed: the sandbox is
+    /// provisioned later by the Processor, which cannot know who asked, and a preference changed
+    /// mid-session must not alter a session already running. Null means the deployment default
+    /// still applies (jobs created before this existed).
+    /// </summary>
+    public bool? AutoPush { get; set; }
+
+    /// <summary>
     /// Who else in the tenant may read this row: <see cref="Visibilities.Private"/>,
     /// <see cref="Visibilities.Project"/>, or <see cref="Visibilities.Team"/>.
     ///

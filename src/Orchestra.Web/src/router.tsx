@@ -129,8 +129,15 @@ const agentsRoute = createRoute({
   component: lazyRouteComponent(() => import('./pages/PlannedPage'), 'AgentsPage'),
 });
 
+const settingsRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: '/settings',
+  component: lazyRouteComponent(() => import('./pages/SettingsPage'), 'SettingsPage'),
+});
+
 const routeTree = rootRoute.addChildren([
   indexRoute,
+  settingsRoute,
   sessionsRoute,
   newSessionRoute,
   sessionDetailRoute,

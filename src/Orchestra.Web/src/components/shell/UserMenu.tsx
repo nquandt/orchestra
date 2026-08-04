@@ -1,5 +1,6 @@
 import { useMsal } from '@azure/msal-react';
-import { LogOut, UserCog } from 'lucide-react';
+import { Link } from '@tanstack/react-router';
+import { LogOut, Settings, UserCog } from 'lucide-react';
 import {
   Badge,
   Button,
@@ -87,6 +88,18 @@ function Identity({ me }: { me?: Me }) {
   );
 }
 
+/** Account settings. Present in both modes: the preference is the person's, not the auth scheme's. */
+function SettingsItem() {
+  return (
+    <DropdownMenuItem asChild>
+      <Link to="/settings">
+        <Settings />
+        Settings
+      </Link>
+    </DropdownMenuItem>
+  );
+}
+
 function MsalUserMenu({ me }: { me?: Me }) {
   const { instance, accounts } = useMsal();
   const account = accounts[0];
@@ -98,6 +111,8 @@ function MsalUserMenu({ me }: { me?: Me }) {
       <Trigger label={label} />
       <DropdownMenuContent>
         <Identity me={me} />
+        <SettingsItem />
+        <DropdownMenuSeparator />
         <DropdownMenuItem
           onSelect={() => instance.logoutRedirect({ postLogoutRedirectUri: window.location.origin })}
         >
@@ -124,6 +139,8 @@ function LocalDevUserMenu({ me }: { me?: Me }) {
       <Trigger label={me?.displayName || 'Signing in…'} dev />
       <DropdownMenuContent className="min-w-56">
         <Identity me={me} />
+        <SettingsItem />
+        <DropdownMenuSeparator />
         <DropdownMenuItem onSelect={switchIdentity}>
           <UserCog />
           Switch identity
