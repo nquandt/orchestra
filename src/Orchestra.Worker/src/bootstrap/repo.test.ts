@@ -73,15 +73,17 @@ describe("prepareRepo — remote session branch lifecycle", () => {
     expect(process.env.ORCHESTRA_BRANCH).toBe("feature/existing");
   });
 
-  test("creates a missing session branch from the trunk and pushes it to origin", async () => {
+  test("creates a missing session branch locally, without publishing it", async () => {
     const origin = setupOrigin();
     const { repoDir } = configureEnv(origin, "feature/brand-new");
 
     expect(await prepareRepo()).toBe(true);
     expect(sh(repoDir, ["branch", "--show-current"])).toBe("feature/brand-new");
-    // Branch published to origin at bootstrap so the developer can pull it.
+    // Deliberately NOT published at bootstrap. Opening a session used to write a branch to a shared
+    // repository before any work existed, including for sessions abandoned straight away. The push
+    // paths use `push -u origin HEAD:<branch>`, so origin gets it when there is something to send.
     const heads = execFileSync("git", ["ls-remote", "--heads", origin], { encoding: "utf8" });
-    expect(heads).toContain("refs/heads/feature/brand-new");
+    expect(heads).not.toContain("refs/heads/feature/brand-new");
     // Trunk detected for diff stats (REPO_BRANCH arrived as the session branch).
     expect(process.env.REPO_BRANCH).toBe("main");
   });

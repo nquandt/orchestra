@@ -456,6 +456,21 @@ async function pushManifestRepos(ctx: WorkerContext, reason: string): Promise<vo
  * deleted when the session ends, and commits that were never pushed go with it.
  */
 export async function autoPushIfEnabled(ctx: WorkerContext, reason = "session end"): Promise<void> {
+  // Never push to trunk unprompted, whatever the setting says.
+  //
+  // A session works directly on the branch it was started with, and nothing stops that being
+  // `main`. Combined with auto-push that is not "publish my feature branch", it is committing
+  // straight to trunk on every turn — no branch, no review, no pull request. Enabling a convenience
+  // setting must not silently opt someone into that, so the two are decided separately: an explicit
+  // Push branch still works, because then a human has said so.
+  if (ctx.cfg.autoPush && ctx.cfg.workBranch === ctx.cfg.trunkBranch) {
+    ctx.log(
+      `Auto-push is on, but this session works directly on ${ctx.cfg.trunkBranch} — refusing to push to trunk (${reason}). ` +
+        `Use "Push branch" if that is genuinely what you want.`,
+    );
+    return;
+  }
+
   if (ctx.cfg.autoPush) {
     await pushBranchIfChanged(ctx, reason);
     return;

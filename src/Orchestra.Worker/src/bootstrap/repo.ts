@@ -185,14 +185,15 @@ export async function prepareRepoAt(opts: PrepareRepoOptions): Promise<boolean> 
       }
     }
     if (createWorkBranch && workBranch) {
-      // Publish the new work branch right away so the developer can pull it
-      // between turns. Best-effort: the per-turn push will create it otherwise.
-      try {
-        execFileSync("git", ["push", "-u", "origin", workBranch], { cwd: repoDir, stdio: "ignore" });
-        bootLog(`Created and pushed origin/${workBranch}`);
-      } catch {
-        bootLog(`Could not push new branch ${workBranch} yet — first turn-boundary push will create it`);
-      }
+      // Created locally only. Publishing it here wrote to a shared remote before the session had
+      // produced anything — a branch appeared on everyone's repository the moment someone opened a
+      // session, even one they abandoned immediately.
+      //
+      // The original reason ("so the developer can pull it between turns") assumed the per-turn
+      // auto-push existed; that is now opt-in, so an eagerly published branch pointing at trunk has
+      // nothing to pull anyway. Both push paths use `push -u origin HEAD:<branch>`, which creates
+      // the remote branch when there is finally something to send.
+      bootLog(`Created local branch ${workBranch} — it reaches the remote on the first push`);
     }
     const sha = execFileSync("git", ["rev-parse", "--short", "HEAD"], {
       cwd: repoDir,

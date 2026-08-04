@@ -151,7 +151,32 @@ app.MapDefaultEndpoints();
 app.UseCors();
 // Static files must be served BEFORE auth middleware
 app.UseDefaultFiles();
-app.UseStaticFiles();
+// index.html must never be cached; everything else it references must be cached hard.
+//
+// Vite content-hashes every asset (index-NNjtvwNv.js), so those are immutable and safe to keep for
+// a year. index.html is the file that *names* those hashes, so a stale copy pins a browser to an
+// old bundle indefinitely — there is no expiry to wait out and no hash to bust. That is not
+// hypothetical: a deployed SPA fix was live on the server and invisible in the browser, and looked
+// for all the world like the fix not working.
+var staticFileOptions = new StaticFileOptions
+{
+    OnPrepareResponse = ctx =>
+    {
+        var headers = ctx.Context.Response.Headers;
+        var path = ctx.File.Name;
+        if (path.Equals("index.html", StringComparison.OrdinalIgnoreCase))
+        {
+            headers.CacheControl = "no-cache, no-store, must-revalidate";
+            headers.Pragma = "no-cache";
+            headers.Expires = "0";
+        }
+        else if (ctx.Context.Request.Path.StartsWithSegments("/assets"))
+        {
+            headers.CacheControl = "public, max-age=31536000, immutable";
+        }
+    },
+};
+app.UseStaticFiles(staticFileOptions);
 
 app.UseAuthentication();
 app.UseAuthorization();
@@ -187,7 +212,7 @@ PreferencesEndpoints.Map(app);
 AuditEndpoints.Map(app);
 
 // --- SPA fallback (single registration — duplicate causes AmbiguousMatchException → 500) ---
-app.MapFallbackToFile("index.html").AllowAnonymous();
+app.MapFallbackToFile("index.html", staticFileOptions).AllowAnonymous();
 
 // Explicit dashboard route aliases (prevents SPA 500s on direct deep-links)
 app.MapFallback("/jobs/{*rest}", async (HttpContext ctx) =>

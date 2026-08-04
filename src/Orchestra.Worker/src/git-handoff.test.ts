@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { composeHandoffSummaries, formatChangedFiles } from "./git-handoff.js";
+import { autoPushIfEnabled, composeHandoffSummaries, formatChangedFiles } from "./git-handoff.js";
 
 describe("formatChangedFiles", () => {
   test("formats name-status lines as bullets", () => {
@@ -60,5 +60,37 @@ describe("composeHandoffSummaries", () => {
     expect(summary).toContain("Fix chapter heading slugs");
     expect(prDescription).toContain("## Summary\nCompleted: Fix chapter heading slugs");
     expect(prDescription).toContain("Modified `content/ch1.md`");
+  });
+});
+
+describe("autoPushIfEnabled", () => {
+  /** Minimal context: enough for the branch decision, which happens before any git runs. */
+  function ctxWith(cfg: { autoPush: boolean; workBranch: string; trunkBranch: string }) {
+    const logs: string[] = [];
+    return {
+      logs,
+      ctx: {
+        cfg: { ...cfg, repoDir: "/nonexistent-repo", jobId: "job1", repos: [] },
+        log: (m: string) => logs.push(m),
+        emit: async () => {},
+      } as never,
+    };
+  }
+
+  test("refuses to push to trunk automatically, even when auto-push is on", async () => {
+    // Auto-push means "publish my work branch", never "commit straight to main". A session started
+    // on trunk works directly on it, so without this the convenience setting quietly turns into
+    // pushing to trunk every turn — no branch, no review, no PR.
+    const { ctx, logs } = ctxWith({ autoPush: true, workBranch: "main", trunkBranch: "main" });
+    await autoPushIfEnabled(ctx, "agent_end");
+    expect(logs.join(" | ")).toContain("refusing to push to trunk");
+  });
+
+  test("pushes a feature branch when auto-push is on", async () => {
+    // Reaches the real push path (and fails on the fake repo dir) rather than being refused —
+    // proving the trunk guard is not swallowing ordinary sessions.
+    const { ctx, logs } = ctxWith({ autoPush: true, workBranch: "feature/x", trunkBranch: "main" });
+    await autoPushIfEnabled(ctx, "agent_end").catch(() => {});
+    expect(logs.join(" | ")).not.toContain("refusing to push to trunk");
   });
 });
