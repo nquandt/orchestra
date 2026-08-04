@@ -128,6 +128,10 @@ jobs:
           ORCHESTRA_ENTRA_TENANT_ID: ${{ secrets.ORCHESTRA_ENTRA_TENANT_ID }}
           ORCHESTRA_SANDBOX_WORKER_MI_CLIENT_ID: ${{ secrets.ORCHESTRA_SANDBOX_WORKER_MI_CLIENT_ID }}
           ORCHESTRA_API_URL: ${{ secrets.ORCHESTRA_API_URL }}
+          # Must be passed, not defaulted: deploy.sh sends these to Bicep on every run, so omitting
+          # them here silently reverts a dedicated deployment to shared on the next CI deploy.
+          ORCHESTRA_TENANCY_MODE: ${{ secrets.ORCHESTRA_TENANCY_MODE }}
+          ORCHESTRA_TENANCY_TENANT_ID: ${{ secrets.ORCHESTRA_TENANCY_TENANT_ID }}
         run: bash .github/scripts/write-deploy-env.sh
 
       - name: Deploy
