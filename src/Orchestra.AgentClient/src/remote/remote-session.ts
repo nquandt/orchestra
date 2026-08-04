@@ -290,7 +290,17 @@ export class RemoteSession implements AgentSessionClient {
     }
 
     this.pushLog(`Attached to session ${sessionId}${info?.branch ? ` on ${info.branch}` : ""} — transcript rehydrated (${replayed} events)`);
-    this.transcript = { ...this.transcript, status: "running" };
+    // Keep whatever the replay established. "The session is alive" and "a turn is in flight" are
+    // different things, and only the second should block steering: consumers map transcript.status
+    // === "running" onto an in-flight turn and disable the composer on it. Overwriting the replayed
+    // status here made every attach look mid-turn, so re-opening a Paused or WaitingHuman session —
+    // exactly when a reply is wanted — left Send permanently disabled with no way to recover.
+    //
+    // With no events to replay there is no turn state to preserve, and the sandbox is starting the
+    // first turn, so "running" is right.
+    if (replayed === 0) {
+      this.transcript = { ...this.transcript, status: "running" };
+    }
     this.setPhase("connected");
     this.startStreaming();
   }

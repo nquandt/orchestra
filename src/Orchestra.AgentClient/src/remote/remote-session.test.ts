@@ -350,6 +350,52 @@ describe("RemoteSession", () => {
     session.dispose();
   });
 
+  test("attaching to a paused session keeps the replayed turn state, so steering stays possible", async () => {
+    // The regression: attach used to force status to "running" for any non-terminal session.
+    // Consumers treat "running" as "a turn is in flight" and disable the composer on it, so
+    // re-opening a paused session — precisely when a reply is wanted — left Send disabled for good.
+    const eventLog = [
+      { id: "p1", eventType: "turn_start", data: '{"type":"turn_start","turnId":1}' },
+      {
+        id: "p2",
+        eventType: "message_end",
+        data: '{"type":"message_end","turnId":1,"message":{"role":"assistant","content":[{"type":"text","text":"pong"}]}}',
+      },
+      { id: "p3", eventType: "agent_end", data: '{"type":"agent_end","turnCount":1,"needsHuman":false}' },
+    ];
+    const fetchImpl = (async (url: Parameters<typeof fetch>[0]) => {
+      const u = String(url);
+      if (u.endsWith("/api/sessions/jobP")) return Response.json({ id: "jobP", status: "Paused", branch: "main" });
+      if (u.endsWith("/api/sessions/jobP/event-log")) return Response.json(eventLog);
+      if (u.includes("/api/sessions/jobP/events")) return sseResponse("");
+      throw new Error(`unexpected fetch ${u}`);
+    }) as typeof fetch;
+
+    const session = new RemoteSession({ apiUrl: "http://api.test", token: "tok", jobId: "jobP", fetchImpl });
+    await session.start();
+    await new Promise((r) => setTimeout(r, 50));
+
+    expect(session.getTranscript().status).toBe("idle");
+    session.dispose();
+  });
+
+  test("attaching with nothing to replay still reports running, because the first turn is starting", async () => {
+    const fetchImpl = (async (url: Parameters<typeof fetch>[0]) => {
+      const u = String(url);
+      if (u.endsWith("/api/sessions/jobQ")) return Response.json({ id: "jobQ", status: "Provisioning", branch: "main" });
+      if (u.endsWith("/api/sessions/jobQ/event-log")) return Response.json([]);
+      if (u.includes("/api/sessions/jobQ/events")) return sseResponse("");
+      throw new Error(`unexpected fetch ${u}`);
+    }) as typeof fetch;
+
+    const session = new RemoteSession({ apiUrl: "http://api.test", token: "tok", jobId: "jobQ", fetchImpl });
+    await session.start();
+    await new Promise((r) => setTimeout(r, 50));
+
+    expect(session.getTranscript().status).toBe("running");
+    session.dispose();
+  });
+
   test("attach to an ended session replays history and reports ended without streaming", async () => {
     let sseCalls = 0;
     const fetchImpl = (async (url: Parameters<typeof fetch>[0]) => {
