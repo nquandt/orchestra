@@ -1,6 +1,6 @@
 # OpenSpec: The developer feedback loop — why a small change takes hours
 
-**Status:** Proposed — not started
+**Status:** Items 1-7 implemented 2026-08-04. Two new defects (8, 9) found *while* implementing.
 **Owner:** unassigned
 **Date:** 2026-08-04
 
@@ -133,6 +133,57 @@ session: one confused debugging round, then `docker rm -f` on 42 containers.
 **Proposed:** reap exited worker containers on provision, or allocate by probing
 for a free port rather than incrementing.
 
+### Defect 8 — a dev server can attach to the wrong application, silently *(found 2026-08-04)*
+
+Found while writing the Playwright suite for defect 5, which is the uncomfortable part: the fix for
+one feedback-loop defect introduced another, in the same session.
+
+The suite used Vite's default port (5173) with Playwright's `reuseExistingServer: true`. Another
+project on the machine already held that port. Playwright attached to it and ran the entire suite
+against **a different application**. Every assertion failed with `element(s) not found` — which is
+indistinguishable from "your feature is broken". Cost: about 30 minutes.
+
+The same trap is one command wide for a human: `bun run dev` defaults to 5173, Vite silently moves
+to the next free port when it is taken, and `TESTING-LOCALLY.md` had just been updated — in this
+session — to tell people to open 5173.
+
+This is the same class as defect 1: **the signal is routed somewhere that may not be what you
+think, and the failure message describes the symptom rather than the routing.**
+
+**Fixed:**
+- `strictPort: true` in `vite.config.ts` — a clash now fails loudly instead of relocating.
+- An identity preflight in `verify-local-stack.sh`, `verify-session-files.sh` and the Playwright
+  suite: each asserts `/api/health` reports `Orchestra.Api`, and the browser suite additionally
+  asserts the served document is the Orchestra SPA. Verified in both directions — the guards fire
+  against a decoy server and stay quiet against the real stack.
+- Playwright uses a dedicated port (5199) and never reuses an existing server.
+
+**The general rule this earns:** any check that talks to a port must assert *what answered*, not
+merely *that something answered*. Reachability is not identity.
+
+### Defect 9 — leaked sandboxes exhaust the Service Bus emulator, and the UI blames the stream
+
+Defect 7 identified port exhaustion from *exited* containers. There is a second, worse resource:
+every **running** sandbox holds a Service Bus emulator connection, and nothing reaps those, because
+a running sandbox is a live session that the API must not kill. Verification runs are the main
+source — each provisions sessions, and a run that fails partway leaves them live.
+
+Past the namespace quota, `POST /api/sessions/{id}/fs/request` fails with `ConnectionsQuotaExceeded
+for namespace sbemulatorns`. The browser reports:
+
+> The sandbox did not answer in time. It may have shut down, or the event stream may have dropped.
+
+Nothing shut down and no stream dropped. This message sent this session chasing a suspected SSE
+buffering bug in the Vite dev proxy — the wrong subsystem entirely — until the underlying API error
+was read directly. 17 sandboxes had leaked.
+
+**Fixed:** `scripts/reap-sandboxes.sh` (`--all --reset-bus`), and the symptom is now the first row
+of the troubleshooting table in `TESTING-LOCALLY.md`, naming the real cause.
+
+**Still open:** the misleading client message itself. `useSessionFs` reports a generic timeout
+because it only knows the reply never arrived; the actionable error existed at the API and was
+discarded. Worth a follow-up — it is defect 1 again, one layer up.
+
 ## Goals
 
 - A source change is provably good or bad **locally in under 60 seconds**.
@@ -175,9 +226,11 @@ Ordered by time-returned per unit of effort:
 
 ## Open questions
 
-- Is Windows a supported development platform for this repo? If yes, the
-  Windows-only failures are bugs. If no, say so in the README and stop paying the
-  ambiguity. This should be decided before item 3.
+- ~~Is Windows a supported development platform for this repo?~~ **Answered: yes.**
+  Stated in the README. The Windows-only failures were therefore bugs, and all
+  seven were real cross-platform defects rather than test noise — sandbox paths
+  built with the platform separator, and repo-relative paths keyed and
+  depth-counted on "/" but built with `\`. Fixed in 2f05df3.
 - Should CI run the local-stack regression on every PR, or only on merge? It
   currently runs on PRs (5m24s) and passed throughout this work, so it is not on
   the critical path — but it will be as the suite grows.

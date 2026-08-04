@@ -126,9 +126,9 @@ export function SessionFiles({
   });
 
   return (
-    <div className="flex h-full min-h-0 flex-col">
+    <div className="flex h-full min-h-0 flex-col" data-testid="session-files">
       <div className="flex items-center gap-1 border-b border-border px-2 py-1.5">
-        <TabButton active={tab === 'changes'} onClick={() => setTab('changes')}>
+        <TabButton active={tab === 'changes'} onClick={() => setTab('changes')} testId="tab-changes">
           Changes
           {latestChanges && latestChanges.files.length > 0 && (
             <span className="ml-1.5 rounded bg-muted px-1.5 py-0.5 text-[11px] tabular-nums text-muted-foreground">
@@ -136,7 +136,7 @@ export function SessionFiles({
             </span>
           )}
         </TabButton>
-        <TabButton active={tab === 'files'} onClick={() => setTab('files')}>
+        <TabButton active={tab === 'files'} onClick={() => setTab('files')} testId="tab-files">
           Files
         </TabButton>
         <div className="ml-auto flex items-center gap-1">
@@ -174,7 +174,7 @@ export function SessionFiles({
               <FileTreeView entries={entries} selected={selected} onSelect={setSelected} />
             )}
           </div>
-          <div className="min-w-0 flex-1 overflow-auto">
+          <div className="min-w-0 flex-1 overflow-auto" data-testid="file-pane">
             <FilePane
               path={selected}
               result={fileQuery.data ?? null}
@@ -191,15 +191,18 @@ export function SessionFiles({
 function TabButton({
   active,
   onClick,
+  testId,
   children,
 }: {
   active: boolean;
   onClick: () => void;
+  testId: string;
   children: React.ReactNode;
 }) {
   return (
     <button
       type="button"
+      data-testid={testId}
       onClick={onClick}
       className={cn(
         'flex items-center rounded px-2.5 py-1 text-sm transition-colors',
@@ -226,7 +229,7 @@ function ChangesPane({ changes }: { changes: SessionFs['changes'][number] | null
   const patches = splitPatchByFile(changes.diff);
 
   return (
-    <div className="min-h-0 flex-1 overflow-auto">
+    <div className="min-h-0 flex-1 overflow-auto" data-testid="changes-pane">
       <div className="border-b border-border px-3 py-2 text-sm text-muted-foreground">
         {changes.files.length} file{changes.files.length === 1 ? '' : 's'} changed
         {changes.truncated && ' — diff truncated; open Files to read the rest'}
@@ -244,7 +247,9 @@ function ChangesPane({ changes }: { changes: SessionFs['changes'][number] | null
           // Keyed by index: a patch's position in the turn is stable, and its text
           // can legitimately repeat across turns.
           <RenderBoundary key={i} label="diff">
-            <PatchDiff patch={patch} />
+            <div data-testid="patch-diff">
+              <PatchDiff patch={patch} />
+            </div>
           </RenderBoundary>
         ))
       )}

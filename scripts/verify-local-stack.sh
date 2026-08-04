@@ -153,6 +153,17 @@ if ! curl -fsS -o /dev/null "$API/health" 2>/dev/null; then
   exit 2
 fi
 
+# "Something answered" is not "Orchestra answered". A port on a dev machine can be held by an
+# entirely different project, and every assertion below would then fail against software that was
+# never meant to satisfy them — reporting a broken Orchestra when Orchestra is not even running.
+# This has already cost real time. Check identity, not just reachability.
+SERVICE=$(curl -fsS "$API/api/health" 2>/dev/null | jq -r '.service // empty' 2>/dev/null)
+if [ "$SERVICE" != "Orchestra.Api" ]; then
+  echo "  WRONG SERVICE  $API/api/health identifies as '${SERVICE:-<no service field>}', not Orchestra.Api."
+  echo "                 Something else is holding that port. Set API=<url> or free the port."
+  exit 2
+fi
+
 # The seed is what makes the principals deterministic; without it every identity assertion is
 # meaningless and the first request would silently make itself the tenant owner.
 if [ "$(curl -s "${OWNER[@]}" "$API/api/me" | jq -r '.teams | length' 2>/dev/null)" = "0" ]; then

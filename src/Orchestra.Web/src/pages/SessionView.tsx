@@ -461,6 +461,7 @@ function SessionView({ sessionId }: { sessionId: string }) {
             <Button
               size="sm"
               variant={showFiles ? 'secondary' : 'ghost'}
+              data-testid="toggle-files"
               onClick={() => {
                 const next = !showFiles;
                 setShowFiles(next);
@@ -486,7 +487,7 @@ function SessionView({ sessionId }: { sessionId: string }) {
       )}
 
       <div className="flex min-h-0 flex-1 gap-3">
-        <div className="flex min-w-0 flex-1 flex-col">
+        <div className="flex min-w-0 flex-1 flex-col" data-testid="session-transcript">
       <Thread
         messages={transcript.messages}
         showLogs={showLogs}

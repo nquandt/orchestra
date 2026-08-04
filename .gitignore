@@ -39,3 +39,7 @@ Thumbs.db
 .azure
 infra/baseline/what-if-*.txt
 infra/baseline/*-20*.json
+
+# Playwright artefacts — traces and screenshots from local e2e runs.
+src/Orchestra.Web/test-results/
+src/Orchestra.Web/playwright-report/

@@ -46,6 +46,16 @@ jqr()  { jq -r "$1" 2>/dev/null; }
 
 command -v jq >/dev/null || { echo "jq is required" >&2; exit 1; }
 
+# Identity, not just reachability — another project holding :5013 would make every assertion below
+# fail against software that never claimed to satisfy them. See the same guard in
+# verify-local-stack.sh.
+SERVICE=$(curl -fsS "$API/api/health" 2>/dev/null | jqr '.service // empty')
+if [ "$SERVICE" != "Orchestra.Api" ]; then
+  echo "  WRONG SERVICE  $API/api/health identifies as '${SERVICE:-<unreachable>}', not Orchestra.Api." >&2
+  echo "                 Is the stack up (./dev.sh), and is something else holding that port?" >&2
+  exit 2
+fi
+
 # Ask the sandbox something and wait for the matching fs_result to land in the event log.
 # This is exactly what the browser does, minus the SSE push: post, then correlate on requestId.
 fs_request() {

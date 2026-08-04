@@ -51,6 +51,14 @@ export default defineConfig({
   },
   server: {
     port: parseInt(process.env.PORT || '5173'),
+    // Refuse to start rather than silently move to the next free port. 5173 is *every* Vite
+    // project's default, so on a machine running more than one, the default behaviour hands you a
+    // dev server on a port you did not ask for — or, worse, leaves an unrelated app answering on
+    // the port the docs told you to open. Both present as "my change did nothing". Fail loudly and
+    // set PORT to pick another. Note 5173 is also the registered Entra redirect URI
+    // (spec/security.md), so a different port breaks MSAL sign-in — it is fine on the local stack,
+    // which uses header auth.
+    strictPort: true,
     host: true,
     allowedHosts: true,
     proxy: {

@@ -156,6 +156,9 @@ export function FileTreeView({
             type="button"
             onClick={() => (node.isDir ? toggle(node.path) : onSelect(node.path))}
             title={node.path}
+            // Addressable by path so the Playwright suite can open a known fixture file
+            // without depending on tree ordering or indentation.
+            data-testid={`file-tree-node-${node.path}`}
             className={cn(
               'flex w-full items-center gap-1 rounded px-1 py-0.5 text-left text-[13px] hover:bg-muted',
               selected === node.path && 'bg-muted font-medium',
@@ -188,5 +191,5 @@ export function FileTreeView({
       );
     });
 
-  return <div className="py-1">{renderNodes(tree, 0)}</div>;
+  return <div className="py-1" data-testid="file-tree">{renderNodes(tree, 0)}</div>;
 }

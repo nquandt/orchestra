@@ -75,6 +75,14 @@ compose stack is using — only the SPA is served from your working tree.
 Rebuild the API image only when you change `.cs` code, or to confirm the *bundled* SPA is right
 before pushing.
 
+> **If `bun run dev` refuses to start, that is deliberate.** 5173 is *every* Vite project's default
+> port, so on a machine running more than one it is routinely taken. The config sets
+> `strictPort`, so a clash fails immediately instead of silently moving to 5174 — or, worse,
+> leaving an unrelated app answering on the port this page told you to open. That exact confusion
+> cost half an hour of this repo's time. Use `PORT=5177 bun run dev` to pick another. Note 5173 is
+> also the registered Entra redirect URI (`spec/security.md`), so a different port breaks MSAL
+> sign-in — irrelevant on the local stack, which uses header auth.
+
 ### The automated check (run this first)
 
 There are two tiers. Run the fast one constantly; run the full one before you push.
@@ -252,12 +260,14 @@ docker logs orchestra-worker-<jobid>    # a specific sandbox
 | Agent gets 401 on every call | `Orchestra__JobToken__SigningKey` must be **identical** on `api` and `processor` |
 | Worker cannot reach `api`/`servicebus-emulator` | `Sandbox__Docker__Network` must name the compose network |
 | API "unhealthy", no clear error | Usually memory — SQL Server got OOM-killed. Check `docker stats` |
+| **"The sandbox did not answer in time"** in the file explorer, on a session that is plainly Running | Almost always **leaked sandboxes**, not a dropped stream. Each running worker holds a Service Bus emulator connection; past the namespace quota, `fs/request` fails with `ConnectionsQuotaExceeded` and the UI reports a generic timeout. Run `bash scripts/reap-sandboxes.sh --all --reset-bus`. Confirm with `docker ps --filter name=orchestra-worker- \| wc -l` |
+| A UI change does nothing, or the page looks like a different app | Something else is on the dev port. 5173 is every Vite project's default; `strictPort` now makes a clash fail loudly, but check what you actually opened. `curl -s localhost:5013/api/health` must report `Orchestra.Api` |
 
 Full reset:
 
 ```bash
 docker compose down -v --remove-orphans
-docker ps -aq --filter 'name=orchestra-worker-' | xargs -r docker rm -f
+bash scripts/reap-sandboxes.sh --all
 ./dev.sh
 ```
 
