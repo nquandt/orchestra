@@ -7,7 +7,7 @@ import {
   type RemoteSession,
   type TranscriptState,
 } from '@orchestra/agent-client/remote';
-import { Bot, Calendar, GitBranch, GitPullRequest, MessageSquare, Package, Plus, Share2, Square, UploadCloud } from 'lucide-react';
+import { Bot, Calendar, GitBranch, GitPullRequest, Loader2, MessageSquare, Package, Plus, Share2, Square, UploadCloud } from 'lucide-react';
 import { getAccessToken, localDevAuthHeaders } from '../auth/msalConfig';
 import {
   addSessionRepo,
@@ -124,6 +124,29 @@ function SessionView({ sessionId }: { sessionId: string }) {
   const owner = isOwner(meta);
   const hasRepo = !!meta?.repoUrl;
 
+  /**
+   * Why the composer is unavailable, in the user's terms.
+   *
+   * "Running" is a *lifecycle* status — the sandbox exists — and it turns green well before the
+   * agent can accept a message. Meanwhile the composer is disabled by `isRunning`, which is a
+   * *turn* state. Two different clocks, one green badge, and a text box that silently refuses
+   * input: the previous UI gave no way to tell "still starting" from "the agent is thinking" from
+   * "you are a viewer", so a perfectly healthy session looked broken.
+   */
+  const phase: 'ended' | 'viewer' | 'preparing' | 'starting' | 'working' | 'needs_human' | 'ready' =
+    !meta ? 'preparing'
+    : !maySteer ? 'viewer'
+    : !active ? 'ended'
+    : meta.status === 'Queued' || meta.status === 'Provisioning' ? 'preparing'
+    : transcript.status === 'needs_human' ? 'needs_human'
+    // Running with nothing said yet means the worker has not attached — the sandbox is up but the
+    // agent is not listening. Distinguishing this from a turn in progress is the whole point.
+    : transcript.status === 'running'
+      ? (transcript.messages.some((m) => m.role === 'assistant' || m.role === 'user') ? 'working' : 'starting')
+      : 'ready';
+
+  const busy = phase === 'preparing' || phase === 'starting' || phase === 'working';
+
   // Registry repos not already in the session — candidates for mid-session add.
   const sessionRepoUrls = new Set([
     ...(meta?.repoUrl ? [meta.repoUrl.toLowerCase()] : []),
@@ -229,6 +252,19 @@ function SessionView({ sessionId }: { sessionId: string }) {
       <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-border pb-2">
         <h1 className="font-mono text-sm font-semibold">{sessionId.slice(0, 12)}</h1>
         {meta && <SessionStatusBadge status={meta.status} />}
+        {/* The lifecycle badge goes green as soon as the sandbox exists, which is earlier than the
+            agent can take a message. Without this the only symptom of "not ready yet" is a text box
+            that refuses to work. */}
+        {busy && (
+          <span className="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
+            <Loader2 className="size-3.5 animate-spin" />
+            {phase === 'preparing'
+              ? 'Preparing sandbox…'
+              : phase === 'starting'
+                ? 'Connecting agent…'
+                : 'Agent working…'}
+          </span>
+        )}
         {meta && <VisibilityBadge visibility={meta.visibility} />}
         {/* `read-only` is the viewer's cue that the missing controls below are
             missing on purpose rather than broken. */}
@@ -412,24 +448,28 @@ function SessionView({ sessionId }: { sessionId: string }) {
         onSend={handleSend}
         canSend={active && maySteer}
         composerPlaceholder={
-          !maySteer
-            ? 'Read-only — ask the owner for collaborator access'
-            : !active
-              ? 'Session ended'
-              : transcript.status === 'needs_human'
-                ? 'Agent needs your input — reply to continue…'
-                : 'Message the agent…'
+          {
+            viewer: 'Read-only — ask the owner for collaborator access',
+            ended: 'Session ended',
+            preparing: 'Preparing the sandbox…',
+            starting: 'Waiting for the agent to connect…',
+            working: 'Agent is working…',
+            needs_human: 'Agent needs your input — reply to continue…',
+            ready: 'Message the agent…',
+          }[phase]
         }
         composerNote={
-          !meta
-            ? 'Loading session…'
-            : !maySteer
-              ? 'Shared with you as a viewer — you can read this transcript but not steer it'
-              : !active
-                ? 'Session ended — transcript is read-only'
-                : transcript.status === 'needs_human'
-                  ? 'Agent is waiting for your answer'
-                  : 'Send a message to the agent'
+          {
+            viewer: 'Shared with you as a viewer — you can read this transcript but not steer it',
+            ended: 'Session ended — transcript is read-only',
+            // Says why the box is unavailable and that it is temporary, rather than leaving a
+            // disabled control to be read as a bug.
+            preparing: 'Preparing the sandbox — you can send a message once the agent is ready',
+            starting: 'Sandbox is up; waiting for the agent to connect — you can send a message once it is ready',
+            working: 'Agent is working — you can send a message when it finishes this turn',
+            needs_human: 'Agent is waiting for your answer',
+            ready: 'Send a message to the agent',
+          }[phase]
         }
         empty={
           meta && !active
