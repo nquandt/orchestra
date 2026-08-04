@@ -243,6 +243,23 @@ async function runWorkflowSteps(
       repoDir,
       env,
       onOutput: (chunk, stream) => {
+        // Forward to the console when nobody is listening for events.
+        //
+        // Without this a step's output vanished: `executeStep` pipes stdout and
+        // stderr so it can turn them into events, and `orca pipeline run` passes
+        // no `onEvent`, so the events went nowhere. A failing CI step printed
+        // exactly one line — `[fail] test-ts exited 1` — and *nothing* about which
+        // test failed or why. Diagnosing a red build meant re-running the step by
+        // hand somewhere else and hoping it reproduced.
+        //
+        // A TUI that renders output itself still passes `onEvent` and is
+        // unaffected; this only restores the behaviour a plain shell caller
+        // already assumes it has.
+        if (!onEvent) {
+          if (stream === "stderr") console.error(chunk);
+          else console.log(chunk);
+          return;
+        }
         emitPipelineEvent(onEvent, {
           type: "pipeline.step.output",
           workflow: workflowName,
