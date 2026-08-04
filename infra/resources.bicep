@@ -6,6 +6,9 @@ param tags object = {
   managedBy: 'bicep'
 }
 
+@description('Create role assignments. False when the deployer lacks roleAssignments/write (CI).')
+param manageRbacAssignments bool = true
+
 var resourceToken = uniqueString(resourceGroup().id)
 
 resource managedIdentity 'Microsoft.ManagedIdentity/userAssignedIdentities@2023-01-31' = {
@@ -23,7 +26,11 @@ resource containerRegistry 'Microsoft.ContainerRegistry/registries@2023-07-01' =
   tags: tags
 }
 
-resource caeMiRoleAssignment 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
+// Gated like every other role assignment: an owner-run deploy creates it, and later CI runs skip it
+// rather than failing with "does not have permission to perform
+// 'Microsoft.Authorization/roleAssignments/write'". Ungating this is what forced the CI principal to
+// hold User Access Administrator.
+resource caeMiRoleAssignment 'Microsoft.Authorization/roleAssignments@2022-04-01' = if (manageRbacAssignments) {
   name: guid(containerRegistry.id, managedIdentity.id, subscriptionResourceId('Microsoft.Authorization/roleDefinitions', '7f951dda-4ed3-4680-a7ca-43fe172d538d'))
   scope: containerRegistry
   properties: {

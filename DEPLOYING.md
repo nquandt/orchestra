@@ -115,9 +115,26 @@ none of its own and no protection rules), so there is one place to change them, 
 az group create -n <new-rg> -l <region>
 ```
 
-**Then grant the CI service principal Contributor on the new group.** This is the step most easily
-missed: the principal behind `AZURE_CLIENT_ID` has rights on the *old* resource group, and nothing
-about creating a new one carries them over. Without it CI's first run fails after login.
+**Then grant the CI service principal Contributor *and* User Access Administrator on the new group.**
+This is the step most easily missed: the principal behind `AZURE_CLIENT_ID` has rights on the *old*
+resource group, and nothing about creating a new one carries them over. Without it CI's first run
+fails after login.
+
+> **Contributor is enough as of 2026-08, but only just.** Originally it was not: `manageRbacAssignments`
+> gated only `worker_roles` and `orchestra_rbac`, while the **AcrPull** assignment in
+> `infra/resources.bicep` and the `keyvault`/`messaging`/`storage` role modules were **ungated**. Every
+> deploy therefore attempted `Microsoft.Authorization/roleAssignments/write`, and CI died with:
+>
+> ```
+> InvalidTemplateDeployment: Authorization failed for template resource … of type
+> 'Microsoft.Authorization/roleAssignments' … does not have permission to perform action
+> 'Microsoft.Authorization/roleAssignments/write'
+> ```
+>
+> The old resource group grants its CI principal User Access Administrator as well, which is why this
+> never surfaced there. Those assignments are now gated on the same flag, so CI needs Contributor
+> only. **If you add a new role assignment to the templates, gate it** — otherwise you silently
+> reintroduce the requirement for a privileged CI principal.
 
 ```bash
 # The object id of the SP behind the AZURE_CLIENT_ID secret
@@ -190,8 +207,22 @@ that account.** Two things in this deploy assign roles, and a CI service princip
   owner)".
 
 This is why the local-first order is not just convenient, it is the intended split. After this run,
-`auto` finds the Contributor assignment and resolves to **false**, so CI will not attempt role
-assignments on subsequent deploys. The design already anticipates exactly this handover.
+`auto` finds the Contributor assignment and resolves to **false**.
+
+> **Two things about this flag are worth knowing.**
+>
+> It now gates *every* role assignment — `resources.bicep`'s AcrPull and the keyvault/messaging/storage
+> modules were added in 2026-08, having previously been unconditional (§2). Keep it that way.
+>
+> And the `auto` detection is **wrong on Git Bash without `MSYS_NO_PATHCONV=1`**: the `--scope`
+> argument gets rewritten to a Windows path, the lookup finds nothing, and `auto` resolves to `true`
+> — so a local deploy attempts RBAC where CI would skip it. Fixed in `deploy.sh`, but it explains why
+> a local run and a CI run of the same commit could take different paths. To reproduce CI's path
+> deliberately:
+>
+> ```bash
+> ORCHESTRA_MANAGE_RBAC_ASSIGNMENTS=false ./deploy.sh --infra
+> ```
 
 **Subscription Owner is not enough for `--job-token-key`.** Bicep grants *Key Vault Secrets User* to
 the managed identities and nothing else; the operator's data-plane grant on the old vault was made

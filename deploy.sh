@@ -225,7 +225,10 @@ step_infra() {
     if [ -n "$MI_CLIENT_ID" ]; then
       MI_PRINCIPAL_ID=$(az identity list -g "$RG" \
         --query "[?clientId=='$MI_CLIENT_ID'].principalId" -o tsv 2>/dev/null | head -1)
-      if [ -n "$MI_PRINCIPAL_ID" ] && az role assignment list \
+      # MSYS_NO_PATHCONV: on Git Bash the leading-slash scope is rewritten to a Windows path
+      # (C:/Program Files/Git/subscriptions/...), the lookup silently finds nothing, and `auto`
+      # wrongly resolves to true — so a local deploy attempts RBAC that CI would skip.
+      if [ -n "$MI_PRINCIPAL_ID" ] && MSYS_NO_PATHCONV=1 az role assignment list \
         --scope "/subscriptions/$SUBSCRIPTION/resourceGroups/$RG" \
         --assignee "$MI_PRINCIPAL_ID" \
         --role "Contributor" \

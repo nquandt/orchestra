@@ -61,6 +61,7 @@ module resources 'resources.bicep' = {
   params: {
     location: location
     tags: tags
+    manageRbacAssignments: manageRbacAssignments
   }
 }
 
@@ -71,7 +72,7 @@ module keyvault 'keyvault/keyvault.module.bicep' = {
   }
 }
 
-module keyvault_roles 'keyvault-roles/keyvault-roles.module.bicep' = {
+module keyvault_roles 'keyvault-roles/keyvault-roles.module.bicep' = if (manageRbacAssignments) {
   name: 'keyvault-roles'
   params: {
     keyvault_outputs_name: keyvault.outputs.name
@@ -88,7 +89,7 @@ module messaging 'messaging/messaging.module.bicep' = {
   }
 }
 
-module messaging_roles 'messaging-roles/messaging-roles.module.bicep' = {
+module messaging_roles 'messaging-roles/messaging-roles.module.bicep' = if (manageRbacAssignments) {
   name: 'messaging-roles'
   params: {
     location: location
@@ -128,7 +129,7 @@ module storage 'storage/storage.module.bicep' = {
   }
 }
 
-module storage_roles 'storage-roles/storage-roles.module.bicep' = {
+module storage_roles 'storage-roles/storage-roles.module.bicep' = if (manageRbacAssignments) {
   name: 'storage-roles'
   params: {
     location: location
