@@ -24,6 +24,7 @@ export {
 } from "./discovered-spec.ts";
 export { loadPipelineSpec, tryLoadPipelineSpec, discoverPipelineFile, discoverValidateScript } from "./load.ts";
 export { getContextDefinition, getProvidedCapabilities, resolveContext } from "./context.ts";
+export { capabilityCommand, commandExists, isCapabilityAvailable, missingCapabilities } from "./capabilities.ts";
 export {
   provisionCapabilities,
   provisionPipeline,

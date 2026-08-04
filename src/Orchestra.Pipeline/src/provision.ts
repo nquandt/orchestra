@@ -60,19 +60,38 @@ function dotnetInstallScript(toolsDir: string, version?: string): string {
 }
 
 function nodeInstallScript(toolsDir: string, version?: string): string {
-  const major = (version ?? "22").split(".")[0] ?? "22";
+  const requested = (version ?? "22").trim();
+  const major = requested.split(".")[0] || "22";
+  // An exact `x.y.z` is honoured as given. Anything looser resolves to the newest release in that
+  // major line, because `v${major}.0.0` is a *specific early release* rather than "the latest 22":
+  // asking for "22.11" used to fetch 22.0.0, and a major whose .0.0 tarball has been pulled 404s
+  // outright. nodejs.org publishes `latest-v${major}.x/` for exactly this.
+  const exact = /^\d+\.\d+\.\d+$/.test(requested);
   const installDir = join(toolsDir, "node");
   return [
+    `set -e`,
     `ARCH="$(uname -m)"`,
     `case "$ARCH" in`,
     `  x86_64|amd64) NODE_ARCH=x64 ;;`,
     `  aarch64|arm64) NODE_ARCH=arm64 ;;`,
     `  *) echo "unsupported arch: $ARCH" >&2; exit 1 ;;`,
     `esac`,
-    `NODE_VERSION="${major}"`,
-    `curl -fsSL "https://nodejs.org/dist/v${major}.0.0/node-v${major}.0.0-linux-$NODE_ARCH.tar.xz" -o /tmp/node.tar.xz`,
+    exact
+      ? `NODE_URL="https://nodejs.org/dist/v${requested}/node-v${requested}-linux-$NODE_ARCH.tar.xz"`
+      : [
+          `BASE="https://nodejs.org/dist/latest-v${major}.x"`,
+          // SHASUMS256.txt names every artefact for the release, so it doubles as the version index.
+          `NODE_FILE="$(curl -fsSL "$BASE/SHASUMS256.txt" | grep -oE "node-v[0-9]+\\.[0-9]+\\.[0-9]+-linux-$NODE_ARCH\\.tar\\.xz" | head -1)"`,
+          `if [ -z "$NODE_FILE" ]; then echo "could not resolve latest node ${major}.x for $NODE_ARCH" >&2; exit 1; fi`,
+          `NODE_URL="$BASE/$NODE_FILE"`,
+        ].join("\n"),
+    `echo "installing node from $NODE_URL"`,
+    `curl -fsSL "$NODE_URL" -o /tmp/node.tar.xz`,
     `mkdir -p "${installDir}"`,
     `tar -xJf /tmp/node.tar.xz -C "${installDir}" --strip-components=1`,
+    // npm ships inside the tarball; if it is missing the install is broken and silence here becomes
+    // an agent burning turns on "npm: command not found".
+    `test -x "${installDir}/bin/npm" || { echo "node installed but npm is missing" >&2; exit 1; }`,
   ].join("\n");
 }
 
@@ -166,6 +185,8 @@ export interface ProvisionPipelineResult {
   skipped: boolean;
   message?: string;
   env: NodeJS.ProcessEnv;
+  /** Capabilities the repo needs, so callers can verify they actually resolve afterwards. */
+  capabilities?: string[];
 }
 
 /**
@@ -235,9 +256,10 @@ export async function provisionPipeline(
       skipped: false,
       message: `Provisioned capabilities for ${label} (context=${context})`,
       env,
+      capabilities: [...provided],
     };
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
-    return { success: false, exitCode: 1, skipped: false, message, env: process.env };
+    return { success: false, exitCode: 1, skipped: false, message, env: process.env, capabilities: [...provided] };
   }
 }
