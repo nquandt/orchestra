@@ -12,8 +12,11 @@ name: Local stack regression
 #     in ways the unit tests cannot see
 #
 # NOT run on every PR. The dominant cost is building the API image (a full SPA build), not the
-# assertions, so splitting the regression into a "fast" subset would save very little for a real loss
-# of coverage. One thorough run beats two partial ones here.
+# assertions, so splitting the regression into a "fast" subset would save very little HERE — the
+# image build is paid either way. That is why `scripts/verify-fast.sh` exists for the local inner
+# loop but is not a CI job: it needs the same stack this job spends its time building, so running
+# it separately would double the expensive part to save seconds of the cheap part. In CI, the
+# thorough run is the right one.
 
 on:
   schedule:
@@ -28,10 +31,15 @@ on:
       - 'dev.sh'
       - 'scripts/seed-local-stack.sh'
       - 'scripts/verify-local-stack.sh'
+      - 'scripts/verify-session-files.sh'
       - 'src/Orchestra.Api/Dockerfile'
       - 'src/Orchestra.Processor/Dockerfile'
       - 'src/Orchestra.Worker/Dockerfile'
       - '.github/workflows/local-stack.yml'
+      # The SPA and its browser cover. Added 2026-08-04: this workflow is the only place a
+      # rendering regression can be caught, and until now a pure UI change triggered nothing here
+      # — which is precisely how four file-explorer bugs reached a human instead of a test.
+      - 'src/Orchestra.Web/**'
 
 permissions:
   contents: read
@@ -76,6 +84,43 @@ jobs:
         # The script exits non-zero with the failure count, so this step is the gate.
         run: bash scripts/verify-local-stack.sh
 
+      # Also never run in CI before 2026-08-04, despite being the script that caught the
+      # provisioning-status bug. It needs the same live stack, so it belongs here rather than in a
+      # job that would have to build the API image a second time.
+      - name: Run the session-files regression
+        run: bash scripts/verify-session-files.sh
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 'latest'
+
+      - name: Install JS workspace
+        run: bun install --frozen-lockfile
+
+      - name: Install Playwright chromium
+        # working-directory, not `bunx --cwd`: bunx has no --cwd flag and silently treats the path
+        # as a package name to fetch from GitHub, which 404s. Verified locally before committing.
+        working-directory: src/Orchestra.Web
+        run: bunx playwright install --with-deps chromium
+
+      # Browser cover for the session view. Four bugs in the file explorer were invisible to both
+      # unit tests and the 25-assertion API script above, and appeared only on a real page — so
+      # this is the only step here that can see a rendering regression. It starts its own Vite dev
+      # server on a dedicated port and proxies /api to the compose stack, which means it does NOT
+      # need the SPA baked into the API image.
+      - name: Browser cover (Playwright)
+        run: bun run --cwd src/Orchestra.Web e2e
+
+      - name: Upload Playwright artefacts on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-traces
+          path: src/Orchestra.Web/test-results/
+          retention-days: 7
+          if-no-files-found: ignore
+
       - name: Diagnostics on failure
         if: failure()
         run: |
@@ -99,4 +144,6 @@ jobs:
         if: always()
         run: |
           docker compose down -v --remove-orphans || true
-          docker ps -aq --filter 'name=orchestra-worker-' | xargs -r docker rm -f || true
+          # --all: the Playwright and session-files runs above leave RUNNING sandboxes behind when
+          # they fail, and each holds a Service Bus emulator connection as well as a host port.
+          bash scripts/reap-sandboxes.sh --all || true

@@ -24,6 +24,13 @@
 # and any run that fails partway leaves its sessions live. Run this after a failed one.
 set -uo pipefail
 
+# Docker's `name=` filter is a regex against the FULL container name, which begins with "/", so the
+# correctly-anchored filter is `^/orchestra-worker-`. Under Git Bash that leading slash triggers
+# MSYS path conversion: the argument arrives at docker as a Windows path, matches nothing, and the
+# script cheerfully reports "no matching containers" and "0 remaining" while sandboxes pile up.
+# A cleanup tool that lies about having cleaned up is worse than one that fails, so: no conversion.
+export MSYS_NO_PATHCONV=1
+
 ALL=0
 RESET_BUS=0
 for arg in "$@"; do

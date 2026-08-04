@@ -64,6 +64,15 @@ workflows:
         run: ./scripts/test-ts.sh
         needs: [bun, typecheck-ts]
 
+      # The SPA's own unit tests. These ran NOWHERE in CI until 2026-08-04: test-ts.sh covers the
+      # six bun-test packages and Orchestra.Web uses vitest, so its suite — including the tests
+      # written for the session file explorer — was never executed by any gate. The image build
+      # typechecks the SPA (`bun run build` = typecheck && bundle), so type errors were caught;
+      # behaviour was not. Seconds, no stack required.
+      - id: test-web
+        run: bun run --cwd src/Orchestra.Web test
+        needs: [bun, install-js]
+
       - id: test
         run: dotnet test tests/Orchestra.Shared.Tests/Orchestra.Shared.Tests.csproj -c Debug --verbosity minimal
         needs: [dotnet]
