@@ -9,10 +9,33 @@ const COMMAND_FOR_CAPABILITY: Record<string, string> = {
   rust: "cargo",
 };
 
-/** `path` overrides the lookup PATH — pass the provisioned env's PATH so
- * capabilities installed into toolsDir (e.g. dotnet) count as available. */
+/**
+ * Bun ships a `node` shim on an internal fallback path and `Bun.which` finds it.
+ *
+ * `/usr/local/bun-node-fallback-bin/node` is bun pretending to be node. It is not
+ * on the shell's PATH, so a real command in a real shell never sees it — but
+ * `Bun.which("node")` returns it happily, and that answer is a lie for our
+ * purposes: it made provisioning conclude node was already installed, skip the
+ * install, *also* drop npm from the required set on the grounds that "npm ships
+ * with node", and then report success. The agent's next `npm install` died with
+ * "command not found" and there was no provisioning log to explain why.
+ *
+ * The shim is also not a substitute: it provides no npm, no npx, and no
+ * node_modules resolution for a repo that wants them.
+ */
+const BUN_NODE_FALLBACK = "bun-node-fallback-bin";
+
+/**
+ * Is this command actually runnable by a shell?
+ *
+ * `path` overrides the lookup PATH — pass the provisioned env's PATH so
+ * capabilities installed into toolsDir (e.g. dotnet) count as available.
+ */
 export function commandExists(command: string, path?: string): boolean {
-  return Bun.which(command, path ? { PATH: path } : undefined) !== null;
+  const found = Bun.which(command, path ? { PATH: path } : undefined);
+  if (found === null) return false;
+  // Normalize separators so the check holds if this ever runs on Windows.
+  return !found.replace(/\\/g, "/").includes(`/${BUN_NODE_FALLBACK}/`);
 }
 
 export function capabilityCommand(name: string): string | null {

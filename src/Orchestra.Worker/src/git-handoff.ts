@@ -414,7 +414,7 @@ async function pushManifestRepos(ctx: WorkerContext, reason: string): Promise<vo
         const message = await buildCommitMessage(ctx);
         ctx.log(`Repo ${repo.name}: committing ${status.split("\n").length} changed file(s) (${reason})`);
         gitAt(dir, ["add", "-A"]);
-        gitAt(dir, ["commit", "-m", message]);
+        gitAt(dir, ["commit", "--no-gpg-sign", "-m", message]);
       }
 
       const head = gitAt(dir, ["rev-parse", "HEAD"]);
@@ -535,7 +535,7 @@ export async function pushBranchIfChanged(ctx: WorkerContext, reason = "session 
       const message = await buildCommitMessage(ctx);
       ctx.log(`Committing ${status.split("\n").length} changed file(s) before push (${reason})`);
       git(ctx, ["add", "-A"]);
-      git(ctx, ["commit", "-m", message]);
+      git(ctx, ["commit", "--no-gpg-sign", "-m", message]);
     }
 
     const head = git(ctx, ["rev-parse", "HEAD"]);
