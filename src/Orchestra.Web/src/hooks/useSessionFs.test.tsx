@@ -138,6 +138,37 @@ describe('useSessionFs', () => {
     expect(result.current.changes).toHaveLength(2);
   });
 
+  test('resolves a reply whose top-level type was stripped en route', async () => {
+    // The exact shape that shipped broken: the SSE writer skips stamping the
+    // event type when the payload already contains `"type":` anywhere, and every
+    // fs_list entry carries its own. The reply arrived with no outer type, was
+    // not recognised, and the request hung for the full timeout with the answer
+    // already in hand.
+    requestSessionFs.mockResolvedValue({ requestId: 'req-9', op: 'fs_list' });
+    const { result } = renderHook(() => useSessionFs('sess-1'));
+
+    let pending!: Promise<api.FsResult>;
+    await act(async () => {
+      pending = result.current.request('fs_list', { path: '' });
+    });
+
+    act(() => {
+      result.current.deliver({
+        // NOTE: no top-level `type` — this is the bug being pinned.
+        requestId: 'req-9',
+        op: 'fs_list',
+        ok: true,
+        entries: [
+          { path: 'src', name: 'src', type: 'dir' },
+          { path: 'src/a.ts', name: 'a.ts', type: 'file' },
+        ],
+      });
+    });
+
+    const resolved = await pending;
+    expect(resolved.ok).toBe(true);
+  });
+
   test('ignores unrelated events on the shared stream', () => {
     const { result } = renderHook(() => useSessionFs('sess-1'));
     act(() => result.current.deliver({ type: 'message_end', message: { role: 'assistant' } }));

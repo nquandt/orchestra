@@ -124,6 +124,15 @@ else
   echo "$LIST" | jq -e '[.entries[] | select(.path==".git" or (.path|startswith(".git/")))] | length == 0' >/dev/null 2>&1 \
     && ok ".git is not exposed" \
     || no ".git is not exposed" "$LIST"
+
+  # The browser dispatches on the top-level `type`, and the SSE writer only stamps one onto a
+  # payload that does not already contain the substring `"type":` anywhere. Every fs_list entry
+  # carries its own `type`, so the outer one was skipped and every reply was dropped client-side
+  # while the data sat in the frame. The worker now sets it explicitly. Assert it survives, because
+  # nothing else in this script would notice: the API-level checks above read the payload directly.
+  echo "$LIST" | jq -e '.type == "fs_result"' >/dev/null 2>&1 \
+    && ok "fs_result carries a top-level type the browser can dispatch on" \
+    || no "fs_result carries a top-level type" "type=$(echo "$LIST" | jqr '.type')"
 fi
 
 echo ""

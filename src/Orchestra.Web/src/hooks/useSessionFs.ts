@@ -58,6 +58,16 @@ export function useSessionFs(sessionId: string): SessionFs {
     (record: Record<string, unknown>) => {
       const type = String(record.type ?? record.eventType ?? '');
 
+      // A reply is identified by shape as well as by name. The SSE writer only
+      // stamps the event type onto a payload that does not already contain the
+      // substring `"type":`, and an fs_list result contains one per directory
+      // entry — so the outer type went missing and every reply was silently
+      // dropped here while the data sat in the frame. The worker now names the
+      // type explicitly; this second check means a payload that loses its type
+      // again still resolves its request instead of hanging for 20 seconds.
+      const looksLikeReply =
+        typeof record.requestId === 'string' && typeof record.ok === 'boolean';
+
       if (type === 'fs_changes') {
         const summary: FsChanges = {
           files: Array.isArray(record.files) ? (record.files as FsChanges['files']) : [],
@@ -73,7 +83,7 @@ export function useSessionFs(sessionId: string): SessionFs {
         return;
       }
 
-      if (type !== 'fs_result') return;
+      if (type !== 'fs_result' && !looksLikeReply) return;
       const requestId = String(record.requestId ?? '');
       if (!requestId) return;
 

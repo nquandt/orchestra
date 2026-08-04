@@ -1,13 +1,14 @@
-import { useMemo, useState } from 'react';
+import { Component, useMemo, useState, type ErrorInfo, type ReactNode } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { FileTree, useFileTree, useFileTreeSelection } from '@pierre/trees/react';
-import { File as CodeFile, PatchDiff } from '@pierre/diffs/react';
+import { PatchDiff } from '@pierre/diffs/react';
 import { FileQuestion, FolderOpen, Loader2, RefreshCw } from 'lucide-react';
-import type { GitStatus } from '@pierre/trees';
 import { Button, EmptyState } from '../ui';
 import type { FsEntry, FsResult } from '../../services/api';
 import type { SessionFs } from '../../hooks/useSessionFs';
 import { cn } from '../../lib/cn';
+import { splitPatchByFile } from './patch';
+import { FileTreeView } from './FileTreeView';
+import { CodeBlock } from '../transcript/CodeBlock';
 
 /**
  * The session's working tree, as it exists on the sandbox right now.
@@ -28,40 +29,47 @@ import { cn } from '../../lib/cn';
 /** Recursion depth for the initial listing. */
 const TREE_DEPTH = 6;
 
-/**
- * Map git's porcelain status codes onto the tree's vocabulary.
- *
- * Porcelain is two columns — index then working tree — so the code arrives as
- * "M ", " M", "MM", "??" and so on. Only the *kind* of change matters here, so
- * the first non-space character wins; anything unrecognised is left unmarked
- * rather than guessed at.
- */
-function toGitStatus(code: string | undefined): GitStatus | null {
-  if (!code) return null;
-  if (code.includes('?')) return 'untracked';
-  const letter = code.trim()[0];
-  switch (letter) {
-    case 'A':
-      return 'added';
-    case 'D':
-      return 'deleted';
-    case 'M':
-    case 'U':
-      return 'modified';
-    case 'R':
-      return 'renamed';
-    case 'C':
-      return 'added';
-    case '!':
-      return 'ignored';
-    default:
-      return null;
-  }
+/** File extension, which is what the highlighter keys its grammar on. */
+function extensionOf(path: string): string | undefined {
+  const name = path.slice(path.lastIndexOf('/') + 1);
+  const dot = name.lastIndexOf('.');
+  return dot > 0 ? name.slice(dot + 1).toLowerCase() : undefined;
 }
 
-function basename(path: string): string {
-  const i = path.lastIndexOf('/');
-  return i === -1 ? path : path.slice(i + 1);
+/**
+ * Keeps a throwing renderer inside the panel.
+ *
+ * `@pierre/diffs` throws on input it dislikes, and this panel feeds it whatever
+ * an agent produced — binary-ish patches, truncated hunks, encodings nobody
+ * planned for. Without a boundary any one of those takes the whole session page
+ * down, losing the transcript and the composer along with the diff. The blast
+ * radius of a bad diff must be the diff.
+ */
+class RenderBoundary extends Component<
+  { children: ReactNode; label: string },
+  { error: Error | null }
+> {
+  state: { error: Error | null } = { error: null };
+
+  static getDerivedStateFromError(error: Error) {
+    return { error };
+  }
+
+  componentDidCatch(error: Error, info: ErrorInfo) {
+    console.error(`SessionFiles: ${this.props.label} renderer failed`, error, info.componentStack);
+  }
+
+  render() {
+    if (this.state.error) {
+      return (
+        <div className="p-4 text-sm">
+          <p className="font-medium text-destructive">This {this.props.label} could not be displayed.</p>
+          <p className="mt-1 text-muted-foreground">{this.state.error.message}</p>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
 }
 
 export function SessionFiles({
@@ -101,28 +109,8 @@ export function SessionFiles({
   const entries = useMemo<FsEntry[]>(() => treeQuery.data?.entries ?? [], [treeQuery.data]);
   const treeError = treeQuery.error instanceof Error ? treeQuery.error.message : null;
 
-  const paths = useMemo(
-    // Directories need a trailing marker for the tree to treat them as branches
-    // when they are empty; files are their path alone.
-    () => entries.map((e) => (e.type === 'dir' ? `${e.path}/` : e.path)),
-    [entries],
-  );
-
-  const gitStatus = useMemo(
-    () =>
-      entries
-        .map((e) => ({ path: e.path, status: toGitStatus(e.status) }))
-        .filter((e): e is { path: string; status: GitStatus } => e.status !== null),
-    [entries],
-  );
-
-  const { model } = useFileTree({ paths, gitStatus, initialExpansion: 1 });
-  const treeSelection = useFileTreeSelection(model);
-
-  // Derived, not mirrored into state: the tree already owns the selection, and a
-  // second copy synced by an effect can only ever be the same value one render
-  // late. Directories are selectable too and are not readable as files.
-  const selected = treeSelection.find((p) => !p.endsWith('/')) ?? null;
+  // Selection lives here now that the tree is a controlled component.
+  const [selected, setSelected] = useState<string | null>(null);
 
   // Keying the query on the path means a fast click through the tree resolves to
   // the last *selection* rather than whichever read happened to return last.
@@ -183,7 +171,7 @@ export function SessionFiles({
             ) : treeQuery.isPending ? (
               <p className="p-3 text-sm text-muted-foreground">Reading the workspace…</p>
             ) : (
-              <FileTree model={model} className="p-1" />
+              <FileTreeView entries={entries} selected={selected} onSelect={setSelected} />
             )}
           </div>
           <div className="min-w-0 flex-1 overflow-auto">
@@ -234,13 +222,32 @@ function ChangesPane({ changes }: { changes: SessionFs['changes'][number] | null
     );
   }
 
+  // One PatchDiff per file: the renderer accepts exactly one file diff at a time.
+  const patches = splitPatchByFile(changes.diff);
+
   return (
     <div className="min-h-0 flex-1 overflow-auto">
       <div className="border-b border-border px-3 py-2 text-sm text-muted-foreground">
         {changes.files.length} file{changes.files.length === 1 ? '' : 's'} changed
         {changes.truncated && ' — diff truncated; open Files to read the rest'}
       </div>
-      <PatchDiff patch={changes.diff} />
+      {patches.length === 0 ? (
+        // Files changed but the patch did not survive: a truncated diff can cut
+        // before the first `diff --git`. Say so rather than render nothing.
+        <p className="p-4 text-sm text-muted-foreground">
+          {changes.truncated
+            ? 'The diff for this turn was too large to include in full.'
+            : 'No renderable diff for this turn.'}
+        </p>
+      ) : (
+        patches.map((patch, i) => (
+          // Keyed by index: a patch's position in the turn is stable, and its text
+          // can legitimately repeat across turns.
+          <RenderBoundary key={i} label="diff">
+            <PatchDiff patch={patch} />
+          </RenderBoundary>
+        ))
+      )}
     </div>
   );
 }
@@ -267,7 +274,10 @@ function FilePane({
   }
   if (loading) return <p className="p-4 text-sm text-muted-foreground">Reading {path}…</p>;
   if (error) return <p className="p-4 text-sm text-destructive">{error}</p>;
-  if (!result) return null;
+  // Not loading, no error, no data: the query is idle. Rendering null here left a
+  // blank pane next to a highlighted selection, which reads as a broken feature
+  // rather than a pending one — say what is happening instead.
+  if (!result) return <p className="p-4 text-sm text-muted-foreground">Waiting for {path}…</p>;
 
   if (result.binary) {
     return <p className="p-4 text-sm text-muted-foreground">{path} is a binary file.</p>;
@@ -280,7 +290,14 @@ function FilePane({
           Showing the first 128 KB of {result.size.toLocaleString()} bytes.
         </p>
       )}
-      <CodeFile file={{ name: basename(path), contents: result.content ?? '' }} />
+      <RenderBoundary label="file">
+        {/* The app's own Shiki-backed block, not @pierre/diffs' File. That
+            component mounts its custom element and then renders nothing here,
+            while its sibling PatchDiff works perfectly — and this one is already
+            proven in the transcript, so the file viewer and the agent's code
+            output look identical rather than merely similar. */}
+        <CodeBlock code={result.content ?? ''} language={extensionOf(path)} />
+      </RenderBoundary>
     </>
   );
 }

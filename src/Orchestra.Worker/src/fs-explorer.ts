@@ -552,10 +552,21 @@ export async function handleFsCommand(
     else if (cmd.type === "fs_diff") result = fsDiff(ctx, { path: cmd.path });
     else throw new Error(`unknown fs command: ${cmd.type}`);
 
-    await ctx.emit("fs_result", { requestId, op: cmd.type, ok: true, ...(result as object) });
+    // `type` is set explicitly, and that is load-bearing rather than decorative.
+    //
+    // The SSE writer only stamps the event type onto the payload when the payload
+    // does not already contain the substring `"type":` — anywhere, at any depth
+    // (JobEndpoints.StreamJobEventsAsync). Every directory entry in an `fs_list`
+    // result carries its own `type: "file" | "dir"`, so the check matched on a
+    // *nested* field and the outer type was never added. The browser then saw a
+    // record with no type, could not tell what it was, and left the request
+    // hanging until it timed out — with the answer sitting right there in the
+    // frame. Naming the type here removes the dependency on that heuristic
+    // entirely, which is what every other event on this stream already does.
+    await ctx.emit("fs_result", { type: "fs_result", requestId, op: cmd.type, ok: true, ...(result as object) });
   } catch (err) {
     const message = redactSecrets(err instanceof Error ? err.message : String(err));
-    await ctx.emit("fs_result", { requestId, op: cmd.type, ok: false, error: message });
+    await ctx.emit("fs_result", { type: "fs_result", requestId, op: cmd.type, ok: false, error: message });
   }
 }
 
