@@ -224,6 +224,12 @@ This is why the local-first order is not just convenient, it is the intended spl
 > ORCHESTRA_MANAGE_RBAC_ASSIGNMENTS=false ./deploy.sh --infra
 > ```
 
+**`--job-token-key` is owner-only work, and CI skips it** (like `step_roles` and the Entra step). It
+is created once and never rotated, and CI cannot read the vault — so its "already present" check
+would come back false and it would try to create a key that exists, failing with `ForbiddenByRbac`.
+Granting CI write access to that secret is the wrong fix: a pipeline bug could then invalidate every
+unexpired agent token at once, with no recovery, because renewal requires a currently-valid token.
+
 **Subscription Owner is not enough for `--job-token-key`.** Bicep grants *Key Vault Secrets User* to
 the managed identities and nothing else; the operator's data-plane grant on the old vault was made
 out-of-band and no template recreates it. Without it `--job-token-key` fails `ForbiddenByRbac` on

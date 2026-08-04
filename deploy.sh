@@ -323,6 +323,21 @@ JOB_TOKEN_KEY_ENSURED=false
 step_job_token_key() {
   $JOB_TOKEN_KEY_ENSURED && return 0
   require_deploy_config
+
+  # Created once, by an owner, and never rotated — rotating invalidates every unexpired agent token
+  # at once, and renewal cannot recover because renewal requires a currently-valid token. So this is
+  # out-of-band work like step_roles, and CI has no business doing it.
+  #
+  # CI also cannot read the vault, so the "already present" check below returns false there and the
+  # step would try to *create* a key that exists, failing with ForbiddenByRbac on setSecret. Skipping
+  # is both the safer and the correct behaviour; granting CI write access to this secret would let a
+  # pipeline bug take out every running job.
+  if [ -n "${GITHUB_ACTIONS:-}" ] && [[ "${ORCHESTRA_MANAGE_JOB_TOKEN_KEY:-}" != "true" ]]; then
+    warn "Skipping job-token signing key in CI — created once, out-of-band, by an owner (./deploy.sh --job-token-key)."
+    JOB_TOKEN_KEY_ENSURED=true
+    return 0
+  fi
+
   discover_kv
   log "=== Job token signing key ==="
   JOB_TOKEN_KEY_ENSURED=true
