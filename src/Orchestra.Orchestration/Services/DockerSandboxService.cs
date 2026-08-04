@@ -1,4 +1,6 @@
 using System.Diagnostics;
+using System.Net;
+using System.Net.Sockets;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
 using Orchestra.Domain.Models;
@@ -11,9 +13,12 @@ namespace Orchestra.Orchestration.Services;
 /// </summary>
 public class DockerSandboxService : ISandboxService
 {
+    private const int PortRangeStart = 18765;
+    private const int PortRangeEnd = 19764;
+
     private readonly ILogger<DockerSandboxService> _logger;
     private readonly IConfiguration _config;
-    private int _nextPort = 18765;
+    private int _nextPort = PortRangeStart;
 
     public DockerSandboxService(ILogger<DockerSandboxService> logger, IConfiguration config)
     {
@@ -23,7 +28,12 @@ public class DockerSandboxService : ISandboxService
 
     public async Task<SandboxInfo> ProvisionAsync(Job job, GitCredential? credential = null, MintedJobToken? jobToken = null, CancellationToken ct = default)
     {
-        var port = Interlocked.Increment(ref _nextPort);
+        // Exited worker containers keep their published port reserved. Left alone, a dev machine
+        // ran out of ports after ~40 sessions and every provision after that failed with
+        // "port is already allocated". Reaping is best-effort and never blocks a provision.
+        await ReapExitedWorkersAsync(ct);
+
+        var port = AllocatePort();
         var containerName = $"orchestra-worker-{job.Id}";
         var secret = Guid.NewGuid().ToString("N");
         var imageName = _config["Worker:Image"] ?? "orchestra-worker";
@@ -157,7 +167,15 @@ public class DockerSandboxService : ISandboxService
 
         var result = await RunDockerAsync(args, ct);
         if (result.ExitCode != 0)
-            throw new InvalidOperationException($"Docker run failed: {result.StdErr}");
+        {
+            // Never throw with an empty message: this surfaces to the user as the job's
+            // errorMessage, and a blank one costs a whole debugging round.
+            var detail = result.StdErr.Trim();
+            if (detail.Length == 0) detail = result.StdOut.Trim();
+            if (detail.Length == 0) detail = "docker produced no output";
+            throw new InvalidOperationException(
+                $"Docker run failed for {containerName} on port {port} (exit {result.ExitCode}): {detail}");
+        }
 
         var containerId = result.StdOut.Trim();
         _logger.LogInformation("Worker container started: {Id}", containerId[..12]);
@@ -185,6 +203,71 @@ public class DockerSandboxService : ISandboxService
         if (result.ExitCode != 0) return null;
         var status = result.StdOut.Trim();
         return string.IsNullOrWhiteSpace(status) ? null : status;
+    }
+
+    /// <summary>
+    /// Remove worker containers that are no longer running. A stopped-but-present container still
+    /// holds its published host port, so without this the usable range shrinks by one per session
+    /// and provisioning eventually fails outright.
+    /// </summary>
+    private async Task ReapExitedWorkersAsync(CancellationToken ct)
+    {
+        try
+        {
+            var list = await RunDockerAsync(
+                ["ps", "-a", "-q", "--filter", "name=^/orchestra-worker-", "--filter", "status=exited",
+                 "--filter", "status=created", "--filter", "status=dead"],
+                ct);
+            if (list.ExitCode != 0) return;
+
+            var ids = list.StdOut.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            if (ids.Length == 0) return;
+
+            var rm = new List<string> { "rm", "-v" };
+            rm.AddRange(ids);
+            await RunDockerAsync(rm, ct);
+            _logger.LogInformation("Reaped {Count} exited worker container(s) before provisioning", ids.Length);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            // A failed reap is not a failed provision — the run below will say so if ports are gone.
+            _logger.LogWarning(ex, "Failed to reap exited worker containers");
+        }
+    }
+
+    /// <summary>
+    /// Hand out a host port that is actually free, wrapping around a bounded range. The previous
+    /// implementation incremented without bound and without checking, so a long-lived API process
+    /// walked off the end of anything it could bind.
+    /// </summary>
+    private int AllocatePort()
+    {
+        const int span = PortRangeEnd - PortRangeStart + 1;
+        for (var attempt = 0; attempt < span; attempt++)
+        {
+            var next = Interlocked.Increment(ref _nextPort);
+            var port = PortRangeStart + ((next - PortRangeStart) % span + span) % span;
+            if (IsPortFree(port)) return port;
+        }
+
+        throw new InvalidOperationException(
+            $"No free host port in {PortRangeStart}-{PortRangeEnd} for a worker container. " +
+            "Stale sandboxes are likely holding them: docker ps -a --filter name=orchestra-worker-");
+    }
+
+    private static bool IsPortFree(int port)
+    {
+        try
+        {
+            using var listener = new TcpListener(IPAddress.Loopback, port);
+            listener.Start();
+            listener.Stop();
+            return true;
+        }
+        catch (SocketException)
+        {
+            return false;
+        }
     }
 
     private static async Task<(int ExitCode, string StdOut, string StdErr)> RunDockerAsync(

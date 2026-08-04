@@ -106,7 +106,9 @@ public class JobProvisioner
         {
             _logger.LogError(ex, "Failed to provision job {JobId}", job.Id);
             job.Status = JobStatuses.Failed;
-            job.ErrorMessage = ex.Message;
+            // A Failed job with a blank errorMessage tells the user nothing and costs a debugging
+            // round; fall back to the exception type rather than showing them nothing.
+            job.ErrorMessage = string.IsNullOrWhiteSpace(ex.Message) ? ex.GetType().Name : ex.Message;
             job.CompletedAt = DateTime.UtcNow;
             await _jobs.UpdateAsync(scope, job);
             await TaskLifecycle.SyncFromJobAsync(_tasks, job);

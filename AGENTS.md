@@ -239,7 +239,7 @@ dotnet test tests/Orchestra.Shared.Tests/Orchestra.Shared.Tests.csproj
 
 **TODO:** Several repository tests still use hand-rolled **SQLite** schemas (e.g. `TaskRepositoryListTests`). Refactor these onto `SqlServerFixture` over time — one real schema via migrations is simpler to maintain than duplicating table DDL per test file.
 
-**Hot-reload frontend:** `cd src/Orchestra.Api && dotnet run --urls "http://localhost:5013"` + `cd src/Orchestra.Web && bun run dev -- --port 5173 --host` (Vite proxies `/api` to API)
+**Hot-reload frontend:** `cd src/Orchestra.Web && bun run dev` → http://localhost:5173. Vite proxies `/api` to `http://localhost:5013`, which is where **the compose stack already publishes the API** — so if `./dev.sh` is up, that one command is the whole UI dev loop. Never `docker compose build api` to see a `.tsx` change. (Without compose, run the API yourself: `cd src/Orchestra.Api && dotnet run --urls "http://localhost:5013"`.)
 
 ### Configuration
 

@@ -57,6 +57,24 @@ You are done when it prints the seed:
     [seed] seed complete
 ```
 
+### Working on the UI? Don't rebuild the image
+
+The SPA is compiled *into* the API image, so `docker compose build api` is a 2–4 minute round trip
+for a one-line `.tsx` change. You never need to pay that while iterating. The compose stack already
+publishes the API on host port 5013, and Vite's dev server proxies `/api` there by default:
+
+```bash
+cd src/Orchestra.Web
+bun run dev              # http://localhost:5173
+```
+
+Leave the compose stack running and browse **5173** instead of 5013. Edits are live in the browser in
+well under a second, with no build step. Sign-in, the API, and the database are the same ones the
+compose stack is using — only the SPA is served from your working tree.
+
+Rebuild the API image only when you change `.cs` code, or to confirm the *bundled* SPA is right
+before pushing.
+
 ### The automated check (run this first)
 
 ```bash
