@@ -147,6 +147,16 @@ az role assignment create \
   --scope "/subscriptions/<sub-id>/resourceGroups/<new-rg>"
 ```
 
+**CI also needs the sandbox-group data-plane role**, or `./deploy.sh --worker` fails at
+`aca sandboxgroup disk create` with a 403 — building the worker disk *is* the deploy, so this is not
+something CI can skip. It is an ACA data-plane grant scoped to the one sandbox group, not Azure RBAC,
+and Bicep cannot express it:
+
+```bash
+aca sandboxgroup role create --role "Container Apps SandboxGroup Data Owner" \
+  --principal-id <CI SP object id> --group <sandbox-group>
+```
+
 The **OIDC federated credential needs no change** — it is scoped to the repository, branch and
 environment, not to a resource group. `AZURE_CLIENT_ID` and `AZURE_TENANT_ID` stay as they are. You can
 confirm which principal it is without reading any secret: the CI app is the one whose federated
