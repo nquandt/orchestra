@@ -1,4 +1,4 @@
-import { execSync } from "node:child_process";
+import { execFileSync, execSync } from "node:child_process";
 import type { ToolDefinition } from "../types.js";
 
 export interface GitCommitArgs {
@@ -74,12 +74,27 @@ export const gitCommitTool: ToolDefinition = {
         stdio: ["pipe", "pipe", "pipe"],
       });
 
-      // Escape the message for shell safety
-      const safeMessage = message.replace(/"/g, '\\"').replace(/\$/g, "\\$");
-      const flags = typeof args.flags === "string" ? ` ${args.flags}` : "";
+      const extraFlags =
+        typeof args.flags === "string" ? args.flags.trim().split(/\s+/).filter(Boolean) : [];
 
-      // Create the commit
-      execSync(`git commit -m "${safeMessage}"${flags}`, {
+      // Create the commit, passing argv directly rather than building a shell string.
+      //
+      // The message goes to git as one argument, so a multi-line message keeps
+      // its body. Interpolating it into a command string did not: the newlines
+      // were mangled by the shell and every commit silently lost everything after
+      // its subject line — including the worker's generated subject+body messages.
+      // That bug sat behind a test that timed out on GPG before it could assert.
+      //
+      // It also retires the hand-rolled `"` and `$` escaping, which was a shell
+      // injection waiting for a commit message containing a backtick.
+      //
+      // `--no-gpg-sign` because an agent has no signing key and no TTY: if
+      // `commit.gpgsign` is on anywhere in the config chain, git blocks forever
+      // on a passphrase prompt nothing can answer, producing no error and no
+      // output. The sandbox also sets this `--local` on its clone; this covers
+      // the TUI's `/commit` on a developer machine and any repo the sandbox did
+      // not clone itself.
+      execFileSync("git", ["commit", "--no-gpg-sign", "-m", message, ...extraFlags], {
         cwd: ctx.cwd,
         encoding: "utf8",
         stdio: ["pipe", "pipe", "pipe"],

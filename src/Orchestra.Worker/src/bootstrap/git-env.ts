@@ -84,6 +84,18 @@ export function configureOrchestraRepoGit(repoDir: string): void {
   setLocal("credential.helper", `store --file ${credPath}`);
   setLocal("user.email", AGENT_EMAIL);
   setLocal("user.name", AGENT_NAME);
+
+  // Signing off, explicitly, on the sandbox's own clone.
+  //
+  // A sandbox has no signing key and no TTY. If `commit.gpgsign` is true —
+  // inherited from a system or global gitconfig baked into an image, or set by
+  // the repository itself — git blocks on a passphrase prompt that nothing can
+  // ever answer. There is no error and no output: the commit simply never
+  // returns, the turn stalls, and the session dies at its idle timeout looking
+  // like the model hung. Setting it `--local` keeps the scope to this clone and
+  // cannot affect a developer's own machine.
+  setLocal("commit.gpgsign", "false");
+  setLocal("tag.gpgsign", "false");
 }
 
 /** PAT-in-URL for clone/ls-remote (worker job runtime only). */

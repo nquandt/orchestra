@@ -103,6 +103,20 @@ export interface RemoteSessionOptions {
   /** Attribution tag sent with follow-ups ("web", "tui") — shown in multi-client transcripts. */
   origin?: string;
   onEvent?: (event: HarnessEvent) => void;
+  /**
+   * Every event record, before it is mapped to a transcript event — including the
+   * ones that do not map at all.
+   *
+   * `onEvent` only ever sees records the reducer understands, which is the right
+   * default for rendering a conversation but drops everything else on the floor.
+   * Out-of-band traffic that shares the session's event stream (the file
+   * explorer's `fs_result` replies and its per-turn `fs_changes` summaries) has
+   * no transcript representation and would otherwise be invisible to the client.
+   *
+   * `rehydrating` distinguishes replayed history from live frames, so a consumer
+   * can rebuild state from the log without mistaking the past for the present.
+   */
+  onRawEvent?: (record: Record<string, unknown>, meta: { rehydrating: boolean }) => void;
   /** Diagnostic trace (API calls, SSE lifecycle, phase changes). Callers persist it. */
   onDebug?: (line: string) => void;
   /** Injected for tests. */

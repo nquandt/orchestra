@@ -18,6 +18,7 @@ import { runPrePushValidation } from "./pipeline-pre-push.js";
 import { ValidatingFollowUpSource } from "./validation-retry.js";
 import { SbFollowUpSource, SbHarnessSink } from "./harness-adapter.js";
 import { RemoteSyncFollowUpSource } from "./remote-sync.js";
+import { emitWorkspaceChanges } from "./fs-explorer.js";
 import { startTokenRenewal } from "./token-renewal.js";
 import { reconcileAgentIdentities } from "./agent-reconcile.js";
 import { toHarnessConfig } from "./harness-config.js";
@@ -98,6 +99,11 @@ export async function runWorker(ctx: WorkerContext): Promise<void> {
           ctx.log("Agent stopped after announcing more work with no tool call — premature stop, will auto-continue");
         }
         await autoPushIfEnabled(ctx, "agent_end");
+        // After the push attempt, so the summary reflects the turn's final state.
+        // Emitted whether or not anything was pushed: with auto-push off the
+        // sandbox is the only place these changes exist, which is exactly when a
+        // persisted summary is worth having.
+        await emitWorkspaceChanges(ctx, "agent_end");
       },
     },
   });

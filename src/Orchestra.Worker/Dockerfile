@@ -4,11 +4,45 @@ FROM oven/bun:1-debian
 
 # libicu (version-agnostic — libicu72 on bookworm, libicu76 on trixie): required
 # by the dotnet SDK the pipeline runner provisions on demand.
+#
+# python3 and build-essential are here rather than provisioned on demand because
+# they are what a developer assumes exists. A repo-less session never runs
+# toolchain bootstrap at all (it is gated on a .git directory), so for an ad-hoc
+# session whatever is in this image is the entire environment, permanently.
 RUN apt-get update && apt-get install -y --no-install-recommends \
     bash ca-certificates git ripgrep curl jq \
+    python3 python3-pip python3-venv build-essential \
     && apt-get install -y --no-install-recommends \
        "$(apt-cache search -n '^libicu[0-9]+$' | awk '{print $1}' | sort -V | tail -1)" \
     && rm -rf /var/lib/apt/lists/*
+
+# Node + npm in the base image, not provisioned per session.
+#
+# Bun is not a substitute. A JavaScript repo's lockfile, its `npm ci`, its
+# postinstall scripts and its node-gyp builds all want the real thing, and bun's
+# `node` shim provides no npm or npx at all. Provisioning it per session also
+# meant every JS session paid a download before its first turn, and any session
+# whose provisioning was skipped had no JavaScript toolchain whatsoever.
+#
+# The pipeline runner can still provision a *different* version on top when a
+# repo pins one; this is the floor, not a ceiling.
+ENV NODE_VERSION=22.20.0
+RUN ARCH="$(dpkg --print-architecture)" \
+    && case "$ARCH" in \
+         amd64) NODE_ARCH=x64 ;; \
+         arm64) NODE_ARCH=arm64 ;; \
+         *) echo "unsupported arch: $ARCH" >&2; exit 1 ;; \
+       esac \
+    && curl -fsSL "https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-${NODE_ARCH}.tar.xz" -o /tmp/node.tar.xz \
+    && mkdir -p /usr/local/lib/nodejs \
+    && tar -xJf /tmp/node.tar.xz -C /usr/local/lib/nodejs --strip-components=1 \
+    && rm /tmp/node.tar.xz \
+    && ln -sf /usr/local/lib/nodejs/bin/node /usr/local/bin/node \
+    && ln -sf /usr/local/lib/nodejs/bin/npm /usr/local/bin/npm \
+    && ln -sf /usr/local/lib/nodejs/bin/npx /usr/local/bin/npx \
+    # Fail the build rather than ship an image whose npm is missing — that is the
+    # exact silent gap this layer exists to close.
+    && node --version && npm --version && npx --version
 
 # Docker Engine + compose (spec/sandbox-docker.md). In ACA Sandboxes the image is the
 # microVM rootfs, so dockerd runs as plain root — no privileged mode exists or is needed.

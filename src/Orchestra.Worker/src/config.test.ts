@@ -1,3 +1,6 @@
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { afterEach, describe, expect, test } from "bun:test";
 import { loadConfig, resolveMaxToolSteps } from "./config.js";
 
@@ -41,6 +44,11 @@ describe("autoPush", () => {
     setEnv("ORCHESTRA_AUTO_PUSH", value);
     setEnv("JOB_ID", "job-autopush");
     setEnv("JOB_PROMPT", "hello");
+    // `loadConfig` creates the scratch directory, which defaults under /sandbox —
+    // writable in a sandbox running as root, and EACCES on a CI runner that is
+    // not. These three tests failed on Linux for that reason alone, and nobody
+    // saw it because this workflow had never run on a pull request before.
+    setEnv("ORCHESTRA_SCRATCH_DIR", mkdtempSync(join(tmpdir(), "orca-config-")));
     return loadConfig();
   }
 

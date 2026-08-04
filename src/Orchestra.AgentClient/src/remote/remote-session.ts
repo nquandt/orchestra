@@ -538,6 +538,15 @@ export class RemoteSession implements AgentSessionClient {
    * the transcript. Returns true when a harness event was dispatched.
    */
   private applyEventRecord(parsed: Record<string, unknown>, opts: { rehydrating: boolean }): boolean {
+    // Before any mapping or dropping: consumers of out-of-band traffic on this
+    // stream (the file explorer) need the records the reducer has no use for.
+    // A throwing subscriber must not take the transcript down with it.
+    try {
+      this.opts.onRawEvent?.(parsed, { rehydrating: opts.rehydrating });
+    } catch (err) {
+      this.debug(`onRawEvent handler threw: ${err instanceof Error ? err.message : String(err)}`);
+    }
+
     const harnessEvent = mapJobEventToHarnessEvent(parsed);
     if (harnessEvent) {
       // The worker echoes each follow-up as a user.message once it dequeues it

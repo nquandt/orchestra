@@ -720,6 +720,70 @@ export async function revokeSessionShare(id: string, principalId: string): Promi
 }
 
 // ---------------------------------------------------------------------------
+// Session file explorer
+//
+// The sandbox is unreachable from the browser, so these are not ordinary GETs.
+// `requestSessionFs` posts a question and gets back a ticket; the answer arrives
+// later as an `fs_result` frame on the session's SSE stream carrying the same
+// requestId. `useSessionFs` does the matching — see that hook for the flow.
+// ---------------------------------------------------------------------------
+
+export type FsOp = 'fs_list' | 'fs_read' | 'fs_diff';
+
+export interface FsEntry {
+  path: string;
+  name: string;
+  type: 'file' | 'dir';
+  size?: number;
+  /** Git porcelain status ("M", "A", "??"…), present only when the file differs from HEAD. */
+  status?: string;
+  /** A directory deliberately not walked (node_modules and friends). Expandable on demand. */
+  collapsed?: boolean;
+}
+
+/** One changed file in a per-turn `fs_changes` summary. */
+export interface ChangedFile {
+  path: string;
+  status: string;
+  insertions: number;
+  deletions: number;
+}
+
+/** A persisted per-turn change summary. Survives the sandbox, unlike the live fs ops. */
+export interface FsChanges {
+  files: ChangedFile[];
+  diff: string;
+  truncated: boolean;
+  at: number;
+  reason: string;
+}
+
+export type FsResult =
+  | { op: 'fs_list'; ok: true; path: string; entries: FsEntry[]; truncated: boolean }
+  | { op: 'fs_read'; ok: true; path: string; content?: string; binary: boolean; size: number; truncated: boolean }
+  | { op: 'fs_diff'; ok: true; path: string | null; diff: string; truncated: boolean; base: string | null }
+  | { op: FsOp; ok: false; error: string };
+
+/**
+ * Ask the session's sandbox a filesystem question. Returns the requestId to match
+ * the eventual `fs_result` against — not the answer.
+ */
+export async function requestSessionFs(
+  id: string,
+  op: FsOp,
+  opts?: { path?: string; depth?: number },
+): Promise<{ requestId: string; op: FsOp }> {
+  const res = await apiFetch(`/api/sessions/${id}/fs/request`, {
+    method: 'POST',
+    body: JSON.stringify({ op, path: opts?.path ?? null, depth: opts?.depth ?? null }),
+  });
+  // 400 here is routinely "the sandbox is gone", which is a normal state for an
+  // ended session rather than a bug — callers surface it as such.
+  if (!res.ok) throw await toApiError(res, 'Failed to reach the session sandbox');
+  return res.json();
+}
+
+// ---------------------------------------------------------------------------
 // Identity and teams
 // ---------------------------------------------------------------------------
 
