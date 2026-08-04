@@ -11,7 +11,15 @@
 #
 # Setup:
 #   ./dev.sh                              # build + up + seed
-#   bash scripts/verify-local-stack.sh
+#   bash scripts/verify-local-stack.sh          # full run, provisions real sandboxes (~3 min)
+#   bash scripts/verify-local-stack.sh --fast   # no sandboxes, for the inner loop (~15s)
+#
+# TIERS. --fast keeps every assertion that only needs the API and the database — stack health,
+# the access-control walkthrough, governance, multi-tenancy — and skips sections 2 and 3, which
+# are the only ones that provision Docker sandboxes and wait on a worker to attach. Those two
+# sections are where the minutes are, and nothing in them is a fast check that got slow. Run
+# --fast on every change; run the full script before you push. The skipped sections are reported
+# as SKIP, never silently dropped, so a fast run cannot be mistaken for a full one.
 #
 # Principals come from scripts/seed-local-stack.sh and are fixed: local-owner (owner of the default
 # team), local-admin, local-member, local-outsider (deliberately on NO team — the control case
@@ -34,7 +42,19 @@
 #
 set -uo pipefail
 
+FAST=0
+for arg in "$@"; do
+  case "$arg" in
+    --fast) FAST=1 ;;
+    --full) FAST=0 ;;
+    *) echo "usage: $0 [--fast|--full]" >&2; exit 2 ;;
+  esac
+done
+
 API="${API:-http://localhost:5013}"
+# The fixture repo, used by sections 2, 3 and 4. Defined here rather than inside section 2 so that
+# section 4 still has it when --fast skips the sandbox tier.
+REPO_URL="git://git-fixture/fixture.git"
 COMPOSE="docker compose"
 SQL_PW="${MSSQL_SA_PASSWORD:-Orchestra_Local_Dev1!}"
 DB="orchestradb-v2"
@@ -229,10 +249,20 @@ check "human members carry an email"        "0" "$(echo "$MEMBERS" | jqr '[.[] |
 check "team members carry a principal kind" "0" "$(echo "$MEMBERS" | jqr '[.[] | select((.kind // "") == "")] | length')"
 
 echo
+# Sections 2 and 3 are the sandbox tier — the only two that provision containers, and where
+# essentially all of the runtime lives. Body left unindented so the diff that introduced the
+# tiering stays readable: the guard is the only change.
+if [ "$FAST" -eq 1 ]; then
+echo "== 2-3. Sandbox tier (job + session lifecycle) =="
+sk "job lifecycle: create -> provision -> worker attach -> events -> terminal" \
+   "--fast: provisions a real sandbox. Run without --fast before pushing."
+sk "session lifecycle: create -> attach -> follow-up -> replay -> end" \
+   "--fast: provisions a real sandbox. Run without --fast before pushing."
+else
+
 echo "== 2. Job lifecycle: create -> provision -> worker attach -> events -> terminal =="
 echo "   (this is the section nothing covered before; it crosses every component)"
 
-REPO_URL="git://git-fixture/fixture.git"
 JOB=$(curl -s "${OWNER[@]}" "${JSON[@]}" \
   -d "{\"repoUrl\":\"$REPO_URL\",\"branch\":\"main\",\"prompt\":\"Append a line to hello.txt and stop.\",\"title\":\"Local stack lifecycle\"}" \
   $API/api/jobs)
@@ -338,6 +368,8 @@ else
 fi
 
 echo
+fi  # end sandbox tier (sections 2 and 3)
+
 echo "== 4. Governance =="
 
 # A spend limit is inserted directly: there is no API to create one (they are reconciled from repo

@@ -9,13 +9,28 @@
 #
 # Setup:
 #   ./dev.sh
-#   bash scripts/verify-session-files.sh
+#   bash scripts/verify-session-files.sh          # full run, needs a live sandbox (~6 min)
+#   bash scripts/verify-session-files.sh --fast   # authorization + validation only (~10s)
+#
+# TIERS. --fast keeps the checks that only need the API — the authorization boundary on
+# fs/request, rejection of an unknown op, and the still-provisioning message — and skips every
+# section that has to talk to a booted sandbox over Service Bus. It deliberately does not wait
+# for the sandbox at all, which is where the minutes are. Skipped sections are reported as SKIP.
 #
 # WHAT THIS CANNOT PROVE:
 #   - The per-turn fs_changes summary, unless FOUNDRY_* reaches the worker: it fires on a real agent
 #     turn boundary. Reported as SKIP, never as PASS.
 #   - The React rendering. This drives the API, not the browser.
 set -uo pipefail
+
+FAST=0
+for arg in "$@"; do
+  case "$arg" in
+    --fast) FAST=1 ;;
+    --full) FAST=0 ;;
+    *) echo "usage: $0 [--fast|--full]" >&2; exit 2 ;;
+  esac
+done
 
 API="${API:-http://localhost:5013}"
 OWNER=(-H "X-Local-Dev-Subject: local-owner")
@@ -69,6 +84,12 @@ if [ -z "$SID" ] || [ "$SID" = "null" ]; then
   exit 1
 fi
 ok "session created ($SID)"
+
+# The sandbox tier: everything from here to section 5 needs a booted worker on the other end of
+# Service Bus. Body left unindented so the tiering diff stays readable — the guard is the change.
+if [ "$FAST" -eq 1 ]; then
+skipm "sandbox provisioning and fs_list/fs_read/fs_diff (sections 0-4) — --fast: needs a live sandbox"
+else
 
 # Wait for the *status*, not just the container. A container exists several seconds before the
 # session leaves Provisioning, and racing that gap is what made the first version of this script
@@ -193,6 +214,8 @@ else
 fi
 
 echo ""
+fi  # end sandbox tier (sections 0b-4)
+
 echo "== 5. Authorization =="
 
 # A non-member must not be able to browse someone else's session. Sessions are private by default,
@@ -233,6 +256,12 @@ if [ -n "$PSID" ] && [ "$PSID" != "null" ]; then
 fi
 
 echo ""
+if [ "$FAST" -eq 1 ]; then
+skipm "per-turn change summary and ended-session refusal (sections 6-7) — --fast: needs a live sandbox"
+# The session created above is still provisioning; end it so --fast leaves nothing behind.
+curl -s -o /dev/null "${OWNER[@]}" -X DELETE "$API/api/sessions/$SID"
+else
+
 echo "== 6. Per-turn change summary (Tier A) =="
 
 # Driven by a follow-up, not by the create-time prompt: a session starts in interactive wait mode
@@ -298,6 +327,8 @@ LOG_AFTER=$(curl -s "${OWNER[@]}" "$API/api/sessions/$SID/event-log" | jqr 'leng
 [ "${LOG_AFTER:-0}" -gt 0 ] \
   && ok "the event log is still readable after the session ended ($LOG_AFTER events)" \
   || no "event log readable after end" "$LOG_AFTER"
+
+fi  # end sandbox tier (sections 6-7)
 
 echo ""
 echo "== RESULT: $pass passed, $fail failed, $skip skipped =="

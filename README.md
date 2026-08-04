@@ -18,6 +18,11 @@ Cloud-hosted orchestration platform for agentic coding workloads. Orchestra runs
 
 **Prerequisites:** .NET 10 SDK, [Bun](https://bun.sh), Docker Desktop
 
+**Supported development platforms: Windows and Linux.** Both are first-class — the test suite is
+expected to be green on either from a clean checkout, so a test that fails only on one is a bug, not
+an accepted cost. Shell scripts assume a POSIX shell; on Windows use Git Bash (shipped with Git for
+Windows) or WSL. CI runs Linux.
+
 ```bash
 bun install
 cp .env.example .env          # Foundry credentials for local agent runs

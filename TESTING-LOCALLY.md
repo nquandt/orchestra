@@ -77,6 +77,19 @@ before pushing.
 
 ### The automated check (run this first)
 
+There are two tiers. Run the fast one constantly; run the full one before you push.
+
+```bash
+bash scripts/verify-fast.sh          # ~6s — the pre-commit check
+```
+
+It runs the no-sandbox tier of both regression scripts: the access-control walkthrough, governance,
+validation, and the fs error paths. Nothing in it provisions a container, which is why it is
+seconds rather than minutes. It proves the API is behaving; it proves nothing about a worker
+booting, cloning and answering over Service Bus.
+
+For that — and before every push — run the full tier:
+
 ```bash
 bash scripts/verify-local-stack.sh
 ```
