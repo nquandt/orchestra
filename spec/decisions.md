@@ -141,15 +141,61 @@ These are small, time-boxed experiments to resolve blocking questions.
 
 ### ADR-07: Foundry Auth in ACA Sandboxes
 
-**Status:** ✅ Decided (workaround in place)
+**Status:** ✅ Superseded by the 2026-08 update below — sandboxes now default to managed identity. S-06 is closed.
 
-**Current:** Foundry API key stored in Azure Key Vault (`foundry-api-key`), loaded into `IConfiguration` at API startup via the KV config provider, injected as `FOUNDRY_API_KEY` env var into each sandbox at provisioning time.
+**Was:** Foundry API key stored in Azure Key Vault (`foundry-api-key`), loaded into `IConfiguration` at API startup via the KV config provider, injected as `FOUNDRY_API_KEY` env var into each sandbox at provisioning time.
 
 **Why not managed identity:** ACA Sandboxes expose `IDENTITY_ENDPOINT` + `IDENTITY_HEADER` env vars (not the standard IMDS `169.254.169.254`). `DefaultAzureCredential` in Node.js doesn't handle this format — the token endpoint returns HTTP 500. Azure's docs claim sandbox groups support system-assigned MI for this use case.
 
 **2026-07 update (`@orchestra/agent`):** The agent calls the Foundry **project** API (`/api/projects/{id}/deployments`), which requires `Microsoft.CognitiveServices/accounts/AIServices/deployments/read`. `Cognitive Services OpenAI User` alone does not cover that data action. Infra grants **Foundry User** (`53ca6127-db72-4b80-b1b0-d745d6d5456d`) on the Foundry account in addition to OpenAI User. `AcaSandboxService` prefers KV `foundry-api-key` when present (WorkerMiClientId no longer overrides the key path).
 
-**Future spike (S-06):** Investigate if the 500 is a role assignment propagation issue, a sandbox group config issue, or a genuine preview limitation. If fixed and Foundry User RBAC is verified, consider defaulting sandboxes to `azure-identity` and removing key injection.
+**2026-08 update — S-06 run, and both blockers were wrong.** Verified against a live sandbox in
+`rg-orchestra-v3`. Managed identity works today; sandboxes now default to `azure-identity` and the
+api-key is only a fallback.
+
+- **The HTTP 500 no longer reproduces.** `GET $IDENTITY_ENDPOINT?resource=…&api-version=2019-08-01`
+  with header `X-IDENTITY-HEADER: $IDENTITY_HEADER` returns **200**, and the token's `appid`/`oid`
+  are the sandbox-group's user-assigned identity. Either the preview fixed it or `@azure/identity`
+  did; nothing in this repo changed to make it work. IMDS is genuinely unreachable, so the note about
+  `169.254.169.254` stands — but `DefaultAzureCredential` handles the ACA contract natively.
+- **The `/deployments` failure was the token audience, not the missing data action.** A token for
+  `https://cognitiveservices.azure.com` is rejected by the project API with
+  `"audience is incorrect (https://ai.azure.com)"`. With `https://ai.azure.com/.default` — which
+  `foundry-auth.ts` already requested — both `/deployments` **and** inference return 200 under the MI
+  with the Foundry User role. So the role grant in the 2026-07 update was necessary and sufficient;
+  only the preference ordering was wrong.
+
+**Consequence:** `AcaSandboxService` now prefers `Sandbox:WorkerMiClientId` over `foundry-api-key`.
+The same spike showed Service Bus works the same way, so the sandbox SAS connection string is also
+gone — see ADR-07a.
+
+---
+
+### ADR-07a: Sandbox Service Bus over Managed Identity
+
+**Status:** ✅ Decided (2026-08)
+
+**Context:** A sandbox had to be handed a Service Bus **SAS connection string** because it has no
+identity of its own — or so the shape of the code assumed. In practice it inherits the user-assigned
+identity attached to its sandbox *group* (`infra/modules/sandbox-group.bicep`, already wired), and
+that identity can acquire tokens (see ADR-07's 2026-08 update).
+
+Handing every sandbox a namespace-wide key is the part that does not scale: the key is a standing
+credential with no per-job scoping, and rotating it breaks every running job at once.
+
+**Decision:** The worker prefers `SERVICE_BUS_NAMESPACE` + `DefaultAzureCredential` and falls back to
+`SERVICE_BUS_CONNECTION`. `messaging-roles.module.bicep` grants the worker MI **Data Sender + Data
+Receiver** — deliberately not Data Owner, which the app identity keeps; a sandbox publishes events and
+receives steering commands, and has no reason to manage entities.
+
+**Why the fallback stays:** the local stack runs the Service Bus **emulator**, which has no notion of
+Entra identity. `UseDevelopmentEmulator=true` must keep working, so the SAS path cannot simply be
+deleted.
+
+**Failure mode to know:** with neither credential the worker logs
+`Service Bus: DISABLED (stdout only)`, runs the entire turn successfully, and emits every event to
+stdout — so the job sits at `Running` for ever and the portal's Send button never enables. It reads as
+a UI bug and is not one.
 
 ---
 

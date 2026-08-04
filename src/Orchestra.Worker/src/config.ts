@@ -7,6 +7,7 @@
 
 import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { serviceBusNamespaceFqdn } from "./sb-transport.js";
 
 /** One repo of a multi-repo job (env ORCHESTRA_REPOS manifest entry). */
 export interface WorkerRepo {
@@ -116,7 +117,11 @@ export function loadConfig(): Config {
   if (!prompt && !remoteSessionKind) throw new Error("JOB_PROMPT or JOB_PROMPT_FILE required");
 
   const sbConn = process.env.SERVICE_BUS_CONNECTION ?? "";
-  const sbEnabled = sbConn.includes("Endpoint=");
+  // Either credential source is sufficient. Managed identity (SERVICE_BUS_NAMESPACE) is preferred
+  // and needs no secret; a SAS connection string remains valid, and is the only option against the
+  // local emulator. Getting this wrong is silent: the worker runs the whole turn and emits every
+  // event to stdout, so the job never leaves Running.
+  const sbEnabled = sbConn.includes("Endpoint=") || serviceBusNamespaceFqdn().length > 0;
 
   const repos = parseReposManifest(process.env.ORCHESTRA_REPOS);
   const repoDir = repos.length > 0

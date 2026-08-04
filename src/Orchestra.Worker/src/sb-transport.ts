@@ -30,6 +30,23 @@ export function isDevelopmentEmulator(connectionString: string): boolean {
 }
 
 /**
+ * Prefer the sandbox's own managed identity over an injected SAS connection string.
+ *
+ * An ACA sandbox inherits the user-assigned identity attached to its sandbox *group*, and exposes
+ * it through the Container Apps MSI contract — `IDENTITY_ENDPOINT` + `IDENTITY_HEADER`, **not**
+ * IMDS (169.254.169.254 is unreachable inside a sandbox). `DefaultAzureCredential` understands that
+ * contract, so nothing here has to speak it directly.
+ *
+ * This exists so the platform stops handing every sandbox a namespace-wide SAS key. The identity
+ * needs `Azure Service Bus Data Sender` + `Data Receiver` on the namespace; without them token
+ * acquisition still succeeds and the *operation* is refused, so a failure here reads as an
+ * authorization error rather than a credential one.
+ */
+export function serviceBusNamespaceFqdn(): string {
+  return (process.env.SERVICE_BUS_NAMESPACE ?? process.env.MESSAGING_HOST ?? "").trim();
+}
+
+/**
  * Client options for a Service Bus connection: WebSocket transport against real
  * Azure, default AMQP against the emulator.
  */
@@ -40,5 +57,37 @@ export async function serviceBusClientOptions(connectionString: string) {
   return {
     webSocketOptions: { webSocket: WebSocket as unknown as typeof globalThis.WebSocket },
     retryOptions,
+  };
+}
+
+/**
+ * Build a Service Bus client, preferring managed identity and falling back to SAS.
+ *
+ * The fallback is deliberate and still load-bearing: the local stack runs the Service Bus emulator,
+ * which has no notion of Entra identity, so `UseDevelopmentEmulator=true` must keep working. The
+ * WebSocket-vs-AMQP choice above applies to both paths for the same egress reason.
+ */
+export async function createServiceBusClient(
+  connectionString: string,
+): Promise<{ client: import("@azure/service-bus").ServiceBusClient; auth: "identity" | "sas" }> {
+  const { ServiceBusClient } = await import("@azure/service-bus");
+  const fqdn = serviceBusNamespaceFqdn();
+  const hasSas = connectionString.includes("Endpoint=");
+
+  if (fqdn && !isDevelopmentEmulator(connectionString)) {
+    const { DefaultAzureCredential } = await import("@azure/identity");
+    // AZURE_CLIENT_ID pins which user-assigned identity to use when several are attached.
+    const credential = new DefaultAzureCredential(
+      process.env.AZURE_CLIENT_ID ? { managedIdentityClientId: process.env.AZURE_CLIENT_ID } : {},
+    );
+    const options = await serviceBusClientOptions("");
+    return { client: new ServiceBusClient(fqdn, credential, options), auth: "identity" };
+  }
+
+  if (!hasSas) throw new Error("No Service Bus credentials: set SERVICE_BUS_NAMESPACE or SERVICE_BUS_CONNECTION");
+
+  return {
+    client: new ServiceBusClient(connectionString, await serviceBusClientOptions(connectionString)),
+    auth: "sas",
   };
 }

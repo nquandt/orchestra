@@ -144,6 +144,7 @@
     "src/Orchestra.Worker": {
       "name": "orchestra-worker",
       "dependencies": {
+        "@azure/identity": "^4",
         "@azure/service-bus": "^7",
         "@orchestra/agent": "workspace:*",
         "@orchestra/harness": "workspace:*",

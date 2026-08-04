@@ -75,7 +75,7 @@ This layering is why one session runtime serves both the laptop and the cloud sa
 
 - **Cloud:** single Bicep stack (`infra/main.bicep`) — SQL, Service Bus, Key Vault, ACR, Container Apps (api, processor), ACA sandbox group, RBAC. Deploys via `./deploy.sh` flags. [infra.md](infra.md), ADR-12.
 - **Local:** `docker-compose.yaml` + `./dev.sh` — API on :5013, Docker-provisioned worker sandboxes (`DockerSandboxService` implements the same `ISandboxService` as ACA).
-- **Auth:** Entra ID for users (MSAL SPA), `ORCA_TOKEN` injected into sandboxes for agent → API calls, Foundry via KV api-key (MI blocked by sandbox limitation — ADR-07). [security.md](security.md)
+- **Auth:** Entra ID for users (MSAL SPA), `ORCA_TOKEN` injected into sandboxes for agent → API calls, Foundry and Service Bus via the sandbox group's managed identity (ADR-07, ADR-07a); KV api-key and SAS remain fallbacks, the latter required by the local emulator. [security.md](security.md)
 
 ## Validation loop (dogfood)
 

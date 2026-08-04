@@ -24,6 +24,12 @@ param entraTenantId string = ''
 @description('Entra app client ID')
 param entraClientId string = ''
 
+@description('Tenancy mode: "shared" or "dedicated". Empty leaves the API default ("shared").')
+param tenancyMode string = ''
+
+@description('Orchestra tenant ID to pin to. Required when tenancyMode is "dedicated".')
+param tenancyTenantId string = ''
+
 @description('Public API URL (optional — resolved after first deploy if empty)')
 param apiUrl string = ''
 
@@ -89,6 +95,9 @@ module messaging_roles 'messaging-roles/messaging-roles.module.bicep' = {
     messaging_outputs_name: messaging.outputs.name
     principalId: resources.outputs.MANAGED_IDENTITY_PRINCIPAL_ID
     principalType: 'ServicePrincipal'
+    // Lets sandboxes authenticate to Service Bus with their attached MI rather than an injected SAS
+    // connection string. Sender+Receiver only — see the module for why not Data Owner.
+    workerMiPrincipalId: resolvedWorkerMiPrincipalId
   }
 }
 
@@ -195,6 +204,8 @@ module container_apps 'container-apps/container-apps.module.bicep' = {
     foundryProject: foundryProject
     entraTenantId: entraTenantId
     entraClientId: entraClientId
+    tenancyMode: tenancyMode
+    tenancyTenantId: tenancyTenantId
     apiUrl: apiUrl
     apiImage: apiImage
     processorImage: processorImage

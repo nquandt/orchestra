@@ -3,8 +3,7 @@
  * dispatch, and resource cleanup. Event emission itself lives on WorkerContext.
  */
 
-import { ServiceBusClient } from "@azure/service-bus";
-import { serviceBusClientOptions } from "./sb-transport.js";
+import { createServiceBusClient } from "./sb-transport.js";
 import type { WorkerContext } from "./context.js";
 import { wakeIdleWaiter } from "./hitl.js";
 import { addRepoToSession } from "./add-repo.js";
@@ -14,10 +13,9 @@ import type { JobCommand } from "./types.js";
 export async function connectServiceBus(ctx: WorkerContext): Promise<void> {
   if (!ctx.cfg.sbEnabled) return;
   ctx.log("Connecting to Service Bus...");
-  ctx.sbClient = new ServiceBusClient(
-    ctx.cfg.sbConn,
-    await serviceBusClientOptions(ctx.cfg.sbConn),
-  );
+  const { client, auth } = await createServiceBusClient(ctx.cfg.sbConn);
+  ctx.log(`Service Bus auth: ${auth}`);
+  ctx.sbClient = client;
   ctx.sender = ctx.sbClient.createSender("job-events");
   await ctx.sender.createMessageBatch();
   ctx.log("Service Bus connected ✓");

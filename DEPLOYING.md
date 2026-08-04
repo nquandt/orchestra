@@ -32,9 +32,59 @@ wanted (LQ-04).
   | Thing | Scope | Recommendation |
   |---|---|---|
   | Entra app registration | Tenant | **Reuse.** Add the new API's redirect URI alongside the old one |
-  | Azure AI Foundry resource | Its own RG, usually | **Reuse** unless you want full isolation; it is referenced by name via `ORCHESTRA_FOUNDRY_RESOURCE` |
+  | Azure AI Foundry resource | **The RG — see below** | **Recreate.** Cross-group reuse is not possible as the Bicep stands |
   | SQL, Service Bus, Key Vault, ACR, Container Apps, sandbox group | The RG | **Recreate** — this is the point |
   | `job-token-signing-key` | New Key Vault | **New key**, created by `--job-token-key`. Correct for a new environment; never rotate it casually afterwards, because renewal requires a currently-valid token |
+
+### Foundry cannot be reused across resource groups
+
+`infra/worker-roles/worker-roles.module.bicep` declares the account as `existing` with **no `scope:`**,
+so it always resolves inside the *deployment's own* resource group:
+
+```bicep
+resource foundryAccount 'Microsoft.CognitiveServices/accounts@2024-10-01' existing = {
+  name: foundryAccountName          // resolved in resourceGroup(), not cross-group
+}
+```
+
+Point `ORCHESTRA_FOUNDRY_RESOURCE` at an account in another group and `--infra` fails in the
+`worker-roles` module with a not-found. **Create a new Foundry account in the new group.**
+
+Two consequences that are easy to miss:
+
+- **The name is a globally-unique DNS subdomain, not a label.** `AiSummaryGenerator.cs` builds
+  `https://{ResourceId}.cognitiveservices.azure.com/…` and `Orchestra.Agent/src/provider/foundry.ts`
+  builds `https://{resourceId}.services.ai.azure.com/api/projects/{projectId}`. So the new account
+  **cannot** take the old one's name while the old one exists, and `ORCHESTRA_FOUNDRY_RESOURCE` /
+  `_PROJECT` therefore **do** change — §6's "only if you created a new Foundry" always applies.
+- **Creating a project needs `allowProjectManagement`.** A fresh `AIServices` account rejects the child
+  project with *"Project can only created under AIServices Kind account with allowProjectManagement set
+  to true"*. Patch the account first, then create the project:
+
+  ```bash
+  az cognitiveservices account create -n <new-foundry> -g <new-rg> -l <region> \
+    --kind AIServices --sku S0 --custom-domain <new-foundry> --assign-identity --yes
+  az resource patch --id ".../accounts/<new-foundry>" --api-version 2025-04-01-preview \
+    --properties '{"allowProjectManagement":true}'
+  az resource create --id ".../accounts/<new-foundry>/projects/<new-foundry>" \
+    --api-version 2025-04-01-preview --is-full-object \
+    --properties '{"location":"<region>","identity":{"type":"SystemAssigned"},"properties":{}}'
+  ```
+
+- **Model quota is subscription-wide, not per-region.** Every region reports the *same*
+  `OpenAI.GlobalStandard.<model>` used/limit. If the old environment already holds all of it, the new
+  Foundry cannot get a deployment until capacity is freed — moving region does not help. Check before
+  you start:
+
+  ```bash
+  az cognitiveservices usage list -l <region> \
+    --query "[?name.value=='OpenAI.GlobalStandard.gpt-5.4-nano'].{used:currentValue,limit:limit}" -o table
+  ```
+
+  The default model is `OrchestraDefaults.Model` (`gpt-5.4-nano`). Freeing capacity means shrinking or
+  deleting a deployment somewhere — a decision for whoever owns the environment, not a step to
+  improvise. Note that a **soft-deleted account keeps holding its quota until purged**
+  (`az cognitiveservices account purge`).
 
 ---
 
@@ -81,7 +131,13 @@ az role assignment create \
 ```
 
 The **OIDC federated credential needs no change** — it is scoped to the repository, branch and
-environment, not to a resource group. `AZURE_CLIENT_ID` and `AZURE_TENANT_ID` stay as they are.
+environment, not to a resource group. `AZURE_CLIENT_ID` and `AZURE_TENANT_ID` stay as they are. You can
+confirm which principal it is without reading any secret: the CI app is the one whose federated
+credential subjects are `repo:<owner>/<repo>:…`.
+
+> **On Windows / Git Bash**, prefix any `az` command taking a `--scope`/`--id` with `MSYS_NO_PATHCONV=1`.
+> Otherwise MSYS rewrites `/subscriptions/…` into `C:/Program Files/Git/subscriptions/…` and the call
+> fails with a thoroughly misleading `MissingSubscription`.
 
 ---
 
@@ -137,12 +193,66 @@ This is why the local-first order is not just convenient, it is the intended spl
 `auto` finds the Contributor assignment and resolves to **false**, so CI will not attempt role
 assignments on subsequent deploys. The design already anticipates exactly this handover.
 
+**Subscription Owner is not enough for `--job-token-key`.** Bicep grants *Key Vault Secrets User* to
+the managed identities and nothing else; the operator's data-plane grant on the old vault was made
+out-of-band and no template recreates it. Without it `--job-token-key` fails `ForbiddenByRbac` on
+`setSecret`, and since both apps fail fast without the key, everything after it is wasted effort.
+Grant yourself **Key Vault Secrets Officer** on the *new* vault before running it:
+
+```bash
+MSYS_NO_PATHCONV=1 az role assignment create \
+  --assignee "<your-upn>" --role "Key Vault Secrets Officer" \
+  --scope "/subscriptions/<sub-id>/resourceGroups/<new-rg>/providers/Microsoft.KeyVault/vaults/<new-vault>"
+```
+
+### Two settings without which sandboxes look fine and do nothing
+
+Both fail *silently*: the sandbox provisions, the agent runs to completion, and the job sits at
+`Running` for ever. In the portal this presents as a session whose Send button never enables — which
+reads like a UI bug and is not one.
+
+1. **`ORCHESTRA_API_URL` must be set in `deploy.local.env` and `--infra` re-run.** `OrcaSandboxEnv`
+   falls back to `http://localhost:5000`, so the sandbox is told the API is itself and can never call
+   back. It is an *output* of the first `--infra`, so this is necessarily a second pass.
+
+2. **The sandbox needs Service Bus credentials, and by default that is its managed identity.**
+   `AcaSandboxService` injects `SERVICE_BUS_NAMESPACE` (from `MESSAGING_HOST`) and the worker
+   authenticates with the identity attached to the sandbox *group* — no secret involved. This
+   requires **Data Sender + Data Receiver** for the worker MI on the namespace, granted by
+   `messaging-roles.module.bicep`. Nothing to do by hand on a normal deploy.
+
+   With neither the namespace nor a SAS string, the worker logs
+   `Service Bus: DISABLED (stdout only)`, runs the whole turn, and emits every event to stdout where
+   nothing is listening — so the job never leaves `Running`.
+
+   If you ever fall back to SAS (the local emulator does, since it has no Entra identity): **do not
+   copy `service-bus-connection` from the old vault** — it embeds the old namespace's endpoint and
+   points the new environment at old infrastructure. Create one against the new namespace, and prefer
+   a scoped rule over `RootManageSharedAccessKey`, which grants Manage over the whole namespace:
+
+   ```bash
+   az servicebus namespace authorization-rule create --namespace-name <new-ns> -g <new-rg> \
+     --name sandbox-worker --rights Send Listen
+   ```
+
+   Key Vault is read into configuration at startup, so restart the API and Processor after changing
+   any secret.
+
 Then:
 
 - Note the API FQDN and the worker MI client id from the `--infra` output.
 - **Add the new API FQDN as a redirect URI on the Entra app registration**, alongside the old one.
   Skip this and sign-in fails with an *Entra* error rather than an Orchestra one, which is easy to
-  misread as a broken deploy.
+  misread as a broken deploy. It is a **SPA** redirect URI. Note that
+  `az ad app update --set spa.redirectUris=…` does *not* work — it fails with
+  `Couldn't find 'spa' in ''`. Use Graph, and send the full list including the existing entries:
+
+  ```bash
+  OBJ=$(az ad app show --id <client-id> --query id -o tsv)
+  az rest --method PATCH --uri "https://graph.microsoft.com/v1.0/applications/$OBJ" \
+    --headers "Content-Type=application/json" \
+    --body '{"spa":{"redirectUris":["http://localhost:5173","https://<old-fqdn>","https://<new-fqdn>"]}}'
+  ```
 - Set `ORCHESTRA_API_URL` in `deploy.local.env` now that you know it.
 
 ---
@@ -160,6 +270,48 @@ the operator, then confirm:
 ORCA_API_URL=https://<new-api-fqdn> ./orca team members <teamId>
 ```
 
+### If you want `dedicated` mode, read this before you set it
+
+**A freshly-seeded tenant cannot be pinned, and setting `dedicated` anyway locks everyone out —
+including you.**
+
+`001_baseline.sql` seeds `seedtenant01` with `IdpTenantId = NULL`, and **nothing in the product ever
+writes that column** — it is only ever read, by `TenantRepository.GetByIdpTenantIdAsync`. Sign-in works
+in shared mode only because of the default-tenant fallback in `CurrentPrincipal` step 3c, which is
+deliberately disabled in dedicated mode (an unresolved token must be a hard deny, not a silent
+admission into the pinned tenant).
+
+So in dedicated mode the authentication-time check resolves your Entra `tid`, finds no tenant with that
+`IdpTenantId`, and fails the token. The API stays healthy and refuses every request; the only way out
+is another deploy. **Populate the column first:**
+
+```sql
+UPDATE Tenants SET IdpTenantId = '<your-entra-tenant-id>' WHERE Id = 'seedtenant01';
+```
+
+Getting a connection is its own obstacle: the server's Entra admin is the **`sql-admin-*` managed
+identity**, not a human, so your own account is not authorised even though it is subscription Owner,
+and `sqlcmd -G` cannot do MFA. `./deploy.sh --db-access` opens the firewall but does not grant you
+access. The practical route is to swap the Entra admin to yourself, apply the update, and **swap it
+back** — the managed identity must be restored, because the Bicep deployment script uses it to create
+contained users on later runs:
+
+```bash
+az sql server ad-admin update -s <sql-server> -g <rg> \
+  --display-name "<your-upn>" --object-id "<your-object-id>"
+# ... apply the UPDATE, with a client that can use an az token ...
+az sql server ad-admin update -s <sql-server> -g <rg> \
+  --display-name "<sql-admin-mi-name>" --object-id "<sql-admin-mi-principal-id>"
+```
+
+Only then set `ORCHESTRA_TENANCY_MODE=dedicated` and `ORCHESTRA_TENANCY_TENANT_ID=seedtenant01` and
+re-run `./deploy.sh --infra`. Verify **both** directions afterwards: that you can still sign in, and
+that pinning genuinely rejects — a config that merely *looks* pinned is worse than shared.
+
+> This is a product gap, not a deployment chore: there is no supported path from a seeded tenant to a
+> pinnable one. Every dedicated deployment will hit it identically until something populates
+> `IdpTenantId` — an invite-acceptance flow, a migration, or a deploy-time parameter.
+
 ---
 
 ## 6. Hand over to CI
@@ -173,9 +325,18 @@ Only now, with real values in hand, update the **repository** secrets:
 | `ORCHESTRA_API_URL` | the new API FQDN |
 | `ORCHESTRA_SANDBOX_WORKER_MI_CLIENT_ID` | from the `--infra` output |
 | `ORCHESTRA_SANDBOX_GROUP` | only if you changed it |
-| `ORCHESTRA_FOUNDRY_RESOURCE` / `_PROJECT` | only if you created a new Foundry |
+| `ORCHESTRA_FOUNDRY_RESOURCE` / `_PROJECT` | the new Foundry name — **always changes**, see §0 |
 
 `AZURE_CLIENT_ID`, `AZURE_TENANT_ID` and `ORCHESTRA_AZURE_SUBSCRIPTION_ID` are unchanged.
+
+**Check your `gh` token can do both jobs before you get here.** Writing secrets needs `repo`, which
+you will already have; but if any unpushed commit touches `.github/workflows/**`, the push itself
+needs the **`workflow`** scope and is otherwise rejected at the last moment:
+
+```bash
+gh auth status                                   # look at the scopes line
+gh auth refresh -h github.com -s workflow        # interactive; do it early
+```
 
 ```bash
 gh secret set ORCHESTRA_AZURE_RESOURCE_GROUP

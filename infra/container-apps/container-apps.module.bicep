@@ -61,6 +61,12 @@ param processorImage string
 @description('Worker MI client ID for sandboxes')
 param workerMiClientId string = ''
 
+@description('Tenancy mode: "shared" (many tenants) or "dedicated" (one pinned tenant). Empty leaves the API default ("shared").')
+param tenancyMode string = ''
+
+@description('Orchestra tenant ID to pin to. Required when tenancyMode is "dedicated".')
+param tenancyTenantId string = ''
+
 var dbConnSecret = 'Server=tcp:${sqlServerFqdn},1433;Encrypt=True;Authentication="Active Directory Default";Database=orchestradb-v2'
 var jdbcConn = 'jdbc:sqlserver://${sqlServerFqdn}:1433;database=orchestradb-v2;encrypt=true;trustServerCertificate=false'
 var dbUri = 'mssql://${sqlServerFqdn}:1433/orchestradb-v2'
@@ -117,9 +123,17 @@ var apiEnvWithEntra = empty(entraTenantId) ? apiEnvWithUrl : concat(apiEnvWithUr
   { name: 'AzureAd__ClientId', value: entraClientId }
 ])
 
+// Tenancy is an API-only concern (Program.cs binds Orchestra:Tenancy). Empty mode leaves the
+// TenancyOptions default of "shared"; "dedicated" additionally requires the Orchestra tenant id,
+// which only exists once a tenant has been seeded — hence both are parameters, set after the fact.
+var apiEnvWithTenancy = empty(tenancyMode) ? apiEnvWithEntra : concat(apiEnvWithEntra, [
+  { name: 'Orchestra__Tenancy__Mode', value: tenancyMode }
+  { name: 'Orchestra__Tenancy__TenantId', value: tenancyTenantId }
+])
+
 var apiEnvFinal = empty(workerMiClientId)
-  ? concat(apiEnvWithEntra, loggingEnv, [{ name: 'Orchestra__Logging__ServiceName', value: 'orchestra-api' }])
-  : concat(apiEnvWithEntra, loggingEnv, [
+  ? concat(apiEnvWithTenancy, loggingEnv, [{ name: 'Orchestra__Logging__ServiceName', value: 'orchestra-api' }])
+  : concat(apiEnvWithTenancy, loggingEnv, [
       { name: 'Sandbox__WorkerMiClientId', value: workerMiClientId }
       { name: 'Orchestra__Logging__ServiceName', value: 'orchestra-api' }
     ])

@@ -96,11 +96,21 @@ public class AcaSandboxService : ISandboxService
         var promptValue = job.Prompt ?? "";
         AddEnv("JOB_PROMPT", promptValue);
 
+        // Preferred: the sandbox authenticates to Service Bus with the managed identity attached to
+        // its sandbox group, so no secret is injected at all. Requires Data Sender + Data Receiver
+        // on the namespace (granted in messaging-roles.module.bicep).
+        var sbNamespace = _config["MESSAGING_HOST"] ?? "";
+        if (!string.IsNullOrEmpty(sbNamespace))
+            AddEnv("SERVICE_BUS_NAMESPACE", sbNamespace);
+
+        // Fallback: an explicit SAS connection string. Still required by the local Service Bus
+        // emulator, which has no notion of Entra identity. Injecting a namespace-wide key into every
+        // sandbox is what the identity path above exists to avoid, so this should stay a fallback.
         var sbConn = _config["service-bus-connection"]
             ?? _config["SERVICE_BUS_CONNECTION"]
             ?? _config.GetConnectionString("messaging")
             ?? "";
-        if (!string.IsNullOrEmpty(sbConn))
+        if (!string.IsNullOrEmpty(sbConn) && string.IsNullOrEmpty(sbNamespace))
             AddEnv("SERVICE_BUS_CONNECTION", sbConn);
 
         var foundryResource = _config["Foundry:ResourceId"];
@@ -115,19 +125,26 @@ public class AcaSandboxService : ISandboxService
             AddEnv("FOUNDRY_RESOURCE_ID", foundryResource);
             AddEnv("FOUNDRY_PROJECT_ID", _config["Foundry:ProjectId"] ?? "");
 
-            // ADR-07: prefer KV api-key when available. WorkerMiClientId alone is not enough for
-            // @orchestra/agent's project /deployments discovery (needs AIServices/deployments/read).
+            // Prefer the sandbox's managed identity; fall back to the Key Vault api-key.
+            //
+            // This reverses ADR-07's ordering. That decision recorded that the MI "alone is not
+            // enough for /deployments discovery (needs AIServices/deployments/read)", but the
+            // blocker was the *token audience*, not the permission: a token for
+            // https://cognitiveservices.azure.com is rejected by the project API with
+            // "audience is incorrect (https://ai.azure.com)". With the Foundry User role and the
+            // correct audience, both /deployments and inference succeed under the MI — verified
+            // against a live sandbox. See docs/adr/ADR-07 note and DEPLOYING.md.
             var foundryApiKey = _config["foundry-api-key"];
             var workerMiClientId = _config["Sandbox:WorkerMiClientId"];
-            if (!string.IsNullOrEmpty(foundryApiKey))
-            {
-                AddEnv("FOUNDRY_AUTH_TYPE", "api-key");
-                AddEnv("FOUNDRY_API_KEY", foundryApiKey);
-            }
-            else if (!string.IsNullOrEmpty(workerMiClientId))
+            if (!string.IsNullOrEmpty(workerMiClientId))
             {
                 AddEnv("FOUNDRY_AUTH_TYPE", "azure-identity");
                 AddEnv("AZURE_CLIENT_ID", workerMiClientId);
+            }
+            else if (!string.IsNullOrEmpty(foundryApiKey))
+            {
+                AddEnv("FOUNDRY_AUTH_TYPE", "api-key");
+                AddEnv("FOUNDRY_API_KEY", foundryApiKey);
             }
             else
             {

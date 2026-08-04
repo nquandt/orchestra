@@ -7,8 +7,7 @@
  *   - As a script: `bun run src/emit-failure.ts "message"` (legacy fallback).
  */
 
-import { ServiceBusClient } from "@azure/service-bus";
-import { serviceBusClientOptions } from "./sb-transport.js";
+import { createServiceBusClient, serviceBusNamespaceFqdn } from "./sb-transport.js";
 
 /** Open a short-lived Service Bus connection and emit a single worker.error. */
 export async function reportStartupFailure(
@@ -16,13 +15,13 @@ export async function reportStartupFailure(
   phase = process.env.ORCHESTRA_FAILURE_PHASE || "entrypoint",
 ): Promise<void> {
   const jobId = process.env.JOB_ID;
-  const sbConn = process.env.SERVICE_BUS_CONNECTION;
-  if (!jobId || !sbConn) {
-    console.error("[emit-failure] missing JOB_ID or SERVICE_BUS_CONNECTION — skipping SB report");
+  const sbConn = process.env.SERVICE_BUS_CONNECTION ?? "";
+  if (!jobId || (!sbConn && !serviceBusNamespaceFqdn())) {
+    console.error("[emit-failure] missing JOB_ID, or neither SERVICE_BUS_NAMESPACE nor SERVICE_BUS_CONNECTION — skipping SB report");
     return;
   }
 
-  const client = new ServiceBusClient(sbConn, await serviceBusClientOptions(sbConn));
+  const { client } = await createServiceBusClient(sbConn);
   const sender = client.createSender("job-events");
   const data = { type: "worker.error", jobId, error, phase };
   await sender.sendMessages({

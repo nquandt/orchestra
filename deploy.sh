@@ -261,6 +261,8 @@ step_infra() {
       apiImage="$API_IMG" \
       processorImage="$PROC_IMG" \
       workerMiClientId="${ORCHESTRA_SANDBOX_WORKER_MI_CLIENT_ID:-}" \
+      tenancyMode="${ORCHESTRA_TENANCY_MODE:-}" \
+      tenancyTenantId="${ORCHESTRA_TENANCY_TENANT_ID:-}" \
       useExistingSandboxGroup="$USE_EXISTING_SANDBOX" \
       useExistingSqlServer="$USE_EXISTING_SQL" \
       manageRbacAssignments="$MANAGE_RBAC" \
