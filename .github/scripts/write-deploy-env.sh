@@ -36,4 +36,14 @@ if [ -n "${ORCHESTRA_SANDBOX_WORKER_MI_CLIENT_ID:-}" ]; then
   echo "ORCHESTRA_SANDBOX_WORKER_MI_CLIENT_ID=${ORCHESTRA_SANDBOX_WORKER_MI_CLIENT_ID}" >> "$OUT"
 fi
 
+# Tenancy must round-trip through this file, because deploy.sh reads its config from here and sends
+# tenancyMode/tenancyTenantId to Bicep on *every* run. Omitting them does not leave the deployment
+# alone — it passes empty values, the container-apps module drops Orchestra__Tenancy__*, and a
+# dedicated deployment silently reverts to shared. That is an access-control change with no error
+# and no log line, so anything added to deploy.local.env for a deployed environment belongs here too.
+if [ -n "${ORCHESTRA_TENANCY_MODE:-}" ]; then
+  echo "ORCHESTRA_TENANCY_MODE=${ORCHESTRA_TENANCY_MODE}" >> "$OUT"
+  echo "ORCHESTRA_TENANCY_TENANT_ID=${ORCHESTRA_TENANCY_TENANT_ID:-}" >> "$OUT"
+fi
+
 echo "Wrote $OUT"
