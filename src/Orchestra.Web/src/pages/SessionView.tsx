@@ -7,11 +7,12 @@ import {
   type RemoteSession,
   type TranscriptState,
 } from '@orchestra/agent-client/remote';
-import { Bot, Calendar, GitBranch, GitPullRequest, MessageSquare, Package, Plus, Share2, Square } from 'lucide-react';
+import { Bot, Calendar, GitBranch, GitPullRequest, MessageSquare, Package, Plus, Share2, Square, UploadCloud } from 'lucide-react';
 import { getAccessToken, localDevAuthHeaders } from '../auth/msalConfig';
 import {
   addSessionRepo,
   canSteer,
+  pushSessionBranch,
   isOwner,
   type Repo,
   type Session,
@@ -69,6 +70,7 @@ function SessionView({ sessionId }: { sessionId: string }) {
   const [actionError, setActionError] = useState<string | null>(null);
   const [creatingPr, setCreatingPr] = useState(false);
   const [ending, setEnding] = useState(false);
+  const [pushing, setPushing] = useState(false);
   const [confirmEnd, setConfirmEnd] = useState(false);
   const [showLogs, setShowLogs] = useState(
     () => localStorage.getItem('orchestra.showWorkerLogs') !== 'false',
@@ -188,6 +190,18 @@ function SessionView({ sessionId }: { sessionId: string }) {
     }
   };
 
+  const handlePushBranch = async () => {
+    setPushing(true);
+    setActionError(null);
+    try {
+      await pushSessionBranch(sessionId);
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Failed to push branch');
+    } finally {
+      setPushing(false);
+    }
+  };
+
   const toggleLogs = () => {
     setShowLogs((prev) => {
       localStorage.setItem('orchestra.showWorkerLogs', String(!prev));
@@ -259,6 +273,16 @@ function SessionView({ sessionId }: { sessionId: string }) {
                 <GitPullRequest />
                 View Pull Request
               </a>
+            </Button>
+          )}
+
+          {/* steer — pushing writes to a real remote under the session's credential.
+              Sessions do not push on their own unless the deployment opts in, so this is how
+              work leaves the sandbox before it is deleted. */}
+          {active && maySteer && meta?.repoUrl && (
+            <Button size="sm" variant="outline" onClick={handlePushBranch} disabled={pushing}>
+              <UploadCloud />
+              {pushing ? 'Pushing…' : 'Push branch'}
             </Button>
           )}
 

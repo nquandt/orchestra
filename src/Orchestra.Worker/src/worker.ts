@@ -10,7 +10,7 @@ import { connectServiceBus, cleanup } from "./service-bus.js";
 import { logContinuationTaskHint } from "./hitl.js";
 import {
   buildHandoffObject,
-  pushBranchIfChanged,
+  autoPushIfEnabled,
   postTaskNoteIfNeeded,
   writeHandoffFile,
 } from "./git-handoff.js";
@@ -38,7 +38,7 @@ async function gracefulShutdown(ctx: WorkerContext, reason: string, exitCode: nu
     if (validation.blocked) {
       ctx.shutdownSuccess = false;
     } else {
-      await pushBranchIfChanged(ctx, reason);
+      await autoPushIfEnabled(ctx, reason);
     }
   } catch (e) {
     ctx.logError(`shutdown validation/push failed (${reason})`, e);
@@ -97,7 +97,7 @@ export async function runWorker(ctx: WorkerContext): Promise<void> {
         if (prematureStop) {
           ctx.log("Agent stopped after announcing more work with no tool call — premature stop, will auto-continue");
         }
-        await pushBranchIfChanged(ctx, "agent_end");
+        await autoPushIfEnabled(ctx, "agent_end");
       },
     },
   });
@@ -136,7 +136,7 @@ export async function runWorker(ctx: WorkerContext): Promise<void> {
       await cleanup(ctx, 1);
     } else {
       ctx.logError("Worker failed", err);
-      await pushBranchIfChanged(ctx, "worker error");
+      await autoPushIfEnabled(ctx, "worker error");
       await ctx.emit("worker.error", {
         type: "worker.error",
         jobId: cfg.jobId,

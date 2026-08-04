@@ -650,6 +650,19 @@ export async function fetchSession(id: string): Promise<Session | null> {
 }
 
 /** End the session: the worker pushes its final state and exits (async — status flips a few seconds later). */
+/**
+ * Publish the session's work branch. Sessions do not push on their own unless the deployment
+ * enables it, so this is how work leaves a sandbox before it is deleted.
+ */
+export async function pushSessionBranch(id: string): Promise<Session> {
+  const res = await apiFetch(`/api/sessions/${id}/push`, { method: 'POST' });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.detail || err.error || `Failed to push branch (${res.status})`);
+  }
+  return res.json();
+}
+
 export async function endSession(id: string): Promise<void> {
   const res = await apiFetch(`/api/sessions/${id}`, { method: 'DELETE' });
   if (!res.ok) {

@@ -7,6 +7,7 @@ import { createServiceBusClient } from "./sb-transport.js";
 import type { WorkerContext } from "./context.js";
 import { wakeIdleWaiter } from "./hitl.js";
 import { addRepoToSession } from "./add-repo.js";
+import { pushBranchIfChanged } from "./git-handoff.js";
 import type { JobCommand } from "./types.js";
 
 /** Connect the sender and subscribe to job-commands (no-op when SB disabled). */
@@ -66,6 +67,11 @@ export async function handleJobCommand(ctx: WorkerContext, cmd: JobCommand): Pro
     // context is prepended to the agent's next follow-up. No wake — adding a
     // repo shouldn't force a turn (an empty wake would end the session).
     await addRepoToSession(ctx, cmd as { name?: string; url?: string; branch?: string; description?: string });
+  } else if (cmd.type === "push_branch") {
+    // Explicit user request, so it bypasses the auto-push setting entirely — that setting governs
+    // whether a session pushes *on its own*, not whether the user may ask for one.
+    ctx.log("← Command: push_branch — pushing work branch on request");
+    await pushBranchIfChanged(ctx, "user requested push");
   } else if (cmd.type === "cancel") {
     await ctx.harness?.abort();
   }

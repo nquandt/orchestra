@@ -444,6 +444,40 @@ async function pushManifestRepos(ctx: WorkerContext, reason: string): Promise<vo
 }
 
 /** Commit + push the work branch if there are changes/unpushed commits. */
+/**
+ * Push only when the session is allowed to push on its own.
+ *
+ * Automatic pushing is **opt-in**: a session used to publish a branch to the real remote at the end
+ * of every turn, with no way to turn it off, so anyone experimenting in a session pushed to a shared
+ * repository from their first message. Explicit pushes (the Push branch control, which sends a
+ * `push_branch` command) call `pushBranchIfChanged` directly and are unaffected.
+ *
+ * When auto-push is off, unpushed work is called out rather than silently dropped — the sandbox is
+ * deleted when the session ends, and commits that were never pushed go with it.
+ */
+export async function autoPushIfEnabled(ctx: WorkerContext, reason = "session end"): Promise<void> {
+  if (ctx.cfg.autoPush) {
+    await pushBranchIfChanged(ctx, reason);
+    return;
+  }
+
+  if (!process.env.REPO_URL || !existsSync(`${ctx.cfg.repoDir}/.git`)) return;
+  if (!hasUnpushedCommits(ctx)) return;
+
+  const diag = gitDiagnostics(ctx);
+  ctx.log(
+    `Auto-push is off (${reason}) — branch ${diag.currentBranch} has unpushed commits (HEAD=${diag.head}). ` +
+      `Use "Push branch" to publish them; they are lost when the sandbox is deleted.`,
+  );
+  await ctx.emit("git.push-skipped", {
+    type: "git.push-skipped",
+    jobId: ctx.cfg.jobId,
+    branch: ctx.cfg.workBranch,
+    reason,
+    ...diag,
+  });
+}
+
 export async function pushBranchIfChanged(ctx: WorkerContext, reason = "session end"): Promise<void> {
   const { workBranch } = ctx.cfg;
   // Multi-repo job: push each manifest repo (Phase W4).

@@ -351,6 +351,53 @@ public static class SessionEndpoints
             return Results.Ok(new SessionResponse(session));
         });
 
+        // Publish the work branch on request. Sessions do not push on their own unless
+        // Orchestra:Sessions:AutoPush is enabled, so this is how work leaves a sandbox — and the
+        // sandbox is deleted when the session ends, taking unpushed commits with it.
+        app.MapPost("/api/sessions/{id}/push", async (
+            string id,
+            [FromServices] ServiceBusClient? sbClient,
+            SessionAuthorization auth,
+            IRequestScope scopes) =>
+        {
+            var scope = await scopes.GetAsync();
+            if (scope is null) return Results.Unauthorized();
+
+            // Pushing writes to a real remote under the session's credential, so it needs the same
+            // authority as steering — a viewer must not be able to publish someone else's branch.
+            var access = await auth.ResolveAsync(scope, id);
+            if (!access.CanRead) return Results.NotFound();
+            if (!access.CanSteer) return Forbidden("push");
+            var session = access.Session!;
+
+            if (session.Status is not (JobStatuses.Running or JobStatuses.Paused or JobStatuses.WaitingHuman))
+                return Results.BadRequest(new ErrorResponse("This session is no longer running — its sandbox is gone, so there is nothing to push."));
+
+            if (sbClient is null)
+                return Results.BadRequest(new ErrorResponse("Service Bus is not configured — cannot reach the session's worker."));
+
+            try
+            {
+                var sender = sbClient.CreateSender("job-commands");
+                await sender.SendMessagesAsync([
+                    new ServiceBusMessage(System.Text.Json.JsonSerializer.Serialize(new { type = "push_branch" }))
+                    {
+                        ApplicationProperties = { ["jobId"] = id }
+                    }
+                ]);
+                await sender.CloseAsync();
+            }
+            catch (Exception ex)
+            {
+                return Results.BadRequest(new ErrorResponse($"Could not reach the session's worker: {ex.Message}"));
+            }
+
+            return Results.Ok(new SessionResponse(session));
+        })
+            .Produces<SessionResponse>()
+            .Produces<ErrorResponse>(StatusCodes.Status400BadRequest)
+            .Produces(StatusCodes.Status404NotFound);
+
         // Sessions never auto-PR — this is the explicit /pr command.
         app.MapPost("/api/sessions/{id}/pr", async (
             string id,

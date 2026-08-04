@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { resolveMaxToolSteps } from "./config.js";
+import { loadConfig, resolveMaxToolSteps } from "./config.js";
 
 const saved: Record<string, string | undefined> = {};
 
@@ -33,5 +33,34 @@ describe("resolveMaxToolSteps", () => {
     setEnv("JOB_CREATED_BY", "continued-from:abc");
     setEnv("JOB_MAX_TOOL_STEPS", "200");
     expect(resolveMaxToolSteps()).toBe(200);
+  });
+});
+
+describe("autoPush", () => {
+  function configWith(value: string | undefined) {
+    setEnv("ORCHESTRA_AUTO_PUSH", value);
+    setEnv("JOB_ID", "job-autopush");
+    setEnv("JOB_PROMPT", "hello");
+    return loadConfig();
+  }
+
+  test("defaults to off when unset", () => {
+    // The safety property: a session must not publish a branch to a real remote unless the
+    // deployment opted in. Anyone experimenting used to push on their first turn.
+    expect(configWith(undefined).autoPush).toBe(false);
+  });
+
+  test("stays off for anything that is not an affirmative value", () => {
+    expect(configWith("false").autoPush).toBe(false);
+    expect(configWith("").autoPush).toBe(false);
+    expect(configWith("off").autoPush).toBe(false);
+    expect(configWith("0").autoPush).toBe(false);
+  });
+
+  test("accepts the usual affirmative spellings", () => {
+    expect(configWith("true").autoPush).toBe(true);
+    expect(configWith("TRUE").autoPush).toBe(true);
+    expect(configWith("1").autoPush).toBe(true);
+    expect(configWith(" yes ").autoPush).toBe(true);
   });
 });

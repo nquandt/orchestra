@@ -25,6 +25,8 @@ export interface Config {
 
   sbConn: string;
   sbEnabled: boolean;
+  /** Push the work branch automatically at turn/session end. Opt-in; explicit pushes ignore it. */
+  autoPush: boolean;
 
   repoDir: string;
   /** Agent working directory: the repo dir (≤1 repo) or the repos parent (multi). */
@@ -116,6 +118,10 @@ export function loadConfig(): Config {
   // and waits for the first follow-up from the TUI.
   if (!prompt && !remoteSessionKind) throw new Error("JOB_PROMPT or JOB_PROMPT_FILE required");
 
+  // Opt-in, and deliberately default-off: a session that publishes a branch on every turn end
+  // surprises anyone experimenting against a shared repository. Explicit pushes are unaffected.
+  const autoPush = /^(1|true|yes)$/i.test((process.env.ORCHESTRA_AUTO_PUSH ?? "").trim());
+
   const sbConn = process.env.SERVICE_BUS_CONNECTION ?? "";
   // Either credential source is sufficient. Managed identity (SERVICE_BUS_NAMESPACE) is preferred
   // and needs no secret; a SAS connection string remains valid, and is the only option against the
@@ -141,6 +147,7 @@ export function loadConfig(): Config {
     promptFile,
     sbConn,
     sbEnabled,
+    autoPush,
     repoDir,
     workspaceDir,
     repos,

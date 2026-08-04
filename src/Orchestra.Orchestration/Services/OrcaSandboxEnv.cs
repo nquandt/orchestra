@@ -43,6 +43,14 @@ public static class OrcaSandboxEnv
             ?? Environment.GetEnvironmentVariable("ORCHESTRA_API_URL")
             ?? "http://localhost:5000";
         addEnv("ORCA_API_URL", apiUrl);
+
+        // Opt-in per deployment, default off. A session used to push its work branch to the real
+        // remote at every turn end with no way to disable it, so a newcomer experimenting in a
+        // session published to a shared repository on their first message. Explicit pushes (the
+        // push_branch command) are unaffected — this governs only unprompted pushes.
+        var autoPush = config["Orchestra:Sessions:AutoPush"];
+        if (!string.IsNullOrWhiteSpace(autoPush))
+            addEnv("ORCHESTRA_AUTO_PUSH", autoPush);
         // Convenience for the worker's own logging and paths. It is NOT the job binding any more —
         // the API reads the job id from the token's signed claim and ignores what the sandbox says.
         addEnv("ORCA_JOB_ID", job.Id);
