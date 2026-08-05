@@ -548,11 +548,43 @@ The API always knows its tenant — it comes from a validated token claim. Nothi
 4. **Held.** The asymmetry is load-bearing and is now asserted at the API level: an unknown mode is a
    400; an unknown harness is stored verbatim and fails at the worker with the id named.
 
-**The flagged consequence is confirmed and still open.** `Jobs.InputTokens` / `CostUsd` read 0 for an
-ACP session. Harmless for `orca-acp` — our own provider is doing the work, one process further down
-— and a governance control that fails open the moment opencode arrives. ACP v1 defines a
-`usage_update` session update; wiring it belongs with phase 3, and is written down here rather than
-left to be rediscovered.
+**The flagged consequence is half closed (2026-08-05, phase 2).** `usage_update` is now implemented
+both sides, so `Jobs.InputTokens`/`CostUsd` are accumulated for an `orca-acp` session exactly as for
+an in-process one — verified on a live session that had been reporting 0. What remains open is a
+*third-party* agent: ACP's `usage_update` carries `{used, size, cost}` and **no input/output token
+split**, and the Processor accumulates and prices from the split. So the split rides `_meta`, our own
+agent supplies it, and an agent that sends only standard fields still leaves its token columns at 0.
+Cost is the column spend caps enforce, so an agent that reports `cost` is governed correctly; one
+that reports neither is not. That is phase 3's problem and it is written down rather than left to be
+rediscovered.
+
+### Decision 5 (2026-08-05): ACP is the default for worker sandboxes
+
+**Status:** 🟢 Accepted. Amends decision 1, which deliberately left this open.
+
+Phase 1 shipped `orca-acp` opt-in and said flipping the default was "a separate decision with its own
+evidence". This is that decision.
+
+**Why flip rather than leave it opt-in.** The alternative to ACP is an adapter per agent on the
+market, or an adapter SDK consumers implement themselves — a treadmill either way. That argument
+only holds if the ACP path is the one *we* rely on. A path used by nobody rots: phase 1's opt-in
+`orca-acp` ran with an **empty system prompt** and reported **zero spend**, and both survived a green
+parity gate. Running our own agent over the protocol every time is what keeps the client half honest,
+so the agent a consumer brings walks a road we drive daily.
+
+**Scope, deliberately narrow.** Worker sandboxes — jobs and remote sessions. The local TUI stays
+in-process: a subprocess on a developer's machine is pure overhead, and in-process is also the
+*reference implementation* the parity gate diffs against. Deleting it would delete the oracle, and
+with it the only mechanism that caught either of the above.
+
+**NULL was not backfilled and must not be.** A stored NULL means "this platform's default", resolved
+at the worker — not `orca`. That is precisely what allowed the default to move without touching a
+single historical row, including rows created before the column existed, for which nobody chose
+anything. `ORCHESTRA_DEFAULT_HARNESS` pins the old behavior without a migration.
+
+**What it cost:** five gaps, all invisible to the phase-1 gate because both sides of that gate run a
+fake model that ignores the system prompt. Detailed in
+[openspecs/acp-harness.md](openspecs/acp-harness.md).
 
 **Rejected:**
 
