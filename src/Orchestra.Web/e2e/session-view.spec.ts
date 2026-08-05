@@ -64,7 +64,17 @@ async function createRunningSession(title: string): Promise<string> {
   while (Date.now() < deadline) {
     const s = await fetch(`${API}/api/sessions/${id}`, { headers: authHeaders })
     const status = ((await s.json()) as { status?: string }).status ?? ''
-    if (status === 'Running' || status === 'WaitingHuman' || status === 'Paused') return id
+    if (status === 'Running' || status === 'WaitingHuman' || status === 'Paused') {
+      // Attachable is not the same as alive. A worker missing its Foundry config still starts,
+      // clones, reports itself running, and *then* dies — so the status flips to Running and the
+      // sandbox is gone moments later. Checking only the status here let the first two tests pass
+      // (they need the page, not the sandbox) and the third hang for 90 seconds waiting for an
+      // fs_list nothing would ever answer. The worker writes its reason before it exits, so by
+      // the time the status is Running the event log already knows.
+      const reason = await sandboxUnavailableReason(id)
+      if (reason) throw new NoSandboxAvailable(reason)
+      return id
+    }
     if (status === 'Failed' || status === 'Cancelled' || status === 'Completed') {
       // Distinguish "this machine cannot run a sandbox" from "provisioning is broken". Only the
       // first is a skip, and it is read from the session's own event log rather than assumed.
