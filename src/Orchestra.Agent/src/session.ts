@@ -15,6 +15,12 @@ export interface AgentSession {
   subscribe(handler: AgentEventHandler): () => void;
   setModel(model: ModelInfo): void;
   setSystemPrompt(systemPrompt: string): void;
+  /**
+   * Replace the tool set offered to the model. `loop.ts` reads `state.tools` fresh
+   * on every step, so a swap takes effect from the next step without restarting
+   * the session — the same property that lets setSystemPrompt be a plain mutator.
+   */
+  setTools(tools: ToolDefinition[]): void;
   readonly model: ModelInfo;
 }
 
@@ -83,6 +89,9 @@ export function createSession(opts: CreateSessionOptions): AgentSession {
     },
     setSystemPrompt(systemPrompt: string) {
       state.systemPrompt = systemPrompt;
+    },
+    setTools(tools: ToolDefinition[]) {
+      state.tools = tools;
     },
   };
 }

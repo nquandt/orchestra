@@ -28,6 +28,8 @@ export interface JobCommand {
   // fs_list / fs_read / fs_diff (file explorer) — `path` is workspace-relative.
   path?: string;
   depth?: number;
+  // set_mode — agent | plan | ask. Validated at the API and again here.
+  mode?: string;
 }
 
 export interface HitlPayload {

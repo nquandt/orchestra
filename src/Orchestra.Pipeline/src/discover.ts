@@ -160,6 +160,9 @@ function normalizeRelPath(...parts: string[]): string {
   return parts
     .filter(Boolean)
     .join("/")
+    // Repo-relative paths are always "/"-separated, including on a Windows host, because
+    // they are keyed, depth-counted by splitting on "/", and reported to Linux sandboxes.
+    .replace(/\\/g, "/")
     .replace(/\/+/g, "/")
     .replace(/\/$/, "");
 }
@@ -193,7 +196,7 @@ function walkBounded(
 
     for (const entry of entries) {
       if (SKIP_SCAN_DIRS.has(entry.name)) continue;
-      const relPath = relDir ? join(relDir, entry.name) : entry.name;
+      const relPath = normalizeRelPath(relDir, entry.name);
       if (entry.isFile()) {
         if (seen.has(relPath)) continue;
         seen.add(relPath);
@@ -306,7 +309,7 @@ function parseWorkspaceMembers(repoDir: string, relPath: string, spec: ManifestS
 }
 
 function markerAt(repoDir: string, relDir: string, fileName: string): string | null {
-  const relPath = relDir ? join(relDir, fileName) : fileName;
+  const relPath = normalizeRelPath(relDir, fileName);
   return existsSync(join(repoDir, relPath)) ? relPath : null;
 }
 

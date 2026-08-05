@@ -11,9 +11,10 @@ import { latestAssistantText, rawTranscript, simplifiedTranscript } from "./tran
 import { ValidateTuiLogger } from "./validate-tui.js";
 import { printDetachHint, remoteCommandAllowed, REMOTE_CONNECTING_HINT } from "./remote-ui.js";
 import type { RemoteConnectionPhase } from "@orchestra/agent-client";
+import { isAgentMode } from "@orchestra/harness";
 
 export const TUI_HELP_TEXT =
-  "/model <id> switch model · /models list deployments · /continue resume task · /new start fresh session · /copy last assistant reply · /copys simplified chat · /copya full transcript · /commit AI message (no preflight validate) · /commit q quick · /commit validate preflight · /commitf force · /validate run workspace validation (auto-fix on failure) · /pr open pull request (remote sessions) · /end end remote session · /help commands · /exit quit (remote: detach, session keeps running)";
+  "/mode <agent|plan|ask> switch agent mode · /model <id> switch model · /models list deployments · /continue resume task · /new start fresh session · /copy last assistant reply · /copys simplified chat · /copya full transcript · /commit AI message (no preflight validate) · /commit q quick · /commit validate preflight · /commitf force · /validate run workspace validation (auto-fix on failure) · /pr open pull request (remote sessions) · /end end remote session · /help commands · /exit quit (remote: detach, session keeps running)";
 
 /** TUI session: local harness or remote sandbox relay. */
 export type TuiSession = RunnableSession | RemoteSession;
@@ -75,6 +76,10 @@ export interface TuiCommandDeps {
 
 const modelArgsSchema = z.object({
   modelId: z.string().optional(),
+});
+
+const modeArgsSchema = z.object({
+  mode: z.string().optional(),
 });
 
 const copyArgsSchema = z.object({
@@ -277,6 +282,37 @@ export function createTuiCommandRegistry(): SlashCommandRegistry<TuiCommandDeps>
       deps.setInput("");
       // Update the active model state so future sessions use this model or agent
       deps.setActiveModel?.(modelId);
+    },
+  });
+
+  registry.register({
+    name: "mode",
+    description: "Switch agent mode: agent (full tools) · plan (read-only + plan) · ask (read-only)",
+    argsSchema: modeArgsSchema,
+    positionalField: "mode",
+    handler: async (deps, args) => {
+      const requested = args.mode?.trim().toLowerCase() ?? "";
+      const session = requireSession(deps);
+      if (!requested) {
+        const current = isLocalSession(session) ? session.agentMode : "agent";
+        deps.setNotice(`Mode: ${current}. Usage: /mode <agent|plan|ask>`);
+        deps.setInput("");
+        return;
+      }
+      if (!isAgentMode(requested)) {
+        throw new Error(`Unknown mode "${requested}". Valid modes: agent, plan, ask`);
+      }
+      // Works in both session kinds, by different means: locally the harness swaps its
+      // own tool set, remotely the sandbox is asked to. Neither is a prompt instruction.
+      await session.setMode(requested);
+      deps.refreshTranscript();
+      deps.setNotice(
+        requested === "agent"
+          ? "Agent mode — full tool access"
+          : `${requested === "plan" ? "Plan" : "Ask"} mode — the agent can read but not modify the workspace`,
+      );
+      deps.setError(null);
+      deps.setInput("");
     },
   });
 

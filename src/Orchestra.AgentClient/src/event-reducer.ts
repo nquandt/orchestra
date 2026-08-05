@@ -91,6 +91,24 @@ export function reduceHarnessEvent(state: TranscriptState, event: HarnessEvent):
       push({ role: "system", content: `Model switched to ${event.model}`, timestamp: event.timestamp });
       break;
 
+    case "harness.mode_changed":
+      // A one-line transcript marker, deliberately: the mode is a property of the
+      // session, not a message, so the panel is where it is *displayed*. What belongs in
+      // the transcript is the fact that it changed and when — otherwise the tools the
+      // agent had at any point in a scrollback are unknowable.
+      push({
+        role: "system",
+        content: `Mode switched to ${event.mode}`,
+        timestamp: event.timestamp,
+      });
+      break;
+
+    // harness.plan is deliberately NOT reduced into the transcript. It is
+    // replace-on-update panel state, not append-only message state: reducing it would
+    // append one message per revision and leave the reader scrolling to find the current
+    // plan. `useSessionPlan` consumes it from the raw event stream instead — the same
+    // push-not-poll split `fs_changes` already uses.
+
     case "harness.stopped":
       next.status = "stopped";
       push({

@@ -153,6 +153,41 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/harnesses": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description OK */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["HarnessResponse"][];
+                    };
+                };
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/jobs": {
         parameters: {
             query?: never;
@@ -1244,6 +1279,59 @@ export interface paths {
                 };
             };
             responses: {
+                /** @description Forbidden */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Not Found */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/sessions/{id}/mode": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    id: string;
+                };
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": components["schemas"]["SetSessionModeRequest"];
+                };
+            };
+            responses: {
+                /** @description Bad Request */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
                 /** @description Forbidden */
                 403: {
                     headers: {
@@ -3810,6 +3898,8 @@ export interface components {
             roleId?: null | string;
             description?: null | string;
             sessionKind?: null | string;
+            harness?: null | string;
+            agentMode?: null | string;
         };
         CreateProjectGrantRequest: {
             principalId: string;
@@ -3850,6 +3940,8 @@ export interface components {
             credentialName?: null | string;
             title?: null | string;
             repoIds?: null | string[];
+            harness?: null | string;
+            agentMode?: null | string;
         };
         CreateSessionShareRequest: {
             principalId: string;
@@ -3893,6 +3985,12 @@ export interface components {
         FsRequestResponse: {
             requestId: string;
             op: string;
+        };
+        HarnessResponse: {
+            id: string;
+            name: string;
+            description: string;
+            isDefault: boolean;
         };
         HitlResponse: {
             payload: components["schemas"]["JsonElement"];
@@ -3939,6 +4037,8 @@ export interface components {
             isArchived?: boolean;
             sessionKind?: null | string;
             autoPush?: null | boolean;
+            harness?: null | string;
+            agentMode?: null | string;
             visibility?: null | string;
             /** Format: int64 */
             inputTokens?: number | string;
@@ -4103,6 +4203,8 @@ export interface components {
             repos?: null | components["schemas"]["SessionRepoDto"][];
             visibility?: string;
             access?: null | string;
+            harness?: null | string;
+            agentMode?: null | string;
         };
         SessionShareDto: {
             principalId: string;
@@ -4110,6 +4212,9 @@ export interface components {
             grantedByPrincipalId: null | string;
             /** Format: date-time */
             createdAt: string;
+        };
+        SetSessionModeRequest: {
+            mode: string;
         };
         SteerRequest: {
             text: string;

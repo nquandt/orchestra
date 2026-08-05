@@ -13,7 +13,9 @@ import {
   addSessionRepo,
   canSteer,
   pushSessionBranch,
+  setSessionMode,
   isOwner,
+  type AgentMode,
   type Repo,
   type Session,
   type Visibility,
@@ -24,6 +26,7 @@ import { SESSION_ACTIVE_STATUSES, SessionStatusBadge } from '../components/Sessi
 import { SessionSharingDialog, VisibilityBadge } from '../components/SessionSharing';
 import { AccessErrorState } from './RouteStatus';
 import { useSessionFs } from '../hooks/useSessionFs';
+import { useSessionPlan } from '../hooks/useSessionPlan';
 import {
   Alert,
   Badge,
@@ -98,6 +101,7 @@ function SessionView({ sessionId }: { sessionId: string }) {
   const sessionRef = useRef<RemoteSession | null>(null);
 
   const fs = useSessionFs(sessionId);
+  const plan = useSessionPlan();
 
   const { data: meta, isLoading, error } = useSession(sessionId);
   const { data: repos } = useRepos();
@@ -122,7 +126,13 @@ function SessionView({ sessionId }: { sessionId: string }) {
       // The file explorer's traffic shares this stream: `fs_result` replies to
       // its requests, and the per-turn `fs_changes` summaries. Neither maps to a
       // transcript event, so `onEvent` never sees them.
-      onRawEvent: fs.deliver,
+      // The plan panel joins the same split for the same reason: `harness.plan` is
+      // replace-on-update panel state, so reducing it into the append-only transcript
+      // would show every revision instead of the current one.
+      onRawEvent: (record) => {
+        fs.deliver(record);
+        plan.deliver(record);
+      },
     });
     sessionRef.current = session;
     const unsubscribe = session.subscribe(() => setTranscript(session.getTranscript()));
@@ -135,10 +145,10 @@ function SessionView({ sessionId }: { sessionId: string }) {
       session.dispose(); // detach — never ends the session
       sessionRef.current = null;
     };
-    // `fs.deliver` is a stable callback with no dependencies of its own, so
-    // listing it here does not cause the session to be rebuilt — it just makes
-    // the dependency honest rather than hiding it behind a ref.
-  }, [sessionId, fs.deliver]);
+    // `fs.deliver` and `plan.deliver` are stable callbacks with no dependencies of their
+    // own, so listing them here does not cause the session to be rebuilt — it just makes
+    // the dependencies honest rather than hiding them behind a ref.
+  }, [sessionId, fs.deliver, plan.deliver]);
 
   const patchMeta = (patch: Partial<Session>) =>
     queryClient.setQueryData<Session | null>(qk.session(sessionId), (prev) =>
@@ -202,6 +212,23 @@ function SessionView({ sessionId }: { sessionId: string }) {
       await sessionRef.current?.submitFollowUp(text);
     } catch (err) {
       setActionError(err instanceof Error ? err.message : 'Failed to send message');
+    }
+  };
+
+  /**
+   * Switch modes.
+   *
+   * No optimistic local state: the switcher reads its value from `harness.mode_changed`
+   * on the transcript stream, so the control only moves once the sandbox has actually
+   * applied the change. Showing the new mode before the agent has it would be a lie in
+   * exactly the case that matters — a session whose sandbox is gone.
+   */
+  const handleModeChange = async (mode: AgentMode) => {
+    setActionError(null);
+    try {
+      await setSessionMode(sessionId, mode);
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Failed to switch mode');
     }
   };
 
@@ -401,6 +428,17 @@ function SessionView({ sessionId }: { sessionId: string }) {
             <Bot className="size-3.5" />
             {transcript.model || meta.model}
           </span>
+          {/* Only when it is not the default. A session running a non-default agent must
+              say so — otherwise a transcript that behaves differently has no visible
+              explanation — but labelling every ordinary session "orca" is noise. */}
+          {meta.harness && meta.harness !== 'orca' && (
+            <Tooltip content="This session runs a non-default agent harness">
+              <span className="inline-flex cursor-help items-center gap-1 font-mono">
+                <Package className="size-3.5" />
+                {meta.harness}
+              </span>
+            </Tooltip>
+          )}
           <span className="inline-flex items-center gap-1">
             <Calendar className="size-3.5" />
             {new Date(meta.createdAt).toLocaleString()}
@@ -461,6 +499,7 @@ function SessionView({ sessionId }: { sessionId: string }) {
             <Button
               size="sm"
               variant={showFiles ? 'secondary' : 'ghost'}
+              data-testid="toggle-files"
               onClick={() => {
                 const next = !showFiles;
                 setShowFiles(next);
@@ -486,7 +525,7 @@ function SessionView({ sessionId }: { sessionId: string }) {
       )}
 
       <div className="flex min-h-0 flex-1 gap-3">
-        <div className="flex min-w-0 flex-1 flex-col">
+        <div className="flex min-w-0 flex-1 flex-col" data-testid="session-transcript">
       <Thread
         messages={transcript.messages}
         showLogs={showLogs}
@@ -504,6 +543,13 @@ function SessionView({ sessionId }: { sessionId: string }) {
             ready: 'Message the agent…',
           }[phase]
         }
+        // The live mode: what the transcript last reported, falling back to what the
+        // session was created with. The event wins because a mid-session switch never
+        // writes the column — that is the create-time record, not the current state.
+        mode={(plan.mode as AgentMode | null) ?? (meta?.agentMode as AgentMode | null) ?? 'agent'}
+        // Omitted for a viewer or an ended session, so no control is shown whose only
+        // possible outcome is a refusal.
+        onModeChange={active && maySteer ? handleModeChange : undefined}
         composerNote={
           {
             viewer: 'Shared with you as a viewer — you can read this transcript but not steer it',
@@ -533,7 +579,7 @@ function SessionView({ sessionId }: { sessionId: string }) {
             <Suspense
               fallback={<div className="p-4 text-sm text-muted-foreground">Loading the file explorer…</div>}
             >
-              <SessionFiles sessionId={sessionId} fs={fs} sandboxAlive={active} />
+              <SessionFiles sessionId={sessionId} fs={fs} plan={plan} sandboxAlive={active} />
             </Suspense>
           </aside>
         )}

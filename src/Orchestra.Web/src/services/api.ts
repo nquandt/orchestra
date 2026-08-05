@@ -593,6 +593,10 @@ export interface Session {
   visibility?: Visibility;
   /** Only populated by GET /api/sessions/{id} — the list endpoint does not resolve per-row access. */
   access?: SessionAccess | null;
+  /** Which agent runs this. Null/'orca' = the built-in harness. */
+  harness?: string | null;
+  /** The mode the session was CREATED with. Mid-session switches arrive as transcript events. */
+  agentMode?: AgentMode | null;
 }
 
 export function canSteer(s: Session | null | undefined): boolean {
@@ -616,6 +620,36 @@ export async function addSessionRepo(id: string, repoId: string): Promise<Sessio
   return res.json();
 }
 
+/** What the agent is allowed to do. `agent` is the default and today's behavior. */
+export type AgentMode = 'agent' | 'plan' | 'ask';
+
+export type Harness = components['schemas']['HarnessResponse'];
+
+/** The harnesses this deployment advertises, so the picker is not hardcoded here. */
+export async function fetchHarnesses(): Promise<Harness[]> {
+  const res = await apiFetch('/api/harnesses');
+  if (!res.ok) return [];
+  return res.json();
+}
+
+/**
+ * Switch the agent's mode mid-session.
+ *
+ * A command to a running sandbox, not a write to the session row: the column records
+ * what was asked for at creation and the transcript records what happened. There is
+ * deliberately no matching harness switch — a harness is a process already running.
+ */
+export async function setSessionMode(id: string, mode: AgentMode): Promise<void> {
+  const res = await apiFetch(`/api/sessions/${id}/mode`, {
+    method: 'POST',
+    body: JSON.stringify({ mode }),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.detail || err.error || `Failed to switch mode (${res.status})`);
+  }
+}
+
 export async function fetchSessions(): Promise<Session[]> {
   const res = await apiFetch('/api/sessions');
   if (!res.ok) {
@@ -633,6 +667,10 @@ export async function createSession(req: {
   model?: string;
   projectId?: string;
   title?: string;
+  /** Omit for the default built-in harness. Unknown ids are accepted and fail at the worker. */
+  harness?: string;
+  /** Omit for `agent`, which is the default and today's behavior. */
+  agentMode?: AgentMode;
 }): Promise<Session> {
   const res = await apiFetch('/api/sessions', { method: 'POST', body: JSON.stringify(req) });
   if (!res.ok) {

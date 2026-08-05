@@ -10,6 +10,7 @@ import {
 import { ArrowDown, Bot, SendHorizontal, User } from 'lucide-react';
 import { useMemo, type ReactNode } from 'react';
 import { cn } from '../../lib/cn';
+import type { AgentMode } from '../../services/api';
 import { Button } from '../ui';
 import { toThreadMessages } from './adapter';
 import { OriginBadge, TextPart, TOOL_COMPONENTS } from './parts';
@@ -38,6 +39,8 @@ export function Thread({
   composerPlaceholder,
   composerNote,
   empty,
+  mode = 'agent',
+  onModeChange,
 }: {
   messages: import('@orchestra/agent-client/remote').TranscriptMessage[];
   showLogs: boolean;
@@ -54,6 +57,10 @@ export function Thread({
   composerPlaceholder: string;
   composerNote: ReactNode;
   empty: ReactNode;
+  /** What the agent may currently do. Defaults to `agent` — today's behavior. */
+  mode?: AgentMode;
+  /** Omit to hide the switcher entirely (e.g. an ended session). */
+  onModeChange?: (mode: AgentMode) => void;
 }) {
   const converted = useMemo(
     () => toThreadMessages(messages, { showLogs }),
@@ -120,7 +127,13 @@ export function Thread({
           </ThreadPrimitive.ScrollToBottom>
         </ThreadPrimitive.Viewport>
 
-        <Composer note={composerNote} placeholder={composerPlaceholder} canSend={canSend} />
+        <Composer
+          note={composerNote}
+          placeholder={composerPlaceholder}
+          canSend={canSend}
+          mode={mode}
+          onModeChange={onModeChange}
+        />
       </ThreadPrimitive.Root>
     </AssistantRuntimeProvider>
   );
@@ -203,18 +216,81 @@ function AssistantMessage() {
   );
 }
 
+const MODES: Array<{ id: AgentMode; label: string; hint: string }> = [
+  { id: 'agent', label: 'Agent', hint: 'Full tool access — the agent can edit and commit' },
+  { id: 'plan', label: 'Plan', hint: 'Read-only. The agent investigates and publishes a plan' },
+  { id: 'ask', label: 'Ask', hint: 'Read-only. The agent answers questions about the repo' },
+];
+
+/**
+ * The mode switcher.
+ *
+ * Shown only to someone who may steer: changing what the agent is allowed to do is
+ * steering, and the API refuses it for a viewer regardless. All three options ship
+ * together — a switcher with a visibly missing third option is worse than no switcher.
+ */
+function ModeSwitcher({
+  mode,
+  onModeChange,
+  disabled,
+}: {
+  mode: AgentMode;
+  onModeChange: (mode: AgentMode) => void;
+  disabled: boolean;
+}) {
+  return (
+    <div
+      className="inline-flex rounded-md border border-border p-0.5"
+      role="radiogroup"
+      aria-label="Agent mode"
+      data-testid="mode-switcher"
+    >
+      {MODES.map((option) => (
+        <button
+          key={option.id}
+          type="button"
+          role="radio"
+          aria-checked={mode === option.id}
+          title={option.hint}
+          disabled={disabled}
+          onClick={() => onModeChange(option.id)}
+          data-testid={`mode-${option.id}`}
+          className={cn(
+            'rounded px-2 py-0.5 text-xs transition-colors',
+            'disabled:cursor-not-allowed disabled:opacity-50',
+            mode === option.id
+              ? 'bg-primary text-primary-foreground'
+              : 'text-muted-foreground hover:bg-muted',
+          )}
+        >
+          {option.label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
 function Composer({
   note,
   placeholder,
   canSend,
+  mode,
+  onModeChange,
 }: {
   note: ReactNode;
   placeholder: string;
   canSend: boolean;
+  mode: AgentMode;
+  onModeChange?: (mode: AgentMode) => void;
 }) {
   return (
     <div className="shrink-0 border-t border-border bg-background pb-3 pt-2">
-      <div className="mb-1.5 text-xs text-muted-foreground">{note}</div>
+      <div className="mb-1.5 flex items-center gap-3">
+        {canSend && onModeChange && (
+          <ModeSwitcher mode={mode} onModeChange={onModeChange} disabled={!canSend} />
+        )}
+        <div className="min-w-0 flex-1 text-xs text-muted-foreground">{note}</div>
+      </div>
       <ComposerPrimitive.Root className="flex items-end gap-2">
         <ComposerPrimitive.Input
           rows={2}

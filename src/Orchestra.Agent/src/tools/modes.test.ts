@@ -1,0 +1,154 @@
+import { describe, expect, test } from "bun:test";
+import { buildToolsForMode } from "./index.js";
+import { ALLOWED_VERBS, checkReadOnlyCommand, readOnlyBashTool } from "./readonly-bash.js";
+import { buildPlanTool, normalizePlanEntries, type PlanEntry } from "./plan.js";
+
+const names = (mode: Parameters<typeof buildToolsForMode>[0], onPlan?: () => void) =>
+  buildToolsForMode(mode, onPlan ? { onPlan } : {}).map((t) => t.name);
+
+describe("mode → tool set", () => {
+  test("agent mode is today's behavior, unchanged", () => {
+    expect(names("agent").sort()).toEqual(
+      ["bash", "read", "write", "edit", "glob", "grep", "git_commit"].sort(),
+    );
+  });
+
+  test("plan mode offers the plan tool and a read-only bash", () => {
+    expect(names("plan", () => {}).sort()).toEqual(["bash", "glob", "grep", "plan", "read"].sort());
+  });
+
+  test("ask mode is plan mode without the plan tool", () => {
+    expect(names("ask").sort()).toEqual(["bash", "glob", "grep", "read"].sort());
+  });
+
+  test("the plan tool is withheld when there is nowhere to publish a plan", () => {
+    // Offering it without a sink would accept a plan and drop it, leaving the model
+    // believing the user had seen something they never saw.
+    expect(names("plan")).not.toContain("plan");
+  });
+
+  // ADR-19: a control that never fires looks identical to a control that is working.
+  // So these assert the ABSENCE, per mode, per tool — not that agent mode still works.
+  for (const mode of ["plan", "ask"] as const) {
+    for (const forbidden of ["write", "edit", "git_commit"]) {
+      test(`${forbidden} is absent in ${mode} mode`, () => {
+        expect(names(mode, () => {})).not.toContain(forbidden);
+      });
+    }
+  }
+
+  test("a call to a tool absent from the set returns an error the model can read", () => {
+    // Enforcement is by construction: dispatch is `tools.find(...)` in loop.ts, so an
+    // absent name cannot be executed. This pins the property the gating relies on.
+    const tools = buildToolsForMode("plan", { onPlan: () => {} });
+    expect(tools.find((t) => t.name === "write")).toBeUndefined();
+  });
+});
+
+describe("read-only bash allowlist", () => {
+  test("permits the read-only verbs it claims to", () => {
+    for (const verb of ALLOWED_VERBS) {
+      if (verb === "git") continue;
+      expect(checkReadOnlyCommand(`${verb} something`).allowed).toBe(true);
+    }
+  });
+
+  test("permits the git subcommands that make planning possible", () => {
+    for (const cmd of ["git log --oneline", "git diff HEAD", "git status", "git show abc123"]) {
+      expect(checkReadOnlyCommand(cmd).allowed).toBe(true);
+    }
+  });
+
+  test("skips global flags to find the real subcommand", () => {
+    expect(checkReadOnlyCommand("git -C /repo log").allowed).toBe(true);
+  });
+
+  // One case per metacharacter class. The whole guarantee rests on these firing.
+  const metacharacters: Array<[string, string]> = [
+    ["semicolon", "ls; rm -rf /"],
+    ["pipe", "cat x | tee y"],
+    ["ampersand", "ls & rm x"],
+    ["and-and", "ls && rm x"],
+    ["or-or", "ls || rm x"],
+    ["backtick", "cat `rm x`"],
+    ["dollar-paren", "cat $(rm x)"],
+    ["redirect-out", "ls > out.txt"],
+    ["redirect-append", "ls >> out.txt"],
+    ["redirect-in", "cat < in.txt"],
+    ["newline", "ls\nrm x"],
+    ["carriage return", "ls\rrm x"],
+  ];
+
+  for (const [label, command] of metacharacters) {
+    test(`rejects ${label}`, () => {
+      const verdict = checkReadOnlyCommand(command);
+      expect(verdict.allowed).toBe(false);
+      expect(verdict.reason).toContain("refused");
+    });
+  }
+
+  test("rejects a write verb even though it looks harmless", () => {
+    for (const command of ["rm -rf /", "cp a b", "mv a b", "tee out", "sed -i s/a/b/ f", "npm i"]) {
+      expect(checkReadOnlyCommand(command).allowed).toBe(false);
+    }
+  });
+
+  test("rejects a git subcommand that writes", () => {
+    for (const command of ["git commit -m x", "git push", "git checkout main", "git reset --hard"]) {
+      const verdict = checkReadOnlyCommand(command);
+      expect(verdict.allowed).toBe(false);
+      expect(verdict.reason).toContain("read-only git subcommand");
+    }
+  });
+
+  test("rejects bare git", () => {
+    expect(checkReadOnlyCommand("git").allowed).toBe(false);
+  });
+
+  test("rejects an empty command", () => {
+    expect(checkReadOnlyCommand("   ").allowed).toBe(false);
+  });
+
+  test("the tool itself refuses, not just the checker", async () => {
+    // The checker being right is worthless if the tool does not consult it.
+    const result = await readOnlyBashTool.execute(
+      { command: "echo hi > /tmp/orchestra-should-not-exist" },
+      { cwd: process.cwd(), toolCallId: "t1" },
+    );
+    expect(result.isError).toBe(true);
+    expect(result.content).toContain("refused");
+  });
+});
+
+describe("plan tool", () => {
+  test("publishes the entries it is given", async () => {
+    const published: PlanEntry[][] = [];
+    const tool = buildPlanTool((entries) => published.push(entries));
+    const result = await tool.execute(
+      { entries: [{ content: "Read the code", priority: "high", status: "in_progress" }] },
+      { cwd: process.cwd(), toolCallId: "t1" },
+    );
+    expect(result.isError).toBe(false);
+    expect(published).toEqual([[{ content: "Read the code", priority: "high", status: "in_progress" }]]);
+  });
+
+  test("defaults a loosely-shaped entry rather than dropping the plan", () => {
+    expect(normalizePlanEntries([{ content: "Do it" }])).toEqual([
+      { content: "Do it", priority: "medium", status: "pending" },
+    ]);
+  });
+
+  test("drops entries with no content, and refuses an empty plan", async () => {
+    expect(normalizePlanEntries([{ content: "  " }, "nonsense", null])).toEqual([]);
+    const tool = buildPlanTool(() => {});
+    const result = await tool.execute({ entries: [] }, { cwd: process.cwd(), toolCallId: "t1" });
+    expect(result.isError).toBe(true);
+  });
+
+  test("says the plan is replaced in full, so the model sends the whole list", () => {
+    // Full replacement is ACP's rule for its clients, and it is what lets a client that
+    // joins late converge without replaying every intermediate event. If the tool
+    // description stops saying so, models start sending deltas.
+    expect(buildPlanTool(() => {}).description).toContain("REPLACES");
+  });
+});

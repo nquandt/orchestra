@@ -1,6 +1,8 @@
 import { existsSync } from "node:fs";
 import { mkdir } from "node:fs/promises";
-import { join } from "node:path";
+// Every path built in this file names a location *inside the Linux sandbox*, so it
+// must use POSIX separators even when `orca` runs on a Windows host.
+import { posix as path } from "node:path";
 import { capabilityCommand, commandExists } from "./capabilities.ts";
 import { getContextDefinition, getProvidedCapabilities, resolveContext } from "./context.ts";
 import { discoverRepo } from "./discover.ts";
@@ -15,7 +17,7 @@ const DEFAULT_SCRATCH_DIR = "/sandbox/.orchestra";
 /** Shared tools install dir for worker bootstrap and `orca pipeline provision`. */
 export function resolveSandboxToolsDir(env: NodeJS.ProcessEnv = process.env): string {
   const scratch = env.ORCHESTRA_SCRATCH_DIR?.trim() || DEFAULT_SCRATCH_DIR;
-  return join(scratch, "tools");
+  return path.join(scratch, "tools");
 }
 
 export interface ProvisionOptions {
@@ -52,7 +54,7 @@ function requiredCapabilities(spec: PipelineSpec, provided: Set<string>): string
 
 function dotnetInstallScript(toolsDir: string, version?: string): string {
   const channel = version ? `${version}.0` : "10.0";
-  const installDir = join(toolsDir, "dotnet");
+  const installDir = path.join(toolsDir, "dotnet");
   return [
     `curl -fsSL https://dot.net/v1/dotnet-install.sh -o /tmp/dotnet-install.sh`,
     `bash /tmp/dotnet-install.sh --channel ${channel} --install-dir ${installDir}`,
@@ -67,7 +69,7 @@ function nodeInstallScript(toolsDir: string, version?: string): string {
   // asking for "22.11" used to fetch 22.0.0, and a major whose .0.0 tarball has been pulled 404s
   // outright. nodejs.org publishes `latest-v${major}.x/` for exactly this.
   const exact = /^\d+\.\d+\.\d+$/.test(requested);
-  const installDir = join(toolsDir, "node");
+  const installDir = path.join(toolsDir, "node");
   return [
     `set -e`,
     `ARCH="$(uname -m)"`,
@@ -108,8 +110,8 @@ function pythonInstallScript(): string {
 }
 
 export function applyProvisionedPath(toolsDir: string, env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
-  const dotnetRoot = join(toolsDir, "dotnet");
-  const nodeBin = join(toolsDir, "node", "bin");
+  const dotnetRoot = path.join(toolsDir, "dotnet");
+  const nodeBin = path.join(toolsDir, "node", "bin");
   const pathParts = [env.PATH ?? process.env.PATH ?? ""];
   if (existsSync(nodeBin)) {
     pathParts.unshift(nodeBin);
@@ -135,7 +137,7 @@ export async function provisionCapabilities(options: ProvisionOptions): Promise<
 
   let env = { ...process.env };
   for (const capability of missing) {
-    const marker = join(toolsDir, `.provisioned-${capability}`);
+    const marker = path.join(toolsDir, `.provisioned-${capability}`);
     if (existsSync(marker)) {
       onLog?.(`Capability ${capability} already provisioned`);
       env = applyProvisionedPath(toolsDir, env);

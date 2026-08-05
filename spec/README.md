@@ -42,6 +42,9 @@
 | [openspecs/remote-sessions.md](openspecs/remote-sessions.md) | OpenSpec for `orca agent tui --remote` — interactive sessions on cloud sandboxes, branch-mediated sync |
 | [openspecs/session-attach.md](openspecs/session-attach.md) | OpenSpec for detach/attach — reconnect to running remote sessions, session listing |
 | [openspecs/sessions-web-ui.md](openspecs/sessions-web-ui.md) | OpenSpec for the web UI sessions view — live transcript via shared event-reducer |
+| [openspecs/acp-harness.md](openspecs/acp-harness.md) | 🟡 Phase 1 delivered — the Agent Client Protocol, both sides, against our own agent at parity (`orca-acp`). External CLIs (`opencode`/`copilot`) are phase 3 (ADR-20) |
+| [openspecs/agent-modes.md](openspecs/agent-modes.md) | 🟢 Delivered — `agent`/`plan`/`ask` enforced by tool gating, the `harness.plan` record, and the session mode switcher (ADR-20) |
+| [openspecs/harness-selection.md](openspecs/harness-selection.md) | 🟢 Delivered — harness + mode per job/session: `Jobs.Harness`, `Jobs.AgentMode` (migration 003), worker registry (ADR-20) |
 | [decisions.md](decisions.md) | Open questions, ADRs, trade-off log |
 | [deploy-ci.md](deploy-ci.md) | GitHub Actions deploy (OIDC, secrets, workflow) |
 | [../HANDOFF.md](../HANDOFF.md) | **Start here** — current state of the system, what remains to be feature-complete, deploy situation |

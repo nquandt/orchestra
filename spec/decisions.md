@@ -485,3 +485,80 @@ The API always knows its tenant — it comes from a validated token claim. Nothi
 - *Adding a tenant header to the local-dev auth seam* so two tenants could be driven locally — it is the exact shape of the mistake ADR-16 decision 2 forbids (tenancy read from a request), and defensible only by an argument a reader would have to reconstruct. Cross-tenant isolation stays covered at the data layer, where the predicate lives, and at the Azure gate.
 - *Installing the docker CLI into the deployed API and Processor images* — production uses ACA Sandboxes and has no docker socket, so this would add a container-escape tool to the deployed image for no benefit. It is a compose-only build arg, defaulted off.
 - *Weakening any phase-6 rule to make the stack run.* Nothing here relaxes a rule: the identity fix declines to route to a validator that cannot succeed, and the job-binding branch grants one row on the strength of a signed claim.
+
+---
+
+### ADR-20: ACP is the pluggable-harness seam, and mode is enforced by tool gating
+
+**Status:** 🟢 Accepted (2026-08-05); phase 1 (ACP over our own agent) and the agent modes delivered. Governs [openspecs/acp-harness.md](openspecs/acp-harness.md), [openspecs/agent-modes.md](openspecs/agent-modes.md), [openspecs/harness-selection.md](openspecs/harness-selection.md).
+
+**All four decisions held in practice.** One correction to where the seam sits, and two notes, in "How the four decisions fared" below.
+
+**Context:** Orchestra runs one agent everywhere — `@orchestra/agent` under `@orchestra/harness`, constructed by name at `Worker/src/worker.ts:89`. Two pressures arrived together. Consumers evaluating the platform want their own agent in it, which the [roadmap](roadmap.md)'s three-products framing already promises ("a work-graph platform — could orchestrate any agent"). And sessions are becoming a teaching surface for colleagues without local IDEs or agents, which needs a plan mode and a read-only question-answering mode. The two look unrelated and are not: the candidates for the first pressure already solve the second, in a standard way.
+
+**Decisions:**
+
+1. **The pluggable-harness seam is the Agent Client Protocol, not a CLI integration.** The obvious framing was "pick opencode or Copilot CLI and integrate it". Both already speak ACP — JSON-RPC 2.0 as NDJSON over stdio — as do Gemini CLI, Codex and others, because it is the protocol Zed and other editors drive external agents with. Integrating the protocol costs about what integrating one CLI costs and yields every agent that implements it, now and later. Choosing a CLI instead would have bought one vendor's stream format and a second integration for the second vendor.
+
+   It also happens to supply, as protocol features rather than as things we design, the three capabilities being asked for: `session/update` carries a first-class `plan` payload, `availableModes`/`session/set_mode` carries mode switching (its canonical ids are `ask`, `architect`, `code`), and `session/request_permission` is a **client-side** method — the agent asks *us* before running a tool. That last one is the difference between a mode that is enforced and a mode that is requested in a prompt.
+
+2. **`HarnessEvent` stays the single wire vocabulary, and an adapter may not widen it.** Everything downstream of `HarnessSink` — Service Bus, Processor, `JobEvents`, SSE, the shared event-reducer, the web transcript — is written against `HarnessEvent`, not against `AgentHarness`. So an alternate harness is a *translator*, and its whole job is ACP → `HarnessEvent`. The constraint that an adapter may not emit a type the Orca harness cannot also produce is what keeps one transcript UI serving every harness; without it the web forks per vendor, which is the cost the seam was supposed to avoid.
+
+   Where ACP is richer, the surplus is dropped rather than smuggled through. Two new types are added for *both* harnesses (`harness.plan`, `harness.mode_changed`), not for the external one.
+
+3. **Agent mode is enforced by tool gating, not by prompt text — and it is a new axis, not an overload of `HarnessMode`.** `loop.ts` re-reads `state.tools` on every turn, so `setTools()` is a plain mutator exactly as `setSystemPrompt()` was for ADR-era agent definitions, and a tool absent from the list is refused at dispatch (`loop.ts:173`) rather than by policy. `HarnessMode = interactive | autonomous` is about who supplies follow-ups and is orthogonal; conflating them would have made "autonomous" and "can write" the same switch, which they are not.
+
+   This closes a gap that is live today: `RoleActions.ReadOnly` gates Orchestra API verbs — open a PR, create a task — and not the agent's tools, so the Reviewer role is read-only in name while its agent can still call `edit` and `write` on the checkout. `JobCapabilityResolver.cs:155-167` notes it was previously prompt-only. Tool gating is what makes the name true, and the Reviewer should run in `plan` mode once it exists.
+
+4. **Harness is a free string on `Jobs`, resolved inside the sandbox; mode is a closed set, validated at the API.** `Model` is already a free string chosen at creation and resolved against whatever deployments exist, for the good reason that the API cannot know what a given worker image has installed. Harness is the same kind of fact and gets the same treatment, including failing loudly in the worker rather than being validated against a table the API would have to keep in step with an image it does not choose. Mode is a three-element set we define, so an unknown value is a 400.
+
+**Consequence worth flagging:** an external agent's token usage does not flow through `@orchestra/agent`, so `Jobs.InputTokens` / `CostUsd` would read **0** for every ACP session unless the adapter reports usage explicitly. Spend caps are enforced by summing those columns ([limits-and-concurrency.md](limits-and-concurrency.md)) — so a governance control would not error, it would silently stop applying to exactly the sessions running someone else's agent. That is ADR-19's failure signature again: *a control that never fires looks identical to a control that is working.* Any ACP harness must either report usage or be explicitly barred from spend-capped tenants; shipping it without deciding is the failure mode.
+
+### How the four decisions fared (2026-08-05, after building)
+
+1. **Held.** ACP was the right seam and the protocol cost about what one CLI would have. One caveat
+   for whoever writes the next adapter: **read `schema/v1/schema.json`, not the docs pages.** The
+   published prose disagrees with the schema on the session-update discriminator (`sessionUpdate`,
+   not `kind`), the stop-reason casing (`end_turn`, not `Completed`) and the plan-entry shape
+   (`{content, priority, status}`, not `{summary, status}`). Each would have failed silently against
+   a real agent.
+
+2. **Held — and it is what makes the parity gate possible — but the seam was proposed at the wrong
+   altitude.** `acp-harness.md` wanted `SessionRuntime`, extracted from `AgentHarness`'s whole public
+   surface. That would have forced every adapter to re-implement the harness's multi-turn policy
+   (auto-continue, deliverables, `NEEDS_HUMAN`, step limits, idle timeout, rate-limit retry), which
+   no ACP agent will ever have. The seam is one layer lower — `TurnExecutor`, around the single turn
+   — so the adapter speaks **`AgentEvent`**, standing exactly where `AgentSession` stood, and
+   `AgentHarness` decorates as it always did. Parity is therefore an equality assertion rather than a
+   judgement. `SessionRuntime` was not built.
+
+   The "may not widen the vocabulary" constraint survived contact. The one temptation was to smuggle
+   `message_end` across as `_meta` on an empty chunk; that would have made parity pass while proving
+   nothing, since no other agent would send it, so the client reconstructs the message from its
+   chunks instead. The **declared** divergence runs the other way: `context_*` and
+   `agent.memory_snapshot` are in-process-only telemetry about `@orchestra/agent`'s own context
+   window, and that list is asserted from both directions rather than waved through.
+
+3. **Held.** Tool gating is the enforcement, and a live plan-mode session confirmed it end to end:
+   the model found `write` absent, said so in prose, told the user to switch to Agent mode, and left
+   the working tree byte-identical. `AgentMode` ended up defined in `Agent/src/types.ts` rather than
+   in the harness, because `buildToolsForMode` is the enforcement point and the layering rule is
+   Agent → Harness.
+
+4. **Held.** The asymmetry is load-bearing and is now asserted at the API level: an unknown mode is a
+   400; an unknown harness is stored verbatim and fails at the worker with the id named.
+
+**The flagged consequence is confirmed and still open.** `Jobs.InputTokens` / `CostUsd` read 0 for an
+ACP session. Harmless for `orca-acp` — our own provider is doing the work, one process further down
+— and a governance control that fails open the moment opencode arrives. ACP v1 defines a
+`usage_update` session update; wiring it belongs with phase 3, and is written down here rather than
+left to be rediscovered.
+
+**Rejected:**
+
+- *Integrating opencode's own SDK (`@opencode-ai/sdk`) or its HTTP server directly* — it is the better-documented path for opencode alone and is a vendor lock-in dressed as convenience. The second harness would then share nothing with the first.
+- *A bespoke stdout-JSONL contract per CLI, with a small parser each.* This is what the pre-`@orchestra/agent` pi era did (see [archive/](archive/)), and the reason it was replaced is that a per-vendor stream format is a per-vendor maintenance burden that breaks on the vendor's schedule.
+- *Overloading `HarnessMode` with `plan`/`ask`* — see decision 3. Cheap, and it would have made a session unable to be both autonomous and planning, which is a combination [limits-and-concurrency.md](limits-and-concurrency.md)'s propose-vs-auto-run wants.
+- *Making plan mode prompt-level only, keeping all tools.* The cheapest option and the one that makes the feature a lie: "plan mode cannot modify the repo" would be false, and the UI would be asserting a guarantee the runtime does not provide.
+- *Dropping `bash` entirely in plan mode* rather than allowlisting it. Safer and unarguable, but it removes `git log` / `git diff` / `git show`, which is much of how an agent understands a repo before planning — a plan mode that cannot read history produces worse plans, defeating the point. The allowlist's weaker guarantee is stated plainly in [openspecs/agent-modes.md](openspecs/agent-modes.md) rather than papered over.
+- *Per-user or per-customer API keys as part of "bring your own key".* In these specs BYOK means bring your own **harness**, running on the deployment's existing Foundry credential. Per-customer credentials are an access-control concern and belong with [openspecs/access-control.md](openspecs/access-control.md), not smuggled in as a side effect of adding a subprocess.

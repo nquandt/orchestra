@@ -18,7 +18,7 @@
  * running on its sandbox.
  */
 
-import type { HarnessEvent } from "@orchestra/harness";
+import type { AgentMode, HarnessEvent } from "@orchestra/harness";
 import { createEmptyTranscript, reduceHarnessEvent } from "../event-reducer.js";
 import type {
   AgentSessionClient,
@@ -93,6 +93,12 @@ export function mapJobEventToHarnessEvent(evt: Record<string, unknown>): Harness
     case "harness.model_changed":
     case "harness.resumed":
     case "harness.follow_up":
+    // Added with agent modes. A type missing from this list is dropped HERE, at the
+    // client — it still persists to SQL, still survives replay, and simply never renders,
+    // which no test of the emitting side can catch. `remote-session.pass-through.test.ts`
+    // asserts every HarnessEvent type reaches this list for exactly that reason.
+    case "harness.plan":
+    case "harness.mode_changed":
       return evt as unknown as HarnessEvent;
     default:
       return null;
@@ -334,6 +340,19 @@ export class RemoteSession implements AgentSessionClient {
       return;
     }
     await this.enqueueSend(trimmed);
+  }
+
+  /**
+   * Switch the sandbox agent's mode.
+   *
+   * Nothing is echoed optimistically. The mode the client shows comes from the
+   * `harness.mode_changed` event the worker emits once it has actually applied the
+   * switch — rendering it before that would claim a restriction is in force while the
+   * agent still holds every tool.
+   */
+  async setMode(mode: AgentMode): Promise<void> {
+    if (!this.jobIdValue) throw new Error("Remote sandbox is not connected yet");
+    await this.api("POST", `/api/sessions/${this.jobIdValue}/mode`, { mode });
   }
 
   /** Optimistically render a user message and mark it for echo-dedup. */

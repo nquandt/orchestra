@@ -147,9 +147,30 @@ const visibility = defineCommand({
   },
 });
 
+const mode = defineCommand({
+  name: "mode",
+  description:
+    "Switch a running session's agent mode — usage: orca session mode <id> <agent|plan|ask>",
+  options: { ...baseOptions },
+  handler: async ({ flags, positional }) => {
+    const cfg = await resolveConfig(flags);
+    const id = requirePositional(positional, 0, "id");
+    const value = requirePositional(positional, 1, "mode");
+    await request(cfg.apiUrl, `/api/sessions/${id}/mode`, {
+      method: "POST",
+      token: cfg.token,
+      body: { mode: value },
+    });
+    // No echo of the session row: the switch is a command to a running sandbox, and the
+    // row's AgentMode is the create-time record, so printing it back would show the old
+    // value and read as a failure.
+    success(`Session ${id} switched to ${value} mode`);
+  },
+});
+
 export default defineGroup({
   name: "session",
   description:
-    "Manage remote interactive sessions (list, show, end, share, visibility) — attach with: orca agent tui --attach <id>",
-  commands: [list, show, end, share, visibility],
+    "Manage remote interactive sessions (list, show, end, mode, share, visibility) — attach with: orca agent tui --attach <id>",
+  commands: [list, show, end, mode, share, visibility],
 });

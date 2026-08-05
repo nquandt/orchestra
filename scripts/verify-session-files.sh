@@ -9,13 +9,32 @@
 #
 # Setup:
 #   ./dev.sh
-#   bash scripts/verify-session-files.sh
+#   bash scripts/verify-session-files.sh          # full run, needs a live sandbox (~6 min)
+#   bash scripts/verify-session-files.sh --fast   # authorization + validation only (~10s)
+#
+# TIERS. --fast keeps the checks that only need the API — the authorization boundary on
+# fs/request, rejection of an unknown op, and the still-provisioning message — and skips every
+# section that has to talk to a booted sandbox over Service Bus. It deliberately does not wait
+# for the sandbox at all, which is where the minutes are. Skipped sections are reported as SKIP.
 #
 # WHAT THIS CANNOT PROVE:
+#   - Anything in the sandbox tier without Foundry credentials for the worker. The harness builds a
+#     FoundryClient before it can serve anything, so with no credentials NO sandbox survives
+#     startup — which is what CI looks like. Detected from the worker's own log and reported as
+#     SKIP, never as PASS; a provisioning failure for any other reason is still a FAIL.
 #   - The per-turn fs_changes summary, unless FOUNDRY_* reaches the worker: it fires on a real agent
 #     turn boundary. Reported as SKIP, never as PASS.
 #   - The React rendering. This drives the API, not the browser.
 set -uo pipefail
+
+FAST=0
+for arg in "$@"; do
+  case "$arg" in
+    --fast) FAST=1 ;;
+    --full) FAST=0 ;;
+    *) echo "usage: $0 [--fast|--full]" >&2; exit 2 ;;
+  esac
+done
 
 API="${API:-http://localhost:5013}"
 OWNER=(-H "X-Local-Dev-Subject: local-owner")
@@ -30,6 +49,16 @@ skipm(){ echo "  SKIP  $1"; skip=$((skip+1)); }
 jqr()  { jq -r "$1" 2>/dev/null; }
 
 command -v jq >/dev/null || { echo "jq is required" >&2; exit 1; }
+
+# Identity, not just reachability — another project holding :5013 would make every assertion below
+# fail against software that never claimed to satisfy them. See the same guard in
+# verify-local-stack.sh.
+SERVICE=$(curl -fsS "$API/api/health" 2>/dev/null | jqr '.service // empty')
+if [ "$SERVICE" != "Orchestra.Api" ]; then
+  echo "  WRONG SERVICE  $API/api/health identifies as '${SERVICE:-<unreachable>}', not Orchestra.Api." >&2
+  echo "                 Is the stack up (./dev.sh), and is something else holding that port?" >&2
+  exit 2
+fi
 
 # Ask the sandbox something and wait for the matching fs_result to land in the event log.
 # This is exactly what the browser does, minus the SSE push: post, then correlate on requestId.
@@ -70,24 +99,68 @@ if [ -z "$SID" ] || [ "$SID" = "null" ]; then
 fi
 ok "session created ($SID)"
 
+# The sandbox tier: everything from here to section 5 needs a booted worker on the other end of
+# Service Bus. Body left unindented so the tiering diff stays readable — the guard is the change.
+if [ "$FAST" -eq 1 ]; then
+skipm "sandbox provisioning and fs_list/fs_read/fs_diff (sections 0-4) — --fast: needs a live sandbox"
+else
+
 # Wait for the *status*, not just the container. A container exists several seconds before the
 # session leaves Provisioning, and racing that gap is what made the first version of this script
 # report five false failures — which is also how it found the endpoint reporting "sandbox is gone"
 # for a sandbox that was still booting.
+#
+# Waits for BOTH the status and the container, together, rather than checking the container once
+# the moment the status flips. The two are set by different processes: the Processor marks the job
+# Running around starting the sandbox, and `docker ps` lists the container when the daemon has it.
+# On a fast machine the status wins that race by a second or two — which is exactly what happened
+# the first time this script ran in CI, reporting `status=Running container=0` on a sandbox that
+# was moments from being listed.
+#
+# This is not a weaker assertion. Both conditions must still hold; they are simply allowed to
+# arrive in either order, within the same budget as before.
+ATTACHABLE=0
 for _ in $(seq 1 180); do
   ST=$(curl -s "${OWNER[@]}" "$API/api/sessions/$SID" | jqr '.status')
-  [ "$ST" = "Running" ] || [ "$ST" = "WaitingHuman" ] || [ "$ST" = "Paused" ] && break
+  case "$ST" in
+    Running|WaitingHuman|Paused)
+      if docker ps --format '{{.Names}}' | grep -q "orchestra-worker-$SID"; then
+        ATTACHABLE=1
+        break
+      fi
+      ;;
+    # A sandbox that died is not one that is still starting. Fail immediately rather than
+    # spending three minutes waiting for a container that is never coming back.
+    Failed|Cancelled|Completed)
+      break
+      ;;
+  esac
   sleep 1
 done
-ST=$(curl -s "${OWNER[@]}" "$API/api/sessions/$SID" | jqr '.status')
-if docker ps --format '{{.Names}}' | grep -q "orchestra-worker-$SID" \
-   && { [ "$ST" = "Running" ] || [ "$ST" = "WaitingHuman" ] || [ "$ST" = "Paused" ]; }; then
+
+WORKER_LOG=$(docker logs "orchestra-worker-$SID" 2>&1 | tail -30 || true)
+
+if [ "$ATTACHABLE" -eq 1 ]; then
   ok "sandbox provisioned and session attachable (status=$ST)"
+elif echo "$WORKER_LOG" | grep -qi "Foundry config not found"; then
+  # Environmental, not a regression, and the distinction is drawn from the worker's own words
+  # rather than guessed: the harness constructs a FoundryClient before it can serve anything, so
+  # without credentials no worker survives startup and NOTHING in this tier is drivable. That is
+  # the same honest posture section 6 already takes for the per-turn summary — reported as SKIP,
+  # never as PASS. A provisioning failure for any OTHER reason still fails below.
+  skipm "sandbox tier (sections 0b-4) — the worker has no Foundry credentials, so no sandbox survives startup"
+  SANDBOX_TIER_UNAVAILABLE=1
+  curl -s -o /dev/null "${OWNER[@]}" -X DELETE "$API/api/sessions/$SID"
 else
-  no "sandbox provisioned" "status=$ST container=$(docker ps --format '{{.Names}}' | grep -c "orchestra-worker-$SID")"
+  no "sandbox provisioned" "status=$ST container=$(docker ps -a --format '{{.Names}}' | grep -c "orchestra-worker-$SID") (running=$(docker ps --format '{{.Names}}' | grep -c "orchestra-worker-$SID"))"
+  # The container's own logs are the only place the reason lives — a worker that crashed on
+  # startup is gone from `docker ps` before anything here can ask it anything.
+  echo "$WORKER_LOG" | sed 's/^/        /'
   echo "== RESULT: $pass passed, $fail failed, $skip skipped =="
   exit 1
 fi
+
+if [ "${SANDBOX_TIER_UNAVAILABLE:-0}" -eq 0 ]; then
 
 # The worker subscribes to job-commands after its clone finishes; a command sent before that is
 # abandoned, not queued. Wait for evidence it is listening rather than racing it.
@@ -193,6 +266,9 @@ else
 fi
 
 echo ""
+fi  # end "sandbox actually usable" guard (sections 1-4)
+fi  # end sandbox tier (sections 0b-4)
+
 echo "== 5. Authorization =="
 
 # A non-member must not be able to browse someone else's session. Sessions are private by default,
@@ -233,6 +309,17 @@ if [ -n "$PSID" ] && [ "$PSID" != "null" ]; then
 fi
 
 echo ""
+if [ "$FAST" -eq 1 ] || [ "${SANDBOX_TIER_UNAVAILABLE:-0}" -eq 1 ]; then
+if [ "$FAST" -eq 1 ]; then
+  skipm "per-turn change summary and ended-session refusal (sections 6-7) — --fast: needs a live sandbox"
+else
+  # Both sections drive a real agent turn, which needs the credentials the worker does not have.
+  skipm "per-turn change summary and ended-session refusal (sections 6-7) — no Foundry credentials for the worker"
+fi
+# The session created above is still provisioning; end it so nothing is left behind.
+curl -s -o /dev/null "${OWNER[@]}" -X DELETE "$API/api/sessions/$SID"
+else
+
 echo "== 6. Per-turn change summary (Tier A) =="
 
 # Driven by a follow-up, not by the create-time prompt: a session starts in interactive wait mode
@@ -298,6 +385,8 @@ LOG_AFTER=$(curl -s "${OWNER[@]}" "$API/api/sessions/$SID/event-log" | jqr 'leng
 [ "${LOG_AFTER:-0}" -gt 0 ] \
   && ok "the event log is still readable after the session ended ($LOG_AFTER events)" \
   || no "event log readable after end" "$LOG_AFTER"
+
+fi  # end sandbox tier (sections 6-7)
 
 echo ""
 echo "== RESULT: $pass passed, $fail failed, $skip skipped =="

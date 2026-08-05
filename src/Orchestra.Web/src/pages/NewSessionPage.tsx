@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { useNavigate } from '@tanstack/react-router';
-import { createSession, DEFAULT_MODEL } from '../services/api';
-import { useModels, useProjects, useRepos } from '../hooks/queries';
+import { createSession, DEFAULT_MODEL, type AgentMode } from '../services/api';
+import { useHarnesses, useModels, useProjects, useRepos } from '../hooks/queries';
 import { Alert, Button, Card, Field, Input, PageHeader, Select, Textarea } from '../components/ui';
 
 function defaultBranchName(): string {
@@ -19,11 +19,16 @@ export function NewSessionPage() {
   const { data: projects = [] } = useProjects();
   const { data: repos = [] } = useRepos();
   const { data: models = [] } = useModels();
+  const { data: harnesses = [] } = useHarnesses();
 
   const [projectId, setProjectId] = useState('');
   const [selectedRepoIds, setSelectedRepoIds] = useState<string[]>([]);
   const [branch, setBranch] = useState(defaultBranchName);
   const [model, setModel] = useState(DEFAULT_MODEL);
+  // 'orca' and null mean the same thing to the backend; the empty string keeps "the
+  // caller said nothing" distinguishable from "the caller asked for the default".
+  const [harness, setHarness] = useState('');
+  const [agentMode, setAgentMode] = useState<AgentMode>('agent');
   const [title, setTitle] = useState('');
   const [prompt, setPrompt] = useState('');
   const [creating, setCreating] = useState(false);
@@ -55,6 +60,10 @@ export function NewSessionPage() {
         model,
         projectId: projectId || undefined,
         title: title.trim() || undefined,
+        harness: harness || undefined,
+        // 'agent' is the default and today's behavior, so it is sent as absent rather
+        // than as an explicit value — the column records what was actually asked for.
+        agentMode: agentMode === 'agent' ? undefined : agentMode,
       });
       navigate({ to: '/sessions/$sessionId', params: { sessionId: session.id } });
     } catch (err) {
@@ -138,6 +147,36 @@ export function NewSessionPage() {
             ))}
           </Select>
         </Field>
+
+        <Field label="Mode">
+          <Select
+            value={agentMode}
+            onChange={(e) => setAgentMode(e.target.value as AgentMode)}
+            data-testid="new-session-mode"
+          >
+            <option value="agent">Agent — full tool access, can edit and commit</option>
+            <option value="plan">Plan — read-only, publishes a plan to review</option>
+            <option value="ask">Ask — read-only, answers questions about the repo</option>
+          </Select>
+        </Field>
+
+        {/* Only when the deployment advertises more than the built-in. A picker with one
+            option teaches nothing and takes up the space that matters on this form. */}
+        {harnesses.length > 1 && (
+          <Field label="Agent harness">
+            <Select
+              value={harness}
+              onChange={(e) => setHarness(e.target.value)}
+              data-testid="new-session-harness"
+            >
+              {harnesses.map((h) => (
+                <option key={h.id} value={h.isDefault ? '' : h.id}>
+                  {h.name} — {h.description}
+                </option>
+              ))}
+            </Select>
+          </Field>
+        )}
 
         <Field label="Title (optional)">
           <Input

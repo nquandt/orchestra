@@ -150,6 +150,15 @@ const create = defineCommand({
     branch: option(z.string().default("__default__"), { description: "Branch (__default__: auto-detect from remote)" }),
     model: option(z.string().default(DEFAULT_MODEL), { description: "Model to use" }),
     credential: option(z.string().optional(), { description: "Git credential name" }),
+    // Deliberately a free string, not a z.enum: the API stores what it is given and the
+    // worker fails an id its image cannot run. Validating here would mean this CLI had
+    // to know what is installed in an image it does not choose.
+    harness: option(z.string().optional(), {
+      description: "Agent harness (default: the built-in 'orca'). Unknown ids fail at the worker.",
+    }),
+    mode: option(z.enum(["agent", "plan", "ask"]).optional(), {
+      description: "Agent mode: agent (full tools), plan (read-only + plan), ask (read-only)",
+    }),
     ...baseOptions,
   },
   handler: async ({ flags }) => {
@@ -163,6 +172,8 @@ const create = defineCommand({
         branch: flags.branch,
         model: flags.model,
         credentialName: flags.credential,
+        harness: flags.harness,
+        agentMode: flags.mode,
       },
     });
     print(result);
