@@ -2,7 +2,7 @@ export { createSession, resolveModel } from "./session.js";
 export type { AgentSession, CreateSessionOptions } from "./session.js";
 export type { AgentEvent, AgentEventHandler } from "./events.js";
 export { extractAssistantText } from "./events.js";
-export type { Message, ModelInfo, ToolDefinition, ContentBlock, StopReason, AgentMode } from "./types.js";
+export type { Message, ModelInfo, ToolDefinition, ContentBlock, StopReason, AgentMode, TokenUsage } from "./types.js";
 export { AGENT_MODES, isAgentMode } from "./types.js";
 export { RateLimitError, ProviderHttpError, computeRateLimitDelayMs } from "./provider/errors.js";
 export { FoundryClient } from "./provider/foundry.js";

@@ -3,9 +3,13 @@ import {
   ACP_PROTOCOL_VERSION,
   acpModeIdFor,
   acpText,
+  configSelectOptions,
+  MODEL_CONFIG_ID,
   orchestraModeFor,
+  writeOrchestraMeta,
   type AcpNewSessionResponse,
   type AcpPromptResponse,
+  type AcpSessionConfigOption,
   type AcpSessionMode,
   type AcpSessionNotification,
   type AgentEvent,
@@ -34,6 +38,10 @@ export interface AcpExecutorOptions {
   tools: ToolDefinition[];
   maxSteps: number;
   agentMode: AgentMode;
+  /** Restored conversation history when resuming a persisted session. */
+  initialHistory?: unknown[];
+  /** Restored rolling memory when resuming. */
+  initialMemory?: unknown;
   /** Emitted when the agent publishes a plan (ACP `plan` update). */
   onPlan?: (entries: PlanEntry[]) => void;
   /** Emitted when the agent reports its own mode changed. */
@@ -62,6 +70,7 @@ export class AcpTurnExecutor implements TurnExecutor {
   private currentModel: ModelInfo;
   private mode: AgentMode;
   private availableModes: AcpSessionMode[] = [];
+  private configOptions: AcpSessionConfigOption[] = [];
   private cancelRequested = false;
   private exitCode: number | null = null;
 
@@ -144,9 +153,21 @@ export class AcpTurnExecutor implements TurnExecutor {
     const session = await connection.request<AcpNewSessionResponse>(ACP_METHODS.sessionNew, {
       cwd: this.opts.cwd,
       mcpServers: [],
+      // The composed system prompt and any restored history. ACP has no field for either:
+      // `session/load` and `session/resume` assume the *agent* persists sessions, and Orchestra
+      // resumes into a fresh sandbox that has nothing to load. `_meta` is the protocol's sanctioned
+      // extension point, and an agent that ignores it starts fresh with its own prompt — which is
+      // the documented behavior for an agent that is not ours.
+      _meta: writeOrchestraMeta({
+        systemPrompt: this.opts.systemPrompt || undefined,
+        history: this.opts.initialHistory,
+        memory: this.opts.initialMemory,
+        maxSteps: this.opts.maxSteps,
+      }),
     });
     this.sessionId = session.sessionId;
     this.availableModes = session.modes?.availableModes ?? [];
+    this.configOptions = session.configOptions ?? [];
 
     if (this.mode !== "agent") await this.pushMode(this.mode);
   }
@@ -256,28 +277,62 @@ export class AcpTurnExecutor implements TurnExecutor {
   }
 
   /**
-   * The model is chosen when the subprocess is launched — ACP has no "change model"
-   * method, and restarting the agent mid-session would lose its conversation state.
-   * The local record is updated so events carry the right id, and the divergence is
-   * logged rather than swallowed.
+   * Switch the model, over ACP's standard session config options.
+   *
+   * `session/set_config_option` against a `SessionConfigSelect` is how the protocol models this,
+   * so `/model` and the web switcher keep working over ACP without an extension — and a generic
+   * ACP client driving our agent gets the same picker. An agent that advertises no such option is
+   * reported rather than silently ignored; the local record still moves so events carry the id the
+   * caller asked for.
    */
   setModel(model: ModelInfo): void {
-    if (model.id !== this.currentModel.id) {
-      this.opts.log(
-        `model change to "${model.id}" recorded but not applied: ACP has no per-session model switch, and the agent subprocess was launched with "${this.currentModel.id}"`,
-      );
-    }
+    const previous = this.currentModel;
     this.currentModel = model;
+    if (model.id === previous.id) return;
+
+    const option = this.configOptions.find((o) => o.id === MODEL_CONFIG_ID);
+    if (!option) {
+      this.opts.log(
+        `model change to "${model.id}" not applied: this agent advertises no "${MODEL_CONFIG_ID}" config option`,
+      );
+      return;
+    }
+    const choices = configSelectOptions(option);
+    if (choices.length > 0 && !choices.some((c) => c.value === model.id)) {
+      this.opts.log(
+        `model change to "${model.id}" not applied: the agent offers ${choices.map((c) => c.value).join(", ")}`,
+      );
+      return;
+    }
+
+    // Fire-and-forget with a logged failure: `TurnExecutor.setModel` is synchronous because the
+    // in-process session's is, and making it async would ripple through the harness for one
+    // caller. The switch takes effect from the next turn either way.
+    void this.connection
+      ?.request(ACP_METHODS.sessionSetConfigOption, {
+        sessionId: this.sessionId,
+        configId: MODEL_CONFIG_ID,
+        value: model.id,
+      })
+      .catch((err) => this.opts.logError(`session/set_config_option failed`, err));
   }
 
   /**
-   * No-op by design. An ACP agent's system prompt is its own; ACP has no method to
-   * replace it. Silently accepting is correct — the harness calls this on every mode
-   * and agent-definition change — but it is logged so a prompt that does not take
-   * effect is visible rather than mysterious.
+   * Applied at `session/new`, not here.
+   *
+   * The prompt Orchestra composes — worker profile, AGENTS.md, validation directive, agent
+   * definition, mode directive — travels in the session's `_meta`. ACP has no method to replace a
+   * running agent's prompt, so a mid-session change (a `/model` that resolves an agent definition)
+   * cannot take effect until the next session. Logged rather than silently dropped: a prompt that
+   * does not apply is the kind of thing that is otherwise only discovered by wondering why the
+   * agent ignored its instructions.
    */
   setSystemPrompt(text: string): void {
-    if (text) this.opts.log("system prompt not applied: the ACP agent supplies its own");
+    if (text && text !== this.opts.systemPrompt) {
+      this.opts.log(
+        "system prompt changed mid-session — ACP cannot replace a running agent's prompt, so it applies from the next session",
+      );
+    }
   }
 
   /**
