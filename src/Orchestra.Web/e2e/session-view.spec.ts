@@ -24,6 +24,28 @@ const authHeaders = {
   'Content-Type': 'application/json',
 }
 
+/**
+ * Raised when the environment cannot host a live sandbox at all.
+ *
+ * The harness builds a FoundryClient before it can serve anything, so with no credentials NO
+ * worker survives startup and every session goes straight to Failed. That is a fact about the
+ * machine, not about the page under test, and reporting it as a rendering failure sends whoever
+ * reads the run hunting for a bug in the transcript. The suite skips instead — the same posture
+ * `scripts/verify-session-files.sh` takes for the tier it cannot drive.
+ */
+class NoSandboxAvailable extends Error {}
+
+/** Whether the worker can start at all here. Resolved once, from a session's own failure. */
+async function sandboxUnavailableReason(id: string): Promise<string | null> {
+  const res = await fetch(`${API}/api/sessions/${id}/event-log`, { headers: authHeaders })
+  if (!res.ok) return null
+  const events = (await res.json()) as Array<{ data?: string }>
+  const blob = events.map((e) => e.data ?? '').join('\n')
+  return /Foundry config not found|No chat-capable Foundry deployments/i.test(blob)
+    ? 'the worker has no Foundry credentials, so no sandbox survives startup'
+    : null
+}
+
 /** Create a session against the local stack and wait until its sandbox is attachable. */
 async function createRunningSession(title: string): Promise<string> {
   const res = await fetch(`${API}/api/sessions`, {
@@ -44,6 +66,10 @@ async function createRunningSession(title: string): Promise<string> {
     const status = ((await s.json()) as { status?: string }).status ?? ''
     if (status === 'Running' || status === 'WaitingHuman' || status === 'Paused') return id
     if (status === 'Failed' || status === 'Cancelled' || status === 'Completed') {
+      // Distinguish "this machine cannot run a sandbox" from "provisioning is broken". Only the
+      // first is a skip, and it is read from the session's own event log rather than assumed.
+      const reason = await sandboxUnavailableReason(id)
+      if (reason) throw new NoSandboxAvailable(reason)
       throw new Error(`session ${id} reached ${status} before it was attachable`)
     }
     await new Promise((r) => setTimeout(r, 1000))
@@ -120,6 +146,8 @@ async function assertTalkingToOrchestra(page: Page): Promise<void> {
 
 test.describe('session view', () => {
   let sessionId: string
+  /** Set when the machine cannot host a sandbox at all — every test then skips with the reason. */
+  let unavailable: string | null = null
   const pageErrors: Error[] = []
 
   test.beforeAll(async ({ browser }) => {
@@ -129,14 +157,23 @@ test.describe('session view', () => {
     } finally {
       await page.close()
     }
-    sessionId = await createRunningSession('Playwright session view')
+    try {
+      sessionId = await createRunningSession('Playwright session view')
+    } catch (err) {
+      // Only the environmental case is swallowed. A provisioning failure for any other reason
+      // still throws here and still fails the run — this suite is the only place a rendering
+      // regression can be caught, and a blanket try/catch would quietly retire it.
+      if (!(err instanceof NoSandboxAvailable)) throw err
+      unavailable = err.message
+    }
   })
 
   test.afterAll(async () => {
-    await endSession(sessionId)
+    if (sessionId) await endSession(sessionId)
   })
 
   test.beforeEach(async ({ page }) => {
+    test.skip(unavailable !== null, `no live sandbox: ${unavailable}`)
     pageErrors.length = 0
     // An uncaught render error is the failure mode that took the whole page down. React's error
     // boundaries can hide it visually; this cannot be hidden.
