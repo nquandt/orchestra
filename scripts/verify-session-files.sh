@@ -105,17 +105,42 @@ else
 # session leaves Provisioning, and racing that gap is what made the first version of this script
 # report five false failures — which is also how it found the endpoint reporting "sandbox is gone"
 # for a sandbox that was still booting.
+#
+# Waits for BOTH the status and the container, together, rather than checking the container once
+# the moment the status flips. The two are set by different processes: the Processor marks the job
+# Running around starting the sandbox, and `docker ps` lists the container when the daemon has it.
+# On a fast machine the status wins that race by a second or two — which is exactly what happened
+# the first time this script ran in CI, reporting `status=Running container=0` on a sandbox that
+# was moments from being listed.
+#
+# This is not a weaker assertion. Both conditions must still hold; they are simply allowed to
+# arrive in either order, within the same budget as before.
+ATTACHABLE=0
 for _ in $(seq 1 180); do
   ST=$(curl -s "${OWNER[@]}" "$API/api/sessions/$SID" | jqr '.status')
-  [ "$ST" = "Running" ] || [ "$ST" = "WaitingHuman" ] || [ "$ST" = "Paused" ] && break
+  case "$ST" in
+    Running|WaitingHuman|Paused)
+      if docker ps --format '{{.Names}}' | grep -q "orchestra-worker-$SID"; then
+        ATTACHABLE=1
+        break
+      fi
+      ;;
+    # A sandbox that died is not one that is still starting. Fail immediately rather than
+    # spending three minutes waiting for a container that is never coming back.
+    Failed|Cancelled|Completed)
+      break
+      ;;
+  esac
   sleep 1
 done
-ST=$(curl -s "${OWNER[@]}" "$API/api/sessions/$SID" | jqr '.status')
-if docker ps --format '{{.Names}}' | grep -q "orchestra-worker-$SID" \
-   && { [ "$ST" = "Running" ] || [ "$ST" = "WaitingHuman" ] || [ "$ST" = "Paused" ]; }; then
+
+if [ "$ATTACHABLE" -eq 1 ]; then
   ok "sandbox provisioned and session attachable (status=$ST)"
 else
-  no "sandbox provisioned" "status=$ST container=$(docker ps --format '{{.Names}}' | grep -c "orchestra-worker-$SID")"
+  no "sandbox provisioned" "status=$ST container=$(docker ps -a --format '{{.Names}}' | grep -c "orchestra-worker-$SID") (running=$(docker ps --format '{{.Names}}' | grep -c "orchestra-worker-$SID"))"
+  # The container's own logs are the only place the reason lives — a worker that crashed on
+  # startup is gone from `docker ps` before anything here can ask it anything.
+  docker logs "orchestra-worker-$SID" 2>&1 | tail -20 | sed 's/^/        /' || true
   echo "== RESULT: $pass passed, $fail failed, $skip skipped =="
   exit 1
 fi
