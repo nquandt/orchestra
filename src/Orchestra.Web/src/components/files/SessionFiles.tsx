@@ -1,10 +1,12 @@
-import { Component, useMemo, useState, type ErrorInfo, type ReactNode } from 'react';
+import { Component, useEffect, useMemo, useState, type ErrorInfo, type ReactNode } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { PatchDiff } from '@pierre/diffs/react';
 import { FileQuestion, FolderOpen, Loader2, RefreshCw } from 'lucide-react';
 import { Button, EmptyState } from '../ui';
 import type { FsEntry, FsResult } from '../../services/api';
 import type { SessionFs } from '../../hooks/useSessionFs';
+import type { SessionPlan } from '../../hooks/useSessionPlan';
+import { PlanPane } from './PlanPane';
 import { cn } from '../../lib/cn';
 import { splitPatchByFile } from './patch';
 import { FileTreeView } from './FileTreeView';
@@ -75,15 +77,23 @@ class RenderBoundary extends Component<
 export function SessionFiles({
   sessionId,
   fs,
+  plan,
   sandboxAlive,
 }: {
   sessionId: string;
   fs: SessionFs;
+  plan: SessionPlan;
   /** False once the sandbox is gone — live browsing is impossible, history is not. */
   sandboxAlive: boolean;
 }) {
   const latestChanges = fs.changes.length > 0 ? fs.changes[fs.changes.length - 1] : null;
-  const [tab, setTab] = useState<'changes' | 'files'>('changes');
+  const [tab, setTab] = useState<'plan' | 'changes' | 'files'>('changes');
+
+  // Clear the unseen dot as soon as the user is actually looking at the plan — including
+  // when they were already on the tab and a new plan arrived under them.
+  useEffect(() => {
+    if (tab === 'plan' && plan.unseen) plan.markSeen();
+  }, [tab, plan]);
 
   // A query rather than a fetch-in-effect, so the loading and error states come
   // for free and nothing calls setState on mount. The turn counter is part of the
@@ -128,6 +138,18 @@ export function SessionFiles({
   return (
     <div className="flex h-full min-h-0 flex-col" data-testid="session-files">
       <div className="flex items-center gap-1 border-b border-border px-2 py-1.5">
+        <TabButton active={tab === 'plan'} onClick={() => setTab('plan')} testId="tab-plan">
+          Plan
+          {/* Without the dot the feature is invisible to exactly the user it is for: a
+              plan that updates while they are reading the diff leaves no trace. */}
+          {plan.unseen && (
+            <span
+              className="ml-1.5 inline-block size-1.5 rounded-full bg-primary"
+              aria-label="Plan updated"
+              data-testid="plan-unseen"
+            />
+          )}
+        </TabButton>
         <TabButton active={tab === 'changes'} onClick={() => setTab('changes')} testId="tab-changes">
           Changes
           {latestChanges && latestChanges.files.length > 0 && (
@@ -155,7 +177,12 @@ export function SessionFiles({
         </div>
       </div>
 
-      {tab === 'changes' ? (
+      {tab === 'plan' ? (
+        // Deliberately not gated on `sandboxAlive`: the plan is transcript-derived and
+        // outlives the sandbox, which is the same argument that made per-turn changes
+        // readable after a session ends.
+        <PlanPane entries={plan.entries} mode={plan.mode} />
+      ) : tab === 'changes' ? (
         <ChangesPane changes={latestChanges} />
       ) : !sandboxAlive ? (
         <EmptyState

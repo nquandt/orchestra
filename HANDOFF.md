@@ -9,6 +9,8 @@
 | [`TESTING-LOCALLY.md`](TESTING-LOCALLY.md) | **Start here to see it work.** Bring the whole stack up on one machine and drive the access-control rules by hand, with two people, in a browser |
 | [`DEPLOYING.md`](DEPLOYING.md) | **Read before pushing.** Standing up a fresh resource group instead of resetting the current database — and the CI secret that will otherwise deploy to the old one |
 | [`handoffs/PROMPT-deploy-fresh-rg.md`](handoffs/PROMPT-deploy-fresh-rg.md) | Ready-to-paste prompt for an agent carrying out that deployment |
+| [`handoffs/HANDOFF-acp-over-orca.md`](handoffs/HANDOFF-acp-over-orca.md) | **Most recent.** ACP over our own agent at parity + plan/ask modes (ADR-20). What surprised me, and what phase 3 (opencode) inherits |
+| [`handoffs/PROMPT-acp-over-orca.md`](handoffs/PROMPT-acp-over-orca.md) | The brief the above answers. Phases 1–2 delivered; phase 3 (opencode) is still to do |
 | [`handoffs/HANDOFF-web-redesign-delivered.md`](handoffs/HANDOFF-web-redesign-delivered.md) | **Most recent.** The portal redesign: what shipped, the four bugs it found, and how the access-control affordances were verified |
 | [`handoffs/HANDOFF-local-stack.md`](handoffs/HANDOFF-local-stack.md) | The local stack, the four bugs running it found, and what an Azure gate must still cover |
 | [`handoffs/HANDOFF-access-control-phase7.md`](handoffs/HANDOFF-access-control-phase7.md) | Access-control brief — what phases 1–6 built, what 7 inherits, the traps |
@@ -65,10 +67,19 @@ Ordered by what I would actually do next. A recommendation, not a decree.
 
 1. ~~**Stand up the local stack and run a full regression.**~~ **Done** — [`spec/openspecs/local-stack.md`](spec/openspecs/local-stack.md) is 🟢 Delivered and LQ-01…05 are resolved. `./dev.sh` + `bash scripts/verify-local-stack.sh` → 42/0/2.
 
-   **CI (LQ-03) is written but unproven.** `.github/workflows/local-stack.yml` runs the whole
-   regression nightly, on demand, and on any PR touching a stack-defining file. It is `actionlint`-clean,
-   but **CI triggers only on `pull_request` and nothing is pushed, so it has never run** — as has been
-   true of every one of these 21 commits. Assume one round of fixing when it first executes.
+   ~~**CI (LQ-03) is written but unproven.**~~ **CI has now run, and is green** (2026-08-05, PR #20).
+   `.github/workflows/local-stack.yml` executes the whole regression, the session-files and
+   agent-modes scripts, the ACP parity gate and the Playwright cover. The predicted round of fixing
+   was needed and is done: **CI has no Foundry credentials, so no worker survives startup**, and
+   three checks were reporting that environmental fact as a product failure. All three now SKIP the
+   tiers that need a live model — read from the worker's own log, so any *other* provisioning
+   failure still fails — and the failure output now dumps the container's logs, without which the
+   real message was invisible. Details in
+   [`handoffs/HANDOFF-acp-over-orca.md`](handoffs/HANDOFF-acp-over-orca.md) §3b.
+
+   **The consequence to hold in mind:** the sandbox-dependent assertions in
+   `verify-session-files.sh` and the browser cover do not cover anything in CI. They cover locally,
+   where credentials exist. Making them real in CI is a credentials problem, not a test problem.
 
 1b. **A second Azure resource group as the final gate (LQ-04).** Now worth doing, because the local
    stack has absorbed everything it can and the remainder is enumerated rather than guessed. The

@@ -1,4 +1,22 @@
 export { AgentHarness, QueueFollowUpSource } from "./agent-harness.js";
+export { inProcessTurnExecutor } from "./in-process-executor.js";
+export { createTurnExecutor } from "./executor-factory.js";
+export type { ExecutorFactoryHooks } from "./executor-factory.js";
+export {
+  listHarnesses,
+  resolveHarness,
+  isInProcessHarness,
+  unknownHarnessError,
+  ORCA_HARNESS,
+  ORCA_ACP_HARNESS,
+} from "./harness-registry.js";
+export type { HarnessSpec } from "./harness-registry.js";
+export { modeDirective, applyModeDirective } from "./mode-directive.js";
+export { AcpTurnExecutor } from "./acp/executor.js";
+export type { AcpTransport, AcpExecutorOptions } from "./acp/executor.js";
+export { AcpConnection, AcpRpcError } from "./acp/connection.js";
+export { AcpTurnTranslator, toolContentText, planEntries } from "./acp/translate.js";
+export { spawnAcpAgent } from "./acp/subprocess.js";
 export { InProcessHarnessSink } from "./adapters/in-process-sink.js";
 export {
   announcedMoreWork,
@@ -53,4 +71,10 @@ export type {
   HarnessRateLimitConfig,
   SessionStats,
   TurnOutcome,
+  AgentMode,
+  PlanEntry,
+  TurnExecutor,
+  TurnExecutorContext,
+  TurnExecutorFactory,
 } from "./types.js";
+export { AGENT_MODES, isAgentMode } from "./types.js";

@@ -5,6 +5,7 @@ import {
   AgentHarness,
   InProcessHarnessSink,
   QueueFollowUpSource,
+  type AgentMode,
   type HarnessConfig,
   type HarnessEvent,
   type AgentDefinition,
@@ -26,6 +27,9 @@ export interface RunnableSession extends AgentSessionClient {
   setModel(modelId: string): Promise<string>;
   /** Agent definitions discovered from `.orchestra/agents/` (repo) and `~/.orchestra/agents/` (user). */
   listAgentDefinitions(): AgentDefinition[];
+  /** Swap the agent's tool set mid-session. History is kept. */
+  setMode(mode: AgentMode): Promise<void>;
+  readonly agentMode: AgentMode;
   readonly sessionId?: string;
   readonly sessionDir?: string;
   /** Reload persisted transcript (if available) into the in-memory transcript. */
@@ -114,6 +118,15 @@ class LocalSession implements RunnableSession {
   listAgentDefinitions(): AgentDefinition[] {
     if (!this.harness) throw new Error("Session not started");
     return this.harness.listAgentDefinitions();
+  }
+
+  async setMode(mode: AgentMode): Promise<void> {
+    if (!this.harness) throw new Error("Session not started");
+    await this.harness.setMode(mode);
+  }
+
+  get agentMode(): AgentMode {
+    return this.harness?.agentMode ?? "agent";
   }
 
   async abort(): Promise<void> {

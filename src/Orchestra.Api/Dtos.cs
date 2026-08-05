@@ -3,18 +3,37 @@
 // OpenAPI schema names exactly as they were when these records were file-local
 // types inside Program.cs (see ADR-13 / ADR-14).
 
-record CreateJobRequest(string RepoUrl, string Prompt, string? Branch, string? Model, string? ProjectId, string? CredentialName, string? Title = null, string? RoleId = null, string? Description = null, string? SessionKind = null);
+record CreateJobRequest(string RepoUrl, string Prompt, string? Branch, string? Model, string? ProjectId, string? CredentialName, string? Title = null, string? RoleId = null, string? Description = null, string? SessionKind = null,
+    /// <summary>Which agent runs this. Null/'orca' = the built-in harness. Unknown ids are stored and fail at the worker.</summary>
+    string? Harness = null,
+    /// <summary>Starting mode: agent | plan | ask. Null = agent. A closed set — an unknown value is a 400.</summary>
+    string? AgentMode = null);
 record ContinueJobRequest(string? Prompt = null, string? Model = null);
 // RepoUrl is the CLI back-compat path; the web sends RepoIds (registry ids, ≤1 until
 // multi-repo lands) or neither for a repo-less session (web-portal-agent.md Phase W3).
-record CreateSessionRequest(string? RepoUrl = null, string? Branch = null, string? Prompt = null, string? Model = null, string? ProjectId = null, string? CredentialName = null, string? Title = null, string[]? RepoIds = null);
+record CreateSessionRequest(string? RepoUrl = null, string? Branch = null, string? Prompt = null, string? Model = null, string? ProjectId = null, string? CredentialName = null, string? Title = null, string[]? RepoIds = null,
+    /// <summary>Which agent runs this session. Null/'orca' = the built-in harness.</summary>
+    string? Harness = null,
+    /// <summary>Starting mode: agent | plan | ask. Null = agent.</summary>
+    string? AgentMode = null);
+
+/// <summary>Mid-session mode switch. Harness is deliberately absent — it is a process already running.</summary>
+record SetSessionModeRequest(string Mode);
+
+/// <summary>One harness this deployment can run, for the create-page picker.</summary>
+record HarnessResponse(string Id, string Name, string Description, bool IsDefault);
 record SessionRepoDto(string Name, string Url, string Branch, string? PrUrl);
 record SessionResponse(string Id, string RepoUrl, string Branch, string Status, string Model, string? PrUrl, DateTime CreatedAt, DateTime? CompletedAt, SessionRepoDto[]? Repos,
     /// <summary>private | project | team — who else in the tenant may read this transcript.</summary>
     string Visibility,
     /// <summary>What the caller may do here: read | steer | own. Lets a client hide a follow-up box
     /// it would only get a 403 from, rather than discovering the rule by being refused.</summary>
-    string? Access = null)
+    string? Access = null,
+    /// <summary>Which agent is running. Surfaced so a session on a non-default agent visibly says so —
+    /// otherwise a transcript that behaves differently has no explanation on screen.</summary>
+    string? Harness = null,
+    /// <summary>The mode the session started in. Mid-session switches arrive as transcript events.</summary>
+    string? AgentMode = null)
 {
     public SessionResponse(Orchestra.Domain.Models.Job session, string? access = null)
         : this(session.Id, session.RepoUrl, session.Branch, session.Status, session.Model, session.PrUrl, session.CreatedAt, session.CompletedAt,
@@ -22,7 +41,9 @@ record SessionResponse(string Id, string RepoUrl, string Branch, string Status, 
                 ? repos.Select(r => new SessionRepoDto(r.Name, r.Url, r.Branch, r.PrUrl)).ToArray()
                 : null,
             session.Visibility ?? Orchestra.Domain.Models.Visibilities.Team,
-            access) { }
+            access,
+            session.Harness,
+            session.AgentMode) { }
 }
 
 record UpdateSessionRequest(string Visibility);

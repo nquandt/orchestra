@@ -124,5 +124,26 @@ public static class AuthEndpoints
                 return Results.Ok(Array.Empty<object>());
             }
         });
+
+        // --- Harnesses (static, from config) ---
+        //
+        // Served rather than hardcoded in the UI so a picker reflects what this deployment
+        // actually supports. Not validated against: the API does not choose the worker image, so
+        // this is what the deployment *advertises*, and the worker is what fails an id it cannot run.
+        //
+        // Kept in step with Orchestra.Harness/src/harness-registry.ts by
+        // HarnessRegistryConformanceTests — two lists in two languages drift silently otherwise,
+        // and the drift shows up as a picker offering an agent the worker cannot start.
+        app.MapGet("/api/harnesses", (IConfiguration cfg) =>
+        {
+            var enabled = cfg.GetSection("Orchestra:Harnesses:Enabled").Get<string[]>();
+            var all = HarnessCatalog.All;
+            var visible = enabled is { Length: > 0 }
+                ? all.Where(h => enabled.Contains(h.Id, StringComparer.OrdinalIgnoreCase)).ToArray()
+                : all;
+            return Results.Ok(visible.Select(h =>
+                new HarnessResponse(h.Id, h.Name, h.Description, h.Id == HarnessCatalog.DefaultId)));
+        })
+            .Produces<IEnumerable<HarnessResponse>>();
     }
 }

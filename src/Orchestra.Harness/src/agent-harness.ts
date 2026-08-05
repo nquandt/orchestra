@@ -4,11 +4,11 @@ import {
   FoundryClient,
   loadFoundryConfig,
   RateLimitError,
-  buildTools,
-  type AgentSession,
+  buildToolsForMode,
   type AgentEvent,
   type ModelInfo,
   type ModelProvider,
+  type ToolDefinition,
 } from "@orchestra/agent";
 import {
   announcedMoreWork,
@@ -42,11 +42,17 @@ import {
 } from "./turn-outcome.js";
 import type {
   AgentHarnessOptions,
+  AgentMode,
   HarnessConfig,
   HarnessEvent,
   HarnessSink,
+  PlanEntry,
   SessionStats,
+  TurnExecutor,
+  TurnExecutorFactory,
 } from "./types.js";
+import { createTurnExecutor } from "./executor-factory.js";
+import { applyModeDirective } from "./mode-directive.js";
 
 export class AgentHarness {
   private readonly cfg: HarnessConfig;
@@ -55,8 +61,10 @@ export class AgentHarness {
   private readonly callbacks: AgentHarnessOptions["callbacks"];
   private readonly modelProvider?: ModelProvider;
   private readonly injectedModel?: ModelInfo;
+  private readonly createExecutor: TurnExecutorFactory;
 
-  private session?: AgentSession;
+  private session?: TurnExecutor;
+  private mode: AgentMode;
   private startTime = Date.now();
   private stream = createStreamState();
   private currentTurnId = 0;
@@ -74,6 +82,8 @@ export class AgentHarness {
   private agentDefsCache?: { definitions: AgentDefinition[]; warnings: AgentDefinitionWarning[] };
   /** Base (profile) system prompt, before any agent-definition append/override. */
   private baseSystemPrompt = "";
+  /** Base prompt after the active agent definition is applied, before the mode directive. */
+  private agentDefinitionPrompt?: string;
 
   private stats: SessionStats = {
     orcaTaskCreates: 0,
@@ -90,6 +100,90 @@ export class AgentHarness {
     this.callbacks = options.callbacks ?? {};
     this.modelProvider = options.modelProvider;
     this.injectedModel = options.model;
+    // Default picks from `cfg.harness`, so a worker that plumbs the config needs no
+    // knowledge of harness kinds and `orca` / NULL keeps constructing exactly what it
+    // constructed before this seam existed.
+    this.createExecutor =
+      options.createExecutor ??
+      createTurnExecutor({
+        onPlan: (entries) => this.emitPlan(entries),
+        // An ACP agent reporting a mode change of its own. Suppressed when it merely
+        // echoes a switch we just made: `session/set_mode` is answered with a
+        // `current_mode_update`, so a switch we initiated comes back to us and would
+        // otherwise put two identical harness.mode_changed events in the transcript.
+        // What must still get through is a switch the *agent* made on its own.
+        onModeChanged: (mode) => {
+          this.mode = mode;
+          this.announce(mode);
+        },
+      });
+    this.mode = cfg.agentMode ?? "agent";
+  }
+
+  /** The agent mode currently in force. Starts at `cfg.agentMode`, default `agent`. */
+  get agentMode(): AgentMode {
+    return this.mode;
+  }
+
+  /**
+   * Swap the tool set (and prompt directive) mid-session. History is deliberately kept:
+   * reading a plan and then switching to `agent` to execute it is the primary flow, and
+   * its whole value is that the agent keeps what it learned.
+   */
+  async setMode(mode: AgentMode): Promise<void> {
+    this.mode = mode;
+    if (this.session) {
+      // Two enforcement paths, and both are attempted: for our own tools, swapping the
+      // set is the guarantee; for an agent whose tools we do not build, the protocol's
+      // mode is all there is. Belt and braces, because a mode id we do not control that
+      // silently does not exist would otherwise fail open.
+      this.session.setTools(this.buildModeTools());
+      this.session.setSystemPrompt(this.composeSystemPrompt());
+      await this.session.applyMode?.(mode);
+    }
+    this.announce(mode);
+  }
+
+  /**
+   * Emit `harness.mode_changed`, once per actual change.
+   *
+   * The dedupe is here rather than at either call site because there are two of them and
+   * they can both fire for one switch: `session/set_mode` is answered with a
+   * `current_mode_update`, so a switch we initiated comes back to us from the agent. A
+   * real `orca-acp` session showed the same mode change twice in the transcript.
+   *
+   * `agent` at startup is deliberately silent: it is today's behavior, and announcing it
+   * would add an event to every session that ever existed for no change at all.
+   */
+  private announce(mode: AgentMode): void {
+    if (this.announcedMode === mode) return;
+    this.announcedMode = mode;
+    void this.sink.emit({ type: "harness.mode_changed", mode, timestamp: Date.now() });
+  }
+
+  private announcedMode: AgentMode = "agent";
+
+  /** Base profile prompt + agent-definition append + the current mode's directive. */
+  private composeSystemPrompt(): string {
+    return applyModeDirective(this.agentDefinitionPrompt ?? this.baseSystemPrompt, this.mode);
+  }
+
+  private buildModeTools(): ToolDefinition[] {
+    return buildToolsForMode(this.mode, { onPlan: (entries) => this.emitPlan(entries) });
+  }
+
+  /**
+   * Publish a plan. Reached from two places on purpose — the in-process `plan` tool and
+   * an ACP `plan` update — so the transcript sees one event type regardless of which
+   * agent produced it, which is what lets the web render both with a single code path.
+   */
+  private emitPlan(entries: PlanEntry[]): void {
+    void this.sink.emit({
+      type: "harness.plan",
+      turnId: this.currentTurnId,
+      entries,
+      timestamp: Date.now(),
+    });
   }
 
   get deliverableContext(): DeliverableContext {
@@ -178,9 +272,10 @@ export class AgentHarness {
     if (!this.session || !this.client) throw new Error("Session not started");
     const { model, agentDef } = await this.resolveModelOrAgent(idOrAgentId);
     this.session.setModel(model);
-    this.session.setSystemPrompt(
-      agentDef ? applyAgentDefinitionPrompt(this.baseSystemPrompt, agentDef) : this.baseSystemPrompt,
-    );
+    this.agentDefinitionPrompt = agentDef
+      ? applyAgentDefinitionPrompt(this.baseSystemPrompt, agentDef)
+      : undefined;
+    this.session.setSystemPrompt(this.composeSystemPrompt());
     this.cfg.requestedModel = idOrAgentId;
     const label = agentDef ? `${agentDef.name} (${model.publisher}/${model.id})` : `${model.publisher}/${model.id}`;
     await this.sink.emit({
@@ -519,29 +614,49 @@ export class AgentHarness {
     this.baseSystemPrompt = resolveSystemPrompt(this.cfg.cwd, this.cfg.mode, profile);
 
     let model: ModelInfo;
-    let systemPrompt = this.baseSystemPrompt;
     if (this.injectedModel) {
       model = this.injectedModel;
     } else if (this.cfg.requestedModel) {
       const resolved = await this.resolveModelOrAgent(this.cfg.requestedModel);
       model = resolved.model;
-      if (resolved.agentDef) systemPrompt = applyAgentDefinitionPrompt(this.baseSystemPrompt, resolved.agentDef);
+      if (resolved.agentDef) {
+        this.agentDefinitionPrompt = applyAgentDefinitionPrompt(this.baseSystemPrompt, resolved.agentDef);
+      }
     } else {
       model = (await resolveModel(undefined, client)).model;
     }
+    const systemPrompt = this.composeSystemPrompt();
 
     const isResume = (this.cfg.resumeHistory?.length ?? 0) > 0;
-    this.session = createSession({
+    this.session = await this.createExecutor({
+      cfg: this.cfg,
       cwd: this.cfg.cwd,
       model,
       client,
-      tools: buildTools(),
       systemPrompt,
+      tools: this.buildModeTools(),
+      maxSteps: this.cfg.maxSteps,
       initialHistory: this.cfg.resumeHistory,
       initialMemory: this.cfg.resumeMemory,
-      maxSteps: this.cfg.maxSteps,
+      log: (msg) => this.log(msg),
+      logError: (msg, err) => this.logError(msg, err),
     });
     this.subscribeToSession();
+    // Subprocess-backed executors connect here; the in-process one has no start().
+    try {
+      await this.session.start?.();
+    } catch (err) {
+      const msg = (err as Error).message ?? String(err);
+      this.logError(`harness executor failed to start: ${msg}`, err);
+      await this.sink.emit({ type: "harness.error", error: msg, timestamp: Date.now() });
+      await this.sink.emit({
+        type: "harness.stopped",
+        reason: `executor start failed: ${msg}`,
+        success: false,
+        timestamp: Date.now(),
+      });
+      return;
+    }
 
     if (isResume) {
       this.currentTurnId = this.cfg.resumeTurnId ?? 0;
@@ -560,6 +675,12 @@ export class AgentHarness {
         timestamp: Date.now(),
       });
     }
+
+    // Announce a non-default starting mode so the transcript explains a restricted tool
+    // set rather than leaving it to be inferred from tools that never fire. `agent` is
+    // today's behavior and stays silent — every existing session would otherwise gain
+    // a new event for no change.
+    this.announce(this.mode);
 
     const fullPrompt = buildPrompt(this.cfg, this.cfg.initialPrompt);
     const skipInitialTurn =
@@ -664,6 +785,11 @@ export class AgentHarness {
     try {
       await this.session?.abort();
     } catch {}
+    try {
+      await this.session?.dispose?.();
+    } catch (err) {
+      this.logError("executor dispose failed", err);
+    }
     await flushAllStreams(this.sink, this.stream);
     await this.sink.emit({
       type: "harness.stopped",

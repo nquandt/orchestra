@@ -57,6 +57,28 @@ public class Job : ITenantOwned
     public bool? AutoPush { get; set; }
 
     /// <summary>
+    /// Which agent harness runs this job. Null (and <c>"orca"</c>) mean the built-in
+    /// <c>@orchestra/agent</c> harness, which is what every job got before this column existed.
+    ///
+    /// <para>A free string, resolved inside the sandbox against a worker-side registry, for the same
+    /// reason <see cref="Model"/> is a free string resolved against Foundry deployments: the API does
+    /// not choose the worker image and so cannot know what it has installed. An unknown id is stored
+    /// here and fails at the worker with the id named, rather than being rejected at creation by a
+    /// service that would only be guessing.</para>
+    /// </summary>
+    public string? Harness { get; set; }
+
+    /// <summary>
+    /// The mode the agent <b>starts</b> in: <c>agent</c> (default, today's behavior), <c>plan</c>,
+    /// or <c>ask</c>. Null means <c>agent</c>.
+    ///
+    /// <para>Mid-session switches are transcript events, not writes here. This column records what
+    /// was asked for at creation; the event log records what happened. Unlike <see cref="Harness"/>
+    /// this is a closed set, so the API rejects an unknown value with 400.</para>
+    /// </summary>
+    public string? AgentMode { get; set; }
+
+    /// <summary>
     /// Who else in the tenant may read this row: <see cref="Visibilities.Private"/>,
     /// <see cref="Visibilities.Project"/>, or <see cref="Visibilities.Team"/>.
     ///
@@ -116,6 +138,40 @@ public class JobUsageTotals
     public long CacheReadTokens { get; set; }
     public long CacheWriteTokens { get; set; }
     public decimal CostUsd { get; set; }
+}
+
+/// <summary>
+/// The modes an agent can start in, and the validation for them.
+///
+/// A closed set, unlike <see cref="Job.Harness"/>: these ids are Orchestra's own vocabulary and
+/// mean the same thing in every deployment, so an unknown value is a caller mistake the API can
+/// reject at creation rather than a fact about an image it does not choose.
+/// </summary>
+public static class AgentModes
+{
+    public const string Agent = "agent";
+    public const string Plan = "plan";
+    public const string Ask = "ask";
+
+    public static readonly string[] All = [Agent, Plan, Ask];
+
+    /// <summary>
+    /// Null/blank normalizes to null, not to <see cref="Agent"/>. The column records what was
+    /// <i>asked for</i>, and storing a default would make "the caller wanted agent mode"
+    /// indistinguishable from "the caller said nothing" for every row created before this existed.
+    /// </summary>
+    public static bool TryNormalize(string? value, out string? normalized)
+    {
+        normalized = null;
+        if (string.IsNullOrWhiteSpace(value)) return true;
+        var lowered = value.Trim().ToLowerInvariant();
+        if (!All.Contains(lowered)) return false;
+        normalized = lowered;
+        return true;
+    }
+
+    public static string OrDefault(string? value) =>
+        string.IsNullOrWhiteSpace(value) ? Agent : value.Trim().ToLowerInvariant();
 }
 
 public static class JobSessionKinds

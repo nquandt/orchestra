@@ -6,6 +6,18 @@ import { maybeCompressHistory, needsCompression } from "./context/compress.js";
 import { COMPOSE_FILL_RATIO, estimateMessagesTokens, estimateTextTokens, estimateToolsTokens } from "./context/estimate.js";
 import type { SessionMemory } from "./context/types.js";
 
+/**
+ * The message a turn reports when it runs out of tool steps.
+ *
+ * Exported because the ACP client has to reproduce it byte for byte when translating
+ * a `max_turn_requests` stop reason back into an `agent_end`. Two copies of this
+ * string would drift, and the drift would only ever show up as a parity failure
+ * nobody could attribute.
+ */
+export function stepLimitMessage(maxSteps: number): string {
+  return `Turn stopped after ${maxSteps} tool steps without finishing. Try a more specific prompt or use /model to switch to a stronger model.`;
+}
+
 export interface LoopState {
   cwd: string;
   client: ModelProvider;
@@ -211,7 +223,7 @@ export async function runTurn(state: LoopState, promptText: string): Promise<voi
       error: hasError
         ? lastAssistant?.errorMessage
         : hitStepLimit
-          ? `Turn stopped after ${state.maxSteps} tool steps without finishing. Try a more specific prompt or use /model to switch to a stronger model.`
+          ? stepLimitMessage(state.maxSteps)
           : undefined,
       isError: hasError,
     });

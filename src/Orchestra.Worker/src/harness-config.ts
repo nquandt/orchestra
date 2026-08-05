@@ -22,6 +22,8 @@ export function toHarnessConfig(cfg: Config): HarnessConfig {
     taskId: process.env.ORCA_TASK_ID,
     orcaAvailable: !!(process.env.ORCA_API_URL && process.env.ORCA_TOKEN),
     runtime: "worker",
+    harness: cfg.harness,
+    agentMode: cfg.agentMode,
     rateLimit: {
       maxRetries: cfg.rateLimitMaxRetries,
       baseDelayMs: cfg.rateLimitBaseDelayMs,

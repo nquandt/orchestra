@@ -35,6 +35,9 @@ run() { # run <label> <script...>
   fi
 }
 
+# Needs no stack at all — scripted providers on both sides of the protocol — so it belongs in the
+# inner loop even though it is the gate for the whole ACP harness.
+run "ACP parity"                bash scripts/verify-acp-parity.sh
 run "local stack (fast tier)"   bash scripts/verify-local-stack.sh --fast
 run "session files (fast tier)" bash scripts/verify-session-files.sh --fast
 

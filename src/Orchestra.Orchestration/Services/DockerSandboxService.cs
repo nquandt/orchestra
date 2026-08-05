@@ -47,6 +47,12 @@ public class DockerSandboxService : ISandboxService
             "-e", "ORCHESTRA_SCRATCH_DIR=/sandbox/.orchestra",
             "-e", $"JOB_MODEL={job.Model}",
         };
+        // Only when set — see the matching comment in AcaSandboxService. Both services need this;
+        // they drift independently and this is the one the local stack exercises.
+        if (!string.IsNullOrWhiteSpace(job.Harness))
+            envArgs.AddRange(["-e", $"ORCHESTRA_HARNESS={job.Harness}"]);
+        if (!string.IsNullOrWhiteSpace(job.AgentMode))
+            envArgs.AddRange(["-e", $"ORCHESTRA_AGENT_MODE={job.AgentMode}"]);
         // TODO(phase 8): JOB_CREATED_BY is a worker-facing contract used to detect continuation jobs
         // (config.ts resolveMaxToolSteps). Keep it populated for now; remove after the worker contract
         // is updated to use the typed actor fields instead.

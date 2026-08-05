@@ -158,6 +158,11 @@ public static class JobEndpoints
             if (await spendLimits.CheckAsync(scope, actorId) is { } breach)
                 return SpendLimitEnforcer.ToResult(breach);
 
+            // Closed set, so rejected here. Harness is open and is not — see SessionEndpoints.
+            if (!AgentModes.TryNormalize(req.AgentMode, out var agentMode))
+                return Results.BadRequest(new ErrorResponse(
+                    $"Unknown agent mode '{req.AgentMode}'. Valid modes: {string.Join(", ", AgentModes.All)}"));
+
             // If a job is created from the UI (i.e. not linked to an existing task), we
             // auto-create a synthetic task so the job is fully attributable.
             // This keeps Task board + job history consistent.
@@ -191,6 +196,8 @@ public static class JobEndpoints
                 ActorId = principal?.Principal.Id,
                 Origin = Origins.Dashboard,
                 Status = JobStatuses.Queued,
+                Harness = string.IsNullOrWhiteSpace(req.Harness) ? null : req.Harness.Trim(),
+                AgentMode = agentMode,
             };
             await jobs.CreateAsync(scope, job);
 
