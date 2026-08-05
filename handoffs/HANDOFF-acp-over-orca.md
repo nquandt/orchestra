@@ -159,6 +159,45 @@ narrowest honest version of it.
 
 ---
 
+## 3b. CI ran for the first time, and needed the round of fixing that was predicted
+
+`HANDOFF.md` said of the local-stack workflow: *"it is `actionlint`-clean, but CI triggers only on
+`pull_request` and nothing is pushed, so it has never run. Assume one round of fixing when it first
+executes."* Opening this PR executed it. **It is now green** — all three checks, including the new
+parity gate and agent-modes steps.
+
+Three failures, all pre-existing and all the same root cause wearing different clothes. I attributed
+the first by running the same workflow on the base branch via `workflow_dispatch`, where it failed
+identically — worth doing before assuming your own change is at fault.
+
+**The root cause: CI has no Foundry credentials, so no worker can start at all.** The harness builds
+a `FoundryClient` before it can serve anything. Every session therefore dies on startup, and three
+different checks reported that as a product failure:
+
+1. `verify-session-files.sh` checked for the container exactly once, the moment the status flipped
+   to Running, and reported `status=Running container=0`. That was a genuine race *as well* — the
+   Processor and the docker daemon set those two facts independently — but fixing the race only
+   revealed the real message. **Lesson: the failure output has to include the container's logs**,
+   because a worker that crashes on startup is gone from `docker ps` before anything can ask it why.
+   That one line is what turned three guesses into a diagnosis.
+
+2. Same script, sandbox tier: now reports **SKIP**, matching the posture it already took one section
+   down for the per-turn summary. The distinction is read from the worker's own log — only
+   `Foundry config not found` becomes a skip; any other provisioning failure still fails.
+
+3. The Playwright cover, same treatment. It needed two passes, because **attachable is not the same
+   as alive**: a worker missing its config still starts, clones, reports itself Running, and *then*
+   dies. The first fix checked only the terminal status, so the first two tests passed (they need
+   the page, not the sandbox) and the third hung 90 seconds on an `fs_list` nothing would answer.
+   Checking the event log at the moment of attach covers both orderings.
+
+**What this costs.** In CI those tiers are skipped, so the sandbox-dependent assertions are not
+covering anything there — they cover locally, where credentials exist. That is the honest position
+and it is now visible in the run output rather than implied. If you want them to actually run in CI,
+the fix is credentials (or a scripted-provider worker profile), not a weaker assertion.
+
+---
+
 ## 4. What phase 3 (opencode) inherits
 
 **Everything on the client side already exists and is tested.** Adding opencode should be a registry
