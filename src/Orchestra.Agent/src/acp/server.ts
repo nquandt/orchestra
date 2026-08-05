@@ -31,13 +31,20 @@ import {
   ACP_PROTOCOL_VERSION,
   acpText,
   contentBlockText,
+  MODEL_CONFIG_ID,
   orchestraModeFor,
+  readOrchestraMeta,
+  writeOrchestraUsage,
   type AcpContentBlock,
   type AcpPlanEntry,
+  type AcpSessionConfigOption,
   type AcpSessionMode,
   type AcpSessionUpdate,
   type AcpStopReason,
+  type AcpTokenUsage,
 } from "./protocol.js";
+import type { Message } from "../types.js";
+import type { SessionMemory } from "../context/types.js";
 
 /** The modes this agent advertises, in Orchestra's vocabulary. */
 const AVAILABLE_MODES: AcpSessionMode[] = [
@@ -153,6 +160,13 @@ export class AcpServer {
           this.setMode(msg.id, msg.params as { sessionId?: string; modeId?: string } | undefined);
           return;
 
+        case ACP_METHODS.sessionSetConfigOption:
+          await this.setConfigOption(
+            msg.id,
+            msg.params as { sessionId?: string; configId?: string; value?: string } | undefined,
+          );
+          return;
+
         case ACP_METHODS.sessionPrompt:
           await this.prompt(
             msg.id,
@@ -171,7 +185,10 @@ export class AcpServer {
     }
   }
 
-  private async newSession(id: JsonRpcId, params: { cwd?: string } | undefined): Promise<void> {
+  private async newSession(
+    id: JsonRpcId,
+    params: { cwd?: string; _meta?: unknown } | undefined,
+  ): Promise<void> {
     const cwd = params?.cwd || this.opts.defaultCwd;
 
     if (!this.provider || !this.model) {
@@ -179,6 +196,12 @@ export class AcpServer {
       this.provider = resolved.client;
       this.model = this.model ?? resolved.model;
     }
+
+    // Everything ACP has no field for: the composed system prompt, and the history/memory of a
+    // session Orchestra is resuming into a fresh sandbox. See OrchestraSessionMeta for why this
+    // cannot go through session/load.
+    const meta = readOrchestraMeta(params?._meta);
+    const history = Array.isArray(meta.history) ? (meta.history as Message[]) : undefined;
 
     const sessionId = `orca-acp-${++this.sessionCounter}`;
     const mode: AgentMode = "agent";
@@ -191,18 +214,84 @@ export class AcpServer {
         cwd,
         model: this.model!,
         client: this.provider!,
-        systemPrompt: this.opts.systemPrompt ?? "",
+        systemPrompt: meta.systemPrompt ?? this.opts.systemPrompt ?? "",
         tools: this.buildTools(sessionId, mode),
-        maxSteps: this.opts.maxSteps,
+        maxSteps: meta.maxSteps ?? this.opts.maxSteps,
+        initialHistory: history,
+        initialMemory: (meta.memory ?? undefined) as SessionMemory | undefined,
       }),
     };
     this.sessions.set(sessionId, entry);
     this.subscribe(entry);
 
+    if (history?.length) {
+      this.opts.log(`session ${sessionId} resumed with ${history.length} restored messages`);
+    }
+
     this.respond(id, {
       sessionId,
       modes: { currentModeId: mode, availableModes: AVAILABLE_MODES },
+      configOptions: await this.configOptions(),
     });
+  }
+
+  /**
+   * The model selector, as a standard `SessionConfigSelect`.
+   *
+   * ACP models this properly, so switching models is `session/set_config_option` rather than an
+   * extension — which also means a generic ACP client (Zed) gets Orchestra's model picker for free.
+   */
+  private async configOptions(): Promise<AcpSessionConfigOption[]> {
+    let options: Array<{ value: string; name: string }> = [];
+    try {
+      const models = await this.provider!.listModels();
+      options = models.map((m) => ({ value: m.id, name: `${m.publisher}/${m.id}` }));
+    } catch (err) {
+      // A provider that cannot list models is not a reason to fail session creation — the session
+      // runs on the model it already resolved, it simply cannot offer alternatives.
+      this.opts.log(`listing models for the config option failed: ${(err as Error).message}`);
+      options = this.model ? [{ value: this.model.id, name: this.model.id }] : [];
+    }
+    return [
+      {
+        id: MODEL_CONFIG_ID,
+        name: "Model",
+        description: "Which model deployment answers this session.",
+        currentValue: this.model?.id,
+        options: { options },
+      },
+    ];
+  }
+
+  private async setConfigOption(
+    id: JsonRpcId,
+    params: { sessionId?: string; configId?: string; value?: string } | undefined,
+  ): Promise<void> {
+    const entry = this.sessions.get(params?.sessionId ?? "");
+    if (!entry) {
+      this.fail(id, RPC_ERRORS.invalidParams, `unknown session "${params?.sessionId ?? ""}"`);
+      return;
+    }
+    if (params?.configId !== MODEL_CONFIG_ID) {
+      this.fail(id, RPC_ERRORS.invalidParams, `unknown config option "${params?.configId ?? ""}"`);
+      return;
+    }
+
+    const requested = params.value ?? "";
+    const models = await this.provider!.listModels();
+    const model = models.find((m) => m.id === requested);
+    if (!model) {
+      this.fail(
+        id,
+        RPC_ERRORS.invalidParams,
+        `Unknown model "${requested}". Available: ${models.map((m) => m.id).join(", ")}`,
+      );
+      return;
+    }
+
+    this.model = model;
+    entry.session.setModel(model);
+    this.respond(id, { configOptions: await this.configOptions() });
   }
 
   private buildTools(sessionId: string, mode: AgentMode) {
@@ -305,6 +394,12 @@ export class AcpServer {
   private subscribe(entry: ServerSession): void {
     /** Text already sent as chunks for the message currently being built. */
     let streamedText = "";
+    /** Last composed-context figures, folded into the next usage_update. */
+    let lastContext: { used: number; window: number; recentIncludedCount: number } = {
+      used: 0,
+      window: 0,
+      recentIncludedCount: 0,
+    };
 
     entry.session.subscribe((event: AgentEvent) => {
       switch (event.type) {
@@ -337,8 +432,45 @@ export class AcpServer {
             });
           }
           streamedText = "";
+
+          // Spend accounting. `Jobs.InputTokens`/`CostUsd` are accumulated by the Processor from
+          // `message.usage`, so a session that reports nothing here silently stops counting
+          // against its budget — a governance control that fails open, which is exactly why this
+          // had to land before ACP could be anyone's default.
+          const usage = event.message.usage;
+          if (usage) {
+            const tokens: AcpTokenUsage = {
+              inputTokens: usage.inputTokens,
+              outputTokens: usage.outputTokens,
+              cacheReadTokens: usage.cacheReadTokens,
+              cacheWriteTokens: usage.cacheWriteTokens,
+            };
+            this.notify(entry.id, {
+              sessionUpdate: "usage_update",
+              // Standard fields carry the context window; the token split has no standard home,
+              // so it rides under our `_meta` namespace. An agent that sends only the standard
+              // fields still gets its context usage rendered.
+              used: lastContext.used || usage.inputTokens,
+              size: lastContext.window || this.model?.contextWindow || 0,
+              _meta: writeOrchestraUsage({
+                tokens,
+                recentIncludedCount: lastContext.recentIncludedCount,
+              }),
+            });
+          }
           break;
         }
+
+        case "context_compose":
+          // Remembered rather than forwarded on its own: ACP's usage_update carries context and
+          // spend together, and emitting one per compose would put an update on the wire for
+          // every step of every turn.
+          lastContext = {
+            used: event.estimatedInputTokens,
+            window: event.contextWindow,
+            recentIncludedCount: event.recentIncludedCount,
+          };
+          break;
 
         case "tool_execution_start":
           this.notify(entry.id, {

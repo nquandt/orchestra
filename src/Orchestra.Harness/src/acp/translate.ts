@@ -1,12 +1,13 @@
 import {
   contentBlockText,
+  readOrchestraUsage,
   stepLimitMessage,
   type AcpPlanEntry,
   type AcpSessionUpdate,
   type AcpStopReason,
   type AcpToolCallContent,
 } from "@orchestra/agent";
-import type { AgentEvent, ContentBlock, Message, ModelInfo } from "@orchestra/agent";
+import type { AgentEvent, ContentBlock, Message, ModelInfo, TokenUsage } from "@orchestra/agent";
 
 type StopReasonLike = "stop" | "length" | "toolUse" | "error" | "aborted";
 
@@ -62,6 +63,8 @@ export class AcpTurnTranslator {
   /** Every message of this turn, in order — `agent_end.messages` must match in-process. */
   private turnMessages: Message[] = [];
   private started = false;
+  /** Token usage from the last usage_update, attached to the message this turn closes with. */
+  private pendingUsage?: TokenUsage;
 
   constructor(opts: {
     emit: (event: AgentEvent) => Promise<void>;
@@ -140,6 +143,32 @@ export class AcpTurnTranslator {
             type: "tool_execution_update",
             toolCallId: u.toolCallId,
             output: text,
+          });
+        }
+        break;
+      }
+
+      case "usage_update": {
+        const u = update as { used?: number; size?: number; _meta?: unknown };
+        const meta = readOrchestraUsage(u._meta);
+
+        // Spend accounting. The Processor accumulates Jobs.InputTokens/CostUsd from
+        // `message.usage`, so this is stashed and attached to the assistant message this turn
+        // closes with. Without it every ACP session reports zero spend — a governance control
+        // that fails open, and the reason this had to land before ACP could be a default.
+        if (meta.tokens) this.pendingUsage = meta.tokens;
+
+        // The transcript's context indicator. `context_compose` is in-process-only telemetry, but
+        // ACP models the same fact as `used`/`size`, so it round-trips after all — one fewer
+        // declared divergence than phase 1 had.
+        if (typeof u.used === "number" && typeof u.size === "number" && u.size > 0) {
+          await this.emit({
+            type: "context_compose",
+            timestamp: Date.now(),
+            recentIncludedCount: meta.recentIncludedCount ?? 0,
+            thresholdUsed: 0,
+            estimatedInputTokens: u.used,
+            contextWindow: u.size,
           });
         }
         break;
@@ -242,7 +271,9 @@ export class AcpTurnTranslator {
       stopReason,
       model: this.model.id,
       ...(errorMessage ? { errorMessage } : {}),
+      ...(this.pendingUsage ? { usage: this.pendingUsage } : {}),
     };
+    this.pendingUsage = undefined;
     this.turnMessages.push(message);
     this.pendingText = "";
     await this.emit({ type: "message_end", message });

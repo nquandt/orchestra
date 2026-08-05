@@ -141,8 +141,15 @@ public static class AuthEndpoints
             var visible = enabled is { Length: > 0 }
                 ? all.Where(h => enabled.Contains(h.Id, StringComparer.OrdinalIgnoreCase)).ToArray()
                 : all;
+            // Read from the same setting the worker resolves a NULL Jobs.Harness against, so an
+            // operator who pins the default back sees the picker agree. Advertising one default
+            // while the sandbox runs another is the drift this endpoint exists to prevent.
+            var defaultId = cfg["Orchestra:DefaultHarness"] is { Length: > 0 } pinned
+                ? pinned.Trim()
+                : HarnessCatalog.DefaultId;
             return Results.Ok(visible.Select(h =>
-                new HarnessResponse(h.Id, h.Name, h.Description, h.Id == HarnessCatalog.DefaultId)));
+                new HarnessResponse(h.Id, h.Name, h.Description,
+                    string.Equals(h.Id, defaultId, StringComparison.OrdinalIgnoreCase))));
         })
             .Produces<IEnumerable<HarnessResponse>>();
     }

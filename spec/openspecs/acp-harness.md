@@ -1,6 +1,57 @@
 # OpenSpec: ACP harness — bring your own agent CLI
 
-**Status:** 🟡 Phase 1 delivered — 2026-08-05. `orca-acp` (our own agent over ACP) ships at parity; opencode/Copilot are phase 3 and unbuilt.
+**Status:** 🟢 Phases 1–2 delivered — 2026-08-05. **ACP is the default path for worker sandboxes.** In-process remains the local TUI's default and the parity reference. opencode/Copilot are phase 3 and unbuilt.
+
+> ## Phase 2 (2026-08-05): ACP became the default, and what that cost
+>
+> Phase 1 shipped `orca-acp` as opt-in and said flipping the default was "a separate decision with
+> its own evidence". Gathering that evidence found **five gaps, one of them serious**, all invisible
+> to the phase-1 gate.
+>
+> **The serious one: an `orca-acp` session ran with an empty system prompt.** `AgentHarness`
+> composes it — worker profile, `AGENTS.md`, validation directive, agent definition, mode directive
+> — and `AcpTurnExecutor` discarded it. The gate could not see it because *both* sides run
+> `ScriptedProvider`, which ignores the prompt, so the event streams matched perfectly while the
+> agent ran with no instructions at all. Fixed, and `ScriptedProvider` now records the prompt it was
+> handed so a test asserts it crossed the boundary.
+>
+> The other four: token usage never crossed, so **every ACP session reported zero spend** — a
+> governance control failing open, and disqualifying for a default; the context-usage indicator
+> disappeared; `setModel` was a no-op; and session resume dropped history entirely.
+>
+> ### What the protocol already had, and what it did not
+>
+> Checking `schema/v1/schema.json` rather than inferring paid off twice more:
+>
+> - **Model switching is standard** — `session/set_config_option` against a `SessionConfigSelect`.
+>   No extension needed, and a generic ACP client driving our agent gets the picker for free.
+> - **`usage_update` carries `{used, size, cost}`** — context window *and* money. It restores the
+>   context indicator, so `context_compose` is no longer an in-process-only divergence.
+>
+> **Resume is where ACP and Orchestra genuinely disagree.** `session/load` and `session/resume` both
+> hand the agent a `sessionId` and expect *it* to replay the conversation it persisted. Orchestra
+> owns session state in `JobEvents` and resumes into a **fresh sandbox** with nothing to load, so
+> the history has to travel client → agent and the protocol has no field for it. The same is true of
+> the composed system prompt. Both now ride `_meta` under `orchestra.dev/session`, the protocol's
+> sanctioned extension point, and degrade to today's behavior for an agent that ignores them. This
+> is worth raising upstream: platform-owned session state seems like a general case, not ours alone.
+>
+> Also not modelled: the **input/output token split**. `usage_update` has `cost` but no breakdown,
+> and `Jobs.InputTokens` is what the Processor accumulates and prices from — so the split rides
+> `_meta` too. A third-party agent sending only standard fields gets context usage and cost; its
+> token columns stay 0. Still open, still ADR-20's flagged consequence.
+>
+> ### The default, and why NULL was left alone
+>
+> `orca-acp` for worker sandboxes; `orca` in-process for the local TUI, where a subprocess is pure
+> overhead. **No backfill, and none should ever be done:** a stored NULL means "this platform's
+> default", not `orca`, which is exactly what let the default move without touching a historical
+> row. A job that wants the built-in stores `orca` explicitly. `ORCHESTRA_DEFAULT_HARNESS` pins the
+> old behavior without a migration if the flip misbehaves somewhere we cannot reproduce.
+>
+> **In-process is not deprecated and must not be deleted.** It is the reference implementation the
+> parity gate diffs against; without it the gate has nothing to compare to, and both findings that
+> gate produced would have shipped.
 **Owner:** Agent harness / Worker
 **Date:** 2026-08-05
 

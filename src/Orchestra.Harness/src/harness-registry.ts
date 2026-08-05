@@ -52,15 +52,51 @@ export function listHarnesses(): HarnessSpec[] {
   return [...REGISTRY.values()];
 }
 
-/** NULL / empty / `orca` all resolve to the built-in. An unknown id returns null. */
-export function resolveHarness(id: string | undefined | null): HarnessSpec | null {
-  const trimmed = (id ?? "").trim();
-  if (!trimmed) return ORCA_HARNESS;
+/**
+ * What a job with no harness of its own runs.
+ *
+ * **`orca-acp` in a worker sandbox, `orca` in-process everywhere else.**
+ *
+ * The flip is the point of this work: an ACP agent is the one shape that lets a consumer bring
+ * their own, and a path we do not use ourselves is a path that rots. Running our own agent over
+ * the protocol every time is what keeps the client half honest — the alternative is discovering
+ * its gaps when someone else's agent hits them.
+ *
+ * In-process is **not** deprecated and is not going away. It stays for the local TUI, where a
+ * subprocess is pure overhead on a developer's machine, and — more importantly — it remains the
+ * *reference implementation* the parity gate diffs against. Delete it and the gate has nothing to
+ * compare to; the two findings that gate produced would both have shipped.
+ *
+ * `ORCHESTRA_DEFAULT_HARNESS` exists so a deployment can pin the old behavior without a migration
+ * if the flip goes wrong in an environment we cannot reproduce.
+ */
+export function defaultHarnessId(runtime: "worker" | "local-tui" | undefined): string {
+  if (runtime === "local-tui") return ORCA_HARNESS.id;
+  const override = process.env.ORCHESTRA_DEFAULT_HARNESS?.trim();
+  return override || ORCA_ACP_HARNESS.id;
+}
+
+/**
+ * Resolve a harness id to what runs it.
+ *
+ * NULL/empty deliberately resolves through `defaultHarnessId` rather than being frozen to `orca`:
+ * a stored NULL means "whatever this platform's default is", which is what lets the default move
+ * without a backfill of every historical row. A row that wants the built-in specifically stores
+ * `orca` explicitly. An unknown id returns null so the worker can fail it by name.
+ */
+export function resolveHarness(
+  id: string | undefined | null,
+  runtime?: "worker" | "local-tui",
+): HarnessSpec | null {
+  const trimmed = (id ?? "").trim() || defaultHarnessId(runtime);
   return REGISTRY.get(trimmed) ?? null;
 }
 
-export function isInProcessHarness(id: string | undefined | null): boolean {
-  const spec = resolveHarness(id);
+export function isInProcessHarness(
+  id: string | undefined | null,
+  runtime?: "worker" | "local-tui",
+): boolean {
+  const spec = resolveHarness(id, runtime);
   return spec !== null && !spec.binary;
 }
 

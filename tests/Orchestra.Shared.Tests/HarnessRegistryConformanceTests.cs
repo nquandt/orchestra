@@ -57,12 +57,28 @@ public class HarnessRegistryConformanceTests
     }
 
     [Fact]
-    public void DefaultHarnessIsTheOneNullMeans()
+    public void DefaultHarnessIsAdvertisedAndMatchesTheWorker()
     {
-        // A Jobs row with NULL Harness runs the built-in. If the advertised default ever stopped
-        // being that id, every pre-existing session would quietly change agent on the next deploy.
-        Assert.Equal("orca", HarnessCatalog.DefaultId);
+        // A Jobs row with NULL Harness runs whatever this constant names — deliberately, so the
+        // default can move without a backfill. What must hold is that the API advertises the same
+        // id the worker will actually pick, or the picker's "default" marks an agent the sandbox
+        // does not run.
+        Assert.Equal("orca-acp", HarnessCatalog.DefaultId);
         Assert.Contains(HarnessCatalog.All, h => h.Id == HarnessCatalog.DefaultId);
+
+        var source = File.ReadAllText(RegistryPath());
+        // `defaultHarnessId` falls through to ORCA_ACP_HARNESS.id for a worker runtime.
+        Assert.Matches(@"return\s+override\s+\|\|\s+ORCA_ACP_HARNESS\.id;", source);
+    }
+
+    [Fact]
+    public void TheInProcessHarnessIsStillOffered()
+    {
+        // Not deprecated, and not removable: it is the local TUI's default and the reference
+        // implementation the ACP parity gate diffs against. Delete it and the gate has nothing to
+        // compare to.
+        Assert.Contains(HarnessCatalog.All, h => h.Id == HarnessCatalog.InProcessId);
+        Assert.NotEqual(HarnessCatalog.InProcessId, HarnessCatalog.DefaultId);
     }
 
     [Fact]

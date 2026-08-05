@@ -22,8 +22,109 @@ export const ACP_METHODS = {
   sessionPrompt: "session/prompt",
   sessionCancel: "session/cancel",
   sessionSetMode: "session/set_mode",
+  sessionSetConfigOption: "session/set_config_option",
   sessionUpdate: "session/update",
 } as const;
+
+/**
+ * Our namespace inside ACP's `_meta`.
+ *
+ * `_meta` is the protocol's sanctioned extension point — "reserved by ACP to allow clients and
+ * agents to attach additional metadata … Implementations MUST NOT make assumptions about values
+ * at these keys" — so a vendor-prefixed key is the correct way to carry something the protocol
+ * does not model. Everything sent under it must degrade to today's behavior when the agent on the
+ * other end ignores it, which an agent that is not ours will.
+ */
+export const ORCHESTRA_META = "orchestra.dev/session" as const;
+
+/**
+ * What Orchestra hands an agent at `session/new` that ACP has no field for.
+ *
+ * **The impedance mismatch this exists to bridge:** ACP assumes the *agent* owns session
+ * persistence — `session/load` and `session/resume` both hand the agent a `sessionId` and expect it
+ * to replay the conversation it already has. Orchestra owns session state in `JobEvents`, and a
+ * resumed session gets a **fresh sandbox** with no history at all, so there is nothing for the
+ * agent to load. The history has to travel client → agent, and the protocol has no field for that.
+ *
+ * The same applies to the system prompt: `AgentHarness` composes it from the worker profile,
+ * `AGENTS.md`, the validation directive, the agent definition and the mode directive. An agent that
+ * supplies its own prompt ignores this and behaves as documented in acp-harness.md's non-goals.
+ */
+export interface OrchestraSessionMeta {
+  /** Composed by the harness. An agent with its own prompt ignores it. */
+  systemPrompt?: string;
+  /** Restored conversation history when resuming. Same shape as `Message[]`. */
+  history?: unknown[];
+  /** Restored rolling memory when resuming. */
+  memory?: unknown;
+  /** Per-turn tool loop cap. */
+  maxSteps?: number;
+}
+
+export function readOrchestraMeta(meta: unknown): OrchestraSessionMeta {
+  if (!meta || typeof meta !== "object") return {};
+  const value = (meta as Record<string, unknown>)[ORCHESTRA_META];
+  return value && typeof value === "object" ? (value as OrchestraSessionMeta) : {};
+}
+
+export function writeOrchestraMeta(value: OrchestraSessionMeta): Record<string, unknown> {
+  return { [ORCHESTRA_META]: value };
+}
+
+/**
+ * What rides under `ORCHESTRA_META` on a `usage_update`: the token split ACP does not model, and
+ * the composed-context figure the transcript's context indicator renders.
+ */
+export interface OrchestraUsageMeta {
+  tokens?: AcpTokenUsage;
+  recentIncludedCount?: number;
+}
+
+export function writeOrchestraUsage(value: OrchestraUsageMeta): Record<string, unknown> {
+  return { [ORCHESTRA_META]: value };
+}
+
+export function readOrchestraUsage(meta: unknown): OrchestraUsageMeta {
+  if (!meta || typeof meta !== "object") return {};
+  const value = (meta as Record<string, unknown>)[ORCHESTRA_META];
+  return value && typeof value === "object" ? (value as OrchestraUsageMeta) : {};
+}
+
+/** The config option id Orchestra uses for the model selector. */
+export const MODEL_CONFIG_ID = "model" as const;
+
+export interface AcpSessionConfigSelectOption {
+  value: string;
+  name: string;
+  description?: string | null;
+}
+
+export interface AcpSessionConfigOption {
+  id: string;
+  name: string;
+  description?: string | null;
+  /** The `SessionConfigSelect` variant — the only one Orchestra produces or consumes. */
+  currentValue?: string;
+  options?: { options: AcpSessionConfigSelectOption[] } | AcpSessionConfigSelectOption[];
+}
+
+export interface AcpSetSessionConfigOptionRequest {
+  sessionId: string;
+  configId: string;
+  value?: string;
+}
+
+export interface AcpSetSessionConfigOptionResponse {
+  configOptions?: AcpSessionConfigOption[] | null;
+}
+
+/** Flatten either shape of `SessionConfigSelectOptions` (bare list or grouped). */
+export function configSelectOptions(
+  option: AcpSessionConfigOption | undefined,
+): AcpSessionConfigSelectOption[] {
+  if (!option?.options) return [];
+  return Array.isArray(option.options) ? option.options : (option.options.options ?? []);
+}
 
 // ---------------------------------------------------------------- content
 
@@ -86,6 +187,7 @@ export interface AcpSessionModeState {
 export interface AcpNewSessionResponse {
   sessionId: string;
   modes?: AcpSessionModeState | null;
+  configOptions?: AcpSessionConfigOption[] | null;
 }
 
 export interface AcpPromptRequest {
@@ -145,6 +247,30 @@ export type AcpToolCallContent =
 
 // ---------------------------------------------------------------- plan
 
+export interface AcpCost {
+  amount: number;
+  currency: string;
+}
+
+/**
+ * The input/output token split, carried under `ORCHESTRA_META` on a `usage_update`.
+ *
+ * ACP's `usage_update` models context (`used`/`size`) and money (`cost`), but **not** the token
+ * breakdown — and `Jobs.InputTokens`/`OutputTokens`/`Cache*` are what the Processor accumulates
+ * and prices from (`JobEventProcessor.TryAccumulateUsageAsync`). So the standard fields are always
+ * sent, and the split rides alongside for agents that can supply it.
+ *
+ * An agent that sends only the standard fields is not broken: context usage renders, and the token
+ * columns stay 0 for that session. That is a real limitation and is written down in ADR-20 rather
+ * than hidden — it is the reason spend accounting for a third-party ACP agent is still open.
+ */
+export interface AcpTokenUsage {
+  inputTokens: number;
+  outputTokens: number;
+  cacheReadTokens?: number;
+  cacheWriteTokens?: number;
+}
+
 export interface AcpPlanEntry {
   content: string;
   priority: "high" | "medium" | "low";
@@ -179,6 +305,16 @@ export type AcpSessionUpdate =
     }
   | { sessionUpdate: "plan"; entries: AcpPlanEntry[] }
   | { sessionUpdate: "current_mode_update"; currentModeId: string }
+  | {
+      sessionUpdate: "usage_update";
+      /** Context tokens consumed. */
+      used: number;
+      /** Context window size. */
+      size: number;
+      cost?: AcpCost;
+      /** Token split under ORCHESTRA_META — ACP models neither, see AcpTokenUsage. */
+      _meta?: Record<string, unknown>;
+    }
   | { sessionUpdate: string; [key: string]: unknown };
 
 export interface AcpSessionNotification {

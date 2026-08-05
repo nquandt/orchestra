@@ -1,4 +1,5 @@
-import type { ContentBlock, Message, ModelInfo, StopReason, ToolDefinition } from "../types.js";
+import { writeFileSync } from "node:fs";
+import type { ContentBlock, Message, ModelInfo, StopReason, TokenUsage, ToolDefinition } from "../types.js";
 import type { ModelProvider, StreamTurnCallback } from "./model-provider.js";
 import { TEST_MODEL } from "./test-model.js";
 
@@ -7,6 +8,8 @@ export interface ScriptStep {
   text?: string;
   toolCalls?: Array<{ id?: string; name: string; arguments: Record<string, unknown> }>;
   stopReason?: StopReason;
+  /** Token usage to report, as a real provider does. Drives spend accounting in tests. */
+  usage?: TokenUsage;
 }
 
 /**
@@ -15,6 +18,16 @@ export interface ScriptStep {
  */
 export class ScriptedProvider implements ModelProvider {
   private stepIndex = 0;
+  /**
+   * The system prompt of the most recent turn.
+   *
+   * Recorded because this provider ignores it, and *that* is what hid a real bug: the ACP
+   * executor discarded the harness-composed system prompt entirely, so an `orca-acp` session
+   * ran with no worker directives, no AGENTS.md and no mode directive — and the parity gate
+   * could not see it, because neither side's fake model reads the prompt. Exposing it lets a
+   * test assert the prompt actually crossed the protocol.
+   */
+  lastSystemPrompt: string | null = null;
 
   constructor(
     private readonly script: ScriptStep[],
@@ -35,12 +48,25 @@ export class ScriptedProvider implements ModelProvider {
 
   async streamTurn(
     model: ModelInfo,
-    _systemPrompt: string,
+    systemPrompt: string,
     _messages: Message[],
     _tools: ToolDefinition[],
     onEvent: StreamTurnCallback,
     signal?: AbortSignal,
   ): Promise<Message & { role: "assistant" }> {
+    this.lastSystemPrompt = systemPrompt;
+    // When this provider runs inside `orchestra-agent acp`, the parent process cannot read the
+    // field above — a subprocess is the whole point. Writing it out lets the parity suite compare
+    // the prompt the *subprocess* received against the one the in-process run received, which is
+    // the assertion that would have caught the prompt being dropped at the protocol boundary.
+    const dumpPath = process.env.ORCHESTRA_SCRIPTED_PROMPT_DUMP;
+    if (dumpPath) {
+      try {
+        writeFileSync(dumpPath, systemPrompt, "utf8");
+      } catch {
+        // A test seam must never take down the session it is observing.
+      }
+    }
     if (signal?.aborted) {
       const err = new Error("Aborted");
       err.name = "AbortError";
@@ -78,6 +104,12 @@ export class ScriptedProvider implements ModelProvider {
     }
 
     const stopReason = step.stopReason ?? (toolCalls.length > 0 ? "toolUse" : "stop");
-    return { role: "assistant", content, stopReason, model: model.id };
+    return {
+      role: "assistant",
+      content,
+      stopReason,
+      model: model.id,
+      ...(step.usage ? { usage: step.usage } : {}),
+    };
   }
 }

@@ -1,4 +1,4 @@
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ScriptedProvider, TEST_MODEL, type ScriptStep } from "@orchestra/agent";
@@ -47,19 +47,33 @@ export async function runInProcess(
   cfg: HarnessConfig,
   drive?: (harness: AgentHarness) => Promise<void>,
 ): Promise<HarnessEvent[]> {
+  const provider = new ScriptedProvider(script);
   const sink = new InProcessHarnessSink();
   const harness = new AgentHarness(cfg, {
     followUp: new QueueFollowUpSource(),
     sink,
-    modelProvider: new ScriptedProvider(script),
+    modelProvider: provider,
     model: TEST_MODEL,
     createExecutor: inProcessTurnExecutor,
   });
   const run = harness.run();
   await drive?.(harness);
   await run;
+  lastInProcessSystemPrompt = provider.lastSystemPrompt;
   return sink.events;
 }
+
+/**
+ * The system prompt each side's model actually saw.
+ *
+ * Compared explicitly rather than left to the event streams, because **the event streams cannot
+ * see it**: a fake model ignores the prompt, so both sides produce identical events whether the
+ * prompt crossed the protocol or not. That is exactly how phase 1 shipped an `orca-acp` session
+ * running with an empty system prompt — no worker directives, no AGENTS.md, no mode directive —
+ * with a green parity gate.
+ */
+export let lastInProcessSystemPrompt: string | null = null;
+export let lastAcpSystemPrompt: string | null = null;
 
 /**
  * Run the *same* scenario through `AcpTurnExecutor` against `orchestra-agent acp`.
@@ -77,6 +91,10 @@ export async function runOverAcp(
   const scriptDir = mkdtempSync(join(tmpdir(), "orca-acp-script-"));
   const scriptPath = join(scriptDir, "script.json");
   writeFileSync(scriptPath, JSON.stringify(script), "utf8");
+  // Where the subprocess writes the system prompt its model was handed. A subprocess is the whole
+  // point, so the parent cannot read it any other way.
+  const promptDumpPath = join(scriptDir, "system-prompt.txt");
+  lastAcpSystemPrompt = null;
 
   const sink = new InProcessHarnessSink();
   const harness = new AgentHarness(cfg, {
@@ -109,6 +127,7 @@ export async function runOverAcp(
               scriptPath,
             ],
             cwd: ctx.cwd,
+            env: { ORCHESTRA_SCRIPTED_PROMPT_DUMP: promptDumpPath },
             receive,
             onExit,
             log: (line) => ctx.log(`[acp] ${line}`),
@@ -119,6 +138,7 @@ export async function runOverAcp(
   const run = harness.run();
   await drive?.(harness);
   await run;
+  lastAcpSystemPrompt = existsSync(promptDumpPath) ? readFileSync(promptDumpPath, "utf8") : null;
   return sink.events;
 }
 
@@ -142,12 +162,16 @@ export function normalizeEvents(events: HarnessEvent[]): unknown[] {
 /**
  * The one *named* divergence, and the reason it is legitimate.
  *
- * These report how the in-process loop managed its own context window — how many recent
- * messages it composed, when it compressed history, what it folded into memory. They
- * are telemetry about a context strategy that lives inside `@orchestra/agent`. An ACP
- * agent manages its own context and ACP has no update for any of this, so there is
- * nothing to translate; the only way to make them appear over the protocol would be a
- * private update type, which would be inventing a vocabulary to make a test pass.
+ * These report how the in-process loop managed its own context window — when it compressed
+ * history, what it folded into memory. They are telemetry about a context strategy that lives
+ * inside `@orchestra/agent`, and ACP has no update for any of it.
+ *
+ * `context_compose` is on this list for a narrower reason and is NOT a lost fact: ACP models the
+ * same thing as `usage_update`'s `used`/`size`, and it does round-trip — the transcript's context
+ * indicator works over ACP. What differs is *cadence*: in-process emits one per step, ACP one per
+ * assistant message. Comparing the streams element-for-element would therefore fail on a
+ * difference that is not behavioral, so the equality check skips it and
+ * `"usage crosses the protocol"` asserts it arrives.
  *
  * This list is exhaustive and is asserted from both directions by
  * `assertOnlyKnownDivergences()`: every type here must be absent from the ACP stream,

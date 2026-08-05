@@ -9,7 +9,8 @@
 | [`TESTING-LOCALLY.md`](TESTING-LOCALLY.md) | **Start here to see it work.** Bring the whole stack up on one machine and drive the access-control rules by hand, with two people, in a browser |
 | [`DEPLOYING.md`](DEPLOYING.md) | **Read before pushing.** Standing up a fresh resource group instead of resetting the current database — and the CI secret that will otherwise deploy to the old one |
 | [`handoffs/PROMPT-deploy-fresh-rg.md`](handoffs/PROMPT-deploy-fresh-rg.md) | Ready-to-paste prompt for an agent carrying out that deployment |
-| [`handoffs/HANDOFF-acp-over-orca.md`](handoffs/HANDOFF-acp-over-orca.md) | **Most recent.** ACP over our own agent at parity + plan/ask modes (ADR-20). What surprised me, and what phase 3 (opencode) inherits |
+| [`handoffs/HANDOFF-acp-as-default.md`](handoffs/HANDOFF-acp-as-default.md) | **Most recent.** ACP is now the default path for worker sandboxes (ADR-20 decision 5) — and the five gaps that flipping it exposed |
+| [`handoffs/HANDOFF-acp-over-orca.md`](handoffs/HANDOFF-acp-over-orca.md) | ACP over our own agent at parity + plan/ask modes (ADR-20 phases 1–2) |
 | [`handoffs/PROMPT-acp-over-orca.md`](handoffs/PROMPT-acp-over-orca.md) | The brief the above answers. Phases 1–2 delivered; phase 3 (opencode) is still to do |
 | [`handoffs/HANDOFF-web-redesign-delivered.md`](handoffs/HANDOFF-web-redesign-delivered.md) | **Most recent.** The portal redesign: what shipped, the four bugs it found, and how the access-control affordances were verified |
 | [`handoffs/HANDOFF-local-stack.md`](handoffs/HANDOFF-local-stack.md) | The local stack, the four bugs running it found, and what an Azure gate must still cover |

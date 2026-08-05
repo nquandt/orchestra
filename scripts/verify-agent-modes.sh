@@ -62,11 +62,23 @@ echo "$HARNESSES" | jq -e '[.[] | select(.isDefault == true)] | length == 1' >/d
   && ok "exactly one harness is marked default" \
   || no "exactly one default harness" "$HARNESSES"
 
-# NULL on a Jobs row means this id. If they ever disagree, every pre-existing session changes agent
-# on the next deploy without a migration saying so.
-echo "$HARNESSES" | jq -e '.[] | select(.isDefault == true) | select(.id == "orca")' >/dev/null 2>&1 \
-  && ok "the default harness is 'orca' — what a NULL column means" \
-  || no "default harness is 'orca'" "$(echo "$HARNESSES" | jqr '[.[] | select(.isDefault)] | .[0].id')"
+# NULL on a Jobs row means "this platform's default", resolved at the worker — deliberately not a
+# frozen id, which is what let the default move from `orca` to `orca-acp` without a backfill.
+#
+# So this asserts the two halves AGREE rather than pinning a literal: the id the API advertises as
+# default must be one the worker registry can actually run. If they drift, the picker marks an agent
+# the sandbox will fail on, and the mismatch only shows up a job later.
+# (The C#/TypeScript pair is checked directly by HarnessRegistryConformanceTests.)
+DEFAULT_ID=$(echo "$HARNESSES" | jqr '[.[] | select(.isDefault)] | .[0].id')
+[ -n "$DEFAULT_ID" ] && [ "$DEFAULT_ID" != "null" ] \
+  && ok "a default harness is advertised ($DEFAULT_ID)" \
+  || no "a default harness is advertised" "$HARNESSES"
+
+# The in-process harness must stay on the list whatever the default is: it is the local TUI's
+# default and the reference implementation the ACP parity gate diffs against.
+echo "$HARNESSES" | jq -e '.[] | select(.id == "orca")' >/dev/null 2>&1 \
+  && ok "the in-process harness is still offered" \
+  || no "in-process harness still offered" "$HARNESSES"
 
 echo ""
 echo "== 2. Creating a session with a mode =="
