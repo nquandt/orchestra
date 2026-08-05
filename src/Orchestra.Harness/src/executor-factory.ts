@@ -1,0 +1,68 @@
+import { AcpTurnExecutor } from "./acp/executor.js";
+import { spawnAcpAgent } from "./acp/subprocess.js";
+import { inProcessTurnExecutor } from "./in-process-executor.js";
+import { isInProcessHarness, resolveHarness, unknownHarnessError } from "./harness-registry.js";
+import type {
+  AgentMode,
+  PlanEntry,
+  TurnExecutor,
+  TurnExecutorContext,
+  TurnExecutorFactory,
+} from "./types.js";
+
+export interface ExecutorFactoryHooks {
+  /** Forwarded to `harness.plan`. */
+  onPlan?: (entries: PlanEntry[]) => void;
+  /** An ACP agent reporting its own mode changed — forwarded to `harness.mode_changed`. */
+  onModeChanged?: (mode: AgentMode) => void;
+}
+
+/**
+ * Pick the executor a config asks for.
+ *
+ * This replaces the direct `createSession(...)` construction in `AgentHarness`, and it
+ * is the *only* place that knows more than one kind of agent exists. Everything above
+ * it — auto-continue, deliverables, NEEDS_HUMAN, step limits, the whole harness loop —
+ * is shared by every harness, which is the seam correction this work is built on.
+ */
+export function createTurnExecutor(hooks: ExecutorFactoryHooks = {}): TurnExecutorFactory {
+  return async (ctx: TurnExecutorContext): Promise<TurnExecutor> => {
+    const spec = resolveHarness(ctx.cfg.harness);
+    if (!spec) throw new Error(unknownHarnessError(ctx.cfg.harness ?? ""));
+    if (isInProcessHarness(ctx.cfg.harness)) return inProcessTurnExecutor(ctx);
+
+    ctx.log(`harness "${spec.id}": spawning ${spec.binary} ${(spec.args ?? []).join(" ")}`);
+
+    return new AcpTurnExecutor({
+      model: ctx.model,
+      cwd: ctx.cwd,
+      systemPrompt: ctx.systemPrompt,
+      tools: ctx.tools,
+      maxSteps: ctx.maxSteps ?? 80,
+      agentMode: ctx.cfg.agentMode ?? "agent",
+      onPlan: hooks.onPlan,
+      onModeChanged: hooks.onModeChanged,
+      log: ctx.log,
+      logError: ctx.logError,
+      connect: (receive, onExit) =>
+        spawnAcpAgent({
+          binary: spec.binary!,
+          args: [
+            ...(spec.args ?? []),
+            // The agent resolves paths against its own cwd, so the checkout must be
+            // named explicitly rather than inherited — a subprocess started from the
+            // worker's directory would otherwise silently operate on the wrong tree.
+            "--cwd",
+            ctx.cwd,
+            ...(ctx.model.id ? ["--model", ctx.model.id] : []),
+            ...(ctx.maxSteps ? ["--max-steps", String(ctx.maxSteps)] : []),
+          ],
+          cwd: ctx.cwd,
+          env: spec.env?.(ctx.cfg) ?? {},
+          receive,
+          onExit,
+          log: (line) => ctx.log(`[${spec.id}] ${line}`),
+        }),
+    });
+  };
+}

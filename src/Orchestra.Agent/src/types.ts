@@ -39,6 +39,21 @@ export interface ToolResult {
   isError: boolean;
 }
 
+/**
+ * What the agent is allowed to do, enforced by the tool set it is offered.
+ * `agent` is the default and is exactly the pre-existing behavior.
+ * Defined here rather than in the harness because `buildToolsForMode` is the
+ * enforcement point and the layering rule is Agent → Harness.
+ * See spec/openspecs/agent-modes.md.
+ */
+export type AgentMode = "agent" | "plan" | "ask";
+
+export const AGENT_MODES: readonly AgentMode[] = ["agent", "plan", "ask"];
+
+export function isAgentMode(value: unknown): value is AgentMode {
+  return typeof value === "string" && (AGENT_MODES as readonly string[]).includes(value);
+}
+
 export interface ModelInfo {
   /** Foundry deployment name, used as the model id in requests. */
   id: string;

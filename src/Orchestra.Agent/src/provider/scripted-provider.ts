@@ -49,9 +49,17 @@ export class ScriptedProvider implements ModelProvider {
 
     const step = this.script[this.stepIndex++];
     if (!step) {
+      // Streamed, not just returned. A real provider streams everything it says, and a
+      // fixture that returns text it never streamed is not a weaker fixture — it is a
+      // different one. The ACP parity gate found this: text that reaches `message_end`
+      // without ever being a `text_delta` cannot cross a protocol where a message is
+      // the sum of its chunks, so the fixture made a divergence that no real backend
+      // could produce.
+      const exhausted = "(script exhausted)";
+      onEvent({ type: "text_delta", delta: exhausted });
       return {
         role: "assistant",
-        content: [{ type: "text", text: "(script exhausted)" }],
+        content: [{ type: "text", text: exhausted }],
         stopReason: "stop",
         model: model.id,
       };

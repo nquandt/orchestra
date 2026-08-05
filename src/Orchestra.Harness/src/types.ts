@@ -1,8 +1,74 @@
-import type { Message, ModelInfo, ModelProvider, SessionMemory } from "@orchestra/agent";
+import { AGENT_MODES, isAgentMode } from "@orchestra/agent";
+import type {
+  AgentEvent,
+  AgentMode,
+  Message,
+  ModelInfo,
+  ModelProvider,
+  PlanEntry,
+  SessionMemory,
+  ToolDefinition,
+} from "@orchestra/agent";
 
 export type { Message, SessionMemory };
 
 export type HarnessMode = "interactive" | "autonomous";
+
+/** Re-exported from `@orchestra/agent`, where tool gating enforces it. */
+export type { AgentMode };
+export { AGENT_MODES, isAgentMode };
+
+/**
+ * One turn's worth of agent, and the seam every harness kind implements.
+ *
+ * Deliberately *below* `AgentHarness`, not beside it: the harness owns the
+ * multi-turn policy (auto-continue, deliverables, NEEDS_HUMAN detection, step-limit
+ * continuation, idle timeout, rate-limit retry) and no external ACP agent will ever
+ * implement any of that. Putting the seam here keeps that policy shared by every
+ * harness instead of forcing each adapter to re-implement it.
+ *
+ * `AgentSession` (`@orchestra/agent`) already satisfies this shape — that is the
+ * signal it is the right line. `AcpTurnExecutor` satisfies it by driving a
+ * subprocess, and speaks `AgentEvent` because it stands exactly where the
+ * in-process session stood.
+ */
+export interface TurnExecutor {
+  prompt(text: string): Promise<void>;
+  subscribe(handler: (event: AgentEvent) => void | Promise<void>): () => void;
+  abort(): Promise<void>;
+  setModel(model: ModelInfo): void;
+  setSystemPrompt(text: string): void;
+  setTools(tools: ToolDefinition[]): void;
+  readonly model: ModelInfo;
+  /** Optional: executors owning a subprocess connect here before the first prompt. */
+  start?(): Promise<void>;
+  /**
+   * Optional: for an executor whose tools are not ours to build, the mode is applied
+   * over the protocol instead of by swapping `setTools`. Present on `AcpTurnExecutor`.
+   */
+  applyMode?(mode: AgentMode): Promise<void>;
+  /** Optional: tear down a subprocess when the harness loop finishes. */
+  dispose?(): Promise<void>;
+}
+
+/** Everything the harness has resolved by the time it needs an executor. */
+export interface TurnExecutorContext {
+  cfg: HarnessConfig;
+  cwd: string;
+  model: ModelInfo;
+  client: ModelProvider;
+  systemPrompt: string;
+  tools: ToolDefinition[];
+  maxSteps?: number;
+  initialHistory?: Message[];
+  initialMemory?: SessionMemory;
+  log: (message: string) => void;
+  logError: (message: string, err?: unknown) => void;
+}
+
+export type TurnExecutorFactory = (
+  ctx: TurnExecutorContext,
+) => TurnExecutor | Promise<TurnExecutor>;
 
 /** Where the harness runs — selects system-prompt profile and client wiring. */
 export type HarnessRuntime = "worker" | "local-tui";
@@ -46,6 +112,10 @@ export interface HarnessConfig {
   resumeMemory?: SessionMemory;
   /** Runtime profile (default: worker). */
   runtime?: HarnessRuntime;
+  /** Which agent runs this session. `undefined`/`orca` = in-process @orchestra/agent. */
+  harness?: string;
+  /** Starting agent mode (default `agent`). Mid-session switches are events, not config. */
+  agentMode?: AgentMode;
   /** Multi-repo checkout manifest (empty/omitted = single-repo cwd). */
   repos?: HarnessRepo[];
 }
@@ -81,6 +151,8 @@ export type HarnessEvent =
   | { type: "harness.model_changed"; model: string; timestamp: number }
   | { type: "harness.stopped"; reason: string; success: boolean; timestamp: number }
   | { type: "harness.error"; error: string; timestamp: number }
+  | { type: "harness.plan"; turnId: number; entries: PlanEntry[]; timestamp: number }
+  | { type: "harness.mode_changed"; mode: AgentMode; timestamp: number }
   | { type: "harness.auto_continue"; attempt: number; reason: "premature_stop" | "incomplete_deliverable" | "step_limit"; stats: SessionStats; timestamp: number }
   | { type: "harness.follow_up"; textLength: number; timestamp: number }
   | { type: "harness.prompt_timeout"; label: string; timeoutMs: number; timestamp: number }
@@ -99,6 +171,16 @@ export type HarnessEvent =
   | { type: "context_compress_end"; turnId: number; newSummaryLength: number; messagesFolded: number; timestamp: number }
   | { type: "context_retry"; turnId: number; reason: "length" | "context_error"; attempt: number; maxAttempts: number; timestamp: number }
   | { type: "agent.memory_snapshot"; turnId: number; memory: SessionMemory; timestamp: number };
+
+/**
+ * One line of a published plan. Shaped after ACP's plan entry so translating an
+ * ACP `plan` session update is the identity function.
+ *
+ * Full replacement on every update: each `harness.plan` carries the complete list and
+ * supersedes the last entirely, so a client that joins late or replays from `JobEvents`
+ * converges on the same plan without needing every intermediate event.
+ */
+export type { PlanEntry };
 
 /** A queued follow-up. `origin` attributes the message to a client ("web", "tui") for multi-client sessions. */
 export interface FollowUpMessage {
@@ -131,4 +213,9 @@ export interface AgentHarnessOptions {
   modelProvider?: ModelProvider;
   /** Model used with `modelProvider` (defaults to provider's first listed model). */
   model?: ModelInfo;
+  /**
+   * Builds the per-turn executor the harness drives. Defaults to the in-process
+   * `@orchestra/agent` session; `createTurnExecutor()` picks this from `cfg.harness`.
+   */
+  createExecutor?: TurnExecutorFactory;
 }
