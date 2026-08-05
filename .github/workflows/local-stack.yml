@@ -32,6 +32,13 @@ on:
       - 'scripts/seed-local-stack.sh'
       - 'scripts/verify-local-stack.sh'
       - 'scripts/verify-session-files.sh'
+      - 'scripts/verify-acp-parity.sh'
+      - 'scripts/verify-agent-modes.sh'
+      # The ACP harness and the agent modes it gates. The parity suite is the only thing that
+      # proves the protocol client produces the same session as the in-process path, so a change
+      # to either side must run it.
+      - 'src/Orchestra.Agent/**'
+      - 'src/Orchestra.Harness/**'
       - 'src/Orchestra.Api/Dockerfile'
       - 'src/Orchestra.Processor/Dockerfile'
       - 'src/Orchestra.Worker/Dockerfile'
@@ -90,6 +97,11 @@ jobs:
       - name: Run the session-files regression
         run: bash scripts/verify-session-files.sh
 
+      # API-level: mode validation, the 400 on an unknown mode, and the authorization split on
+      # the mode endpoint. Fast — it never waits for a sandbox.
+      - name: Run the agent-modes regression
+        run: bash scripts/verify-agent-modes.sh
+
       - name: Setup Bun
         uses: oven-sh/setup-bun@v2
         with:
@@ -97,6 +109,13 @@ jobs:
 
       - name: Install JS workspace
         run: bun install --frozen-lockfile
+
+      # Needs no stack, but it needs the JS workspace installed — so it runs here rather than in a
+      # job that would install everything a second time. This is THE gate for the ACP harness:
+      # the same scripted scenario through the in-process executor and through
+      # `orchestra-agent acp` must produce the same HarnessEvent stream.
+      - name: ACP parity gate
+        run: bash scripts/verify-acp-parity.sh
 
       - name: Install Playwright chromium
         # working-directory, not `bunx --cwd`: bunx has no --cwd flag and silently treats the path

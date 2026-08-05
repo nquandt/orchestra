@@ -31,6 +31,8 @@
 
 The loop is identical — only `HarnessConfig.mode` and adapter wiring differ.
 
+> **Note (2026-08-05):** this is the *follow-up* axis — who supplies the next turn. A second, orthogonal axis is proposed in [openspecs/agent-modes.md](openspecs/agent-modes.md): `AgentMode = agent | plan | ask`, which controls *which tools the agent has*. The two do not merge (ADR-20 decision 3). A proposed second harness kind — an external CLI driven over the Agent Client Protocol — is specified in [openspecs/acp-harness.md](openspecs/acp-harness.md); it would make `AgentHarness` one implementation of a `SessionRuntime` interface rather than the only runtime. Neither is implemented.
+
 ## `AgentHarness`
 
 Entry point: `AgentHarness` in `src/agent-harness.ts`.

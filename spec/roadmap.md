@@ -43,6 +43,9 @@ Ordered by dependency:
 - **Memory loop** — agents *read* prior task notes / ADRs relevant to a new task (start naive: inject recent notes for the project into the prompt).
 - **Behavior-tier evals as the regression gate for agent changes** — extend [behaviors/README.md](behaviors/README.md) tiers; agent changes should not merge without behavior tests, same as code changes.
 - **Multi-provider models** via the existing `ModelProvider` seam (Foundry is currently the only real provider; `ScriptedProvider` proves the seam works).
+- ~~**Agent modes + pluggable harnesses**~~ — **phases 1–2 delivered 2026-08-05** (ADR-20). `agent`/`plan`/`ask` are enforced by tool gating everywhere, and the Agent Client Protocol is implemented on both sides against Orchestra's *own* agent, at parity: the same scripted scenario through the in-process executor and through `orchestra-agent acp` produces the same `HarnessEvent` stream (`scripts/verify-acp-parity.sh`). `orca-acp` is opt-in; `orca` in-process remains the default for every job and session. Specs: [openspecs/agent-modes.md](openspecs/agent-modes.md) 🟢 · [openspecs/harness-selection.md](openspecs/harness-selection.md) 🟢 · [openspecs/acp-harness.md](openspecs/acp-harness.md) 🟡.
+
+  **Phase 3 — opencode / Copilot CLI — remains.** The client side is built and tested, so adding one is a registry row plus its own quirks; what is genuinely open is `acp-harness.md` Q-01 (managed-identity token refresh under an agent that reads a static key), `session/request_permission` (unnecessary for our own agent, required for one whose tools we do not build), and usage reporting, without which spend caps read 0 for an external agent — a control that fails open. See [handoffs/HANDOFF-acp-over-orca.md](../handoffs/HANDOFF-acp-over-orca.md).
 
 ## Standing rules (apply at every horizon)
 
