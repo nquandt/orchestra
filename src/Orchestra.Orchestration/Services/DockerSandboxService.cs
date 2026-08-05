@@ -53,6 +53,11 @@ public class DockerSandboxService : ISandboxService
             envArgs.AddRange(["-e", $"ORCHESTRA_HARNESS={job.Harness}"]);
         if (!string.IsNullOrWhiteSpace(job.AgentMode))
             envArgs.AddRange(["-e", $"ORCHESTRA_AGENT_MODE={job.AgentMode}"]);
+        // See the matching comment in AcaSandboxService: the rollback lever for the ACP default,
+        // which only works if it actually reaches the worker.
+        var defaultHarness = _config["Orchestra:DefaultHarness"];
+        if (!string.IsNullOrWhiteSpace(defaultHarness))
+            envArgs.AddRange(["-e", $"ORCHESTRA_DEFAULT_HARNESS={defaultHarness}"]);
         // TODO(phase 8): JOB_CREATED_BY is a worker-facing contract used to detect continuation jobs
         // (config.ts resolveMaxToolSteps). Keep it populated for now; remove after the worker contract
         // is updated to use the typed actor fields instead.

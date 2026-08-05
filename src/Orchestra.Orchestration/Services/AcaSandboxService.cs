@@ -98,6 +98,13 @@ public class AcaSandboxService : ISandboxService
         // independently and only the local one is covered by the regression loop.
         if (!string.IsNullOrWhiteSpace(job.Harness)) AddEnv("ORCHESTRA_HARNESS", job.Harness);
         if (!string.IsNullOrWhiteSpace(job.AgentMode)) AddEnv("ORCHESTRA_AGENT_MODE", job.AgentMode);
+        // The rollback lever for the ACP default (ADR-20 decision 5). The worker resolves a NULL
+        // Jobs.Harness against this, so setting it pins every existing row back to the in-process
+        // harness without a migration or a backfill. It reaches the worker only if it is injected
+        // here — a lever documented but not plumbed is worse than none, because it is reached for
+        // precisely when something is already going wrong.
+        var defaultHarness = _config["Orchestra:DefaultHarness"];
+        if (!string.IsNullOrWhiteSpace(defaultHarness)) AddEnv("ORCHESTRA_DEFAULT_HARNESS", defaultHarness);
 
         var promptValue = job.Prompt ?? "";
         AddEnv("JOB_PROMPT", promptValue);
