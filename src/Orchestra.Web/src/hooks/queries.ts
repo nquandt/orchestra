@@ -6,6 +6,7 @@ import {
   fetchJobs,
   fetchMe,
   fetchModels,
+  fetchHarnesses,
   fetchProjects,
   fetchRepos,
   fetchSession,
@@ -29,6 +30,7 @@ export const qk = {
   projects: ['projects'] as const,
   repos: ['repos'] as const,
   models: ['models'] as const,
+  harnesses: ['harnesses'] as const,
   credentials: ['credentials'] as const,
 };
 
@@ -92,6 +94,11 @@ export function useRepos() {
 
 export function useModels() {
   return useQuery({ queryKey: qk.models, queryFn: fetchModels, ...static_ });
+}
+
+/** What this deployment can run. Static: the registry is a code change, not a row. */
+export function useHarnesses() {
+  return useQuery({ queryKey: qk.harnesses, queryFn: fetchHarnesses, ...static_ });
 }
 
 export function useCredentials() {
