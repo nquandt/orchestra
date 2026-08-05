@@ -85,6 +85,14 @@ public static class SessionEndpoints
             if (hasRepo && RepoBranchResolver.IsDefaultBranch(req.Branch))
                 return Results.BadRequest(new ErrorResponse("Sessions require an explicit non-default branch"));
 
+            // Mode is validated here because it is a closed set with the same meaning in every
+            // deployment. Harness deliberately is NOT: the API does not choose the worker image and
+            // cannot know what it has installed, so an unknown id is stored and the worker fails the
+            // job with the id named. Same asymmetry as Model.
+            if (!AgentModes.TryNormalize(req.AgentMode, out var agentMode))
+                return Results.BadRequest(new ErrorResponse(
+                    $"Unknown agent mode '{req.AgentMode}'. Valid modes: {string.Join(", ", AgentModes.All)}"));
+
             // Resolve the current principal for actor attribution (phase 5: will be required; phase 3: falls back gracefully).
             var principal = await currentPrincipal.GetAsync(default);
 
@@ -128,6 +136,8 @@ public static class SessionEndpoints
                 // provisions the sandbox later and cannot make this decision, and a preference
                 // changed mid-session must not alter a session already running.
                 AutoPush = autoPush,
+                Harness = string.IsNullOrWhiteSpace(req.Harness) ? null : req.Harness.Trim(),
+                AgentMode = agentMode,
             };
             await jobs.CreateAsync(scope, session);
 
@@ -231,6 +241,40 @@ public static class SessionEndpoints
 
             return await JobEndpoints.SendJobCommandAsync(scope, id, new { type = "follow_up", text = req.Text, origin = req.Origin }, sbClient, jobs, "follow_up");
         })
+            .Produces(StatusCodes.Status403Forbidden)
+            .Produces(StatusCodes.Status404NotFound);
+
+        // Switch the agent's mode mid-session. Mirrors the follow-up command path exactly: the
+        // running sandbox is the only thing that can apply it, so this is a Service Bus command,
+        // not a write to Jobs.AgentMode — that column records what was asked for at creation, and
+        // the transcript's harness.mode_changed records what actually happened.
+        //
+        // There is deliberately no matching harness switch. A harness is a process that is already
+        // running; changing it would mean restarting the session and losing its history.
+        app.MapPost("/api/sessions/{id}/mode", async (
+            string id,
+            SetSessionModeRequest req,
+            [FromServices] ServiceBusClient? sbClient,
+            JobRepository jobs,
+            SessionAuthorization auth,
+            IRequestScope scopes) =>
+        {
+            var scope = await scopes.GetAsync();
+            if (scope is null) return Results.Unauthorized();
+
+            if (!AgentModes.TryNormalize(req.Mode, out var mode) || mode is null)
+                return Results.BadRequest(new ErrorResponse(
+                    $"Unknown agent mode '{req.Mode}'. Valid modes: {string.Join(", ", AgentModes.All)}"));
+
+            // Same split as follow-up: a viewer reads, a collaborator steers. Changing what the
+            // agent is allowed to do is steering.
+            var access = await auth.ResolveAsync(scope, id);
+            if (!access.CanRead) return Results.NotFound();
+            if (!access.CanSteer) return Forbidden("change the mode of");
+
+            return await JobEndpoints.SendJobCommandAsync(scope, id, new { type = "set_mode", mode }, sbClient, jobs, "set_mode");
+        })
+            .Produces(StatusCodes.Status400BadRequest)
             .Produces(StatusCodes.Status403Forbidden)
             .Produces(StatusCodes.Status404NotFound);
 

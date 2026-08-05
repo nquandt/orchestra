@@ -8,6 +8,7 @@
 import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { serviceBusNamespaceFqdn } from "./sb-transport.js";
+import { isAgentMode, type AgentMode } from "@orchestra/agent";
 
 /** One repo of a multi-repo job (env ORCHESTRA_REPOS manifest entry). */
 export interface WorkerRepo {
@@ -59,6 +60,10 @@ export interface Config {
   rateLimitMaxDelayMs: number;
 
   requestedModel: string;
+  /** Which agent runs. undefined = the built-in in-process harness (`orca`). */
+  harness?: string;
+  /** Starting agent mode. undefined = `agent`, which is today's behavior exactly. */
+  agentMode?: AgentMode;
 }
 
 /** Parse the ORCHESTRA_REPOS manifest ([{name,dir?,url,branch,description}]). */
@@ -173,7 +178,21 @@ export function loadConfig(): Config {
     rateLimitBaseDelayMs: intEnv("JOB_RATE_LIMIT_BASE_DELAY_MS", 8000),
     rateLimitMaxDelayMs: intEnv("JOB_RATE_LIMIT_MAX_DELAY_MS", 90000),
     requestedModel: process.env.JOB_MODEL || "gpt-5.4-nano",
+    // Empty and absent mean the same thing — the built-in harness — so an empty string
+    // must not become a registry lookup for "".
+    harness: process.env.ORCHESTRA_HARNESS?.trim() || undefined,
+    // An unrecognized mode falls back to `agent` rather than failing the job. The API is
+    // the closed-set gate and rejects an unknown mode with 400; by the time the value is
+    // in the sandbox's environment, refusing to run is a worse answer than running the
+    // way every job ran before modes existed.
+    agentMode: resolveAgentMode(process.env.ORCHESTRA_AGENT_MODE),
   };
+}
+
+function resolveAgentMode(raw: string | undefined): AgentMode | undefined {
+  const trimmed = raw?.trim().toLowerCase();
+  if (!trimmed) return undefined;
+  return isAgentMode(trimmed) ? trimmed : undefined;
 }
 
 /** Idle-wait duration based on whether the last turn needs a human. */

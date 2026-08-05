@@ -92,6 +92,12 @@ public class AcaSandboxService : ISandboxService
         AddEnv("ORCHESTRA_WORKER_JOB", "1");
         AddEnv("ORCHESTRA_SCRATCH_DIR", "/sandbox/.orchestra");
         AddEnv("JOB_MODEL", job.Model);
+        // Only when set: an empty ORCHESTRA_HARNESS and an absent one must mean the same thing to
+        // the worker, and injecting "" would make the registry lookup a different code path than
+        // the one every existing job takes. Mirrored in DockerSandboxService — these two drift
+        // independently and only the local one is covered by the regression loop.
+        if (!string.IsNullOrWhiteSpace(job.Harness)) AddEnv("ORCHESTRA_HARNESS", job.Harness);
+        if (!string.IsNullOrWhiteSpace(job.AgentMode)) AddEnv("ORCHESTRA_AGENT_MODE", job.AgentMode);
 
         var promptValue = job.Prompt ?? "";
         AddEnv("JOB_PROMPT", promptValue);

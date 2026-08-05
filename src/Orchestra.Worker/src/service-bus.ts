@@ -9,6 +9,7 @@ import { wakeIdleWaiter } from "./hitl.js";
 import { addRepoToSession } from "./add-repo.js";
 import { pushBranchIfChanged } from "./git-handoff.js";
 import { handleFsCommand, isFsCommand } from "./fs-explorer.js";
+import { isAgentMode } from "@orchestra/agent";
 import type { JobCommand } from "./types.js";
 
 /** Connect the sender and subscribe to job-commands (no-op when SB disabled). */
@@ -78,6 +79,18 @@ export async function handleJobCommand(ctx: WorkerContext, cmd: JobCommand): Pro
     // gated on the agent being idle: browsing is an observer action and must not
     // wait on, or perturb, the turn in flight.
     await handleFsCommand(ctx, cmd as { type: string; requestId?: string; path?: string; depth?: number });
+  } else if (cmd.type === "set_mode") {
+    // Mid-session mode switch. Deliberately not a wake: switching what the agent is
+    // allowed to do should not force a turn, and the new tool set takes effect from the
+    // next step anyway because loop.ts re-reads state.tools every step. History is kept —
+    // reading a plan and then switching to agent to execute it is the whole point.
+    const mode = (cmd as { mode?: string }).mode;
+    if (isAgentMode(mode)) {
+      ctx.log(`← Command: set_mode — switching to ${mode} mode`);
+      await ctx.harness?.setMode(mode);
+    } else {
+      ctx.logError(`set_mode ignored: "${mode}" is not a known agent mode`);
+    }
   } else if (cmd.type === "cancel") {
     await ctx.harness?.abort();
   }

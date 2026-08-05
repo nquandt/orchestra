@@ -48,7 +48,7 @@ describe("createTuiCommandRegistry", () => {
     const { createTuiCommandRegistry } = await import("./tui-commands.js");
     const registry = createTuiCommandRegistry();
     const names = registry.listCommands().map((c) => c.name).sort();
-    expect(names).toEqual(["commit", "continue", "copy", "end", "exit", "help", "model", "models", "new", "pr", "validate"]);
+    expect(names).toEqual(["commit", "continue", "copy", "end", "exit", "help", "mode", "model", "models", "new", "pr", "validate"]);
   });
 });
 

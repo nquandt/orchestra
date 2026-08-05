@@ -77,6 +77,28 @@
         }
       }
     },
+    "/api/harnesses": {
+      "get": {
+        "tags": [
+          "Orchestra.Api"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/HarnessResponse"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/jobs": {
       "get": {
         "tags": [
@@ -1007,6 +1029,44 @@
           "required": true
         },
         "responses": {
+          "403": {
+            "description": "Forbidden"
+          },
+          "404": {
+            "description": "Not Found"
+          }
+        }
+      }
+    },
+    "/api/sessions/{id}/mode": {
+      "post": {
+        "tags": [
+          "Orchestra.Api"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetSessionModeRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "400": {
+            "description": "Bad Request"
+          },
           "403": {
             "description": "Forbidden"
           },
@@ -3750,6 +3810,18 @@
               "null",
               "string"
             ]
+          },
+          "harness": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "agentMode": {
+            "type": [
+              "null",
+              "string"
+            ]
           }
         }
       },
@@ -3954,6 +4026,18 @@
             "items": {
               "type": "string"
             }
+          },
+          "harness": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "agentMode": {
+            "type": [
+              "null",
+              "string"
+            ]
           }
         }
       },
@@ -4157,6 +4241,29 @@
           },
           "op": {
             "type": "string"
+          }
+        }
+      },
+      "HarnessResponse": {
+        "required": [
+          "id",
+          "name",
+          "description",
+          "isDefault"
+        ],
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "isDefault": {
+            "type": "boolean"
           }
         }
       },
@@ -4367,6 +4474,18 @@
             "type": [
               "null",
               "boolean"
+            ]
+          },
+          "harness": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "agentMode": {
+            "type": [
+              "null",
+              "string"
             ]
           },
           "visibility": {
@@ -5034,6 +5153,18 @@
               "null",
               "string"
             ]
+          },
+          "harness": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "agentMode": {
+            "type": [
+              "null",
+              "string"
+            ]
           }
         }
       },
@@ -5061,6 +5192,17 @@
           "createdAt": {
             "type": "string",
             "format": "date-time"
+          }
+        }
+      },
+      "SetSessionModeRequest": {
+        "required": [
+          "mode"
+        ],
+        "type": "object",
+        "properties": {
+          "mode": {
+            "type": "string"
           }
         }
       },
