@@ -177,4 +177,40 @@ describe("formatPlanAsInstruction", () => {
       "high",
     );
   });
+
+  test("drops completed steps and renumbers what's left, with a note on the drop", () => {
+    // Regression: a plan whose first three steps were checked off during investigation
+    // was resent in full on Build, with nothing telling the model they were done.
+    const result = formatPlanAsInstruction([
+      { content: "Investigate the bug", priority: "high", status: "completed" },
+      { content: "Read the source", priority: "high", status: "completed" },
+      { content: "Fix it", priority: "medium", status: "pending" },
+      { content: "Verify with tests", priority: "medium", status: "pending" },
+    ]);
+    expect(result).toBe(
+      "Execute the following plan:\n\n(2 earlier steps already completed — not repeated below.)\n\n1. Fix it\n2. Verify with tests",
+    );
+  });
+
+  test("a single completed step gets singular phrasing", () => {
+    const result = formatPlanAsInstruction([
+      { content: "Investigate", priority: "medium", status: "completed" },
+      { content: "Fix it", priority: "medium", status: "pending" },
+    ]);
+    expect(result).toContain("(1 earlier step already completed — not repeated below.)");
+  });
+
+  test("an in-progress step is kept — only completed is dropped", () => {
+    const result = formatPlanAsInstruction([
+      { content: "Halfway done", priority: "medium", status: "in_progress" },
+    ]);
+    expect(result).toBe("Execute the following plan:\n\n1. Halfway done");
+  });
+
+  test("all steps already completed produces just the note, no steps", () => {
+    const result = formatPlanAsInstruction([
+      { content: "Done already", priority: "medium", status: "completed" },
+    ]);
+    expect(result).toBe("Execute the following plan:\n\n(1 earlier step already completed — not repeated below.)\n\n");
+  });
 });

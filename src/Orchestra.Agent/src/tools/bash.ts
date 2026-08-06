@@ -44,15 +44,36 @@ export const bashTool: ToolDefinition = {
 
     const timeoutMs = typeof args.timeout_ms === "number" ? args.timeout_ms : DEFAULT_TIMEOUT_MS;
 
+    // `detached` makes bash a process-group leader (POSIX setsid), so `command` can spawn
+    // its own children (`npm start` -> `vite`) inside the *same* group. Without it, killing
+    // `proc` on timeout only kills bash itself: a dev server it spawned keeps running,
+    // keeps the inherited stdout/stderr pipe open, and `pump()` below never sees `done`,
+    // hanging this call — and the whole turn — forever. One observed session did exactly
+    // that on `npm start`, with a 10s timeout that never returned control to the model.
     const proc = Bun.spawn(["bash", "-c", command], {
       cwd,
       stdout: "pipe",
       stderr: "pipe",
       signal: ctx.signal,
+      detached: true,
     });
 
+    /** Kill the whole process group, not just `proc` — see the `detached` note above. */
+    const killGroup = (signal: number | NodeJS.Signals = "SIGKILL") => {
+      try {
+        process.kill(-proc.pid, signal);
+      } catch {
+        /* group already gone */
+      }
+      try {
+        proc.kill(signal);
+      } catch {
+        /* already gone */
+      }
+    };
+
     let output = "";
-    const timer = setTimeout(() => proc.kill(), timeoutMs);
+    const timer = setTimeout(() => killGroup(), timeoutMs);
     const pump = async (stream: ReadableStream<Uint8Array>) => {
       const reader = stream.getReader();
       const decoder = new TextDecoder();
@@ -65,16 +86,41 @@ export const bashTool: ToolDefinition = {
       }
     };
 
+    // Belt and braces on top of `killGroup`: even a correctly killed group can leave a
+    // grandchild that double-forked or otherwise escaped it holding stdout/stderr open, so
+    // the pumps above would still never resolve. This deadline guarantees the tool call
+    // returns control to the model regardless — a stuck command must never hang the turn.
+    let deadlineTimer: ReturnType<typeof setTimeout> | undefined;
+    const deadline = new Promise<"timeout">((resolve) => {
+      deadlineTimer = setTimeout(() => resolve("timeout"), timeoutMs + 2000);
+    });
+
     try {
-      await Promise.all([pump(proc.stdout as ReadableStream<Uint8Array>), pump(proc.stderr as ReadableStream<Uint8Array>)]);
-      const exitCode = await proc.exited;
+      const collected = Promise.all([
+        pump(proc.stdout as ReadableStream<Uint8Array>),
+        pump(proc.stderr as ReadableStream<Uint8Array>),
+      ]).then(() => proc.exited);
+
+      const raced = await Promise.race([collected.then((exitCode) => ({ exitCode })), deadline]);
       clearTimeout(timer);
-      if (exitCode !== 0) {
-        return { content: `${output}\n[exit code ${exitCode}]`, isError: true };
+      clearTimeout(deadlineTimer);
+
+      if (raced === "timeout") {
+        killGroup();
+        return {
+          content:
+            `${output}\n[timed out after ${timeoutMs}ms — the process was killed, but its output ` +
+            "stream did not close (a child process may have outlived it); this may still be running]",
+          isError: true,
+        };
+      }
+      if (raced.exitCode !== 0) {
+        return { content: `${output}\n[exit code ${raced.exitCode}]`, isError: true };
       }
       return { content: output, isError: false };
     } catch (err) {
       clearTimeout(timer);
+      clearTimeout(deadlineTimer);
       return { content: `Error running command: ${(err as Error).message}`, isError: true };
     }
   },
