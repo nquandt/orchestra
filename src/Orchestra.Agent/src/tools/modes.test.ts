@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { buildToolsForMode } from "./index.js";
 import { ALLOWED_VERBS, checkReadOnlyCommand, readOnlyBashTool } from "./readonly-bash.js";
 import { buildPlanTool, formatPlanAsInstruction, normalizePlanEntries, type PlanEntry } from "./plan.js";
+import { createBackgroundBashRegistry } from "./background-bash.js";
 
 const names = (mode: Parameters<typeof buildToolsForMode>[0], onPlan?: () => void) =>
   buildToolsForMode(mode, onPlan ? { onPlan } : {}).map((t) => t.name);
@@ -30,9 +31,13 @@ describe("mode → tool set", () => {
   // ADR-19: a control that never fires looks identical to a control that is working.
   // So these assert the ABSENCE, per mode, per tool — not that agent mode still works.
   for (const mode of ["plan", "ask"] as const) {
-    for (const forbidden of ["write", "edit", "git_commit"]) {
+    for (const forbidden of ["write", "edit", "git_commit", "bash_output", "bash_kill"]) {
       test(`${forbidden} is absent in ${mode} mode`, () => {
-        expect(names(mode, () => {})).not.toContain(forbidden);
+        expect(
+          buildToolsForMode(mode, { onPlan: () => {}, backgroundBash: createBackgroundBashRegistry() }).map(
+            (t) => t.name,
+          ),
+        ).not.toContain(forbidden);
       });
     }
   }
@@ -42,6 +47,21 @@ describe("mode → tool set", () => {
     // absent name cannot be executed. This pins the property the gating relies on.
     const tools = buildToolsForMode("plan", { onPlan: () => {} });
     expect(tools.find((t) => t.name === "write")).toBeUndefined();
+  });
+
+  test("bash_output/bash_kill are withheld in agent mode when there is no registry to poll", () => {
+    // Mirrors the plan tool's own "withheld when there is nowhere to publish" test —
+    // offering a poll/kill tool with nothing behind it would be worse than not offering it.
+    expect(names("agent")).not.toContain("bash_output");
+    expect(names("agent")).not.toContain("bash_kill");
+  });
+
+  test("bash_output/bash_kill are offered in agent mode when a registry is supplied", () => {
+    const tools = buildToolsForMode("agent", { backgroundBash: createBackgroundBashRegistry() }).map(
+      (t) => t.name,
+    );
+    expect(tools).toContain("bash_output");
+    expect(tools).toContain("bash_kill");
   });
 });
 
@@ -176,5 +196,41 @@ describe("formatPlanAsInstruction", () => {
     expect(formatPlanAsInstruction([{ content: "Ship it", priority: "high", status: "pending" }])).not.toContain(
       "high",
     );
+  });
+
+  test("drops completed steps and renumbers what's left, with a note on the drop", () => {
+    // Regression: a plan whose first three steps were checked off during investigation
+    // was resent in full on Build, with nothing telling the model they were done.
+    const result = formatPlanAsInstruction([
+      { content: "Investigate the bug", priority: "high", status: "completed" },
+      { content: "Read the source", priority: "high", status: "completed" },
+      { content: "Fix it", priority: "medium", status: "pending" },
+      { content: "Verify with tests", priority: "medium", status: "pending" },
+    ]);
+    expect(result).toBe(
+      "Execute the following plan:\n\n(2 earlier steps already completed — not repeated below.)\n\n1. Fix it\n2. Verify with tests",
+    );
+  });
+
+  test("a single completed step gets singular phrasing", () => {
+    const result = formatPlanAsInstruction([
+      { content: "Investigate", priority: "medium", status: "completed" },
+      { content: "Fix it", priority: "medium", status: "pending" },
+    ]);
+    expect(result).toContain("(1 earlier step already completed — not repeated below.)");
+  });
+
+  test("an in-progress step is kept — only completed is dropped", () => {
+    const result = formatPlanAsInstruction([
+      { content: "Halfway done", priority: "medium", status: "in_progress" },
+    ]);
+    expect(result).toBe("Execute the following plan:\n\n1. Halfway done");
+  });
+
+  test("all steps already completed produces just the note, no steps", () => {
+    const result = formatPlanAsInstruction([
+      { content: "Done already", priority: "medium", status: "completed" },
+    ]);
+    expect(result).toBe("Execute the following plan:\n\n(1 earlier step already completed — not repeated below.)\n\n");
   });
 });

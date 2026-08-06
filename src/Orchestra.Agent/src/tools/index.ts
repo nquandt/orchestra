@@ -1,5 +1,5 @@
 import type { AgentMode, ToolDefinition } from "../types.js";
-import { bashTool } from "./bash.js";
+import { buildBashTool } from "./bash.js";
 import { readTool } from "./read.js";
 import { writeTool } from "./write.js";
 import { editTool } from "./edit.js";
@@ -8,14 +8,27 @@ import { grepTool } from "./grep.js";
 import { gitCommitTool } from "./git-commit.js";
 import { readOnlyBashTool } from "./readonly-bash.js";
 import { buildPlanTool, formatPlanAsInstruction, type PlanEntry, type PlanHandler } from "./plan.js";
+import {
+  buildBashOutputTool,
+  buildBashKillTool,
+  createBackgroundBashRegistry,
+  killAllBackground,
+  type BackgroundBashRegistry,
+} from "./background-bash.js";
 
-export function buildTools(): ToolDefinition[] {
-  return [bashTool, readTool, writeTool, editTool, globTool, grepTool, gitCommitTool];
+export function buildTools(backgroundBash?: BackgroundBashRegistry): ToolDefinition[] {
+  return [buildBashTool(backgroundBash), readTool, writeTool, editTool, globTool, grepTool, gitCommitTool];
 }
 
 export interface BuildToolsOptions {
   /** Called when the agent publishes a plan. Required for the `plan` tool to be offered. */
   onPlan?: PlanHandler;
+  /**
+   * Registry backing `run_in_background`/`bash_output`/`bash_kill`. Agent-mode only —
+   * starting a persistent process is no more "read-only investigation" than a file write,
+   * so `plan`/`ask` never receive it regardless of whether one is supplied.
+   */
+  backgroundBash?: BackgroundBashRegistry;
 }
 
 /**
@@ -36,8 +49,10 @@ export function buildToolsForMode(
       return options.onPlan ? [...readOnly, buildPlanTool(options.onPlan)] : readOnly;
     case "ask":
       return readOnly;
-    case "agent":
-      return buildTools();
+    case "agent": {
+      const bg = options.backgroundBash;
+      return [...buildTools(bg), ...(bg ? [buildBashOutputTool(bg), buildBashKillTool(bg)] : [])];
+    }
   }
 }
 
@@ -77,7 +92,7 @@ export function describeModeForModel(mode: AgentMode, tools: ToolDefinition[]): 
 }
 
 export {
-  bashTool,
+  buildBashTool,
   readTool,
   writeTool,
   editTool,
@@ -87,5 +102,9 @@ export {
   readOnlyBashTool,
   buildPlanTool,
   formatPlanAsInstruction,
+  buildBashOutputTool,
+  buildBashKillTool,
+  createBackgroundBashRegistry,
+  killAllBackground,
 };
-export type { PlanEntry, PlanHandler };
+export type { PlanEntry, PlanHandler, BackgroundBashRegistry };
