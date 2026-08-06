@@ -51,7 +51,14 @@ export function buildToolsForMode(
       return readOnly;
     case "agent": {
       const bg = options.backgroundBash;
-      return [...buildTools(bg), ...(bg ? [buildBashOutputTool(bg), buildBashKillTool(bg)] : [])];
+      // Build (build_from_plan) lands the agent here with a published plan and no other
+      // way to check steps off as it finishes them — plan mode's onPlan sink already
+      // flows into this mode's options, it was just never turned into a tool here.
+      return [
+        ...buildTools(bg),
+        ...(bg ? [buildBashOutputTool(bg), buildBashKillTool(bg)] : []),
+        ...(options.onPlan ? [buildPlanTool(options.onPlan)] : []),
+      ];
     }
   }
 }
@@ -82,7 +89,11 @@ export function describeModeForModel(mode: AgentMode, tools: ToolDefinition[]): 
         ? " Any read-only restriction from a previous ask or plan mode in this " +
           "conversation no longer applies: bash here is unrestricted, and write, edit, " +
           "and git_commit are available. Do not refuse or hedge on running a command " +
-          "(e.g. `npm install`) on the assumption that this session is still read-only."
+          "(e.g. `npm install`) on the assumption that this session is still read-only. " +
+          "If a plan was published earlier (or you were handed one to build from), the " +
+          "`plan` tool is also available here — call it again with updated `status` " +
+          "values as you complete each step, so the published plan reflects real " +
+          "progress instead of going stale the moment execution starts."
         : "";
 
   return (

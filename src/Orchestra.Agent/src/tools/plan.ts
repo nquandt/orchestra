@@ -29,7 +29,13 @@ export function formatPlanAsInstruction(entries: PlanEntry[]): string {
     completedCount > 0
       ? `(${completedCount} earlier step${completedCount === 1 ? "" : "s"} already completed — not repeated below.)\n\n`
       : "";
-  return `Execute the following plan:\n\n${note}${steps}`;
+  return (
+    `Execute the following plan:\n\n${note}${steps}\n\n` +
+    `Call the \`plan\` tool again with the complete list (including the already-` +
+    `completed steps above) and updated \`status\` values as you finish each one, so ` +
+    `the published plan stays accurate instead of freezing at what it looked like when ` +
+    `this Build started.`
+  );
 }
 
 const PRIORITIES = new Set(["high", "medium", "low"]);
