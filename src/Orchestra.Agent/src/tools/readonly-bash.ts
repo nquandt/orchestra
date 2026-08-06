@@ -1,5 +1,8 @@
 import type { ToolDefinition, ToolResult } from "../types.js";
-import { bashTool } from "./bash.js";
+import { buildBashTool } from "./bash.js";
+
+/** No registry: `run_in_background` stays refused by `bashTool.execute` in plan/ask mode. */
+const bashTool = buildBashTool();
 
 /**
  * A read-only bash, for `plan` and `ask` mode.

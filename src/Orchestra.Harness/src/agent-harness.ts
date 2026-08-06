@@ -5,7 +5,10 @@ import {
   loadFoundryConfig,
   RateLimitError,
   buildToolsForMode,
+  createBackgroundBashRegistry,
+  killAllBackground,
   type AgentEvent,
+  type BackgroundBashRegistry,
   type ModelInfo,
   type ModelProvider,
   type ToolDefinition,
@@ -18,9 +21,12 @@ import {
   shouldAutoContinuePrompt,
   type DeliverableContext,
 } from "./deliverables.js";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { QueueFollowUpSource } from "./follow-up-queue.js";
 import { buildPrompt, resolveIdleTimeoutMs } from "./prompt-directives.js";
 import { resolveSystemPrompt } from "./system-prompt.js";
+import { formatPlanAsMarkdown } from "./plan-file.js";
 import {
   applyAgentDefinitionPrompt,
   loadAgentDefinitions,
@@ -62,6 +68,12 @@ export class AgentHarness {
   private readonly modelProvider?: ModelProvider;
   private readonly injectedModel?: ModelInfo;
   private readonly createExecutor: TurnExecutorFactory;
+  /**
+   * One registry for the whole session's lifetime, reused across every mode switch —
+   * `buildModeTools()` passes the same reference on every call (including on `setMode`),
+   * so a background process started in one mode/turn stays pollable after either.
+   */
+  private readonly backgroundBash: BackgroundBashRegistry = createBackgroundBashRegistry();
 
   private session?: TurnExecutor;
   private mode: AgentMode;
@@ -169,7 +181,10 @@ export class AgentHarness {
   }
 
   private buildModeTools(): ToolDefinition[] {
-    return buildToolsForMode(this.mode, { onPlan: (entries) => this.emitPlan(entries) });
+    return buildToolsForMode(this.mode, {
+      onPlan: (entries) => this.emitPlan(entries),
+      backgroundBash: this.backgroundBash,
+    });
   }
 
   /**
@@ -184,6 +199,24 @@ export class AgentHarness {
       entries,
       timestamp: Date.now(),
     });
+    this.writePlanFile(entries);
+  }
+
+  /**
+   * Mirror the published plan to a real file the human can open, alongside the
+   * structured `harness.plan` event the web UI already renders — the Plan tab is a live
+   * record, this is something a user can read (or open outside our own UI) the way
+   * Claude Code's or Cursor's plan-file convention does. Best-effort: a write failure
+   * here must never break plan publishing itself, which is why it's swallowed into a log
+   * line rather than surfaced as a thrown error.
+   */
+  private writePlanFile(entries: PlanEntry[]): void {
+    try {
+      mkdirSync(this.cfg.scratchDir, { recursive: true });
+      writeFileSync(join(this.cfg.scratchDir, "plan.md"), formatPlanAsMarkdown(entries));
+    } catch (err) {
+      this.logError("failed to write plan.md", err);
+    }
   }
 
   get deliverableContext(): DeliverableContext {
@@ -211,6 +244,7 @@ export class AgentHarness {
   async abort(): Promise<void> {
     this.aborted = true;
     this.followUp.cancel?.();
+    killAllBackground(this.backgroundBash);
     try {
       await this.session?.abort();
     } catch {}

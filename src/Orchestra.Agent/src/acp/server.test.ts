@@ -142,3 +142,79 @@ describe("AcpServer resetContext (\"Build\" fresh context)", () => {
     expect(texts).toContain("now fix it");
   });
 });
+
+describe("AcpServer background bash registry", () => {
+  test("a background process started before session/set_mode is still pollable after it", async () => {
+    // Turn 2's shell_id is filled in once the real (dynamically-generated) id is known —
+    // extracted from the toolResult ScriptedProvider already saw by the end of turn 1.
+    const script = [
+      { toolCalls: [{ name: "bash", arguments: { command: "echo one; sleep 5; echo two", run_in_background: true } }] },
+      { text: "started", stopReason: "stop" as const },
+      { toolCalls: [{ name: "bash_output", arguments: { shell_id: "" } }] },
+      { text: "checked", stopReason: "stop" as const },
+    ];
+    const provider = new ScriptedProvider(script);
+    const { send } = makeHarness(provider);
+
+    await send(ACP_METHODS.initialize);
+    const created = await send(ACP_METHODS.sessionNew, { cwd: process.cwd() });
+    const sessionId = (created.result as { sessionId: string }).sessionId;
+
+    await send(ACP_METHODS.sessionPrompt, { sessionId, prompt: [{ type: "text", text: "start it" }] });
+
+    const startedResult = provider.lastMessages.find(
+      (m): m is Message & { role: "toolResult" } => m.role === "toolResult" && m.content.includes("Started in background"),
+    );
+    const id = startedResult?.content.match(/as (\S+)\./)?.[1];
+    expect(id).toBeTruthy();
+
+    await new Promise((r) => setTimeout(r, 100));
+    await send(ACP_METHODS.sessionSetMode, { sessionId, modeId: "plan" });
+    await send(ACP_METHODS.sessionSetMode, { sessionId, modeId: "agent" });
+
+    (script[2]!.toolCalls![0]!.arguments as { shell_id: string }).shell_id = id!;
+    await send(ACP_METHODS.sessionPrompt, { sessionId, prompt: [{ type: "text", text: "check on it" }] });
+
+    const pollResult = provider.lastMessages.find(
+      (m): m is Message & { role: "toolResult" } => m.role === "toolResult" && m.content.startsWith("status:"),
+    );
+    expect(pollResult?.content).toContain("status: running");
+    expect(pollResult?.content).toContain("one");
+  });
+
+  test(
+    "session/cancel kills a still-running background process",
+    async () => {
+      const script = [
+        { toolCalls: [{ name: "bash", arguments: { command: "echo started; sleep 5 & wait", run_in_background: true } }] },
+        { text: "started", stopReason: "stop" as const },
+        { toolCalls: [{ name: "bash_output", arguments: { shell_id: "" } }] },
+        { text: "checked", stopReason: "stop" as const },
+      ];
+      const provider = new ScriptedProvider(script);
+      const { server, send } = makeHarness(provider);
+
+      await send(ACP_METHODS.initialize);
+      const created = await send(ACP_METHODS.sessionNew, { cwd: process.cwd() });
+      const sessionId = (created.result as { sessionId: string }).sessionId;
+
+      await send(ACP_METHODS.sessionPrompt, { sessionId, prompt: [{ type: "text", text: "start it" }] });
+      const startedResult = provider.lastMessages.find(
+        (m): m is Message & { role: "toolResult" } => m.role === "toolResult" && m.content.includes("Started in background"),
+      );
+      const id = startedResult?.content.match(/as (\S+)\./)?.[1];
+      expect(id).toBeTruthy();
+
+      await server.handle({ jsonrpc: "2.0", method: ACP_METHODS.sessionCancel, params: { sessionId } });
+
+      (script[2]!.toolCalls![0]!.arguments as { shell_id: string }).shell_id = id!;
+      await send(ACP_METHODS.sessionPrompt, { sessionId, prompt: [{ type: "text", text: "check on it" }] });
+
+      const pollResult = provider.lastMessages.find(
+        (m): m is Message & { role: "toolResult" } => m.role === "toolResult" && m.content.startsWith("status:"),
+      );
+      expect(pollResult?.content).toContain("status: killed");
+    },
+    5000,
+  );
+});

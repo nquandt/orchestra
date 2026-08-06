@@ -1,7 +1,8 @@
 import { describe, expect, test } from "bun:test";
-import { bashTool } from "./bash.js";
+import { buildBashTool } from "./bash.js";
 
 const ctx = { cwd: process.cwd(), toolCallId: "t1" };
+const bashTool = buildBashTool();
 
 describe("bashTool", () => {
   test("runs a command and returns its stdout", async () => {
@@ -48,5 +49,11 @@ describe("bashTool", () => {
     const result = await bashTool.execute({ command: "ls", cwd: "does-not-exist" }, ctx);
     expect(result.isError).toBe(true);
     expect(result.content).toContain("working directory not found");
+  });
+
+  test("run_in_background without a registry is refused, not silently ignored", async () => {
+    const result = await bashTool.execute({ command: "sleep 5", run_in_background: true }, ctx);
+    expect(result.isError).toBe(true);
+    expect(result.content).toContain("not available in this mode");
   });
 });

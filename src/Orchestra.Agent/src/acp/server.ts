@@ -13,6 +13,11 @@
  */
 import { createSession, resolveModel, type AgentSession } from "../session.js";
 import { buildToolsForMode, describeModeForModel } from "../tools/index.js";
+import {
+  createBackgroundBashRegistry,
+  killAllBackground,
+  type BackgroundBashRegistry,
+} from "../tools/background-bash.js";
 import { isAgentMode, type AgentMode, type ModelInfo } from "../types.js";
 import type { AgentEvent } from "../events.js";
 import type { ModelProvider } from "../provider/model-provider.js";
@@ -81,6 +86,11 @@ interface ServerSession {
   mode: AgentMode;
   /** Set while a prompt is in flight so session/cancel can answer honestly. */
   cancelled: boolean;
+  /**
+   * One registry for the whole session's lifetime, reused across every mode switch — see
+   * `applyMode`/`newSession`, which always pass this same reference into `buildTools`.
+   */
+  backgroundBash: BackgroundBashRegistry;
 }
 
 /**
@@ -128,6 +138,7 @@ export class AcpServer {
         const entry = this.sessions.get(sessionId);
         if (entry) {
           entry.cancelled = true;
+          killAllBackground(entry.backgroundBash);
           await entry.session.abort();
         }
       }
@@ -205,11 +216,13 @@ export class AcpServer {
 
     const sessionId = `orca-acp-${++this.sessionCounter}`;
     const mode: AgentMode = "agent";
+    const backgroundBash = createBackgroundBashRegistry();
     const entry: ServerSession = {
       id: sessionId,
       cwd,
       mode,
       cancelled: false,
+      backgroundBash,
       session: createSession({
         cwd,
         model: this.model!,
@@ -221,7 +234,7 @@ export class AcpServer {
         // keeps this identical to the in-process executor's initial prompt (asserted by
         // `acp/parity.behavior.test.ts`'s "the system prompt crosses the protocol").
         systemPrompt: meta.systemPrompt ?? this.opts.systemPrompt ?? "",
-        tools: this.buildTools(sessionId, mode),
+        tools: this.buildTools(sessionId, mode, backgroundBash),
         maxSteps: meta.maxSteps ?? this.opts.maxSteps,
         initialHistory: history,
         initialMemory: (meta.memory ?? undefined) as SessionMemory | undefined,
@@ -300,10 +313,11 @@ export class AcpServer {
     this.respond(id, { configOptions: await this.configOptions() });
   }
 
-  private buildTools(sessionId: string, mode: AgentMode) {
+  private buildTools(sessionId: string, mode: AgentMode, backgroundBash: BackgroundBashRegistry) {
     return buildToolsForMode(mode, {
       onPlan: (entries: AcpPlanEntry[]) =>
         this.notify(sessionId, { sessionUpdate: "plan", entries }),
+      backgroundBash,
     });
   }
 
@@ -316,7 +330,7 @@ export class AcpServer {
    * keeps that prefix byte-identical and eligible for cache reuse.
    */
   private applyMode(entry: ServerSession, mode: AgentMode): void {
-    const tools = this.buildTools(entry.id, mode);
+    const tools = this.buildTools(entry.id, mode, entry.backgroundBash);
     entry.mode = mode;
     entry.session.setTools(tools);
     entry.session.injectNote(describeModeForModel(mode, tools));

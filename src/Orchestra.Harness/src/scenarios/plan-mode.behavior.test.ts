@@ -16,6 +16,7 @@ import { AgentHarness } from "../agent-harness.js";
 import { InProcessHarnessSink } from "../adapters/in-process-sink.js";
 import { QueueFollowUpSource } from "../follow-up-queue.js";
 import { inProcessTurnExecutor } from "../in-process-executor.js";
+import { formatPlanAsMarkdown } from "../plan-file.js";
 import type { AgentMode, HarnessConfig, HarnessEvent } from "../types.js";
 
 async function workspace(): Promise<string> {
@@ -108,6 +109,21 @@ describe("behavior: harness/plan-mode", () => {
     ]);
     const plan = events.find((e) => e.type === "harness.plan");
     expect(plan && plan.type === "harness.plan" && plan.entries).toEqual(entries as never);
+  });
+
+  test("publishing a plan also writes plan.md to the scratch dir", async () => {
+    const cwd = await workspace();
+    const entries = [
+      { content: "Read the harness", priority: "high", status: "completed" },
+      { content: "Write the adapter", priority: "high", status: "pending" },
+    ];
+    await run(cwd, "plan", [
+      { text: "Here is the plan.", toolCalls: [{ name: "plan", arguments: { entries } }] },
+      { text: "Done planning." },
+    ]);
+
+    const written = await readFile(join(cwd, ".orchestra", "plan.md"), "utf8");
+    expect(written).toBe(formatPlanAsMarkdown(entries as never));
   });
 
   test("a later plan replaces the earlier one in full", async () => {

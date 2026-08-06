@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { buildToolsForMode } from "./index.js";
 import { ALLOWED_VERBS, checkReadOnlyCommand, readOnlyBashTool } from "./readonly-bash.js";
 import { buildPlanTool, formatPlanAsInstruction, normalizePlanEntries, type PlanEntry } from "./plan.js";
+import { createBackgroundBashRegistry } from "./background-bash.js";
 
 const names = (mode: Parameters<typeof buildToolsForMode>[0], onPlan?: () => void) =>
   buildToolsForMode(mode, onPlan ? { onPlan } : {}).map((t) => t.name);
@@ -30,9 +31,13 @@ describe("mode → tool set", () => {
   // ADR-19: a control that never fires looks identical to a control that is working.
   // So these assert the ABSENCE, per mode, per tool — not that agent mode still works.
   for (const mode of ["plan", "ask"] as const) {
-    for (const forbidden of ["write", "edit", "git_commit"]) {
+    for (const forbidden of ["write", "edit", "git_commit", "bash_output", "bash_kill"]) {
       test(`${forbidden} is absent in ${mode} mode`, () => {
-        expect(names(mode, () => {})).not.toContain(forbidden);
+        expect(
+          buildToolsForMode(mode, { onPlan: () => {}, backgroundBash: createBackgroundBashRegistry() }).map(
+            (t) => t.name,
+          ),
+        ).not.toContain(forbidden);
       });
     }
   }
@@ -42,6 +47,21 @@ describe("mode → tool set", () => {
     // absent name cannot be executed. This pins the property the gating relies on.
     const tools = buildToolsForMode("plan", { onPlan: () => {} });
     expect(tools.find((t) => t.name === "write")).toBeUndefined();
+  });
+
+  test("bash_output/bash_kill are withheld in agent mode when there is no registry to poll", () => {
+    // Mirrors the plan tool's own "withheld when there is nowhere to publish" test —
+    // offering a poll/kill tool with nothing behind it would be worse than not offering it.
+    expect(names("agent")).not.toContain("bash_output");
+    expect(names("agent")).not.toContain("bash_kill");
+  });
+
+  test("bash_output/bash_kill are offered in agent mode when a registry is supplied", () => {
+    const tools = buildToolsForMode("agent", { backgroundBash: createBackgroundBashRegistry() }).map(
+      (t) => t.name,
+    );
+    expect(tools).toContain("bash_output");
+    expect(tools).toContain("bash_kill");
   });
 });
 

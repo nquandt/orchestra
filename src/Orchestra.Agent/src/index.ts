@@ -13,8 +13,15 @@ export { TEST_MODEL } from "./provider/test-model.js";
 export { loadFoundryConfig, resolveFoundryConfig, isSandboxFoundryEnv } from "./config/foundry-config.js";
 export type { FoundryConfigSource, ResolvedFoundryConfig } from "./config/foundry-config.js";
 export type { FoundryConfig, FoundryAuth, FoundryRateLimitConfig } from "./config/foundry-config.js";
-export { buildTools, buildToolsForMode, readOnlyBashTool, buildPlanTool } from "./tools/index.js";
-export type { BuildToolsOptions, PlanEntry, PlanHandler } from "./tools/index.js";
+export {
+  buildTools,
+  buildToolsForMode,
+  readOnlyBashTool,
+  buildPlanTool,
+  createBackgroundBashRegistry,
+  killAllBackground,
+} from "./tools/index.js";
+export type { BuildToolsOptions, PlanEntry, PlanHandler, BackgroundBashRegistry } from "./tools/index.js";
 export { checkReadOnlyCommand, ALLOWED_VERBS, GIT_SUBCOMMANDS } from "./tools/readonly-bash.js";
 export { normalizePlanEntries, formatPlanAsInstruction } from "./tools/plan.js";
 export { stepLimitMessage } from "./loop.js";
