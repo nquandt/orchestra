@@ -21,6 +21,29 @@ export interface AgentSession {
    * the session — the same property that lets setSystemPrompt be a plain mutator.
    */
   setTools(tools: ToolDefinition[]): void;
+  /**
+   * Append a note to conversation history without starting a turn — no `turn_start`/
+   * `turn_end`, no model call, no response solicited. It just sits at the tail,
+   * waiting to be included as context on the next real prompt.
+   *
+   * Deliberately not folded into `setSystemPrompt`: the system prompt sits at the head
+   * of every request, so changing it (e.g. on every mode switch) invalidates the cached
+   * prefix of the entire conversation so far — for OpenAI's automatic prompt caching
+   * that is the whole history, and it would do the same to Anthropic's cache_control
+   * breakpoints if this codebase set any. Appending to the tail instead costs nothing
+   * beyond what a normal new turn already costs: the prefix up through the last turn
+   * stays byte-identical, so a cache built on it is still eligible for reuse.
+   */
+  injectNote(text: string): void;
+  /**
+   * Reset rolling-memory bookkeeping so the *next* `prompt()` composes as if it were
+   * turn 1 of a new session — no summary, no session/turn anchors. Does NOT touch
+   * `state.history`: nothing already said becomes unreadable, only what gets composed
+   * into the model's next request shrinks. `runTurn()` does the rest — with
+   * `sessionAnchorIndex` unset, it treats the next pushed message as the session's
+   * first turn and `composeContext` slices history starting exactly there.
+   */
+  resetContext(): void;
   readonly model: ModelInfo;
 }
 
@@ -92,6 +115,12 @@ export function createSession(opts: CreateSessionOptions): AgentSession {
     },
     setTools(tools: ToolDefinition[]) {
       state.tools = tools;
+    },
+    injectNote(text: string) {
+      state.history.push({ role: "user", content: text });
+    },
+    resetContext() {
+      state.memory = { summary: "" };
     },
   };
 }

@@ -16,7 +16,7 @@ export type { FoundryConfig, FoundryAuth, FoundryRateLimitConfig } from "./confi
 export { buildTools, buildToolsForMode, readOnlyBashTool, buildPlanTool } from "./tools/index.js";
 export type { BuildToolsOptions, PlanEntry, PlanHandler } from "./tools/index.js";
 export { checkReadOnlyCommand, ALLOWED_VERBS, GIT_SUBCOMMANDS } from "./tools/readonly-bash.js";
-export { normalizePlanEntries } from "./tools/plan.js";
+export { normalizePlanEntries, formatPlanAsInstruction } from "./tools/plan.js";
 export { stepLimitMessage } from "./loop.js";
 export * from "./acp/protocol.js";
 export * from "./acp/codec.js";

@@ -12,7 +12,7 @@
  * drive it.
  */
 import { createSession, resolveModel, type AgentSession } from "../session.js";
-import { buildToolsForMode } from "../tools/index.js";
+import { buildToolsForMode, describeModeForModel } from "../tools/index.js";
 import { isAgentMode, type AgentMode, type ModelInfo } from "../types.js";
 import type { AgentEvent } from "../events.js";
 import type { ModelProvider } from "../provider/model-provider.js";
@@ -170,7 +170,7 @@ export class AcpServer {
         case ACP_METHODS.sessionPrompt:
           await this.prompt(
             msg.id,
-            msg.params as { sessionId?: string; prompt?: AcpContentBlock[] } | undefined,
+            msg.params as { sessionId?: string; prompt?: AcpContentBlock[]; _meta?: unknown } | undefined,
           );
           return;
 
@@ -214,6 +214,12 @@ export class AcpServer {
         cwd,
         model: this.model!,
         client: this.provider!,
+        // No mode note baked in here: a caller that constructs a session directly at a
+        // non-"agent" mode (e.g. `AgentHarness`, whose executor immediately follows
+        // `session/new` with `session/set_mode` when its configured mode isn't "agent")
+        // gets the note through the normal `applyMode` path below instead — which also
+        // keeps this identical to the in-process executor's initial prompt (asserted by
+        // `acp/parity.behavior.test.ts`'s "the system prompt crosses the protocol").
         systemPrompt: meta.systemPrompt ?? this.opts.systemPrompt ?? "",
         tools: this.buildTools(sessionId, mode),
         maxSteps: meta.maxSteps ?? this.opts.maxSteps,
@@ -301,6 +307,21 @@ export class AcpServer {
     });
   }
 
+  /**
+   * Swap the tool set for `mode` and tell the model it did, via a history note rather
+   * than a system prompt edit. `setTools` alone is silent — see `describeModeForModel`
+   * for why the model needs telling — but the system prompt sits at the head of every
+   * request, so rewriting it on every mode switch would invalidate the cached prefix of
+   * the whole conversation so far on each switch. `injectNote` appends instead, which
+   * keeps that prefix byte-identical and eligible for cache reuse.
+   */
+  private applyMode(entry: ServerSession, mode: AgentMode): void {
+    const tools = this.buildTools(entry.id, mode);
+    entry.mode = mode;
+    entry.session.setTools(tools);
+    entry.session.injectNote(describeModeForModel(mode, tools));
+  }
+
   private setMode(
     id: JsonRpcId,
     params: { sessionId?: string; modeId?: string } | undefined,
@@ -318,15 +339,14 @@ export class AcpServer {
       this.fail(id, RPC_ERRORS.invalidParams, `unknown mode "${requested}"`);
       return;
     }
-    entry.mode = mode;
-    entry.session.setTools(this.buildTools(entry.id, mode));
+    this.applyMode(entry, mode);
     this.respond(id, { modes: { currentModeId: mode, availableModes: AVAILABLE_MODES } });
     this.notify(entry.id, { sessionUpdate: "current_mode_update", currentModeId: mode });
   }
 
   private async prompt(
     id: JsonRpcId,
-    params: { sessionId?: string; prompt?: AcpContentBlock[] } | undefined,
+    params: { sessionId?: string; prompt?: AcpContentBlock[]; _meta?: unknown } | undefined,
   ): Promise<void> {
     const entry = this.sessions.get(params?.sessionId ?? "");
     if (!entry) {
@@ -337,6 +357,11 @@ export class AcpServer {
     const text = (params?.prompt ?? []).map(contentBlockText).join("");
     entry.cancelled = false;
     this.lastTurn = null;
+
+    // "Build" (fresh context): reset rolling-memory bookkeeping before this turn runs,
+    // so it composes as if it were turn 1 of a new session. Rides `_meta` because this
+    // applies to one turn of an already-running session, not session construction.
+    if (readOrchestraMeta(params?._meta).resetContext) entry.session.resetContext();
 
     let stopReason: AcpStopReason = "end_turn";
     try {

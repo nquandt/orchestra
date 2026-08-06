@@ -11,6 +11,7 @@ import { Bot, Calendar, FolderTree, GitBranch, GitPullRequest, Loader2, MessageS
 import { getAccessToken, localDevAuthHeaders } from '../auth/msalConfig';
 import {
   addSessionRepo,
+  buildFromPlan,
   canSteer,
   pushSessionBranch,
   setSessionMode,
@@ -229,6 +230,21 @@ function SessionView({ sessionId }: { sessionId: string }) {
       await setSessionMode(sessionId, mode);
     } catch (err) {
       setActionError(err instanceof Error ? err.message : 'Failed to switch mode');
+    }
+  };
+
+  /**
+   * "Build": act on the published plan without a new session. `fresh` resets rolling
+   * memory so the model's next request is just the plan ("Build"); without it, the
+   * plan becomes the next turn in the full ongoing conversation ("Build (keep context)").
+   */
+  const handleBuildFromPlan = async ({ fresh }: { fresh: boolean }) => {
+    if (!plan.entries || plan.entries.length === 0) return;
+    setActionError(null);
+    try {
+      await buildFromPlan(sessionId, plan.entries, fresh);
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Failed to build from plan');
     }
   };
 
@@ -579,7 +595,14 @@ function SessionView({ sessionId }: { sessionId: string }) {
             <Suspense
               fallback={<div className="p-4 text-sm text-muted-foreground">Loading the file explorer…</div>}
             >
-              <SessionFiles sessionId={sessionId} fs={fs} plan={plan} sandboxAlive={active} />
+              <SessionFiles
+                sessionId={sessionId}
+                fs={fs}
+                plan={plan}
+                sandboxAlive={active}
+                canBuild={active && maySteer}
+                onBuild={handleBuildFromPlan}
+              />
             </Suspense>
           </aside>
         )}

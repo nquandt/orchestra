@@ -278,6 +278,38 @@ public static class SessionEndpoints
             .Produces(StatusCodes.Status403Forbidden)
             .Produces(StatusCodes.Status404NotFound);
 
+        // "Build": act on a plan published in `plan` mode without a new session — one
+        // atomic command (switch to agent mode, then run the plan as the next turn)
+        // rather than `/mode` + `/follow-up` fired separately, which would leave a window
+        // where the mode switch lands but the follow-up call fails, silently stranding the
+        // session in agent mode having never been told the plan.
+        app.MapPost("/api/sessions/{id}/build-from-plan", async (
+            string id,
+            BuildFromPlanRequest req,
+            [FromServices] ServiceBusClient? sbClient,
+            JobRepository jobs,
+            SessionAuthorization auth,
+            IRequestScope scopes) =>
+        {
+            var scope = await scopes.GetAsync();
+            if (scope is null) return Results.Unauthorized();
+
+            if (req.Entries is null || req.Entries.Length == 0)
+                return Results.BadRequest(new ErrorResponse("entries must be a non-empty array"));
+
+            // Same split as follow-up and mode: a viewer reads, a collaborator steers.
+            var access = await auth.ResolveAsync(scope, id);
+            if (!access.CanRead) return Results.NotFound();
+            if (!access.CanSteer) return Forbidden("build from the plan of");
+
+            return await JobEndpoints.SendJobCommandAsync(scope, id,
+                new { type = "build_from_plan", entries = req.Entries, fresh = req.Fresh, origin = req.Origin },
+                sbClient, jobs, "build_from_plan");
+        })
+            .Produces(StatusCodes.Status400BadRequest)
+            .Produces(StatusCodes.Status403Forbidden)
+            .Produces(StatusCodes.Status404NotFound);
+
         // Add a repo to a running session (web-portal-agent.md Phase W5). Registry-only:
         // the worker clones it at the next turn boundary and the agent is told about it.
         app.MapPost("/api/sessions/{id}/repos", async (

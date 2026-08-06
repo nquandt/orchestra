@@ -103,6 +103,16 @@ export function reduceHarnessEvent(state: TranscriptState, event: HarnessEvent):
       });
       break;
 
+    case "harness.context_reset":
+      // "Build" (fresh context): everything before this point is still in the
+      // transcript above, just no longer sent to the model going forward.
+      push({
+        role: "system",
+        content: "Continuing from the plan — earlier context no longer sent to the model",
+        timestamp: event.timestamp,
+      });
+      break;
+
     // harness.plan is deliberately NOT reduced into the transcript. It is
     // replace-on-update panel state, not append-only message state: reducing it would
     // append one message per revision and leave the reader scrolling to find the current

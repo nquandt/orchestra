@@ -758,6 +758,7 @@ export class AgentHarness {
       if (!item) break;
       const next = typeof item === "string" ? item : item.text;
       const origin = typeof item === "string" ? undefined : item.origin;
+      const resetContextBefore = typeof item !== "string" && Boolean(item.resetContextBefore);
 
       this.agentEnded = false;
       this.lastTurnNeedsHuman = false;
@@ -779,7 +780,18 @@ export class AgentHarness {
         timestamp: Date.now(),
       });
 
-      await this.safeRunTurn(() => this.session!.prompt(next), "Follow-up");
+      // "Build" (fresh context): reset right here, not earlier — this is the one point
+      // guaranteed to be reached only once the harness is genuinely idle, so there is no
+      // in-flight turn whose own memory writes could race the reset.
+      if (resetContextBefore) {
+        this.session?.resetContext?.();
+        await this.sink.emit({ type: "harness.context_reset", timestamp: Date.now() });
+      }
+
+      await this.safeRunTurn(
+        () => this.session!.prompt(next),
+        resetContextBefore ? "Build (fresh)" : "Follow-up",
+      );
     }
 
     try {

@@ -20,6 +20,13 @@ record CreateSessionRequest(string? RepoUrl = null, string? Branch = null, strin
 /// <summary>Mid-session mode switch. Harness is deliberately absent — it is a process already running.</summary>
 record SetSessionModeRequest(string Mode);
 
+/// <summary>
+/// Act on a published plan without a new session: switch to agent mode and run it as the
+/// next turn. Entries are untyped — there is no PlanEntry DTO in this API layer, the same
+/// as the `plan` tool's own payload; sanitized worker-side by normalizePlanEntries.
+/// </summary>
+record BuildFromPlanRequest(object[] Entries, bool Fresh = false, string? Origin = null);
+
 /// <summary>One harness this deployment can run, for the create-page picker.</summary>
 record HarnessResponse(string Id, string Name, string Description, bool IsDefault);
 record SessionRepoDto(string Name, string Url, string Branch, string? PrUrl);

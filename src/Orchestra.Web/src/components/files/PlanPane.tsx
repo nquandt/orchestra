@@ -1,6 +1,6 @@
 import { Check, CircleDashed, ListChecks, Loader2 } from 'lucide-react';
 import { cn } from '../../lib/cn';
-import { EmptyState } from '../ui';
+import { Button, EmptyState } from '../ui';
 import type { PlanEntry } from '../../hooks/useSessionPlan';
 
 const STATUS_META: Record<
@@ -25,7 +25,18 @@ const PRIORITY_LABEL: Record<PlanEntry['priority'], string> = {
  * renders `entries` as given and never merges. That is what makes a late-joining
  * browser show the same plan as one that watched it being written.
  */
-export function PlanPane({ entries, mode }: { entries: PlanEntry[] | null; mode: string | null }) {
+export function PlanPane({
+  entries,
+  mode,
+  canBuild,
+  onBuild,
+}: {
+  entries: PlanEntry[] | null;
+  mode: string | null;
+  /** False for a viewer, an ended session, or while a turn is in flight. */
+  canBuild: boolean;
+  onBuild: (opts: { fresh: boolean }) => void;
+}) {
   if (!entries || entries.length === 0) {
     return (
       <EmptyState
@@ -43,17 +54,18 @@ export function PlanPane({ entries, mode }: { entries: PlanEntry[] | null; mode:
   const done = entries.filter((e) => e.status === 'completed').length;
 
   return (
-    <div className="min-h-0 flex-1 overflow-auto" data-testid="plan-pane">
-      <div className="flex items-center justify-between border-b border-border px-3 py-2">
-        <p className="text-xs font-medium text-muted-foreground">
-          {entries.length} step{entries.length === 1 ? '' : 's'}
-        </p>
-        <p className="text-xs tabular-nums text-muted-foreground">
-          {done}/{entries.length} done
-        </p>
-      </div>
+    <div className="flex min-h-0 flex-1 flex-col" data-testid="plan-pane">
+      <div className="min-h-0 flex-1 overflow-auto">
+        <div className="flex items-center justify-between border-b border-border px-3 py-2">
+          <p className="text-xs font-medium text-muted-foreground">
+            {entries.length} step{entries.length === 1 ? '' : 's'}
+          </p>
+          <p className="text-xs tabular-nums text-muted-foreground">
+            {done}/{entries.length} done
+          </p>
+        </div>
 
-      <ol className="divide-y divide-border">
+        <ol className="divide-y divide-border">
         {entries.map((entry, index) => {
           const meta = STATUS_META[entry.status] ?? STATUS_META.pending;
           const Icon = meta.icon;
@@ -87,7 +99,19 @@ export function PlanPane({ entries, mode }: { entries: PlanEntry[] | null; mode:
             </li>
           );
         })}
-      </ol>
+        </ol>
+      </div>
+
+      {canBuild && (
+        <div className="flex gap-2 border-t border-border px-3 py-2">
+          <Button size="sm" variant="default" onClick={() => onBuild({ fresh: true })}>
+            Build
+          </Button>
+          <Button size="sm" variant="secondary" onClick={() => onBuild({ fresh: false })}>
+            Build (keep context)
+          </Button>
+        </div>
+      )}
     </div>
   );
 }
