@@ -88,3 +88,56 @@ describe("prepareRepo — remote session branch lifecycle", () => {
     expect(process.env.REPO_BRANCH).toBe("main");
   });
 });
+
+/**
+ * Jobs (as opposed to sessions) get no ORCHESTRA_WORK_BRANCH: they clone REPO_BRANCH
+ * directly, which the API resolved before provisioning.
+ */
+function configureJobEnv(origin: string, branch: string): { repoDir: string } {
+  const root = mkdtempSync(join(tmpdir(), "repo-boot-job-"));
+  const repoDir = join(root, "repo");
+  process.env.REPO_URL = origin;
+  process.env.REPO_BRANCH = branch;
+  delete process.env.ORCHESTRA_WORK_BRANCH;
+  process.env.ORCHESTRA_REPO_DIR = repoDir;
+  process.env.ORCHESTRA_REPO_STAGING = join(root, "staging");
+  process.env.JOB_ID = "testjob";
+  return { repoDir };
+}
+
+describe("prepareRepo — job branch, when the recorded branch is wrong", () => {
+  test("clones the recorded branch when the remote actually has it", async () => {
+    const origin = setupOrigin();
+    const { repoDir } = configureJobEnv(origin, "main");
+
+    expect(await prepareRepo()).toBe(true);
+    expect(existsSync(join(repoDir, "a.txt"))).toBe(true);
+    expect(process.env.REPO_BRANCH).toBe("main");
+  });
+
+  test("falls back to the remote's default branch when the recorded one does not exist", async () => {
+    // The exact production shape: the project row said "main" while the repo's trunk was
+    // "master", so `git clone --branch main` failed and every job against that repo died
+    // at bootstrap with "cannot run agent without git" — before the agent ran at all.
+    const origin = mkdtempSync(join(tmpdir(), "repo-boot-master-"));
+    const bare = join(origin, "origin.git");
+    execFileSync("git", ["init", "--bare", "--initial-branch=master", bare]);
+    const seed = join(origin, "seed");
+    execFileSync("git", ["clone", bare, seed]);
+    sh(seed, ["config", "user.email", "t@example.com"]);
+    sh(seed, ["config", "user.name", "T"]);
+    sh(seed, ["config", "commit.gpgsign", "false"]);
+    writeFileSync(join(seed, "a.txt"), "base\n");
+    sh(seed, ["add", "-A"]);
+    sh(seed, ["commit", "-m", "base"]);
+    sh(seed, ["push", "-u", "origin", "master"]);
+
+    const { repoDir } = configureJobEnv(bare, "main");
+
+    expect(await prepareRepo()).toBe(true);
+    expect(existsSync(join(repoDir, "a.txt"))).toBe(true);
+    // REPO_BRANCH is corrected to what the remote actually calls its trunk, since the
+    // commit-message diff stats are taken against it.
+    expect(process.env.REPO_BRANCH).toBe("master");
+  });
+});

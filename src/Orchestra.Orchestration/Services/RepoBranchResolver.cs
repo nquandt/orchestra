@@ -159,7 +159,7 @@ public class RepoBranchResolver
     }
 
     private static string AdoApiBase(string org, string project, string repo) =>
-        $"https://dev.azure.com/{Uri.EscapeDataString(org)}/{Uri.EscapeDataString(project)}/_apis/git/repositories/{Uri.EscapeDataString(repo)}";
+        AdoUrl.RepositoryApiBase(org, project, repo);
 
     private static string StripRefPrefix(string branch) =>
         branch.StartsWith("refs/heads/", StringComparison.OrdinalIgnoreCase)

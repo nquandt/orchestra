@@ -17,6 +17,7 @@ import { prepareRepo, prepareRepoAt } from "./bootstrap/repo.js";
 import { bootstrapToolchain } from "./bootstrap/toolchain.js";
 import { spillLargePrompt } from "./bootstrap/prompt-file.js";
 import { bootErr, bootLog, initBootstrapLog } from "./bootstrap/log.js";
+import { describeBootstrapFailure } from "./bootstrap/failure-report.js";
 
 const LOCK_DIR = "/tmp/orchestra-entrypoint.lock.d";
 
@@ -110,7 +111,7 @@ async function main(): Promise<void> {
     bootErr(msg);
     process.env.ORCHESTRA_FAILURE_PHASE = "entrypoint";
     try {
-      await reportStartupFailure(msg, "entrypoint");
+      await reportStartupFailure(describeBootstrapFailure(msg), "entrypoint");
     } catch (reportErr) {
       bootErr(`failed to report startup failure: ${(reportErr as Error).message}`);
     }

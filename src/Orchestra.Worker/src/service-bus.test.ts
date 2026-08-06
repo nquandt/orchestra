@@ -43,11 +43,14 @@ describe("handleJobCommand: build_from_plan", () => {
 
     expect(setModeCalls).toEqual(["agent"]);
     expect(ctx.followUpQueue).toHaveLength(1);
-    expect(ctx.followUpQueue[0]).toEqual({
-      text: "Execute the following plan:\n\n1. Read the code\n2. Fix the bug",
-      origin: "web",
-      resetContextBefore: true,
-    });
+    expect(ctx.followUpQueue[0]?.origin).toBe("web");
+    expect(ctx.followUpQueue[0]?.resetContextBefore).toBe(true);
+    // Asserted as a prefix, not the whole string: formatPlanAsInstruction also appends a
+    // reminder to keep the plan's statuses current, which is that function's own contract
+    // to pin (see modes.test.ts), not this one's.
+    expect(ctx.followUpQueue[0]?.text).toStartWith(
+      "Execute the following plan:\n\n1. Read the code\n2. Fix the bug",
+    );
   });
 
   test("fresh defaults to false when omitted", async () => {

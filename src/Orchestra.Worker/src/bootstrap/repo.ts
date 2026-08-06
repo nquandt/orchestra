@@ -111,7 +111,32 @@ export async function prepareRepoAt(opts: PrepareRepoOptions): Promise<boolean> 
       bootErr("REPO_BRANCH is unset or unresolved — API must resolve default branch before provisioning");
       return false;
     }
-    cloneBranch = trunk;
+    // REPO_BRANCH is only as good as the metadata that produced it. When the API cannot
+    // reach the provider to discover the real default branch it falls back to the branch
+    // recorded on the project row, which can be stale or simply wrong — and a name that
+    // does not exist on origin made `git clone --branch` fail, failing the whole job
+    // before the agent ever started. Every job against one repo died that way: the row
+    // said "main", the repo's trunk was "master".
+    //
+    // The session path above already avoids this by asking the remote, so ask here too
+    // rather than trusting the name. A branch that genuinely exists is still used as
+    // given; only a missing one falls back, and it says so.
+    const info = lsRemoteInfo(cloneUrl, trunk);
+    if (info && !info.branchExists) {
+      bootLog(
+        `origin/${trunk} does not exist — falling back to the remote's default branch ` +
+          `(${info.trunk ?? "origin HEAD"}) for ${clean}`,
+      );
+      cloneBranch = null; // clone origin HEAD, i.e. whatever the remote calls its trunk
+      if (info.trunk) {
+        trunk = info.trunk;
+        if (primary) process.env.REPO_BRANCH = info.trunk;
+      }
+    } else {
+      // Also the ls-remote-failed case: a transient network or auth fault must not be
+      // read as "the branch is missing", so fall through to the behavior we always had.
+      cloneBranch = trunk;
+    }
   }
 
   const maxAttempts = 3;
