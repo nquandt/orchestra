@@ -311,6 +311,63 @@ describe("composeContext", () => {
     expect(afterFirst.composedMessages[1]?.content).toBe(formatProgressMessage(firstSummary));
     expect(afterSecond.composedMessages[1]?.content).toBe(formatProgressMessage(secondSummary));
   });
+
+  test("\"Build\" (fresh context): a reset at message N excludes everything before it", () => {
+    // Shaped exactly like `AgentSession.resetContext()` (`{ summary: "" }`) followed by
+    // one `runTurn()` for the plan message — the anchor/fold fields runTurn would have
+    // set, without needing to drive a real provider through it.
+    const history: Message[] = [
+      { role: "user", content: "investigate the bug" },
+      { role: "assistant", content: [{ type: "text", text: "found it" }], stopReason: "stop" },
+      { role: "user", content: "Execute the following plan:\n\n1. Fix it" },
+    ];
+
+    const { composedMessages } = composeContext({
+      systemPrompt: "",
+      memory: {
+        summary: "",
+        sessionUserPrompt: "Execute the following plan:\n\n1. Fix it",
+        sessionAnchorIndex: 2,
+        turnUserPrompt: "Execute the following plan:\n\n1. Fix it",
+        turnAnchorIndex: 2,
+        lastFoldedMessageCount: 3,
+      },
+      history,
+      model,
+    });
+
+    expect(composedMessages).toEqual([
+      { role: "user", content: "Execute the following plan:\n\n1. Fix it" },
+    ]);
+  });
+
+  test("\"Build\" (fresh context): a later turn still excludes pre-reset history", () => {
+    const history: Message[] = [
+      { role: "user", content: "investigate the bug" },
+      { role: "assistant", content: [{ type: "text", text: "found it" }], stopReason: "stop" },
+      { role: "user", content: "Execute the following plan:\n\n1. Fix it" },
+      { role: "assistant", content: [{ type: "text", text: "on it" }], stopReason: "stop" },
+      { role: "user", content: "continue" },
+    ];
+
+    const { composedMessages } = composeContext({
+      systemPrompt: "",
+      memory: {
+        summary: "",
+        sessionUserPrompt: "Execute the following plan:\n\n1. Fix it",
+        sessionAnchorIndex: 2,
+        turnUserPrompt: "continue",
+        turnAnchorIndex: 4,
+        lastFoldedMessageCount: 3,
+      },
+      history,
+      model,
+    });
+
+    expect(composedMessages.some((m) => m.role === "user" && m.content === "investigate the bug")).toBe(false);
+    expect(composedMessages[0]?.content).toBe("Execute the following plan:\n\n1. Fix it");
+    expect(composedMessages.at(-1)?.content).toBe("continue");
+  });
 });
 
 function assistantToolCallCount(msg: Message): number {

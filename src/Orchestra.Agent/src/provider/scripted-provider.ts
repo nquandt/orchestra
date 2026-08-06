@@ -29,6 +29,9 @@ export class ScriptedProvider implements ModelProvider {
    */
   lastSystemPrompt: string | null = null;
 
+  /** The composed message history of the most recent turn. Same rationale as `lastSystemPrompt`. */
+  lastMessages: Message[] = [];
+
   constructor(
     private readonly script: ScriptStep[],
     private readonly models: ModelInfo[] = [TEST_MODEL],
@@ -49,12 +52,13 @@ export class ScriptedProvider implements ModelProvider {
   async streamTurn(
     model: ModelInfo,
     systemPrompt: string,
-    _messages: Message[],
+    messages: Message[],
     _tools: ToolDefinition[],
     onEvent: StreamTurnCallback,
     signal?: AbortSignal,
   ): Promise<Message & { role: "assistant" }> {
     this.lastSystemPrompt = systemPrompt;
+    this.lastMessages = messages;
     // When this provider runs inside `orchestra-agent acp`, the parent process cannot read the
     // field above — a subprocess is the whole point. Writing it out lets the parity suite compare
     // the prompt the *subprocess* received against the one the in-process run received, which is

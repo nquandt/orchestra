@@ -59,6 +59,13 @@ export interface OrchestraSessionMeta {
   memory?: unknown;
   /** Per-turn tool loop cap. */
   maxSteps?: number;
+  /**
+   * Reset rolling-memory bookkeeping before this turn runs — "Build" (fresh context)
+   * asks the model as if it were turn 1 of a new session. Unlike its siblings above,
+   * this one rides `session/prompt`, not `session/new`: it applies to a specific turn
+   * of an already-running session, not session construction.
+   */
+  resetContext?: boolean;
 }
 
 export function readOrchestraMeta(meta: unknown): OrchestraSessionMeta {

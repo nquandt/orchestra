@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { buildToolsForMode } from "./index.js";
 import { ALLOWED_VERBS, checkReadOnlyCommand, readOnlyBashTool } from "./readonly-bash.js";
-import { buildPlanTool, normalizePlanEntries, type PlanEntry } from "./plan.js";
+import { buildPlanTool, formatPlanAsInstruction, normalizePlanEntries, type PlanEntry } from "./plan.js";
 
 const names = (mode: Parameters<typeof buildToolsForMode>[0], onPlan?: () => void) =>
   buildToolsForMode(mode, onPlan ? { onPlan } : {}).map((t) => t.name);
@@ -150,5 +150,31 @@ describe("plan tool", () => {
     // joins late converge without replaying every intermediate event. If the tool
     // description stops saying so, models start sending deltas.
     expect(buildPlanTool(() => {}).description).toContain("REPLACES");
+  });
+});
+
+describe("formatPlanAsInstruction", () => {
+  const entry = (content: string): PlanEntry => ({ content, priority: "medium", status: "pending" });
+
+  test("numbers steps in order", () => {
+    expect(formatPlanAsInstruction([entry("Read the code"), entry("Write the fix")])).toBe(
+      "Execute the following plan:\n\n1. Read the code\n2. Write the fix",
+    );
+  });
+
+  test("a single-step plan is still numbered", () => {
+    expect(formatPlanAsInstruction([entry("Do the one thing")])).toBe(
+      "Execute the following plan:\n\n1. Do the one thing",
+    );
+  });
+
+  test("an empty plan produces no steps, just the header", () => {
+    expect(formatPlanAsInstruction([])).toBe("Execute the following plan:\n\n");
+  });
+
+  test("drops priority — it's Plan-tab presentation metadata, not model input", () => {
+    expect(formatPlanAsInstruction([{ content: "Ship it", priority: "high", status: "pending" }])).not.toContain(
+      "high",
+    );
   });
 });

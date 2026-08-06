@@ -30,6 +30,9 @@ export interface JobCommand {
   depth?: number;
   // set_mode — agent | plan | ask. Validated at the API and again here.
   mode?: string;
+  // build_from_plan — raw PlanEntry[]-shaped payload, sanitized by normalizePlanEntries.
+  entries?: unknown;
+  fresh?: boolean;
 }
 
 export interface HitlPayload {

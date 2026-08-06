@@ -650,6 +650,35 @@ export async function setSessionMode(id: string, mode: AgentMode): Promise<void>
   }
 }
 
+/** One line of a published plan — same shape `useSessionPlan` renders. */
+export interface PlanEntry {
+  content: string;
+  priority: 'high' | 'medium' | 'low';
+  status: 'pending' | 'in_progress' | 'completed';
+}
+
+/**
+ * "Build": act on a published plan without a new session. One atomic command — switch
+ * to agent mode, then run the plan as the next turn — rather than `setSessionMode` +
+ * a follow-up fired separately, which would leave a window where the mode switch lands
+ * but the follow-up call fails, silently stranding the session in agent mode having
+ * never been told the plan.
+ *
+ * `fresh: true` ("Build") resets rolling-memory bookkeeping first, so the model's next
+ * request is just the plan — none of the plan-mode investigation. `fresh: false`
+ * ("Build (keep context)") keeps the full conversation in play.
+ */
+export async function buildFromPlan(id: string, entries: PlanEntry[], fresh: boolean): Promise<void> {
+  const res = await apiFetch(`/api/sessions/${id}/build-from-plan`, {
+    method: 'POST',
+    body: JSON.stringify({ entries, fresh }),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.detail || err.error || `Failed to build from plan (${res.status})`);
+  }
+}
+
 export async function fetchSessions(): Promise<Session[]> {
   const res = await apiFetch('/api/sessions');
   if (!res.ok) {

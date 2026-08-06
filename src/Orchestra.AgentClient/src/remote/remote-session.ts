@@ -99,6 +99,7 @@ export function mapJobEventToHarnessEvent(evt: Record<string, unknown>): Harness
     // asserts every HarnessEvent type reaches this list for exactly that reason.
     case "harness.plan":
     case "harness.mode_changed":
+    case "harness.context_reset":
       return evt as unknown as HarnessEvent;
     default:
       return null;

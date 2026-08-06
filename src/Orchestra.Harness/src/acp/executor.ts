@@ -73,6 +73,7 @@ export class AcpTurnExecutor implements TurnExecutor {
   private configOptions: AcpSessionConfigOption[] = [];
   private cancelRequested = false;
   private exitCode: number | null = null;
+  private pendingContextReset = false;
 
   constructor(options: AcpExecutorOptions) {
     this.opts = options;
@@ -240,10 +241,16 @@ export class AcpTurnExecutor implements TurnExecutor {
     this.translator = translator;
     await this.enqueue(() => translator.beginTurn());
 
+    // "Build" (fresh context) asked for a reset before this specific turn. `_meta` is
+    // the only channel — ACP has no RPC for resetting a running session's memory.
+    const meta = this.pendingContextReset ? writeOrchestraMeta({ resetContext: true }) : undefined;
+    this.pendingContextReset = false;
+
     try {
       const reply = await this.connection.request<AcpPromptResponse>(ACP_METHODS.sessionPrompt, {
         sessionId: this.sessionId,
         prompt: [acpText(text)],
+        ...(meta ? { _meta: meta } : {}),
       });
       // Drain updates still queued behind the reply before closing the turn — the reply
       // can win the race against the last `session/update` on the same pipe.
@@ -347,6 +354,15 @@ export class AcpTurnExecutor implements TurnExecutor {
   async applyMode(mode: AgentMode): Promise<void> {
     this.mode = mode;
     await this.pushMode(mode);
+  }
+
+  /**
+   * "Build" (fresh context): the executor doesn't own the remote session's memory, so
+   * this only flags the reset — `prompt()` attaches it to the next `session/prompt` via
+   * `_meta`, the one channel ACP leaves for something the protocol doesn't model.
+   */
+  resetContext(): void {
+    this.pendingContextReset = true;
   }
 
   async dispose(): Promise<void> {

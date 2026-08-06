@@ -7,7 +7,7 @@ import { globTool } from "./glob.js";
 import { grepTool } from "./grep.js";
 import { gitCommitTool } from "./git-commit.js";
 import { readOnlyBashTool } from "./readonly-bash.js";
-import { buildPlanTool, type PlanEntry, type PlanHandler } from "./plan.js";
+import { buildPlanTool, formatPlanAsInstruction, type PlanEntry, type PlanHandler } from "./plan.js";
 
 export function buildTools(): ToolDefinition[] {
   return [bashTool, readTool, writeTool, editTool, globTool, grepTool, gitCommitTool];
@@ -41,6 +41,41 @@ export function buildToolsForMode(
   }
 }
 
+/**
+ * A note for the model itself, meant to be appended to the system prompt whenever the
+ * mode (and therefore `buildToolsForMode`'s output) changes.
+ *
+ * `setTools` swaps the tool list silently — nothing else about a mode switch reaches
+ * the model's own context. A model has no other way to learn its capabilities changed
+ * mid-conversation, and a weak model left to infer it from trial and error can settle
+ * on the wrong answer: in one observed session, a model that had just used the real
+ * bash tool successfully still told the user it "can't run npm install... this mode
+ * only allows read-only actions" two turns later, because nothing had told it the read-only
+ * restriction from the mode it started in no longer applied. Built from the live tool
+ * list so this can never drift from what the model actually has.
+ */
+export function describeModeForModel(mode: AgentMode, tools: ToolDefinition[]): string {
+  const toolLines = tools.map((t) => `- ${t.name}: ${t.description}`).join("\n");
+  const guidance =
+    mode === "plan"
+      ? " You cannot write or edit files, or run anything but the listed read-only " +
+        "commands, in this mode. To share your plan, call the `plan` tool with the " +
+        "complete ordered list of steps — a plan written as prose in your reply is " +
+        "not visible to the user the way a published plan is, so always call `plan` " +
+        "rather than only describing the plan in text."
+      : mode === "agent"
+        ? " Any read-only restriction from a previous ask or plan mode in this " +
+          "conversation no longer applies: bash here is unrestricted, and write, edit, " +
+          "and git_commit are available. Do not refuse or hedge on running a command " +
+          "(e.g. `npm install`) on the assumption that this session is still read-only."
+        : "";
+
+  return (
+    `Mode is now "${mode}". This supersedes anything implied by an earlier mode in ` +
+    `this conversation.${guidance}\n\nTools available right now:\n${toolLines}`
+  );
+}
+
 export {
   bashTool,
   readTool,
@@ -51,5 +86,6 @@ export {
   gitCommitTool,
   readOnlyBashTool,
   buildPlanTool,
+  formatPlanAsInstruction,
 };
 export type { PlanEntry, PlanHandler };

@@ -79,12 +79,17 @@ export function SessionFiles({
   fs,
   plan,
   sandboxAlive,
+  canBuild,
+  onBuild,
 }: {
   sessionId: string;
   fs: SessionFs;
   plan: SessionPlan;
   /** False once the sandbox is gone — live browsing is impossible, history is not. */
   sandboxAlive: boolean;
+  /** False for a viewer, an ended session, or while a turn is in flight. */
+  canBuild: boolean;
+  onBuild: (opts: { fresh: boolean }) => void;
 }) {
   const latestChanges = fs.changes.length > 0 ? fs.changes[fs.changes.length - 1] : null;
   const [tab, setTab] = useState<'plan' | 'changes' | 'files'>('changes');
@@ -181,7 +186,7 @@ export function SessionFiles({
         // Deliberately not gated on `sandboxAlive`: the plan is transcript-derived and
         // outlives the sandbox, which is the same argument that made per-turn changes
         // readable after a session ends.
-        <PlanPane entries={plan.entries} mode={plan.mode} />
+        <PlanPane entries={plan.entries} mode={plan.mode} canBuild={canBuild} onBuild={onBuild} />
       ) : tab === 'changes' ? (
         <ChangesPane changes={latestChanges} />
       ) : !sandboxAlive ? (

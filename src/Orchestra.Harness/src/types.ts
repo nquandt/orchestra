@@ -47,6 +47,13 @@ export interface TurnExecutor {
    * over the protocol instead of by swapping `setTools`. Present on `AcpTurnExecutor`.
    */
   applyMode?(mode: AgentMode): Promise<void>;
+  /**
+   * Optional: "Build" (fresh context) — reset rolling-memory bookkeeping before the
+   * next turn, so it composes as if it were turn 1 of a new session. Present on both
+   * the in-process `AgentSession` and `AcpTurnExecutor` (the latter just flags it for
+   * the next `session/prompt`, since it doesn't own the remote session's memory).
+   */
+  resetContext?(): void;
   /** Optional: tear down a subprocess when the harness loop finishes. */
   dispose?(): Promise<void>;
 }
@@ -153,6 +160,7 @@ export type HarnessEvent =
   | { type: "harness.error"; error: string; timestamp: number }
   | { type: "harness.plan"; turnId: number; entries: PlanEntry[]; timestamp: number }
   | { type: "harness.mode_changed"; mode: AgentMode; timestamp: number }
+  | { type: "harness.context_reset"; timestamp: number }
   | { type: "harness.auto_continue"; attempt: number; reason: "premature_stop" | "incomplete_deliverable" | "step_limit"; stats: SessionStats; timestamp: number }
   | { type: "harness.follow_up"; textLength: number; timestamp: number }
   | { type: "harness.prompt_timeout"; label: string; timeoutMs: number; timestamp: number }
@@ -186,6 +194,8 @@ export type { PlanEntry };
 export interface FollowUpMessage {
   text: string;
   origin?: string;
+  /** "Build" (fresh context): reset rolling-memory bookkeeping immediately before this follow-up runs. */
+  resetContextBefore?: boolean;
 }
 
 export interface FollowUpSource {

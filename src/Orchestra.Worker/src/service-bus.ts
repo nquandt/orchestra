@@ -9,7 +9,7 @@ import { wakeIdleWaiter } from "./hitl.js";
 import { addRepoToSession } from "./add-repo.js";
 import { pushBranchIfChanged } from "./git-handoff.js";
 import { handleFsCommand, isFsCommand } from "./fs-explorer.js";
-import { isAgentMode } from "@orchestra/agent";
+import { isAgentMode, formatPlanAsInstruction, normalizePlanEntries } from "@orchestra/agent";
 import type { JobCommand } from "./types.js";
 
 /** Connect the sender and subscribe to job-commands (no-op when SB disabled). */
@@ -90,6 +90,26 @@ export async function handleJobCommand(ctx: WorkerContext, cmd: JobCommand): Pro
       await ctx.harness?.setMode(mode);
     } else {
       ctx.logError(`set_mode ignored: "${mode}" is not a known agent mode`);
+    }
+  } else if (cmd.type === "build_from_plan") {
+    // "Build": act on a published plan without a new session — switch to agent mode,
+    // then queue the plan as the next follow-up. One atomic command rather than
+    // `set_mode` + `follow_up` fired separately from the client: that would leave a
+    // window where the mode switch lands but the follow-up call fails, silently
+    // stranding the session in agent mode having never been told the plan.
+    const entries = normalizePlanEntries(cmd.entries);
+    if (entries.length === 0) {
+      ctx.logError("build_from_plan ignored: entries were empty or invalid");
+    } else {
+      const fresh = Boolean(cmd.fresh);
+      ctx.log(`← Command: build_from_plan — ${entries.length} step(s), fresh=${fresh}`);
+      await ctx.harness?.setMode("agent");
+      ctx.followUpQueue.push({
+        text: formatPlanAsInstruction(entries),
+        origin: cmd.origin,
+        resetContextBefore: fresh,
+      });
+      wakeIdleWaiter(ctx);
     }
   } else if (cmd.type === "cancel") {
     await ctx.harness?.abort();

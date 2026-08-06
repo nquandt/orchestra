@@ -9,6 +9,16 @@ export interface PlanEntry {
 
 export type PlanHandler = (entries: PlanEntry[]) => void;
 
+/**
+ * Format a published plan as the instruction message for a "build from this plan" turn.
+ * Priority is deliberately dropped — it's Plan-tab presentation metadata, not something
+ * the model needs restated back to it.
+ */
+export function formatPlanAsInstruction(entries: PlanEntry[]): string {
+  const steps = entries.map((e, i) => `${i + 1}. ${e.content}`).join("\n");
+  return `Execute the following plan:\n\n${steps}`;
+}
+
 const PRIORITIES = new Set(["high", "medium", "low"]);
 const STATUSES = new Set(["pending", "in_progress", "completed"]);
 
