@@ -63,6 +63,14 @@ describe("mode → tool set", () => {
     expect(tools).toContain("bash_output");
     expect(tools).toContain("bash_kill");
   });
+
+  test("agent mode offers the plan tool when a sink is supplied, so a Build run can check off steps", () => {
+    expect(names("agent", () => {})).toContain("plan");
+  });
+
+  test("agent mode omits the plan tool when there is no sink, same as plan mode's own rule", () => {
+    expect(names("agent")).not.toContain("plan");
+  });
 });
 
 describe("read-only bash allowlist", () => {
@@ -177,19 +185,25 @@ describe("formatPlanAsInstruction", () => {
   const entry = (content: string): PlanEntry => ({ content, priority: "medium", status: "pending" });
 
   test("numbers steps in order", () => {
-    expect(formatPlanAsInstruction([entry("Read the code"), entry("Write the fix")])).toBe(
+    expect(formatPlanAsInstruction([entry("Read the code"), entry("Write the fix")])).toStartWith(
       "Execute the following plan:\n\n1. Read the code\n2. Write the fix",
     );
   });
 
   test("a single-step plan is still numbered", () => {
-    expect(formatPlanAsInstruction([entry("Do the one thing")])).toBe(
+    expect(formatPlanAsInstruction([entry("Do the one thing")])).toStartWith(
       "Execute the following plan:\n\n1. Do the one thing",
     );
   });
 
   test("an empty plan produces no steps, just the header", () => {
-    expect(formatPlanAsInstruction([])).toBe("Execute the following plan:\n\n");
+    expect(formatPlanAsInstruction([])).toStartWith("Execute the following plan:\n\n");
+  });
+
+  test("reminds the model to keep the plan's status updated as it executes", () => {
+    expect(formatPlanAsInstruction([entry("Do the thing")])).toContain(
+      "Call the `plan` tool again with the complete list",
+    );
   });
 
   test("drops priority — it's Plan-tab presentation metadata, not model input", () => {
@@ -207,7 +221,7 @@ describe("formatPlanAsInstruction", () => {
       { content: "Fix it", priority: "medium", status: "pending" },
       { content: "Verify with tests", priority: "medium", status: "pending" },
     ]);
-    expect(result).toBe(
+    expect(result).toStartWith(
       "Execute the following plan:\n\n(2 earlier steps already completed — not repeated below.)\n\n1. Fix it\n2. Verify with tests",
     );
   });
@@ -224,13 +238,15 @@ describe("formatPlanAsInstruction", () => {
     const result = formatPlanAsInstruction([
       { content: "Halfway done", priority: "medium", status: "in_progress" },
     ]);
-    expect(result).toBe("Execute the following plan:\n\n1. Halfway done");
+    expect(result).toStartWith("Execute the following plan:\n\n1. Halfway done");
   });
 
   test("all steps already completed produces just the note, no steps", () => {
     const result = formatPlanAsInstruction([
       { content: "Done already", priority: "medium", status: "completed" },
     ]);
-    expect(result).toBe("Execute the following plan:\n\n(1 earlier step already completed — not repeated below.)\n\n");
+    expect(result).toStartWith(
+      "Execute the following plan:\n\n(1 earlier step already completed — not repeated below.)\n\n",
+    );
   });
 });
