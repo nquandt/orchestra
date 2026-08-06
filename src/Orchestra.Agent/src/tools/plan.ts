@@ -13,10 +13,23 @@ export type PlanHandler = (entries: PlanEntry[]) => void;
  * Format a published plan as the instruction message for a "build from this plan" turn.
  * Priority is deliberately dropped — it's Plan-tab presentation metadata, not something
  * the model needs restated back to it.
+ *
+ * Completed steps are dropped, not just renumbered past — sending them back as work to
+ * do was an observed bug: a plan with its first three steps already checked off during
+ * investigation was resent in full on Build, and nothing told the model they were done.
+ * "Build" (fresh context) makes this the only place that information could come from,
+ * since it wipes the investigation that produced them — hence the note below when any
+ * were dropped, rather than silently renumbering as if they never existed.
  */
 export function formatPlanAsInstruction(entries: PlanEntry[]): string {
-  const steps = entries.map((e, i) => `${i + 1}. ${e.content}`).join("\n");
-  return `Execute the following plan:\n\n${steps}`;
+  const remaining = entries.filter((e) => e.status !== "completed");
+  const completedCount = entries.length - remaining.length;
+  const steps = remaining.map((e, i) => `${i + 1}. ${e.content}`).join("\n");
+  const note =
+    completedCount > 0
+      ? `(${completedCount} earlier step${completedCount === 1 ? "" : "s"} already completed — not repeated below.)\n\n`
+      : "";
+  return `Execute the following plan:\n\n${note}${steps}`;
 }
 
 const PRIORITIES = new Set(["high", "medium", "low"]);
