@@ -35,16 +35,18 @@ jobs:
     timeout-minutes: 45
     env:
       TAG: ${{ inputs.tag || github.ref_name }}
+      # secrets cannot be used in a step's if: this flag can.
+      HAS_DASHBOARD: ${{ (secrets.PLATFORM_DASHBOARD_URL || vars.PLATFORM_DASHBOARD_URL) != '' }}
     steps:
       # The Azure IDs are variables, and variables are not masked: mask them before any step prints them.
       - name: Mask the Azure IDs
         env:
-          CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
-          TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
-          SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
-          DASHBOARD_IDS: ${{ vars.PLATFORM_DASHBOARD_IDS }}
-          DASHBOARD_URL: ${{ vars.PLATFORM_DASHBOARD_URL }}
-          DASHBOARD_AUDIENCE: ${{ vars.PLATFORM_DASHBOARD_AUDIENCE }}
+          CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID || vars.AZURE_CLIENT_ID }}
+          TENANT_ID: ${{ secrets.AZURE_TENANT_ID || vars.AZURE_TENANT_ID }}
+          SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID || vars.AZURE_SUBSCRIPTION_ID }}
+          DASHBOARD_IDS: ${{ secrets.PLATFORM_DASHBOARD_IDS || vars.PLATFORM_DASHBOARD_IDS }}
+          DASHBOARD_URL: ${{ secrets.PLATFORM_DASHBOARD_URL || vars.PLATFORM_DASHBOARD_URL }}
+          DASHBOARD_AUDIENCE: ${{ secrets.PLATFORM_DASHBOARD_AUDIENCE || vars.PLATFORM_DASHBOARD_AUDIENCE }}
         run: |
           for v in "$CLIENT_ID" "$TENANT_ID" "$SUBSCRIPTION_ID" "$DASHBOARD_IDS" "$DASHBOARD_URL" "$DASHBOARD_AUDIENCE"; do
             if [ -n "$v" ]; then echo "::add-mask::$v"; fi
@@ -78,9 +80,9 @@ jobs:
 
       - uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
         with:
-          client-id: ${{ vars.AZURE_CLIENT_ID }}
-          tenant-id: ${{ vars.AZURE_TENANT_ID }}
-          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+          client-id: ${{ secrets.AZURE_CLIENT_ID || vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID || vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID || vars.AZURE_SUBSCRIPTION_ID }}
 
       # The profile goes to a file that only this job reads. It is never printed.
       - name: Profile
@@ -99,7 +101,7 @@ jobs:
         id: deploy
         env:
           PLATFORM_STATUS_KEY: ${{ secrets.PLATFORM_STATUS_KEY }}
-          PLATFORM_DASHBOARD_IDS: ${{ vars.PLATFORM_DASHBOARD_IDS }}
+          PLATFORM_DASHBOARD_IDS: ${{ secrets.PLATFORM_DASHBOARD_IDS || vars.PLATFORM_DASHBOARD_IDS }}
         # The deploy output names Azure resources and IDs, and the run log of a public repo is public: it goes to a
         # file only. On a failure, only its error lines are printed.
         run: |
@@ -122,19 +124,19 @@ jobs:
       # Optional and never fails the release (platform ADR 0009): it warns when the dashboard does not answer.
       # A new login first: the deploy can take longer than the federated token lives.
       - uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
-        if: vars.PLATFORM_DASHBOARD_URL != ''
+        if: env.HAS_DASHBOARD == 'true'
         continue-on-error: true
         with:
-          client-id: ${{ vars.AZURE_CLIENT_ID }}
-          tenant-id: ${{ vars.AZURE_TENANT_ID }}
-          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+          client-id: ${{ secrets.AZURE_CLIENT_ID || vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID || vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID || vars.AZURE_SUBSCRIPTION_ID }}
       - name: Register with the platform dashboard
-        if: vars.PLATFORM_DASHBOARD_URL != ''
+        if: env.HAS_DASHBOARD == 'true'
         continue-on-error: true
         timeout-minutes: 3
         env:
-          PLATFORM_DASHBOARD_URL: ${{ vars.PLATFORM_DASHBOARD_URL }}
-          PLATFORM_DASHBOARD_AUDIENCE: ${{ vars.PLATFORM_DASHBOARD_AUDIENCE }}
+          PLATFORM_DASHBOARD_URL: ${{ secrets.PLATFORM_DASHBOARD_URL || vars.PLATFORM_DASHBOARD_URL }}
+          PLATFORM_DASHBOARD_AUDIENCE: ${{ secrets.PLATFORM_DASHBOARD_AUDIENCE || vars.PLATFORM_DASHBOARD_AUDIENCE }}
           PLATFORM_STATUS_KEY: ${{ secrets.PLATFORM_STATUS_KEY }}
           APP_URL: ${{ steps.deploy.outputs.url }}
         run: |
