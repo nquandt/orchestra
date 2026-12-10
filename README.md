@@ -1,0 +1,94 @@
+# Orchestra
+
+Orchestra v5 plans and tracks work for projects, and runs agent sessions through Sand's public HTTP API.
+
+## Layout
+
+| Path | Contents |
+|---|---|
+| `services/orchestra-control` | The control service (API, store, lead and child sessions). |
+| `apps/orchestra-web` | The web app, served by the service under `/app/`. |
+| `packages/orchestra-contract` | The zod schemas and types of the API. |
+| `packages/client-core`, `packages/ui-session` | The session client and UI. Copied from Sand; Orchestra owns these copies. |
+| `packages/entra`, `packages/handoff`, `packages/repo-key` | Entra token checks, the SQLite writer handoff, and repository keys. Copied from Sand. |
+| `images/orchestra` | The service image. |
+| `scripts/deploy-orchestra.ts` | The deploy to Azure Container Apps. |
+
+Orchestra does not import Sand code. It calls Sand only through Sand's HTTP API.
+
+The offline agent intent channel (`orchestra-intent`) was removed; the agent tools over MCP replace it. Its tables
+were exported to the archive and dropped in 5.1.0 (`docs/architecture.md`, "Dropped tables and the archive").
+
+The plan for Orchestra 6 is `docs/design/orchestra-6.md`.
+
+## Develop
+
+```sh
+bun install
+bun run typecheck
+bun test
+```
+
+## Compatibility
+
+| Orchestra | Orchestra API | Sand | Sand API | Agent Plane |
+|---|---|---|---|---|
+| 5.0.x | 1 | 0.18.0 or later | 1 | not used |
+| 5.1.x | 1 | 0.18.0 or later | 1 | not used |
+
+Orchestra calls Sand's public HTTP API only (sessions, session items, prompts, events, repositories) with its managed
+identity and the person's delegated token, and Sand's service relay calls Orchestra's `/sand-relay/mcp`. It does
+not call Agent Plane. From 5.1.0 it also sends `GET /healthz` (no auth) to Sand at start and while people use it,
+so that Sand is awake (`docs/architecture.md`, "Wake pings and reconcile"). `GET /v1/version` (no sign-in) gives the deployed version, the API version of Orchestra and what
+it needs from Sand:
+
+```json
+{ "version": "5.2.0", "api": 1, "requires": { "sand": { "version": ">=0.18.0", "api": 1 } } }
+```
+
+A breaking change of Sand's API follows platform `docs/releases.md` (ADR 0008): Sand's release notes name the break, and
+Orchestra has an open pull request for it.
+
+## Release and deploy
+
+Orchestra deploys alone, into `rg-orchestra` (platform ADR 0008): the container app, the environment, the identity
+`orchestra-id`, the storage account, the log workspace and Orchestra's own container registry. Push a tag
+`v<version>` (the version in the root `package.json`; add a CHANGELOG entry first): the workflow `release.yml` tests,
+builds the image `orchestra-control:v<version>` in Orchestra's registry and deploys it with
+`scripts/deploy-orchestra.ts`. A manual run of the workflow (input `tag`) redeploys a tag. The workflow signs in to
+Azure as the Entra app `orchestra-deploy` (federated credential for the environment `poc`; Contributor on
+`rg-orchestra` only). The environment `poc` has the variables `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`,
+`AZURE_SUBSCRIPTION_ID` and the secret `ORCHESTRA_DEPLOY_PROFILE` (the deploy profile).
+
+A person can deploy too (Owner of `rg-orchestra`; also checks the Entra registration and its redirect address):
+
+```sh
+bun scripts/deploy-orchestra.ts --config <profile.json> --dry-run
+bun scripts/deploy-orchestra.ts --config <profile.json> --image-tag v<version>
+```
+
+See `docs/architecture.md`.
+
+### The platform dashboard (optional)
+
+Orchestra can appear on the platform dashboard (platform ADR 0009, `dashboard/README.md` in nquandt/platform). Each
+setting is optional; without them Orchestra runs and deploys as before.
+
+- **Status.** The service starts an iroh endpoint (ALPN `platform/status/1`, `src/platform.ts`, the copied file
+  `src/vendor/platform-status.ts`) when it has `PLATFORM_STATUS_KEY` (64 hexadecimal characters) and
+  `PLATFORM_DASHBOARD_IDS` (the dashboard's endpoint IDs, separated by commas). It answers only those IDs, with the
+  version, `requires` and two checks of local state (the database, the replica). It calls no other product, so it
+  does not wake Sand, and it does not keep Orchestra from scaling to zero. Without the settings, or without the
+  optional package `@number0/iroh`, it is off. It never stops the service.
+- **Deploy.** `scripts/deploy-orchestra.ts` reads `PLATFORM_STATUS_KEY` and `PLATFORM_DASHBOARD_IDS` from its
+  environment. With both, the key is a secret of the container app (never printed; `--dry-run` shows `<secret>`).
+  With either missing, nothing changes; a bad value is a warning.
+- **Release.** In the environment `poc`: the secret `PLATFORM_STATUS_KEY` and the variables
+  `PLATFORM_DASHBOARD_IDS`, `PLATFORM_DASHBOARD_URL` and `PLATFORM_DASHBOARD_AUDIENCE`. With `PLATFORM_DASHBOARD_URL`,
+  the workflow registers the deploy after it (the version, commit, run, address and links). That step cannot fail
+  the release. The deploy app `orchestra-deploy` needs the app role `Platform.Register` on the dashboard's app.
+
+## History
+
+The v5 code came from `nquandt/sand` with its history. The v1, v3 and v4 code is on the tags
+`orchestra-v1-final`, `orchestra-v3-final`, `orchestra-v3-trunk-final` and `orchestra-v4-final`, and on `backup/*`.

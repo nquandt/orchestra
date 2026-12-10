@@ -1,0 +1,77 @@
+# Changelog
+
+Orchestra releases on a tag `v<version>`, the version in the root `package.json` (platform ADR 0008).
+
+## 5.2.0
+
+The platform dashboard (platform ADR 0009), optional and additive. API 1, no breaking change; it needs Sand 0.18.0 or
+later, as 5.1.0.
+
+- Platform dashboard (platform ADR 0009), optional: the service answers the dashboard over iroh (ALPN
+  `platform/status/1`) when it has `PLATFORM_STATUS_KEY` and `PLATFORM_DASHBOARD_IDS`, with its version, `requires`
+  and checks of the database and the replica. It calls no other product and never stops the service. New optional
+  dependency `@number0/iroh`. The deploy gives the app those settings when its environment has both (the key as a
+  Container Apps secret). The release workflow registers each deploy with the dashboard when the variable
+  `PLATFORM_DASHBOARD_URL` is set, and never fails because of it.
+- Operator: nothing until you want the dashboard. Then: README, "The platform dashboard".
+
+Rollback: run `release.yml` by hand with the tag `v5.1.0`. The status key is a secret of the container app that 5.1.0
+ignores.
+
+## 5.1.0
+
+The first phase of the Orchestra 6 plan (`docs/design/orchestra-6.md`, section 11.1): clear the ground. API 1, no
+breaking change; it needs Sand 0.18.0 or later, as 5.0.x.
+
+- Removed: the code graph (the `/v1/projects/{id}/graph/*` routes, `ORCHESTRA_CODE_GRAPH_DIR`, the indexer
+  `scripts/code-graph-indexer.ts` and its tests). It was never deployed (no storage), and had no UI and no agent tool.
+- Removed: the Knowledge and Code placeholder tabs of a project. An old link to one opens the project.
+- Store: the unused tables `agent_intents`, `lead_intents` and `lead_item_receipts` are exported, then dropped, once
+  (new: `services/orchestra-control/src/archive.ts`, and the tables `migrations` and `wake_state`). The rows go as
+  JSON lines to the container `archive` of the store's storage account (`<prefix>st<hash>` in `rg-orchestra`), blobs
+  `5.1.0/agent_intents.jsonl`, `5.1.0/lead_intents.jsonl` and `5.1.0/lead_item_receipts.jsonl`; the step reads each
+  blob back and checks the line count before the drop. A failed export keeps the table and tries again each minute.
+  A local SQLite file uses the folder `archive/` next to it (or `ORCHESTRA_ARCHIVE_DIR`); with no archive, the tables
+  are kept.
+- Wake pings: `GET <Sand URL>/healthz` (no auth) at start, at once on a person's request after 240 s with no ping, and
+  every 240 s while a person's request is at most 600 s old or a dispatch is live (requested or active, changed in the
+  last 30 min). Else none, so Sand and Orchestra scale to zero. The Sand URL is the one the deploy already sets
+  (`ORCHESTRA_SAND_URL`, from the profile's `sand.url`). `ORCHESTRA_WAKE=off` turns the pings off;
+  `ORCHESTRA_WAKE_INTERVAL_SECONDS`, `ORCHESTRA_WAKE_IDLE_SECONDS`, `ORCHESTRA_WAKE_TIMEOUT_SECONDS` and
+  `ORCHESTRA_WAKE_RUN_SECONDS` change the times. The log line is `orchestra-control: wake (<reason>): sand <status> in
+  <ms> ms`.
+- Reconcile on wake and on read: at start, and before a person reads the Inbox (`/v1/needs-you`), work or dispatches
+  (at most once in 15 s), the item time-outs are applied and the dispatches are checked (due retries, start limits,
+  stops, and the state of each active dispatch read from Sand). The 60 s sweep stops while the service sleeps; now a
+  time-out that passed while it slept is applied at the next start or read.
+- Deploy: the deploy makes the container `archive` and sets `ORCHESTRA_ARCHIVE_CONTAINER`. No operator step.
+- Docs: `docs/architecture.md` fixed (stale paths of the Sand repository, the test command, the boundary and deploy
+  sections) with the new sections "Wake pings and reconcile" and "Dropped tables and the archive".
+- Tests: the export-then-drop step (count check, runs once, kept on failure; SQLite, and PostgreSQL with
+  `ORCHESTRA_TEST_POSTGRES`), the wake schedule on a fake clock, reconcile on wake and read, and a boot test that
+  starts the service as the image does.
+
+Rollback: run `release.yml` by hand with the tag `v5.0.0` (a redeploy of the 5.0.0 image). Nothing else is needed:
+5.0.0 makes the three tables again, empty, and does not use them; it ignores `migrations` and `wake_state`, and the
+archive container. The rows stay in the archive blobs; to read them, `az storage blob download --auth-mode login
+--account-name <account> --container-name archive --name 5.1.0/<table>.jsonl --file <table>.jsonl`. A later deploy of
+5.1.0 or newer does not export again (the steps are recorded): the empty tables of 5.0.0 stay until a person drops
+them.
+
+## 5.0.0
+
+The first tagged release of Orchestra v5, and the first that deploys alone.
+
+- Deploy: Orchestra has its own container registry in `rg-orchestra` (`orchestra<hash>`; the deploy makes it when it
+  is missing and gives `orchestra-id` AcrPull on it). The deploy refuses a registry whose name does not start with the
+  prefix, or that is not in the resource group: the image no longer comes from Sand's registry. New flag
+  `--skip-entra` for the release workflow. A tag is built once: a redeploy uses the image in the registry.
+- Release: the workflow `release.yml`. A tag `v<version>` tests, builds `orchestra-control:v<version>` in Orchestra's
+  registry and deploys to the POC; a manual run redeploys a tag. It signs in as the Entra app `orchestra-deploy`
+  (environment `poc`, Contributor on `rg-orchestra` only).
+- API: `GET /v1/version` (no sign-in) gives `{ version, api, requires }`. The service version (`/healthz`,
+  `/v1/config`, the MCP server info) and the web app version are now the root `package.json` version (was `0.1.0`).
+- README: a "Compatibility" section. Orchestra 5.0.x needs Sand 0.18.0 or later (Sand API 1); it does not call Agent
+  Plane.
+- Operator: no step for a person. The old AcrPull of `orchestra-id` on Sand's registry is no longer used and can be
+  removed.

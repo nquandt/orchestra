@@ -1,0 +1,120 @@
+import { z } from "zod";
+
+const Id = z.string().trim().min(1).max(128);
+const Prompt = z.string().trim().min(1).max(16 * 1024);
+
+export const LeadOwnerKind = z.enum(["person", "project"]);
+export type LeadOwnerKind = z.infer<typeof LeadOwnerKind>;
+
+export const Lead = z.object({
+  id: Id,
+  projectId: Id,
+  ownerKind: LeadOwnerKind,
+  ownerUserId: Id,
+  model: z.string().nullable(),
+  autoStart: z.boolean(),
+  maxLivePerThread: z.number().int().positive(),
+  maxLive: z.number().int().positive(),
+  dailyLimit: z.number().int().positive(),
+  version: z.number().int().positive(),
+});
+export type Lead = z.infer<typeof Lead>;
+
+export const LEAD_THREAD_STATES = ["starting", "open", "archived"] as const;
+export const LeadThreadState = z.enum(LEAD_THREAD_STATES);
+export type LeadThreadState = z.infer<typeof LeadThreadState>;
+
+export const LEAD_DELEGATION_STATES = ["proposed", "approved", "rejected", "running", "ended", "failed", "cancelled"] as const;
+export const LeadDelegationState = z.enum(LEAD_DELEGATION_STATES);
+export type LeadDelegationState = z.infer<typeof LeadDelegationState>;
+
+export const LeadReportMode = z.enum(["reply", "notify", "none"]);
+export type LeadReportMode = z.infer<typeof LeadReportMode>;
+export const LeadRollupState = z.enum(["pending", "sent", "skipped"]);
+export type LeadRollupState = z.infer<typeof LeadRollupState>;
+
+export const LeadDelegation = z.object({
+  id: Id,
+  threadId: Id,
+  title: z.string(),
+  workItemId: Id,
+  model: z.string().nullable(),
+  reportMode: LeadReportMode,
+  state: LeadDelegationState,
+  childSessionId: Id.nullable(),
+  resultState: z.string().nullable(),
+  resultSummary: z.string().nullable(),
+  rollupState: LeadRollupState.nullable(),
+  createdAt: z.string().datetime(),
+  startedAt: z.string().datetime().nullable(),
+  endedAt: z.string().datetime().nullable(),
+});
+export type LeadDelegation = z.infer<typeof LeadDelegation>;
+
+export const LeadThread = z.object({
+  id: Id,
+  leadId: Id,
+  projectId: Id,
+  ownerUserId: Id,
+  ownerName: z.string(),
+  title: z.string(),
+  sessionId: Id.nullable(),
+  sandboxName: z.string().nullable(),
+  workItemId: Id,
+  state: LeadThreadState,
+  createdAt: z.string().datetime(),
+  lastActivityAt: z.string().datetime(),
+  children: z.array(LeadDelegation),
+});
+export type LeadThread = z.infer<typeof LeadThread>;
+
+export const LEAD_TRANSCRIPT_PAGE_SIZE = 100;
+
+export const LeadThreadListQuery = z.object({ owner: z.enum(["all", "me"]).default("all") });
+export type LeadThreadListQuery = z.infer<typeof LeadThreadListQuery>;
+
+export const LeadTranscriptItem = z.discriminatedUnion("kind", [
+  z.strictObject({ seq: z.number().int().positive(), id: Id, kind: z.literal("user"), text: z.string() }),
+  z.strictObject({ seq: z.number().int().positive(), id: Id, kind: z.literal("assistant"), text: z.string() }),
+  z.strictObject({ seq: z.number().int().positive(), id: Id, kind: z.literal("tool"), toolName: z.string(), summary: z.string() }),
+]);
+export type LeadTranscriptItem = z.infer<typeof LeadTranscriptItem>;
+
+export const LeadTranscript = z.object({ items: z.array(LeadTranscriptItem), nextAfter: z.number().int().nonnegative(), hasMore: z.boolean() });
+export type LeadTranscript = z.infer<typeof LeadTranscript>;
+export const LeadTranscriptQuery = z.object({ after: z.coerce.number().int().min(0).default(0) });
+export type LeadTranscriptQuery = z.infer<typeof LeadTranscriptQuery>;
+
+
+export const LeadDelegationDetail = LeadDelegation.extend({ prompt: z.string() });
+export type LeadDelegationDetail = z.infer<typeof LeadDelegationDetail>;
+
+export const LeadThreadCreateBody = z.strictObject({
+  clientThreadId: z.string().trim().min(1).max(128),
+  title: z.string().trim().min(1).max(200).optional(),
+  workItemId: Id.optional(),
+  prompt: Prompt,
+});
+export type LeadThreadCreateBody = z.infer<typeof LeadThreadCreateBody>;
+
+export const LeadSettingsBody = z.strictObject({
+  autoStart: z.boolean(),
+  model: z.string().trim().min(1).max(128).nullable(),
+  expectedVersion: z.number().int().positive(),
+});
+export type LeadSettingsBody = z.infer<typeof LeadSettingsBody>;
+
+export const LeadDelegateArgs = z.strictObject({
+  title: z.string().trim().min(1).max(200),
+  prompt: Prompt,
+  workItemId: Id.optional(),
+  model: z.string().trim().min(1).max(128).optional(),
+  report: LeadReportMode.default("reply"),
+});
+export type LeadDelegateArgs = z.infer<typeof LeadDelegateArgs>;
+
+export const LeadSteerArgs = z.strictObject({ delegationId: Id, text: Prompt });
+export type LeadSteerArgs = z.infer<typeof LeadSteerArgs>;
+
+export const ThreadTitleArgs = z.strictObject({ title: z.string().trim().min(1).max(200) });
+export type ThreadTitleArgs = z.infer<typeof ThreadTitleArgs>;

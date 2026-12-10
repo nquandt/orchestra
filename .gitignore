@@ -1,0 +1,29 @@
+node_modules/
+dist/
+.env
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal
+*.pem
+*.log
+.vs/
+.vscode/
+.idea/
+.DS_Store
+
+# Secrets and deploy profiles: never commit them.
+.env.*
+!.env.example
+*.key
+*.pfx
+*.p12
+*profile*.json
+orchestra-*.json
+.deploy-parameters-*.json
+
+# Entire CLI: only the project settings are committed (they stop pushing session transcripts).
+.entire/*
+!.entire/settings.json

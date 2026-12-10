@@ -1,0 +1,748 @@
+import { describe, expect, test } from "bun:test";
+import type { CreateSandSessionInput, RepositoryCheck, SandApi, SandPromptState, SandSessionState, SandTranscriptItem, ServiceEvent } from "../src/sand.ts";
+import { HttpSandApi, SandApiError } from "../src/sand.ts";
+import { SqliteDb } from "../src/db.ts";
+import { migrate } from "../src/schema.ts";
+import { DispatchStore } from "../src/dispatch.ts";
+import { createApp } from "../src/app.ts";
+import { OrchestraError, type Caller, OrchestraStore } from "../src/store.ts";
+import { WorkStore } from "../src/work.ts";
+import type { DispatchSettingsBody } from "@orchestra/orchestra-contract";
+
+const START = Date.parse("2026-11-28T12:00:00.000Z");
+
+type Outcome = { prompt: SandPromptState; session: SandSessionState };
+
+class FakeSandApi implements SandApi {
+  readonly createCalls: CreateSandSessionInput[] = [];
+  readonly stopCalls: { personId: string; sessionId: string; clientRequestId: string }[] = [];
+  readonly outcomes = new Map<string, Outcome>();
+  readonly sessionItemsById = new Map<string, SandTranscriptItem[]>();
+  readonly sendCalls: { personId: string; sessionId: string; clientRequestId: string; content: string; promptId: string }[] = [];
+  private readonly sentPrompts = new Map<string, string>();
+  private readonly requestSessions = new Map<string, { sessionId: string; promptId: string }>();
+  nextCreateError: unknown = null;
+  nextWaitError: unknown = null;
+  beforeCreate: ((input: CreateSandSessionInput) => Promise<void>) | null = null;
+  afterCreate: ((input: CreateSandSessionInput, made: { sessionId: string; promptId: string }) => Promise<void>) | null = null;
+  readonly feedEvents: ServiceEvent[] = [];
+  readonly eventCalls: { after: number; label: string; wait: number }[] = [];
+  nextEventsError: unknown = null;
+
+  async createSession(input: CreateSandSessionInput): Promise<{ sessionId: string; promptId: string }> {
+    this.createCalls.push(structuredClone(input));
+    if (this.beforeCreate) await this.beforeCreate(input);
+    if (this.nextCreateError !== null) {
+      const error = this.nextCreateError;
+      this.nextCreateError = null;
+      throw error;
+    }
+    const existing = this.requestSessions.get(input.clientRequestId);
+    if (existing) return existing;
+    const number = this.requestSessions.size + 1;
+    const made = { sessionId: `sand_${number}`, promptId: `prompt_${number}` };
+    this.requestSessions.set(input.clientRequestId, made);
+    this.outcomes.set(made.sessionId, {
+      prompt: { status: "running", sessionStatus: "running", error: null },
+      session: { status: "running" },
+    });
+    if (this.afterCreate) await this.afterCreate(input, made);
+    return made;
+  }
+
+  async getSessionState(_personId: string, sessionId: string): Promise<SandSessionState> {
+    const outcome = this.outcomes.get(sessionId);
+    if (!outcome) throw new Error("unknown fake session");
+    return structuredClone(outcome.session);
+  }
+
+  async waitPrompt(_personId: string, sessionId: string, _promptId: string): Promise<SandPromptState> {
+    if (this.nextWaitError !== null) {
+      const error = this.nextWaitError;
+      this.nextWaitError = null;
+      throw error;
+    }
+    const outcome = this.outcomes.get(sessionId);
+    if (!outcome) throw new Error("unknown fake session");
+    return structuredClone(outcome.prompt);
+  }
+
+  async stopSession(personId: string, sessionId: string, clientRequestId: string): Promise<void> {
+    this.stopCalls.push({ personId, sessionId, clientRequestId });
+    const outcome = this.outcomes.get(sessionId);
+    if (outcome) {
+      outcome.prompt = { status: "interrupted", sessionStatus: "archived", error: null };
+      outcome.session = { status: "archived" };
+    }
+  }
+  async sessionItems(_personId: string, sessionId: string): Promise<SandTranscriptItem[]> {
+    return structuredClone(this.sessionItemsById.get(sessionId) ?? []);
+  }
+
+  async sendPrompt(personId: string, sessionId: string, clientRequestId: string, content: string): Promise<string> {
+    const previous = this.sentPrompts.get(clientRequestId);
+    if (previous) return previous;
+    const promptId = `followup_${this.sentPrompts.size + 1}`;
+    this.sentPrompts.set(clientRequestId, promptId);
+    this.sendCalls.push({ personId, sessionId, clientRequestId, content, promptId });
+    return promptId;
+  }
+  async checkRepo(_personId: string, repo: string): Promise<RepositoryCheck> {
+    return { repo, host: null, login: "missing", reachable: false, defaultBranch: null };
+  }
+  async events(after: number, label: string, wait: number) {
+    this.eventCalls.push({ after, label, wait });
+    if (this.nextEventsError !== null) {
+      const error = this.nextEventsError;
+      this.nextEventsError = null;
+      throw error;
+    }
+    const dispatchId = label.startsWith("orchestra.dispatch=") ? label.slice("orchestra.dispatch=".length) : null;
+    const events = this.feedEvents.filter((event) => event.cursor > after && (dispatchId === null || event.labels["orchestra.dispatch"] === dispatchId))
+      .sort((a, b) => a.cursor - b.cursor);
+    return { events: structuredClone(events), cursor: events.at(-1)?.cursor ?? after, more: false };
+  }
+
+  setOutcome(sessionId: string, status: SandPromptState["status"], error: string | null = null): void {
+    const sessionStatus = status === "done" ? "archived" : status === "failed" ? "failed" : status === "running" ? "running" : "archived";
+    this.outcomes.set(sessionId, {
+      prompt: { status, sessionStatus, error },
+      session: { status: sessionStatus },
+    });
+  }
+}
+
+async function environment() {
+  let clock = START;
+  const now = () => new Date(clock);
+  const db = SqliteDb.open(":memory:");
+  await migrate(db);
+  const store = new OrchestraStore(db, { now });
+  const work = new WorkStore(db, { now });
+  const owner: Caller = { id: "alice", tenant: "test", login: "alice@test.local" };
+  const { project } = await store.createProject(owner, { name: "Dispatch", clientProjectId: crypto.randomUUID() });
+  const sand = new FakeSandApi();
+  const makeDispatch = () => new DispatchStore(store, work, sand, { backend: "azure", harness: "omp", now });
+  const dispatch = makeDispatch();
+  const readyItem = async (title: string) => {
+    const item = await work.create(owner, project.id, {
+      title,
+      description: `Task details for ${title}`,
+      priority: 0,
+      clientItemId: crypto.randomUUID(),
+      dependencies: [],
+    });
+    return work.promote(owner, item.id, item.version);
+  };
+  const settings = (overrides: Partial<Omit<DispatchSettingsBody, "expectedVersion">> = {}, expectedVersion = 0): DispatchSettingsBody => ({
+    pickup: "manual",
+    cap: 2,
+    retryLimit: 1,
+    backoffStartMs: 120_000,
+    startLimitMs: 120_000,
+    expectedVersion,
+    ...overrides,
+  });
+  return {
+    db,
+    store,
+    work,
+    owner,
+    project,
+    sand,
+    dispatch,
+    makeDispatch,
+    readyItem,
+    settings,
+    now,
+    advance: (milliseconds: number) => { clock += milliseconds; },
+  };
+}
+
+async function errorCode(promise: Promise<unknown>): Promise<string | null> {
+  try {
+    await promise;
+    return null;
+  } catch (error) {
+    return error instanceof OrchestraError ? error.code : error instanceof Error ? error.message : String(error);
+  }
+}
+
+function dispatchEvent(
+  dispatch: { id: string; sessionId: string | null; promptId: string | null },
+  cursor: number,
+  type: ServiceEvent["type"],
+  errorCode?: string,
+): ServiceEvent {
+  return {
+    cursor,
+    sessionId: dispatch.sessionId!,
+    type,
+    labels: { "orchestra.dispatch": dispatch.id },
+    at: new Date(START + cursor).toISOString(),
+    ...(dispatch.promptId === null ? {} : { promptId: dispatch.promptId }),
+    ...(errorCode === undefined ? {} : { errorCode }),
+  };
+}
+
+function emitDispatchEvent(
+  sand: FakeSandApi,
+  dispatch: { id: string; sessionId: string | null; promptId: string | null },
+  type: ServiceEvent["type"],
+  errorCode?: string,
+): void {
+  const cursor = (sand.feedEvents.at(-1)?.cursor ?? 0) + 1;
+  sand.feedEvents.push(dispatchEvent(dispatch, cursor, type, errorCode));
+}
+
+describe("dispatch on Sand (SQLite)", () => {
+  test("project repositories reach Sand sessions in project order", async () => {
+    const e = await environment();
+    await e.store.addProjectRepo(e.owner, e.project.id, { repo: "https://github.com/acme/first.git", baseBranch: "trunk" });
+    await e.store.addProjectRepo(e.owner, e.project.id, { repo: "https://dev.azure.com/acme/Platform/_git/api" });
+    const item = await e.readyItem("Work with project repositories");
+
+    await e.dispatch.start(e.owner, e.project.id, item.id);
+
+    expect(e.sand.createCalls[0]?.repos).toEqual([
+      { repo: "acme/first", baseBranch: "trunk" },
+      { repo: "dev.azure.com/acme/Platform/api" },
+    ]);
+    await e.db.close();
+  });
+
+  test("one open dispatch per item; labels, request id, first prompt, and requester are persisted", async () => {
+    const e = await environment();
+    const item = await e.readyItem("Build the parser");
+    const dispatch = await e.dispatch.start(e.owner, e.project.id, item.id);
+
+    expect(dispatch.state).toBe("active");
+    expect(dispatch.requestedBy).toBe(e.owner.id);
+    expect(dispatch.runs).toHaveLength(1);
+    expect(e.sand.createCalls).toHaveLength(1);
+    expect(e.sand.createCalls[0]).toMatchObject({
+      clientRequestId: dispatch.id,
+      personId: e.owner.id,
+      title: item.title,
+      prompt: `${item.title}\n\n${item.description}`,
+      labels: {
+        "orchestra.project": e.project.id,
+        "orchestra.item": item.id,
+        "orchestra.dispatch": dispatch.id,
+      },
+    });
+    expect((await e.dispatch.getForItem(e.owner, e.project.id, item.id))?.id).toBe(dispatch.id);
+    expect(await e.dispatch.list(e.owner, e.project.id)).toHaveLength(1);
+    expect(await errorCode(e.dispatch.start(e.owner, e.project.id, item.id))).not.toBeNull();
+    expect(e.sand.createCalls).toHaveLength(1);
+  });
+
+  test("an event consumed while requested is recovered immediately after activation", async () => {
+    const e = await environment();
+    const item = await e.readyItem("Requested event race");
+    e.sand.afterCreate = async (input, made) => {
+      e.sand.setOutcome(made.sessionId, "done");
+      e.sand.feedEvents.push(dispatchEvent({ id: input.dispatchId, ...made }, 1, "prompt.done"));
+      await e.dispatch.consumeEventsOnce();
+    };
+
+    const dispatch = await e.dispatch.start(e.owner, e.project.id, item.id);
+
+    expect(dispatch).toMatchObject({ state: "settled", result: "submitted" });
+    expect(await e.db.get<{ cursor: number }>("SELECT cursor FROM dispatch_event_cursor WHERE id = 1")).toEqual({ cursor: 1 });
+  });
+
+  test("legacy auto pickup settings are treated as manual and retained", async () => {
+    const e = await environment();
+    const item = await e.readyItem("Legacy automatic item");
+    await e.db.run(
+      "INSERT INTO dispatch_settings (project_id, pickup, cap, retry_limit, backoff_start_ms, start_limit_ms, version) VALUES (?, 'auto', 1, 1, 120000, 120000, 1)",
+      e.project.id,
+    );
+
+    expect(await e.dispatch.getSettings(e.owner, e.project.id)).toMatchObject({ pickup: "manual", cap: 1 });
+    await e.dispatch.tick();
+
+    expect(e.sand.createCalls).toHaveLength(0);
+    expect(await e.dispatch.getForItem(e.owner, e.project.id, item.id)).toBeNull();
+    expect(await e.db.get<{ pickup: string }>("SELECT pickup FROM dispatch_settings WHERE project_id = ?", e.project.id)).toEqual({ pickup: "auto" });
+    expect((await e.work.get(e.owner, e.project.id, item.id)).state).toBe("ready");
+    expect((await e.dispatch.start(e.owner, e.project.id, item.id)).state).toBe("active");
+  });
+
+  test("settings reject new automatic pickup", async () => {
+    const e = await environment();
+    expect(await errorCode(e.dispatch.setSettings(e.owner, e.project.id, e.settings({ pickup: "auto" })))).toBe("invalid_input");
+  });
+
+  test("manual dispatch obeys the cap", async () => {
+    const e = await environment();
+    await e.dispatch.setSettings(e.owner, e.project.id, e.settings({ cap: 1 }));
+    const first = await e.readyItem("Capped one");
+    const second = await e.readyItem("Capped two");
+    await e.dispatch.start(e.owner, e.project.id, first.id);
+    expect(await errorCode(e.dispatch.start(e.owner, e.project.id, second.id))).toBe("limit_reached");
+    expect(e.sand.createCalls).toHaveLength(1);
+  });
+
+  test("claim failure stops the created session and settles start_failed", async () => {
+    const e = await environment();
+    const item = await e.readyItem("Race for claim");
+    e.sand.beforeCreate = async () => {
+      const current = await e.work.get(e.owner, e.project.id, item.id);
+      await e.work.claim(e.owner, item.id, { sessionId: "other-session", expectedVersion: current.version });
+    };
+
+    const result = await e.dispatch.start(e.owner, e.project.id, item.id);
+    expect(result.state).toBe("settled");
+    expect(result.result).toBe("start_failed");
+    expect(result.runs[0]?.endCode).toBe("claim_failed");
+    expect(e.sand.stopCalls).toHaveLength(1);
+    expect(e.sand.stopCalls[0]?.sessionId).toBe(result.sessionId!);
+  });
+
+  test("requested past the start limit settles start_failed and leaves the item ready", async () => {
+    const e = await environment();
+    await e.dispatch.setSettings(e.owner, e.project.id, e.settings({ startLimitMs: 30_000 }));
+    const item = await e.readyItem("Start timeout");
+    e.sand.nextCreateError = new Error("temporary network failure");
+    expect((await e.dispatch.start(e.owner, e.project.id, item.id)).state).toBe("requested");
+    e.advance(30_001);
+    await e.dispatch.tick();
+
+    const final = await e.dispatch.getForItem(e.owner, e.project.id, item.id);
+    expect(final?.state).toBe("settled");
+    expect(final?.result).toBe("start_failed");
+    expect((await e.work.get(e.owner, e.project.id, item.id)).state).toBe("ready");
+  });
+
+  test("done submits the work item for review", async () => {
+    const e = await environment();
+    const item = await e.readyItem("Finish report");
+    const active = await e.dispatch.start(e.owner, e.project.id, item.id);
+    emitDispatchEvent(e.sand, active, "prompt.done");
+    await e.dispatch.consumeEventsOnce();
+
+    const settled = await e.dispatch.getForItem(e.owner, e.project.id, item.id);
+    expect(settled?.state).toBe("settled");
+    expect(settled?.result).toBe("submitted");
+    const submitted = await e.work.get(e.owner, e.project.id, item.id);
+    expect(submitted.state).toBe("in_review");
+    expect(submitted.submission).toMatchObject({ kind: "report", ref: active.sessionId });
+  });
+
+  test("failure codes follow the V4 retry and hold table", async () => {
+    const retryable = ["session_timeout", "turn_timeout", "finish_timeout", "sandbox_lost", "boot_timeout", "start_timeout"];
+    for (const code of retryable) {
+      const e = await environment();
+      const item = await e.readyItem(`Retry ${code}`);
+      const active = await e.dispatch.start(e.owner, e.project.id, item.id);
+      emitDispatchEvent(e.sand, active, "prompt.failed", code);
+      await e.dispatch.consumeEventsOnce();
+      const waiting = await e.dispatch.getForItem(e.owner, e.project.id, item.id);
+      expect(waiting?.state).toBe("retry_wait");
+      expect(waiting?.result).toBe(code);
+    }
+    for (const code of ["harness_error", "bad_env", "protocol_mismatch", "unexpected_failure"]) {
+      const e = await environment();
+      const item = await e.readyItem(`Hold ${code}`);
+      const active = await e.dispatch.start(e.owner, e.project.id, item.id);
+      emitDispatchEvent(e.sand, active, "prompt.failed", code);
+      await e.dispatch.consumeEventsOnce();
+      const held = await e.dispatch.getForItem(e.owner, e.project.id, item.id);
+      expect(held?.state).toBe("held");
+      expect(held?.result).toBe(code === "unexpected_failure" ? "unknown" : code);
+    }
+    const cancelled = await environment();
+    const item = await cancelled.readyItem("Canceled failure");
+    const active = await cancelled.dispatch.start(cancelled.owner, cancelled.project.id, item.id);
+    emitDispatchEvent(cancelled.sand, active, "prompt.failed", "cancelled");
+    await cancelled.dispatch.consumeEventsOnce();
+    expect((await cancelled.dispatch.getForItem(cancelled.owner, cancelled.project.id, item.id))?.result).toBe("cancelled");
+  });
+
+  test("retry backoff doubles and exhausted retries hold", async () => {
+    const e = await environment();
+    await e.dispatch.setSettings(e.owner, e.project.id, e.settings({ retryLimit: 2 }));
+    const item = await e.readyItem("Exhaust retry budget");
+    let active = await e.dispatch.start(e.owner, e.project.id, item.id);
+
+    emitDispatchEvent(e.sand, active, "prompt.failed", "sandbox_lost");
+    await e.dispatch.consumeEventsOnce();
+    let dispatch = await e.dispatch.getForItem(e.owner, e.project.id, item.id);
+    expect(Date.parse(dispatch!.nextAt!) - e.now().getTime()).toBe(120_000);
+
+    e.advance(120_000);
+    await e.dispatch.tick();
+    active = (await e.dispatch.getForItem(e.owner, e.project.id, item.id))!;
+    expect(active.state).toBe("active");
+    emitDispatchEvent(e.sand, active, "prompt.failed", "sandbox_lost");
+    await e.dispatch.consumeEventsOnce();
+    dispatch = await e.dispatch.getForItem(e.owner, e.project.id, item.id);
+    expect(Date.parse(dispatch!.nextAt!) - e.now().getTime()).toBe(240_000);
+
+    e.advance(240_000);
+    await e.dispatch.tick();
+    active = (await e.dispatch.getForItem(e.owner, e.project.id, item.id))!;
+    emitDispatchEvent(e.sand, active, "prompt.failed", "sandbox_lost");
+    await e.dispatch.consumeEventsOnce();
+    dispatch = await e.dispatch.getForItem(e.owner, e.project.id, item.id);
+    expect(dispatch?.state).toBe("held");
+    expect(dispatch?.tries).toBe(3);
+    expect(dispatch?.runs).toHaveLength(3);
+  });
+
+  test("held dispatch resumes as a new try; a person can cancel it", async () => {
+    const e = await environment();
+    const item = await e.readyItem("Resume held item");
+    const active = await e.dispatch.start(e.owner, e.project.id, item.id);
+    emitDispatchEvent(e.sand, active, "prompt.failed", "harness_error");
+    await e.dispatch.consumeEventsOnce();
+    const held = await e.dispatch.resume(e.owner, e.project.id, item.id);
+
+    expect(held.state).toBe("active");
+    expect(held.tries).toBe(2);
+    expect(e.sand.createCalls[1]?.clientRequestId).toBe(`${held.id}-2`);
+    const canceled = await e.dispatch.cancel(e.owner, e.project.id, item.id);
+    expect(canceled.state).toBe("settled");
+    expect(canceled.result).toBe("cancelled");
+    expect(e.sand.stopCalls.some((call) => call.sessionId === held.sessionId)).toBe(true);
+    expect((await e.work.get(e.owner, e.project.id, item.id)).state).toBe("ready");
+  });
+
+  test("work cancellation settles the dispatch and interrupts its session", async () => {
+    const e = await environment();
+    const item = await e.readyItem("Cancel running work");
+    const active = await e.dispatch.start(e.owner, e.project.id, item.id);
+    const current = await e.work.get(e.owner, e.project.id, item.id);
+    await e.work.cancel(e.owner, item.id, current.version, "person_cancelled");
+    await e.dispatch.tick();
+
+    const canceled = await e.dispatch.getForItem(e.owner, e.project.id, item.id);
+    expect(canceled?.state).toBe("settled");
+    expect(canceled?.result).toBe("cancelled");
+    expect(e.sand.stopCalls.some((call) => call.sessionId === active.sessionId)).toBe(true);
+    expect((await e.work.get(e.owner, e.project.id, item.id)).state).toBe("cancelled");
+  });
+
+  test("a missing Sand grant makes a held dispatch and a sand_grant card", async () => {
+    const e = await environment();
+    const item = await e.readyItem("Needs Sand grant");
+    e.sand.nextCreateError = new SandApiError(403, "forbidden", "the person did not let the service act for them");
+    const held = await e.dispatch.start(e.owner, e.project.id, item.id);
+
+    expect(held.state).toBe("held");
+    expect(held.result).toBe("no_grant");
+    expect(await e.dispatch.needsYou(e.owner)).toMatchObject([{ kind: "sand_grant", itemId: item.id, dispatchId: held.id }]);
+  });
+
+  test("network errors leave requested or active dispatch state unchanged", async () => {
+    const e = await environment();
+    const requestedItem = await e.readyItem("Network before create");
+    e.sand.nextCreateError = new Error("network unavailable");
+    const requested = await e.dispatch.start(e.owner, e.project.id, requestedItem.id);
+    expect(requested.state).toBe("requested");
+    expect(requested.tries).toBe(0);
+
+    const activeItem = await e.readyItem("Network during poll");
+    const active = await e.dispatch.start(e.owner, e.project.id, activeItem.id);
+    e.sand.nextWaitError = new Error("network unavailable");
+    e.advance(5 * 60_000 + 1);
+    await e.dispatch.consumeEventsOnce();
+    const after = await e.dispatch.getForItem(e.owner, e.project.id, activeItem.id);
+    expect(after?.state).toBe("active");
+    expect(after?.version).toBe(active.version);
+  });
+
+  test("event feed network failures leave even terminal sessions unsettled", async () => {
+    const e = await environment();
+    const item = await e.readyItem("Feed network failure");
+    const active = await e.dispatch.start(e.owner, e.project.id, item.id);
+    e.sand.setOutcome(active.sessionId!, "done");
+    e.sand.nextEventsError = new Error("network unavailable");
+
+    expect(await errorCode(e.dispatch.consumeEventsOnce())).toBe("network unavailable");
+    const after = await e.dispatch.getForItem(e.owner, e.project.id, item.id);
+    expect(after).toMatchObject({ state: "active", version: active.version, runs: [{ endCode: null }] });
+  });
+
+  test("a new store on the same database continues and settles an active session", async () => {
+    const e = await environment();
+    const item = await e.readyItem("Restart recovery");
+    const active = await e.dispatch.start(e.owner, e.project.id, item.id);
+    emitDispatchEvent(e.sand, active, "prompt.done");
+    const restarted = e.makeDispatch();
+    await restarted.consumeEventsOnce();
+
+    expect((await restarted.getForItem(e.owner, e.project.id, item.id))?.result).toBe("submitted");
+    expect((await e.work.get(e.owner, e.project.id, item.id)).state).toBe("in_review");
+  });
+
+  test("an interrupt event settles its active dispatch in one consumer turn", async () => {
+    const e = await environment();
+    const item = await e.readyItem("Feed interruption");
+    const active = await e.dispatch.start(e.owner, e.project.id, item.id);
+    e.sand.feedEvents.push(dispatchEvent(active, 1, "prompt.interrupted"));
+
+    await e.dispatch.consumeEventsOnce();
+
+    const settled = await e.dispatch.getForItem(e.owner, e.project.id, item.id);
+    expect(settled).toMatchObject({ state: "settled", result: "cancelled", runs: [{ endCode: "cancelled" }] });
+  });
+
+  test("session deletion settles cancelled", async () => {
+    const e = await environment();
+    const item = await e.readyItem("Deleted Sand session");
+    const active = await e.dispatch.start(e.owner, e.project.id, item.id);
+    e.sand.feedEvents.push({ ...dispatchEvent(active, 1, "session.deleted"), status: "archived" });
+
+    await e.dispatch.consumeEventsOnce();
+
+    expect((await e.dispatch.getForItem(e.owner, e.project.id, item.id))?.result).toBe("cancelled");
+  });
+
+  test("paused stop stays active, but failed stop without a prompt failure is held unknown", async () => {
+    const e = await environment();
+    const item = await e.readyItem("Stopped Sand session");
+    const active = await e.dispatch.start(e.owner, e.project.id, item.id);
+    e.sand.feedEvents.push({ ...dispatchEvent(active, 1, "session.stopped"), status: "paused" });
+    await e.dispatch.consumeEventsOnce();
+    expect((await e.dispatch.getForItem(e.owner, e.project.id, item.id))?.state).toBe("active");
+
+    e.sand.feedEvents.push({ ...dispatchEvent(active, 2, "session.stopped"), status: "failed" });
+    await e.dispatch.consumeEventsOnce();
+
+    expect((await e.dispatch.getForItem(e.owner, e.project.id, item.id))?.state).toBe("held");
+    expect((await e.dispatch.getForItem(e.owner, e.project.id, item.id))?.result).toBe("unknown");
+  });
+
+  test("a restarted store resumes from the saved feed cursor", async () => {
+    const e = await environment();
+    const item = await e.readyItem("Feed restart");
+    const active = await e.dispatch.start(e.owner, e.project.id, item.id);
+    e.sand.feedEvents.push(dispatchEvent(active, 10, "prompt.started"));
+    await e.dispatch.consumeEventsOnce();
+
+    const restarted = e.makeDispatch();
+    e.sand.feedEvents.push(dispatchEvent(active, 11, "prompt.done"));
+    await restarted.consumeEventsOnce();
+
+    expect(e.sand.eventCalls.at(-1)).toMatchObject({ after: 10, label: "" });
+    expect((await restarted.getForItem(e.owner, e.project.id, item.id))?.result).toBe("submitted");
+  });
+
+  test("duplicate feed events do not settle a dispatch twice", async () => {
+    const e = await environment();
+    const item = await e.readyItem("Duplicate event");
+    const active = await e.dispatch.start(e.owner, e.project.id, item.id);
+    const duplicate = dispatchEvent(active, 1, "prompt.canceled");
+    e.sand.feedEvents.push(duplicate, structuredClone(duplicate));
+
+    await e.dispatch.consumeEventsOnce();
+
+    const settled = await e.dispatch.getForItem(e.owner, e.project.id, item.id);
+    expect(settled?.version).toBe(active.version + 1);
+    expect(settled?.runs[0]?.endCode).toBe("cancelled");
+  });
+
+  test("events from an old try only advance the cursor", async () => {
+    const e = await environment();
+    const item = await e.readyItem("Stale try event");
+    const first = await e.dispatch.start(e.owner, e.project.id, item.id);
+    emitDispatchEvent(e.sand, first, "prompt.failed", "sandbox_lost");
+    await e.dispatch.consumeEventsOnce();
+    e.advance(120_000);
+    await e.dispatch.tick();
+    const second = (await e.dispatch.getForItem(e.owner, e.project.id, item.id))!;
+    expect(second.tries).toBe(2);
+
+    e.sand.feedEvents.push(dispatchEvent(first, 2, "prompt.failed", "bad_env"));
+    await e.dispatch.consumeEventsOnce();
+
+    const unchanged = (await e.dispatch.getForItem(e.owner, e.project.id, item.id))!;
+    expect(unchanged).toMatchObject({ state: "active", tries: 2, sessionId: second.sessionId });
+    expect(unchanged.runs[1]?.endCode).toBeNull();
+  });
+
+  test("cursor expiration polls active dispatches before advancing to Sand's newest cursor", async () => {
+    const e = await environment();
+    const item = await e.readyItem("Expired event cursor");
+    const active = await e.dispatch.start(e.owner, e.project.id, item.id);
+    e.sand.nextWaitError = new Error("temporary poll failure");
+    e.sand.nextEventsError = new SandApiError(410, "cursor_expired", "event cursor expired", 50);
+
+    expect(await errorCode(e.dispatch.consumeEventsOnce())).toBe("Sand event cursor recovery poll was incomplete");
+    expect(await e.db.get<{ cursor: number }>("SELECT cursor FROM dispatch_event_cursor WHERE id = 1")).toEqual({ cursor: 0 });
+    expect((await e.dispatch.getForItem(e.owner, e.project.id, item.id))?.state).toBe("active");
+
+    e.sand.setOutcome(active.sessionId!, "done");
+    e.sand.nextEventsError = new SandApiError(410, "cursor_expired", "event cursor expired", 50);
+    await e.dispatch.consumeEventsOnce();
+
+    expect((await e.dispatch.getForItem(e.owner, e.project.id, item.id))?.result).toBe("submitted");
+    expect(await e.db.get<{ cursor: number }>("SELECT cursor FROM dispatch_event_cursor WHERE id = 1")).toEqual({ cursor: 50 });
+  });
+
+  test("unseen active sessions use the five-minute poll fallback", async () => {
+    const e = await environment();
+    const item = await e.readyItem("Unseen feed session");
+    const active = await e.dispatch.start(e.owner, e.project.id, item.id);
+    e.sand.setOutcome(active.sessionId!, "done");
+    e.advance(5 * 60_000 + 1);
+
+    await e.dispatch.consumeEventsOnce();
+
+    expect((await e.dispatch.getForItem(e.owner, e.project.id, item.id))?.result).toBe("submitted");
+  });
+
+  test("feed-visible active sessions still receive the five-minute fallback poll", async () => {
+    const e = await environment();
+    const item = await e.readyItem("Visible feed session fallback");
+    const active = await e.dispatch.start(e.owner, e.project.id, item.id);
+    e.sand.feedEvents.push(dispatchEvent(active, 1, "prompt.started"));
+    await e.dispatch.consumeEventsOnce();
+    e.sand.setOutcome(active.sessionId!, "done");
+    e.advance(5 * 60_000 + 1);
+
+    await e.dispatch.consumeEventsOnce();
+
+    expect((await e.dispatch.getForItem(e.owner, e.project.id, item.id))?.result).toBe("submitted");
+  });
+
+  test("HTTP adapter uses explicit session calls and an app-only event feed", async () => {
+    const requests: { url: string; method: string; authorization: string | null; onBehalfOf: string | null; body: string }[] = [];
+    let firstRequestId = "";
+    let expireEvents = false;
+    const fakeFetch = async (url: string, init: RequestInit) => {
+      const headers = new Headers(init.headers);
+      const request = {
+        url,
+        method: init.method ?? "GET",
+        authorization: headers.get("authorization"),
+        onBehalfOf: headers.get("x-sand-on-behalf-of"),
+        body: typeof init.body === "string" ? init.body : "",
+      };
+      requests.push(request);
+      const path = new URL(url).pathname;
+      if (path === "/v1/repositories/check") {
+        return Response.json({ repo: "acme/api", host: "github.com", login: "ok", reachable: true, defaultBranch: "main" });
+      }
+      if (path === "/v1/events") {
+        if (expireEvents) return Response.json({ error: { code: "cursor_expired", message: "expired" }, cursor: 91 }, { status: 410 });
+        const after = Number(new URL(url).searchParams.get("after"));
+        return Response.json({ events: [], cursor: after, more: false });
+      }
+      if (request.method === "POST" && path === "/v1/sessions") {
+        firstRequestId = (JSON.parse(request.body) as { clientRequestId: string }).clientRequestId;
+        return Response.json({ session: { id: "session-1" } }, { status: 201 });
+      }
+      if (request.method === "GET" && path === "/v1/sessions/session-1") {
+        return Response.json({ session: { status: "starting" }, queue: [{ id: "prompt-1", clientRequestId: `${firstRequestId}:first` }] });
+      }
+      if (path.endsWith("/prompts/prompt-1/wait")) {
+        return Response.json({ status: "running", prompt: { error: null }, sessionStatus: "running" });
+      }
+      if (path.endsWith("/interrupt")) return Response.json({ commandId: "command-1" });
+      return Response.json({ error: { code: "not_found", message: "not found" } }, { status: 404 });
+    };
+    const api = new HttpSandApi({
+      baseUrl: "https://sand.example.test",
+      tokenProvider: { getToken: async () => "test-token" },
+      fetch: fakeFetch,
+    });
+    const input: CreateSandSessionInput = {
+      personId: "person-1", clientRequestId: "dispatch-1", projectId: "project-1", itemId: "item-1", dispatchId: "dispatch-1",
+      title: "Task", prompt: "Task\n\nDetails", backend: "azure", harness: "omp",
+      labels: { "orchestra.project": "project-1", "orchestra.item": "item-1", "orchestra.dispatch": "dispatch-1" },
+      repos: [{ repo: "acme/api", baseBranch: "trunk" }, { repo: "dev.azure.com/acme/Platform/api" }],
+    };
+    const created = await api.createSession(input);
+    expect(created).toEqual({ sessionId: "session-1", promptId: "prompt-1" });
+    expect(JSON.parse(requests[0]!.body)).toMatchObject({
+      clientRequestId: "dispatch-1",
+      prompt: "Task\n\nDetails",
+      sandbox: { new: { name: "orch-dispatch-1-t1" } },
+      labels: input.labels,
+      repos: input.repos,
+    });
+    expect((await api.getSessionState("person-1", created.sessionId)).status).toBe("starting");
+    expect((await api.waitPrompt("person-1", created.sessionId, created.promptId)).status).toBe("running");
+    await api.stopSession("person-1", created.sessionId, "stop-dispatch-1");
+    expect(await api.events(12, "orchestra.dispatch=dispatch-1", 7)).toEqual({ events: [], cursor: 12, more: false });
+    expect(await api.events(13, "", 0)).toEqual({ events: [], cursor: 13, more: false });
+    expireEvents = true;
+    let expired: unknown;
+    try { await api.events(12, "orchestra.dispatch=dispatch-1", 7); } catch (error) { expired = error; }
+    expect(expired).toBeInstanceOf(SandApiError);
+    expect((expired as SandApiError).cursor).toBe(91);
+    expect(await api.checkRepo("person-1", "acme/api")).toEqual({
+      repo: "acme/api", host: "github.com", login: "ok", reachable: true, defaultBranch: "main",
+    });
+
+    expect(requests[0]?.authorization).toBe("Bearer test-token");
+    expect(requests[0]?.onBehalfOf).toBe("person-1");
+    expect(JSON.parse(requests[0]!.body)).toMatchObject({
+      clientRequestId: "dispatch-1",
+      prompt: "Task\n\nDetails",
+      sandbox: { new: { name: "orch-dispatch-1-t1" } },
+      labels: input.labels,
+    });
+    expect(requests.map((request) => `${request.method} ${new URL(request.url).pathname}`)).toEqual([
+      "POST /v1/sessions",
+      "GET /v1/sessions/session-1",
+      "GET /v1/sessions/session-1",
+      "GET /v1/sessions/session-1/prompts/prompt-1/wait",
+      "POST /v1/sessions/session-1/interrupt",
+      "GET /v1/events",
+      "GET /v1/events",
+      "GET /v1/events",
+      "GET /v1/repositories/check",
+    ]);
+    expect(requests[5]?.authorization).toBe("Bearer test-token");
+    expect(requests[5]?.onBehalfOf).toBeNull();
+    expect(new URL(requests[5]!.url).searchParams.get("after")).toBe("12");
+    expect(new URL(requests[5]!.url).searchParams.get("label")).toBe("orchestra.dispatch=dispatch-1");
+    expect(new URL(requests[5]!.url).searchParams.get("wait")).toBe("7");
+    expect(requests[6]?.onBehalfOf).toBeNull();
+    expect(new URL(requests[6]!.url).searchParams.has("label")).toBe(false);
+    expect(requests[7]?.onBehalfOf).toBeNull();
+    expect(requests[8]?.authorization).toBe("Bearer test-token");
+    expect(requests[8]?.onBehalfOf).toBe("person-1");
+    expect(new URL(requests[8]!.url).searchParams.get("repo")).toBe("acme/api");
+  });
+  test("HTTP routes expose settings, start, list, resume, cancel, and item lookup", async () => {
+    const e = await environment();
+    const item = await e.readyItem("HTTP dispatch");
+    const app = createApp({
+      store: e.store,
+      work: e.work,
+      dispatch: e.dispatch,
+      auth: { mode: "dev", authenticate: async () => e.owner },
+      webConfig: { mode: "dev" },
+    });
+    const call = (method: string, path: string, value?: unknown) => app(new Request(`http://orchestra.test${path}`, {
+      method,
+      headers: { authorization: "Bearer test", ...(value === undefined ? {} : { "content-type": "application/json" }) },
+      ...(value === undefined ? {} : { body: JSON.stringify(value) }),
+    }));
+    const settingsPath = `/v1/projects/${e.project.id}/settings/dispatch`;
+    expect((await (await call("GET", settingsPath)).json() as { pickup: string }).pickup).toBe("manual");
+    expect((await call("PUT", settingsPath, e.settings())).status).toBe(200);
+    const refusedAuto = await call("PUT", settingsPath, e.settings({ pickup: "auto" }));
+    expect(refusedAuto.status).toBe(400);
+    expect(await refusedAuto.json()).toMatchObject({ error: { code: "invalid_input", message: "automatic pickup is no longer supported; use manual" } });
+    const startPath = `/v1/projects/${e.project.id}/work/${item.id}/dispatch`;
+    const startedResponse = await call("POST", startPath, {});
+    expect(startedResponse.status).toBe(201);
+    const started = await startedResponse.json() as { id: string; sessionId: string; state: string };
+    expect(started.state).toBe("active");
+    expect((await call("GET", startPath)).status).toBe(200);
+    expect((await (await call("GET", `/v1/projects/${e.project.id}/dispatches`)).json() as { items: unknown[] }).items).toHaveLength(1);
+
+    const active = (await e.dispatch.getForItem(e.owner, e.project.id, item.id))!;
+    emitDispatchEvent(e.sand, active, "prompt.failed", "harness_error");
+    await e.dispatch.consumeEventsOnce();
+    expect((await (await call("POST", `${startPath}/resume`, {})).json() as { state: string }).state).toBe("active");
+    expect((await (await call("POST", `${startPath}/cancel`, {})).json() as { result: string }).result).toBe("cancelled");
+  });
+});

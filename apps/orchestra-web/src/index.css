@@ -1,0 +1,14 @@
+@import "tailwindcss";
+/* The shared theme of the web apps (the same tokens as sand-web). */
+@import "@orchestra/ui-session/tokens.css";
+
+/* The primitives of @orchestra/ui-session are outside this app: Tailwind gets their classes from there. */
+@source "../../../packages/ui-session/src";
+
+@media (pointer: coarse) {
+  input,
+  select,
+  textarea {
+    font-size: 16px !important;
+  }
+}

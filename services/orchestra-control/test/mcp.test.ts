@@ -1,0 +1,283 @@
+import { describe, expect, test } from "bun:test";
+import { createLocalJWKSet, exportJWK, generateKeyPair, SignJWT } from "jose";
+import { EntraAuth, SAND_RELAY_ROLE } from "../src/auth.ts";
+import { createApp } from "../src/app.ts";
+import { parseSettings } from "../src/config.ts";
+import { SqliteDb } from "../src/db.ts";
+import { migrate } from "../src/schema.ts";
+import { OrchestraStore } from "../src/store.ts";
+import { environment, RELAY_AUDIENCE, SAND_APP, TENANT } from "./relay-fixture.ts";
+
+const ok = (reply: { status: number; body: any }) => {
+  expect(reply.status).toBe(200);
+  expect(reply.body.error).toBeUndefined();
+  expect(reply.body.result.isError).toBeUndefined();
+  return reply.body.result.structuredContent;
+};
+const toolError = (reply: { status: number; body: any }) => {
+  expect(reply.status).toBe(200);
+  expect(reply.body.result.isError).toBe(true);
+  return reply.body.result.structuredContent.code as string;
+};
+
+describe("agent tools over the Sand relay", () => {
+  test("initialize, notifications, ping, methods and tools/list for each kind", async () => {
+    const e = await environment();
+    try {
+      const { thread, session } = await e.createThread("mcp-thread-0001");
+      const init = await e.mcp(session, { jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-03-26", capabilities: {}, clientInfo: { name: "t", version: "1" } } });
+      expect(init.status).toBe(200);
+      expect(init.body.result).toMatchObject({ protocolVersion: "2025-03-26", capabilities: { tools: { listChanged: false } }, serverInfo: { name: "orchestra" } });
+      const unknownVersion = await e.mcp(session, { jsonrpc: "2.0", id: 2, method: "initialize", params: { protocolVersion: "1999-01-01" } });
+      expect(unknownVersion.body.result.protocolVersion).toBe("2025-06-18");
+      const notified = await e.mcp(session, { jsonrpc: "2.0", method: "notifications/initialized" });
+      expect(notified.status).toBe(202);
+      expect((await e.mcp(session, { jsonrpc: "2.0", id: 3, method: "ping" })).body.result).toEqual({});
+      expect((await e.mcp(session, { jsonrpc: "2.0", id: 4, method: "resources/list" })).body.error.code).toBe(-32601);
+      expect((await e.mcp(session, [{ jsonrpc: "2.0", id: 5, method: "ping" }])).status).toBe(400);
+      expect((await e.mcp(session, null, { method: "GET" })).status).toBe(405);
+      expect((await e.tool(session, "no_such_tool", {})).body.error.code).toBe(-32602);
+
+      const leadTools = (await e.mcp(session, { jsonrpc: "2.0", id: 6, method: "tools/list" })).body.result.tools;
+      expect(leadTools.map((tool: { name: string }) => tool.name)).toEqual([
+        "work_create", "work_update", "work_comment", "work_get", "memory_add", "lead_delegate", "lead_steer", "lead_delegation_get", "thread_rename",
+      ]);
+      const create = leadTools.find((tool: { name: string }) => tool.name === "work_create");
+      expect(create.inputSchema).toMatchObject({ type: "object", additionalProperties: false });
+      expect(create.inputSchema.required).toEqual(["clientId", "title"]);
+
+      const delegation = ok(await e.tool(session, "lead_delegate", { clientId: "delegate-0001", title: "Child task", prompt: "Do the child task." }));
+      await e.lead.tick();
+      const child = e.sand.sessionWith("orchestra.delegation", delegation.id);
+      expect(child.labels["orchestra.thread"]).toBe(thread.id);
+      const childTools = (await e.mcp(child, { jsonrpc: "2.0", id: 7, method: "tools/list" })).body.result.tools;
+      expect(childTools.map((tool: { name: string }) => tool.name)).toEqual(["work_create", "work_update", "work_comment", "work_get", "memory_add"]);
+
+      const item = await e.readyItem("dispatch-item-0001");
+      await e.dispatch.start(e.owner, e.project.id, item.id);
+      const dispatched = e.sand.sessionWith("orchestra.item", item.id);
+      const dispatchTools = (await e.mcp(dispatched, { jsonrpc: "2.0", id: 8, method: "tools/list" })).body.result.tools;
+      expect(dispatchTools.map((tool: { name: string }) => tool.name)).toEqual(["work_create", "work_update", "work_comment", "work_get", "memory_add"]);
+    } finally {
+      await e.close();
+    }
+  });
+
+  test("each lead tool, with lead limits", async () => {
+    const e = await environment();
+    try {
+      const { thread, session } = await e.createThread("mcp-thread-0002");
+      const proposed = ok(await e.tool(session, "work_create", { clientId: "create-0001", title: "Follow-up" }));
+      expect(proposed).toMatchObject({ title: "Follow-up", state: "proposed" });
+      expect(toolError(await e.tool(session, "work_create", { clientId: "create-0002", title: "Claim it", status: "in_work" }))).toBe("forbidden");
+
+      const current = ok(await e.tool(session, "work_get", { itemId: thread.workItemId }));
+      expect(current.id).toBe(thread.workItemId);
+      const renamed = ok(await e.tool(session, "work_update", { clientId: "update-0001", itemId: thread.workItemId, expectedVersion: current.version, title: "New title" }));
+      expect(renamed).toMatchObject({ title: "New title", version: current.version + 1 });
+      expect(toolError(await e.tool(session, "work_update", { clientId: "update-0002", itemId: thread.workItemId, expectedVersion: current.version, title: "Stale" }))).toBe("version_conflict");
+      expect(toolError(await e.tool(session, "work_update", { clientId: "update-0003", itemId: thread.workItemId, expectedVersion: 1 }))).toBe("invalid_input");
+
+      const comment = ok(await e.tool(session, "work_comment", { clientId: "comment-0001", itemId: thread.workItemId, text: "Progress note." }));
+      expect(comment).toMatchObject({ itemId: thread.workItemId, text: "Progress note.", sessionId: session.sessionId });
+      ok(await e.tool(session, "work_comment", { clientId: "comment-0002", itemId: proposed.id, text: "On my own item." }));
+      const other = await e.readyItem("not-linked-0001");
+      expect(toolError(await e.tool(session, "work_comment", { clientId: "comment-0006", itemId: other.id, text: "Not linked." }))).toBe("forbidden");
+      expect(toolError(await e.tool(session, "work_update", { clientId: "update-0004", itemId: other.id, expectedVersion: other.version, title: "No" }))).toBe("forbidden");
+      const memory = ok(await e.tool(session, "memory_add", { clientId: "memory-0001", text: "The build uses bun." }));
+      expect(memory).toMatchObject({ text: "The build uses bun." });
+      expect(toolError(await e.tool(session, "memory_add", { clientId: "memory-0002", text: `token ghp_${"x".repeat(36)}` }))).toBe("secret_detected");
+
+      const titled = ok(await e.tool(session, "thread_rename", { clientId: "rename-0001", title: "Renamed thread" }));
+      expect(titled).toMatchObject({ id: thread.id, title: "Renamed thread" });
+
+      const delegation = ok(await e.tool(session, "lead_delegate", { clientId: "delegate-0002", title: "Child", prompt: "Child brief." }));
+      expect(delegation).toMatchObject({ threadId: thread.id, title: "Child" });
+      await e.lead.tick();
+      const detail = ok(await e.tool(session, "lead_delegation_get", { delegationId: delegation.id }));
+      expect(detail).toMatchObject({ id: delegation.id, state: "running", prompt: "Child brief." });
+      const steered = ok(await e.tool(session, "lead_steer", { clientId: "steer-0001", delegationId: delegation.id, text: "Also add tests." }));
+      expect(steered).toMatchObject({ delegationId: delegation.id });
+      // The lead may comment on the item of its child.
+      ok(await e.tool(session, "work_comment", { clientId: "comment-0003", itemId: delegation.workItemId, text: "Child note." }));
+      expect(toolError(await e.tool(session, "lead_delegation_get", { delegationId: "ld_unknown" }))).toBe("not_found");
+    } finally {
+      await e.close();
+    }
+  });
+
+  test("child and dispatch tools; a child cannot use lead tools", async () => {
+    const e = await environment();
+    try {
+      const { session } = await e.createThread("mcp-thread-0003");
+      const delegation = ok(await e.tool(session, "lead_delegate", { clientId: "delegate-0003", title: "Child", prompt: "Child brief." }));
+      await e.lead.tick();
+      const child = e.sand.sessionWith("orchestra.delegation", delegation.id);
+      expect(toolError(await e.tool(child, "lead_delegate", { clientId: "delegate-0004", title: "Grandchild", prompt: "No." }))).toBe("forbidden");
+      expect(toolError(await e.tool(child, "thread_rename", { clientId: "rename-0002", title: "No" }))).toBe("forbidden");
+      expect(toolError(await e.tool(child, "lead_steer", { clientId: "steer-0002", delegationId: delegation.id, text: "No" }))).toBe("forbidden");
+      ok(await e.tool(child, "work_comment", { clientId: "comment-0004", itemId: delegation.workItemId, text: "Child at work." }));
+      const claimed = ok(await e.tool(child, "work_create", { clientId: "create-0003", title: "Split-off", status: "in_work" }));
+      expect(claimed.item).toMatchObject({ state: "in_work", claimHolder: child.sessionId });
+
+      const item = await e.readyItem("dispatch-item-0002");
+      await e.dispatch.start(e.owner, e.project.id, item.id);
+      const dispatched = e.sand.sessionWith("orchestra.item", item.id);
+      const got = ok(await e.tool(dispatched, "work_get", { itemId: item.id }));
+      expect(got.state).toBe("in_work");
+      ok(await e.tool(dispatched, "work_comment", { clientId: "comment-0005", itemId: item.id, text: "Dispatch note." }));
+      ok(await e.tool(dispatched, "memory_add", { clientId: "memory-0003", text: "Dispatch memory." }));
+      expect(toolError(await e.tool(dispatched, "lead_delegation_get", { delegationId: delegation.id }))).toBe("forbidden");
+    } finally {
+      await e.close();
+    }
+  });
+
+  test("a retry with the same clientId returns the stored result; other arguments are a conflict", async () => {
+    const e = await environment();
+    try {
+      const { session } = await e.createThread("mcp-thread-0004");
+      const first = ok(await e.tool(session, "work_create", { clientId: "retry-0001", title: "Once" }));
+      const again = ok(await e.tool(session, "work_create", { clientId: "retry-0001", title: "Once" }));
+      expect(again).toEqual(first);
+      const parallel = await Promise.all([1, 2, 3].map(() => e.tool(session, "memory_add", { clientId: "retry-0002", text: "Same entry." })));
+      const ids = new Set(parallel.map((reply) => ok(reply).id));
+      expect(ids.size).toBe(1);
+      expect(toolError(await e.tool(session, "work_create", { clientId: "retry-0001", title: "Other" }))).toBe("conflict");
+      expect(toolError(await e.tool(session, "memory_add", { clientId: "retry-0001", text: "Other tool" }))).toBe("conflict");
+      const items = await e.db.all<{ id: string }>("SELECT id FROM work_items WHERE title = 'Once'");
+      expect(items).toHaveLength(1);
+      expect(toolError(await e.tool(session, "work_create", { title: "No client id" }))).toBe("invalid_input");
+      expect(toolError(await e.tool(session, "work_create", { clientId: "x", title: "Short id" }))).toBe("invalid_input");
+    } finally {
+      await e.close();
+    }
+  });
+
+  test("revoked and expired capabilities are refused", async () => {
+    const e = await environment();
+    try {
+      const { thread, session } = await e.createThread("mcp-thread-0005");
+      const delegation = ok(await e.tool(session, "lead_delegate", { clientId: "delegate-0005", title: "Child", prompt: "Child brief." }));
+      await e.lead.tick();
+      const child = e.sand.sessionWith("orchestra.delegation", delegation.id);
+      ok(await e.tool(child, "work_get", { itemId: delegation.workItemId }));
+      expect((await e.call("POST", `/v1/lead/delegations/${delegation.id}/stop`, "alice", {})).status).toBe(200);
+      const stopped = await e.tool(child, "work_get", { itemId: delegation.workItemId });
+      expect(stopped.status).toBe(403);
+      expect(stopped.body.error.data.code).toBe("revoked");
+
+      // A child capability has a fixed TTL.
+      const second = ok(await e.tool(session, "lead_delegate", { clientId: "delegate-0006", title: "Child 2", prompt: "Brief 2." }));
+      await e.lead.tick();
+      const child2 = e.sand.sessionWith("orchestra.delegation", second.id);
+      ok(await e.tool(child2, "work_get", { itemId: second.workItemId }));
+      e.advance(13 * 60 * 60_000);
+      // The lead renews on use; the child does not.
+      ok(await e.tool(session, "work_get", { itemId: thread.workItemId }));
+      expect((await e.tool(child2, "work_get", { itemId: second.workItemId })).body.error.data.code).toBe("expired");
+
+      expect((await e.call("POST", `/v1/lead/threads/${thread.id}/archive`, "alice", {})).status).toBe(200);
+      const archived = await e.tool(session, "work_get", { itemId: thread.workItemId });
+      expect(archived.status).toBe(403);
+      expect(archived.body.error.data.code).toBe("revoked");
+    } finally {
+      await e.close();
+    }
+  });
+
+  test("Sand session events revoke the pinned capability; a paused lead keeps it", async () => {
+    const e = await environment();
+    try {
+      const { thread, session } = await e.createThread("mcp-thread-0006");
+      e.sand.emit(session.sessionId, session.labels, "session.stopped", "paused");
+      await e.dispatch.consumeEventsOnce();
+      ok(await e.tool(session, "work_get", { itemId: thread.workItemId }));
+
+      const item = await e.readyItem("dispatch-item-0003");
+      await e.dispatch.start(e.owner, e.project.id, item.id);
+      const dispatched = e.sand.sessionWith("orchestra.item", item.id);
+      ok(await e.tool(dispatched, "work_get", { itemId: item.id }));
+      e.sand.emit(dispatched.sessionId, dispatched.labels, "sandbox.lost");
+      await e.dispatch.consumeEventsOnce();
+      expect((await e.tool(dispatched, "work_get", { itemId: item.id })).body.error.data.code).toBe("revoked");
+
+      e.sand.emit(session.sessionId, session.labels, "session.deleted");
+      await e.dispatch.consumeEventsOnce();
+      expect((await e.tool(session, "work_get", { itemId: thread.workItemId })).body.error.data.code).toBe("revoked");
+    } finally {
+      await e.close();
+    }
+  });
+
+  test("the relay token, the labels, the person and the session are checked", async () => {
+    const e = await environment();
+    try {
+      const { thread, session } = await e.createThread("mcp-thread-0007");
+      const get = (headers: Record<string, unknown>) => e.tool(session, "work_get", { itemId: thread.workItemId }, headers);
+      expect((await get({ token: await e.sign({}, { audience: "api://other-app" }) })).status).toBe(401);
+      expect((await get({ token: await e.sign({ azp: "44444444-4444-4444-4444-444444444444" }) })).status).toBe(401);
+      expect((await get({ token: await e.sign({ azp: undefined, appid: SAND_APP }) })).status).toBe(200);
+      expect((await get({ token: await e.sign({ roles: ["Other.Role"] }) })).status).toBe(401);
+      expect((await get({ token: await e.sign({ idtyp: "user" }) })).status).toBe(401);
+      expect((await get({ token: await e.sign({ tid: "55555555-5555-5555-5555-555555555555" }) })).status).toBe(401);
+      expect((await get({ token: await e.sign({}, { issuer: "https://login.microsoftonline.com/55555555-5555-5555-5555-555555555555/v2.0" }) })).status).toBe(401);
+      expect((await get({ token: "dev:alice" })).status).toBe(401);
+
+      const missing = await get({ labels: null });
+      expect(missing.status).toBe(403);
+      expect(missing.body.error.data.code).toBe("missing_labels");
+      expect((await get({ labels: JSON.stringify({ "orchestra.project": e.project.id }) })).body.error.data.code).toBe("missing_labels");
+      expect((await get({ labels: "not json" })).body.error.data.code).toBe("missing_labels");
+      expect((await get({ labels: JSON.stringify({ ...session.labels, "orchestra.thread": "lt_unknown" }) })).body.error.data.code).toBe("no_capability");
+      expect((await get({ user: "bob" })).body.error.data.code).toBe("wrong_person");
+      expect((await get({ session: "sand-session-other" })).body.error.data.code).toBe("wrong_session");
+      expect((await get({ user: "mallory" })).status).toBe(403);
+
+      ok(await get({}));
+      e.allowed.delete("alice");
+      const removed = await get({});
+      expect(removed.status).toBe(403);
+      expect(removed.body.error.data.code).toBe("forbidden");
+    } finally {
+      await e.close();
+    }
+  });
+
+  test("the endpoint is off without relay settings", async () => {
+    const e = await environment({ relay: false });
+    try {
+      const { session } = await e.createThread("mcp-thread-0008");
+      expect((await e.mcp(session, { jsonrpc: "2.0", id: 1, method: "ping" })).status).toBe(404);
+    } finally {
+      await e.close();
+    }
+    expect(parseSettings({ ORCHESTRA_DEV_AUTH: "1" }).relay).toBeNull();
+    expect(() => parseSettings({ ORCHESTRA_DEV_AUTH: "1", ORCHESTRA_SAND_RELAY_AUDIENCE: RELAY_AUDIENCE })).toThrow();
+    expect(() => parseSettings({ ORCHESTRA_DEV_AUTH: "1", ORCHESTRA_SAND_RELAY_AUDIENCE: RELAY_AUDIENCE, ORCHESTRA_SAND_RELAY_CALLER: SAND_APP })).toThrow();
+    expect(parseSettings({
+      ORCHESTRA_ENTRA_TENANT_ID: TENANT, ORCHESTRA_ENTRA_CLIENT_ID: "66666666-6666-6666-6666-666666666666",
+      ORCHESTRA_ALLOWED_USERS: JSON.stringify(["77777777-7777-7777-7777-777777777777"]),
+      ORCHESTRA_SAND_RELAY_AUDIENCE: RELAY_AUDIENCE, ORCHESTRA_SAND_RELAY_CALLER: SAND_APP,
+    }).relay).toEqual({ tenantId: TENANT, audience: RELAY_AUDIENCE, callerAppId: SAND_APP });
+  });
+
+  test("a relay token is refused on /v1, also when its audience is the Orchestra app", async () => {
+    const { publicKey, privateKey } = await generateKeyPair("RS256");
+    const jwk = { ...(await exportJWK(publicKey)), kid: "k", alg: "RS256" };
+    const orchestraApp = "66666666-6666-6666-6666-666666666666";
+    const person = "77777777-7777-7777-7777-777777777777";
+    const db = SqliteDb.open(":memory:");
+    await migrate(db);
+    const auth = new EntraAuth({ tenantId: TENANT, clientId: orchestraApp, scope: "user_impersonation" }, new Set([person]), createLocalJWKSet({ keys: [jwk] }));
+    const handle = createApp({ store: new OrchestraStore(db), auth, webConfig: { mode: "dev" } });
+    const relayToken = await new SignJWT({ tid: TENANT, azp: SAND_APP, idtyp: "app", roles: [SAND_RELAY_ROLE], oid: person })
+      .setProtectedHeader({ alg: "RS256", kid: "k" })
+      .setIssuer(`https://login.microsoftonline.com/${TENANT}/v2.0`)
+      .setAudience(`api://${orchestraApp}`)
+      .setIssuedAt().setExpirationTime("1h").sign(privateKey);
+    const response = await handle(new Request("http://localhost/v1/me", { headers: { authorization: `Bearer ${relayToken}`, "x-sand-user": person } }));
+    expect(response.status).toBe(401);
+    db.close();
+  });
+});

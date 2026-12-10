@@ -1,0 +1,65 @@
+import { z } from "zod";
+
+export const DISPATCH_STATES = ["requested", "active", "retry_wait", "held", "settled"] as const;
+export const DispatchState = z.enum(DISPATCH_STATES);
+export type DispatchState = z.infer<typeof DispatchState>;
+
+export const DispatchRun = z.object({
+  try: z.number().int().positive(),
+  sessionId: z.string(),
+  startedAt: z.string().datetime(),
+  endedAt: z.string().datetime().nullable(),
+  endCode: z.string().nullable(),
+});
+export type DispatchRun = z.infer<typeof DispatchRun>;
+
+export const Dispatch = z.object({
+  id: z.string(),
+  projectId: z.string(),
+  itemId: z.string(),
+  title: z.string(),
+  state: DispatchState,
+  result: z.string().nullable(),
+  tries: z.number().int().nonnegative(),
+  nextAt: z.string().datetime().nullable(),
+  sessionId: z.string().nullable(),
+  promptId: z.string().nullable(),
+  requestedBy: z.string(),
+  createdAt: z.string().datetime(),
+  updatedAt: z.string().datetime(),
+  version: z.number().int().positive(),
+});
+export type Dispatch = z.infer<typeof Dispatch>;
+
+export const DispatchDetail = Dispatch.extend({ runs: z.array(DispatchRun) });
+export type DispatchDetail = z.infer<typeof DispatchDetail>;
+export const DispatchList = z.object({ items: z.array(Dispatch) });
+export type DispatchList = z.infer<typeof DispatchList>;
+export const DispatchItemResult = DispatchDetail.nullable();
+export type DispatchItemResult = z.infer<typeof DispatchItemResult>;
+
+export const DispatchSettings = z.object({
+  pickup: z.literal("manual"),
+  cap: z.number().int().min(1).max(10),
+  retryLimit: z.number().int().min(0).max(10),
+  backoffStartMs: z.number().int().min(30_000).max(3_600_000),
+  startLimitMs: z.number().int().min(30_000).max(600_000),
+  version: z.number().int().nonnegative(),
+});
+export type DispatchSettings = z.infer<typeof DispatchSettings>;
+
+export const DispatchSettingsBody = z.strictObject({
+  pickup: z.enum(["auto", "manual"]),
+  cap: z.number().int().min(1).max(10),
+  retryLimit: z.number().int().min(0).max(10),
+  backoffStartMs: z.number().int().min(30_000).max(3_600_000),
+  startLimitMs: z.number().int().min(30_000).max(600_000),
+  expectedVersion: z.number().int().nonnegative(),
+});
+export type DispatchSettingsBody = z.infer<typeof DispatchSettingsBody>;
+
+export const DispatchListQuery = z.object({ state: DispatchState.optional() });
+export type DispatchListQuery = z.infer<typeof DispatchListQuery>;
+
+export const DispatchActionBody = z.strictObject({});
+export type DispatchActionBody = z.infer<typeof DispatchActionBody>;

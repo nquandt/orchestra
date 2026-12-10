@@ -1,0 +1,23 @@
+{
+  "name": "orchestra-control",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "bun src/main.ts",
+    "dev": "ORCHESTRA_DEV_AUTH=1 bun --watch src/main.ts"
+  },
+  "dependencies": {
+    "@azure/identity": "^4.14.1",
+    "@azure/storage-blob": "^12.34.0",
+    "@orchestra/entra": "workspace:*",
+    "@orchestra/handoff": "workspace:*",
+    "@orchestra/orchestra-contract": "workspace:*",
+    "@orchestra/repo-key": "workspace:*",
+    "jose": "^6.2.18",
+    "zod": "^4.6.7"
+  },
+  "optionalDependencies": {
+    "@number0/iroh": "1.2.0"
+  }
+}

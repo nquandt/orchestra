@@ -1,0 +1,9 @@
+node_modules
+.git
+test
+docs
+apps/*/node_modules
+packages/*/node_modules
+services/*/node_modules
+apps/orchestra-web/dist
+dist

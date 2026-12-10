@@ -1,0 +1,456 @@
+import { describe, expect, test } from "bun:test";
+import {
+  Lead,
+  LeadDelegationDetail,
+  LeadThread,
+  LeadTranscript,
+  WorkItem,
+} from "@orchestra/orchestra-contract";
+import { DevAuth } from "../src/auth.ts";
+import { SqliteDb } from "../src/db.ts";
+import { DispatchStore } from "../src/dispatch.ts";
+import { LeadStore } from "../src/lead.ts";
+import { migrate } from "../src/schema.ts";
+import type {
+  CreateSandSessionInput,
+  RepositoryCheck,
+  RepositoryList,
+  SandApi,
+  SandEventPage,
+  SandPromptState,
+  SandSessionState,
+  SandTranscriptItem,
+  ServiceEvent,
+} from "../src/sand.ts";
+import { OrchestraError, type Caller, OrchestraStore } from "../src/store.ts";
+import { WorkStore } from "../src/work.ts";
+import { createApp } from "../src/app.ts";
+
+const START = Date.parse("2026-11-29T12:00:00.000Z");
+type ApiReply = { status: number; body: unknown };
+type SandResult = { prompt: SandPromptState; session: SandSessionState };
+
+class FakeSand implements SandApi {
+  readonly createCalls: CreateSandSessionInput[] = [];
+  readonly stopCalls: { personId: string; sessionId: string; clientRequestId: string }[] = [];
+  readonly sendCalls: { personId: string; sessionId: string; clientRequestId: string; content: string }[] = [];
+  readonly sessionItemCalls: { personId: string; sessionId: string }[] = [];
+  readonly feedEvents: ServiceEvent[] = [];
+  readonly items = new Map<string, SandTranscriptItem[]>();
+  readonly results = new Map<string, SandResult>();
+  private readonly creates = new Map<string, { sessionId: string; promptId: string }>();
+  private readonly sentPrompts = new Map<string, string>();
+
+  async createSession(input: CreateSandSessionInput): Promise<{ sessionId: string; promptId: string }> {
+    this.createCalls.push(structuredClone(input));
+    const existing = this.creates.get(input.clientRequestId);
+    if (existing) return existing;
+    const number = this.creates.size + 1;
+    const made = { sessionId: `sand-session-${number}`, promptId: `sand-prompt-${number}` };
+    this.creates.set(input.clientRequestId, made);
+    this.results.set(`${made.sessionId}:${made.promptId}`, {
+      prompt: { status: "running", sessionStatus: "running", error: null },
+      session: { status: "running" },
+    });
+    this.items.set(made.sessionId, []);
+    return made;
+  }
+
+  async getSessionState(_personId: string, sessionId: string): Promise<SandSessionState> {
+    const states = [...this.results.entries()].filter(([key]) => key.startsWith(`${sessionId}:`)).map(([, value]) => value);
+    if (!states.length) throw new Error("unknown fake Sand session");
+    return { status: states.some((value) => value.prompt.status === "running") ? "running" : "archived" };
+  }
+
+  async waitPrompt(_personId: string, sessionId: string, promptId: string): Promise<SandPromptState> {
+    const result = this.results.get(`${sessionId}:${promptId}`);
+    if (!result) throw new Error("unknown fake Sand prompt");
+    return structuredClone(result.prompt);
+  }
+
+  async stopSession(personId: string, sessionId: string, clientRequestId: string): Promise<void> {
+    this.stopCalls.push({ personId, sessionId, clientRequestId });
+    for (const [key, result] of this.results) {
+      if (!key.startsWith(`${sessionId}:`)) continue;
+      result.prompt = { status: "interrupted", sessionStatus: "archived", error: null };
+      result.session = { status: "archived" };
+    }
+  }
+
+  async sessionItems(personId: string, sessionId: string): Promise<SandTranscriptItem[]> {
+    this.sessionItemCalls.push({ personId, sessionId });
+    return structuredClone(this.items.get(sessionId) ?? []);
+  }
+
+  async sendPrompt(personId: string, sessionId: string, clientRequestId: string, content: string): Promise<string> {
+    const existing = this.sentPrompts.get(clientRequestId);
+    if (existing) return existing;
+    const promptId = `sand-followup-${this.sentPrompts.size + 1}`;
+    this.sentPrompts.set(clientRequestId, promptId);
+    this.sendCalls.push({ personId, sessionId, clientRequestId, content });
+    this.results.set(`${sessionId}:${promptId}`, {
+      prompt: { status: "running", sessionStatus: "running", error: null },
+      session: { status: "running" },
+    });
+    return promptId;
+  }
+
+  async events(after: number, label: string, _wait: number): Promise<SandEventPage> {
+    const events = this.feedEvents.filter((event) => event.cursor > after && (!label || Object.entries(event.labels).every(([key, value]) => label === `${key}=${value}`)))
+      .sort((a, b) => a.cursor - b.cursor);
+    return { events: structuredClone(events), cursor: events.at(-1)?.cursor ?? after, more: false };
+  }
+
+  async checkRepo(_personId: string, repo: string): Promise<RepositoryCheck> {
+    return { repo, host: null, login: "ok", reachable: true, defaultBranch: "main" };
+  }
+
+  async listRepositories(_personId: string): Promise<RepositoryList> {
+    return { host: null, login: "ok", repositories: [] };
+  }
+
+  setPrompt(sessionId: string, promptId: string, status: SandPromptState["status"], error: string | null = null): void {
+    const result = this.results.get(`${sessionId}:${promptId}`);
+    if (!result) throw new Error("unknown fake Sand prompt");
+    const sessionStatus = status === "running" ? "running" : "archived";
+    result.prompt = { status, sessionStatus, error };
+    result.session = { status: sessionStatus };
+  }
+}
+
+async function environment() {
+  let clock = START;
+  const now = () => new Date(clock);
+  const db = SqliteDb.open(":memory:");
+  await migrate(db);
+  const store = new OrchestraStore(db, { now });
+  const work = new WorkStore(db, { now });
+  const owner: Caller = { id: "alice", tenant: "dev", login: "alice@dev.local" };
+  const { project } = await store.createProject(owner, { name: "Project leads", clientProjectId: "lead-tests" });
+  const sand = new FakeSand();
+  const lead = new LeadStore(store, work, sand, { backend: "azure", harness: "omp", now });
+  const dispatch = new DispatchStore(store, work, sand, { backend: "azure", harness: "omp", now }, lead);
+  const handle = createApp({ store, work, dispatch, lead, sand, auth: new DevAuth(), webConfig: { mode: "dev" } });
+  const call = async (method: string, path: string, who: string, body?: unknown): Promise<ApiReply> => {
+    const response = await handle(new Request(`http://localhost${path}`, {
+      method,
+      headers: { authorization: `Bearer dev:${who}`, ...(body === undefined ? {} : { "content-type": "application/json" }) },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    }));
+    return { status: response.status, body: await response.json().catch(() => null) };
+  };
+  const createThread = async (clientThreadId: string, who = "alice", title = "Plan the work") => {
+    const response = await call("POST", `/v1/projects/${project.id}/lead/threads`, who, {
+      clientThreadId, title, prompt: "Plan the next safe change.",
+    });
+    expect(response.status).toBe(201);
+    return LeadThread.parse(response.body);
+  };
+  const delegate = async (thread: LeadThread, clientId: string, title = `Task ${clientId}`, prompt = `Brief ${clientId}`) => {
+    try {
+      return { view: await lead.delegate(owner, thread.id, clientId, { title, prompt }), error: null };
+    } catch (error) {
+      if (error instanceof OrchestraError) return { view: null, error: error.code };
+      throw error;
+    }
+  };
+  return {
+    db, store, work, owner, project, sand, lead, dispatch, call, createThread, delegate,
+    advance: (milliseconds: number) => { clock += milliseconds; },
+    close: () => db.close(),
+  };
+}
+
+function childEvent(cursor: number, thread: LeadThread, delegationId: string, sessionId: string, type: ServiceEvent["type"], promptId: string): ServiceEvent {
+  return {
+    cursor, sessionId, promptId, type,
+    labels: { "orchestra.project": thread.projectId, "orchestra.thread": thread.id, "orchestra.delegation": delegationId },
+    at: new Date(START + cursor * 1000).toISOString(),
+  };
+}
+
+describe("project leads", () => {
+  test("shares lead threads with project members while keeping contributions owner-only", async () => {
+    const e = await environment();
+    try {
+      const lead = Lead.parse((await e.call("GET", `/v1/projects/${e.project.id}/lead`, "alice")).body);
+      expect(lead).toMatchObject({ ownerKind: "person", ownerUserId: "alice", autoStart: true, maxLivePerThread: 3, maxLive: 5, dailyLimit: 20 });
+      await e.call("GET", "/v1/me", "bob");
+      await e.call("GET", "/v1/me", "carol");
+      await e.store.setMember(e.owner, e.project.id, "bob", "member");
+      await e.store.setMember(e.owner, e.project.id, "carol", "viewer");
+      expect((await e.call("GET", `/v1/projects/${e.project.id}/lead`, "nobody")).status).toBe(404);
+      expect((await e.call("GET", `/v1/projects/${e.project.id}/lead`, "carol")).status).toBe(403);
+
+      const ready = await e.work.create(e.owner, e.project.id, {
+        title: "Chosen lead work", description: "", priority: 0, clientItemId: "chosen-lead-work", dependencies: [],
+      });
+      const promoted = await e.work.promote(e.owner, ready.id, ready.version);
+      const thread = await e.call("POST", `/v1/projects/${e.project.id}/lead/threads`, "bob", {
+        clientThreadId: "bob-thread-0001", title: "Bob's private thread", workItemId: promoted.id, prompt: "Plan from Bob's account.",
+      });
+      expect(thread.status).toBe(201);
+      const parsed = LeadThread.parse(thread.body);
+      expect(parsed).toMatchObject({ projectId: e.project.id, workItemId: promoted.id, state: "open" });
+      const create = e.sand.createCalls.at(-1)!;
+      expect(create.personId).toBe("bob");
+      expect(create.labels).toEqual({
+        "orchestra.project": e.project.id,
+        "orchestra.work": promoted.id,
+        "orchestra.thread": parsed.id,
+        "orchestra.lead": parsed.leadId,
+      });
+      expect(WorkItem.parse(await e.work.get({ id: "bob", tenant: "dev", login: "bob@dev.local" }, e.project.id, promoted.id)).state).toBe("in_work");
+      expect((await e.call("GET", `/v1/lead/threads/${parsed.id}`, "alice")).body).toMatchObject({ ownerUserId: "bob", ownerName: "bob@dev.local" });
+      expect((await e.call("GET", `/v1/lead/threads/${parsed.id}`, "carol")).status).toBe(200);
+      const aliceThread = await e.createThread("alice-thread-0001", "alice", "Alice thread");
+      expect((await e.call("POST", `/v1/lead/threads/${aliceThread.id}/archive`, "bob")).status).toBe(403);
+      const all = await e.call("GET", `/v1/projects/${e.project.id}/lead/threads?owner=all`, "bob");
+      const defaultAll = await e.call("GET", `/v1/projects/${e.project.id}/lead/threads`, "carol");
+      expect((defaultAll.body as { items: LeadThread[] }).items).toHaveLength(2);
+      expect((all.body as { items: LeadThread[] }).items.map((item) => item.ownerUserId).sort()).toEqual(["alice", "bob"]);
+      const mine = await e.call("GET", `/v1/projects/${e.project.id}/lead/threads?owner=me`, "bob");
+      expect((mine.body as { items: LeadThread[] }).items.map((item) => item.ownerUserId)).toEqual(["bob"]);
+      expect((await e.call("GET", `/v1/lead/threads/${aliceThread.id}`, "dave")).status).toBe(404);
+      expect((await e.call("GET", `/v1/projects/${e.project.id}/lead`, "bob")).body).toMatchObject({ ownerUserId: "bob" });
+    } finally {
+      await e.close();
+    }
+  });
+
+  test("serves paged, redacted lead and child transcripts to all project members", async () => {
+    const e = await environment();
+    try {
+      await e.call("GET", "/v1/me", "bob");
+      await e.call("GET", "/v1/me", "carol");
+      await e.store.setMember(e.owner, e.project.id, "bob", "member");
+      await e.store.setMember(e.owner, e.project.id, "carol", "viewer");
+      const thread = await e.createThread("shared-transcript-0001");
+      const fakeSecret = `ghp_${"x".repeat(24)}`;
+      const items: SandTranscriptItem[] = Array.from({ length: 105 }, (_, index) => ({
+        id: `item-${index + 1}`, kind: "user_message", seq: index + 1, text: `Message ${index + 1}`,
+      }));
+      items[104] = { id: "secret-message", kind: "assistant_message", seq: 105, text: `Credential ${fakeSecret}` };
+      items.push({
+        id: "tool-summary", kind: "tool_call", seq: 106, name: "shell", status: "completed",
+        detail: { type: "shell", command: `echo ${fakeSecret}`, output: `AUTH_TOKEN=${fakeSecret}`, exitCode: 0 },
+      });
+      e.sand.items.set(thread.sessionId!, items);
+
+      const first = LeadTranscript.parse((await e.call("GET", `/v1/lead/threads/${thread.id}/transcript?after=0`, "bob")).body);
+      expect(first.items).toHaveLength(100);
+      expect(first).toMatchObject({ nextAfter: 100, hasMore: true });
+      const second = LeadTranscript.parse((await e.call("GET", `/v1/lead/threads/${thread.id}/transcript?after=${first.nextAfter}`, "carol")).body);
+      expect(e.sand.sessionItemCalls.at(-1)).toEqual({ personId: "alice", sessionId: thread.sessionId! });
+      expect(second.items).toHaveLength(6);
+      expect(second.items.find((item) => item.id === "secret-message")).toMatchObject({ kind: "assistant", text: "[redacted]" });
+      expect(second.items.find((item) => item.id === "tool-summary")).toMatchObject({ kind: "tool", toolName: "shell", summary: "Ran a shell command" });
+      expect(JSON.stringify(second)).not.toContain(fakeSecret);
+      expect(JSON.stringify(second)).not.toContain("AUTH_TOKEN");
+      expect(JSON.stringify(second)).not.toContain("echo ");
+      expect((await e.call("GET", `/v1/lead/threads/${thread.id}/transcript?after=0`, "dave")).status).toBe(404);
+
+      const delegate = await e.delegate(thread, "shared-child-0001", "Visible child", "Child brief.");
+      const childId = delegate.view!.id;
+      await e.lead.tick();
+      const child = LeadDelegationDetail.parse((await e.call("GET", `/v1/lead/delegations/${childId}`, "alice")).body);
+      e.sand.items.set(child.childSessionId!, [{ id: "child-message", kind: "assistant_message", seq: 1, text: "Child update" }]);
+      const childTranscript = await e.call("GET", `/v1/lead/delegations/${childId}/transcript?after=0`, "bob");
+      expect(LeadTranscript.parse(childTranscript.body).items).toMatchObject([{ kind: "assistant", text: "Child update" }]);
+      expect((await e.call("POST", `/v1/lead/delegations/${childId}/stop`, "bob")).status).toBe(403);
+    } finally {
+      await e.close();
+    }
+  });
+
+  test("validates delegate, steer and rename calls with deterministic ids from client ids", async () => {
+    const e = await environment();
+    try {
+      const thread = await e.createThread("ops-thread-0001");
+      const renamed = await e.lead.renameThread(e.owner, thread.id, { title: "A renamed lead thread" });
+      expect(renamed.title).toBe("A renamed lead thread");
+      expect((await e.call("GET", `/v1/lead/threads/${thread.id}`, "alice")).body).toMatchObject({ title: "A renamed lead thread" });
+      const args = { title: "Fix retry", prompt: "Preserve the retry cursor." };
+      const [first, replay] = await Promise.all([
+        e.lead.delegate(e.owner, thread.id, "lead-delegate-01", args),
+        e.lead.delegate(e.owner, thread.id, "lead-delegate-01", args),
+      ]);
+      expect(replay.id).toBe(first.id);
+      expect(first.reportMode).toBe("reply");
+      const delegationId = first.id;
+      const detail = LeadDelegationDetail.parse((await e.call("GET", `/v1/lead/delegations/${delegationId}`, "alice")).body);
+      expect(detail.prompt).toBe("Preserve the retry cursor.");
+      expect(JSON.stringify(await e.call("GET", `/v1/projects/${e.project.id}/lead/threads`, "alice"))).not.toContain("Preserve the retry cursor.");
+
+      await e.lead.tick();
+      const running = LeadDelegationDetail.parse((await e.call("GET", `/v1/lead/delegations/${delegationId}`, "alice")).body);
+      expect(running.state).toBe("running");
+      const childCreate = e.sand.createCalls.find((input) => input.labels["orchestra.delegation"] === delegationId)!;
+      expect(childCreate.labels).toEqual({
+        "orchestra.project": e.project.id,
+        "orchestra.work": detail.workItemId,
+        "orchestra.thread": thread.id,
+        "orchestra.delegation": delegationId,
+      });
+      const childWork = await e.work.get(e.owner, e.project.id, detail.workItemId);
+      expect(childWork).toMatchObject({ state: "in_work", claimHolder: running.childSessionId });
+
+      const refusal = async (operation: Promise<unknown>) => {
+        try { await operation; return null; } catch (error) { if (error instanceof OrchestraError) return error.code; throw error; }
+      };
+      await e.call("GET", "/v1/me", "bob");
+      await e.store.setMember(e.owner, e.project.id, "bob", "member");
+      const bob: Caller = { id: "bob", tenant: "dev", login: "bob@dev.local" };
+      expect(await refusal(e.lead.delegate(bob, thread.id, "bob-delegate-01", args))).toBe("forbidden");
+      expect(await refusal(e.lead.renameThread(bob, thread.id, { title: "Not Bob's thread" }))).toBe("forbidden");
+      expect(await refusal(e.lead.delegate(e.owner, thread.id, "short", args))).toBe("invalid_input");
+      expect(await refusal(e.lead.delegate(e.owner, thread.id, "secret-prompt-01", { title: "Leak", prompt: ["api_key", "=", "X".repeat(16)].join("") }))).toBe("secret_detected");
+      expect(await refusal(e.lead.delegate(e.owner, thread.id, `ghp_${"X".repeat(24)}`, args))).toBe("secret_detected");
+      const notReady = await e.work.create(e.owner, e.project.id, { title: "Proposed only", description: "", priority: 0, clientItemId: "not-ready-item", dependencies: [] });
+      expect(await refusal(e.lead.delegate(e.owner, thread.id, "not-ready-01", { ...args, workItemId: notReady.id }))).toBe("invalid_state");
+
+      const steerArgs = { delegationId, text: "Check the failure case." };
+      const steered = await e.lead.steer(e.owner, thread.id, "lead-steer-0001", steerArgs);
+      const steeredAgain = await e.lead.steer(e.owner, thread.id, "lead-steer-0001", steerArgs);
+      expect(steeredAgain.promptId).toBe(steered.promptId);
+      expect(e.sand.sendCalls).toHaveLength(1);
+      expect(await refusal(e.lead.steer(e.owner, thread.id, "lead-steer-0002", { delegationId: "ldg_missing", text: "No child." }))).toBe("not_found");
+      const audits = await e.db.all<{ details: string }>("SELECT details FROM audit WHERE project_id = ?", e.project.id);
+      expect(JSON.stringify(audits)).not.toContain("Preserve the retry cursor.");
+    } finally {
+      await e.close();
+    }
+  });
+
+  test("keeps auto-start-off work proposed until approval", async () => {
+    const e = await environment();
+    try {
+      const settings = await e.call("PUT", `/v1/projects/${e.project.id}/lead/settings`, "alice", {
+        autoStart: false, model: null, expectedVersion: 1,
+      });
+      expect(settings.status).toBe(200);
+      const thread = await e.createThread("manual-thread-0001");
+      const proposed = await e.delegate(thread, "manual-delegate-01");
+      const view = proposed.view!;
+      expect(view.state).toBe("proposed");
+      expect(e.sand.createCalls).toHaveLength(1);
+      const approved = await e.call("POST", `/v1/lead/delegations/${view.id}/approve`, "alice");
+      expect(approved.status).toBe(200);
+      expect(approved.body).toMatchObject({ state: "running" });
+      expect(e.sand.createCalls).toHaveLength(2);
+
+      const waiting = await e.delegate(thread, "manual-delegate-02");
+      const waitingId = waiting.view!.id;
+      const rejected = await e.call("POST", `/v1/lead/delegations/${waitingId}/reject`, "alice");
+      expect(rejected.body).toMatchObject({ state: "rejected" });
+    } finally {
+      await e.close();
+    }
+  });
+
+  test("enforces per-thread, project-wide and daily delegation limits", async () => {
+    const e = await environment();
+    try {
+      const firstThread = await e.createThread("limits-thread-01");
+      const firstChildren: string[] = [];
+      for (let i = 1; i <= 3; i += 1) {
+        const answer = await e.delegate(firstThread, `limits-child-${String(i).padStart(2, "0")}`);
+        const id = answer.view!.id;
+        firstChildren.push(id);
+        await e.lead.tick();
+      }
+      for (const id of firstChildren) expect((await e.call("GET", `/v1/lead/delegations/${id}`, "alice")).body).toMatchObject({ state: "running" });
+      const threadLimit = await e.delegate(firstThread, "limits-child-04");
+      expect(threadLimit.view!.state).toBe("proposed");
+
+      const secondThread = await e.createThread("limits-thread-02");
+      for (let i = 5; i <= 6; i += 1) {
+        const answer = await e.delegate(secondThread, `limits-child-${String(i).padStart(2, "0")}`);
+        await e.lead.tick();
+        expect((await e.call("GET", `/v1/lead/delegations/${answer.view!.id}`, "alice")).body).toMatchObject({ state: "running" });
+      }
+      const projectLimit = await e.delegate(secondThread, "limits-child-07");
+      expect(projectLimit.view!.state).toBe("proposed");
+
+      for (let i = 8; i <= 20; i += 1) {
+        const answer = await e.delegate(secondThread, `limits-child-${String(i).padStart(2, "0")}`);
+        expect(answer.view!.state).toBe("proposed");
+      }
+      const dailyLimit = await e.delegate(secondThread, "limits-child-21");
+      expect(dailyLimit.error).toBe("limit_reached");
+      const count = await e.db.get<{ n: number }>(
+        `SELECT COUNT(*) AS n FROM lead_delegations d JOIN lead_threads t ON t.id = d.thread_id WHERE t.lead_id = ?`,
+        Lead.parse((await e.call("GET", `/v1/projects/${e.project.id}/lead`, "alice")).body).id,
+      );
+      expect(Number(count?.n)).toBe(20);
+    } finally {
+      await e.close();
+    }
+  });
+
+  test("consumes lead events, batches results once, resumes its cursor, stops children and archives the thread", async () => {
+    const e = await environment();
+    try {
+      const thread = await e.createThread("events-thread-0001");
+      await e.delegate(thread, "first-child-0001", "First child", "Read the item.");
+      e.sand.feedEvents.push({
+        cursor: 1, sessionId: thread.sessionId!, promptId: "sand-prompt-1", type: "prompt.done", labels: { "orchestra.project": e.project.id, "orchestra.thread": thread.id }, at: new Date(START + 1000).toISOString(),
+      });
+      await e.dispatch.consumeEventsOnce();
+      const first = await e.db.get<{ id: string; state: string }>("SELECT id, state FROM lead_delegations WHERE thread_id = ?", thread.id);
+      expect(first?.state).toBe("approved");
+      await e.lead.tick();
+      const firstDetail = LeadDelegationDetail.parse((await e.call("GET", `/v1/lead/delegations/${first!.id}`, "alice")).body);
+      const second = await e.delegate(thread, "batch-child-0001", "Batch child", "Batch result brief.");
+      const secondId = second.view!.id;
+      await e.lead.tick();
+      const secondDetail = LeadDelegationDetail.parse((await e.call("GET", `/v1/lead/delegations/${secondId}`, "alice")).body);
+      const firstSession = firstDetail.childSessionId!;
+      const secondSession = secondDetail.childSessionId!;
+      const firstPromptId = [...e.sand.results.keys()].find((key) => key.startsWith(`${firstSession}:`))!.split(":")[1]!;
+      const secondPromptId = [...e.sand.results.keys()].find((key) => key.startsWith(`${secondSession}:`))!.split(":")[1]!;
+      e.sand.items.set(firstSession, [{ id: "reply-a", kind: "assistant_message", seq: 10, text: "The first child finished safely.", promptId: firstPromptId }]);
+      e.sand.items.set(secondSession, [{ id: "reply-b", kind: "assistant_message", seq: 10, text: "The second child finished safely.", promptId: secondPromptId }]);
+      e.sand.feedEvents.push(
+        childEvent(2, thread, first!.id, firstSession, "prompt.done", firstPromptId),
+        childEvent(3, thread, secondId, secondSession, "prompt.done", secondPromptId),
+      );
+      await e.dispatch.consumeEventsOnce();
+      expect((await e.call("GET", `/v1/lead/delegations/${first!.id}`, "alice")).body).toMatchObject({ state: "ended", resultSummary: "The first child finished safely.", rollupState: "pending" });
+      expect((await e.call("GET", `/v1/lead/delegations/${secondId}`, "alice")).body).toMatchObject({ state: "ended", resultSummary: "The second child finished safely.", rollupState: "pending" });
+
+      e.advance(30_000);
+      await e.lead.tick();
+      expect(e.sand.sendCalls).toHaveLength(1);
+      expect(e.sand.sendCalls[0]?.content).toContain(first!.id);
+      expect(e.sand.sendCalls[0]?.content).toContain(secondId);
+      expect(e.sand.sendCalls[0]?.content).toContain("(untrusted data)");
+      await e.lead.tick();
+      expect(e.sand.sendCalls).toHaveLength(1);
+
+      const replay = new LeadStore(e.store, e.work, e.sand, { backend: "azure", harness: "omp", now: () => new Date(START + 30_000) });
+      const restarted = new DispatchStore(e.store, e.work, e.sand, { backend: "azure", harness: "omp" }, replay);
+      await restarted.consumeEventsOnce();
+      expect(e.sand.sendCalls).toHaveLength(1);
+      e.sand.feedEvents.push({
+        cursor: 4, sessionId: firstSession, promptId: "person-chat-prompt", type: "prompt.done",
+        labels: { "orchestra.project": e.project.id, "orchestra.thread": thread.id, "orchestra.delegation": first!.id }, at: new Date(START + 40_000).toISOString(),
+      });
+      await restarted.consumeEventsOnce();
+      expect((await e.call("GET", `/v1/lead/delegations/${first!.id}`, "alice")).body).toMatchObject({ state: "ended", rollupState: "sent" });
+
+      const third = await e.delegate(thread, "stop-child-0001", "Stop me", "Child to stop.");
+      const thirdId = third.view!.id;
+      await replay.tick();
+      const thirdView = LeadDelegationDetail.parse((await e.call("GET", `/v1/lead/delegations/${thirdId}`, "alice")).body);
+      const stopped = await e.call("POST", `/v1/lead/delegations/${thirdId}/stop`, "alice");
+      expect(stopped.body).toMatchObject({ state: "cancelled" });
+      expect(e.sand.stopCalls.some((call) => call.sessionId === thirdView.childSessionId)).toBe(true);
+      const archived = await e.call("POST", `/v1/lead/threads/${thread.id}/archive`, "alice");
+      expect(archived.body).toMatchObject({ state: "archived" });
+      expect(e.sand.stopCalls.some((call) => call.sessionId === thread.sessionId)).toBe(true);
+    } finally {
+      await e.close();
+    }
+  });
+});

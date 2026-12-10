@@ -1,0 +1,841 @@
+#!/usr/bin/env bun
+/**
+ * Deploy orchestra-control (and its web app under /app/) to Azure (docs/architecture.md). The release workflow
+ * (.github/workflows/release.yml) runs it for a tag v<version>; a person can run it too.
+ *
+ *   bun scripts/deploy-orchestra.ts --config /path/outside/repo/orchestra-personal.json
+ *   bun scripts/deploy-orchestra.ts --config <profile> --dry-run      # print the plan, call nothing
+ *   bun scripts/deploy-orchestra.ts --config <profile> --image-tag v5.0.0 --skip-entra   # as the release workflow
+ *   bun scripts/deploy-orchestra.ts --config <profile> --store postgres --min-replicas 1
+ *
+ * The profile style of scripts/deploy-control.ts: defaults < profile < flags. A profile has identifiers and paths,
+ * never a credential; an unknown field is refused. The profile is outside the repository: the repository has no id of
+ * a tenant or an app registration.
+ *
+ * The store, as sand's control plane (scripts/deploy-control.ts): the defaults give the lowest cost. A SQLite file in
+ * the service container that Litestream keeps in Blob Storage, and a service that sleeps when there are no requests
+ * (min replicas 0). During a deploy, the old and the new revision run together. A blob lease selects the one writer
+ * (@orchestra/handoff): the old revision syncs and releases the lease, then the new revision restores the file and writes.
+ * For a tenant that needs a PostgreSQL server, use `--store postgres --min-replicas 1`. That configuration has a cost
+ * for each hour.
+ *
+ * Orchestra deploys alone (platform ADR 0008): every resource is in its own resource group (rg-orchestra), the
+ * container registry too. A registry whose name does not start with the prefix is refused, and the registry must be in
+ * the resource group. Orchestra uses Sand only through Sand's public API (the profile field "sand").
+ *
+ * Plain Azure CLI steps, each safe to run again.
+ * 1. Entra: the EXISTING `Orchestra` app registration (entraApiClientId). The script never makes a registration. It
+ *    checks that the registration exposes the scope (default "user_impersonation") and the identifier api://<client ID>.
+ * 2. The base resources: the resource group, a user-assigned identity, the container registry (Basic, no admin user;
+ *    made when missing) with AcrPull for the identity, a Log Analytics workspace and a Container Apps environment.
+ * 3. The store.
+ *    - sqlite (default): a storage account (no shared keys, no public blobs), the container "sqlite", the container
+ *      "archive" (the rows of dropped tables, services/orchestra-control/src/archive.ts), and the role
+ *      "Storage Blob Data Contributor" of the identity on the account. No secret exists.
+ *    - postgres: a Key Vault (Azure RBAC) with the password, which the script generates into the vault (through a
+ *      temporary file, as sand's ensureSecret); then the PostgreSQL flexible server (the smallest burstable size), the
+ *      database "orchestra" and the firewall rule for Azure services, as a small ARM deployment whose password
+ *      parameter is a Key Vault reference: the password never comes back to this script.
+ * 4. The image, built in the container registry from images/orchestra/Dockerfile.
+ * 5. The container app, from a spec file (appSpec): the image, the variables of
+ *    services/orchestra-control/src/config.ts, the disk for the SQLite file, the probes, the scale (max 1 replica);
+ *    with postgres, the password as a Key Vault reference.
+ * 6. Entra again: the SPA redirect address https://<app address>/app/ is added to the web client (additive only).
+ * 7. A check of GET /healthz.
+ *
+ * --skip-entra skips steps 1 and 6 (the release workflow: its deploy app has roles only in the resource group and no
+ * Entra permission; the redirect address does not change between deploys). The role assignments of steps 2 and 3 need
+ * Owner (or a role administrator); without that right an existing assignment is kept and a missing one is reported.
+ *
+ * Secrets: no secret is on a command line, in a variable, in the output or in the profile. The output of each az call
+ * is captured, not shown.
+ *
+ * It needs the Azure CLI with a sign-in that can change the resource group and the web client registration.
+ */
+import { createHash } from "node:crypto";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { parseArgs } from "node:util";
+
+const OPTIONS = {
+  config: { type: "string" },
+  subscription: { type: "string" },
+  "resource-group": { type: "string" },
+  location: { type: "string", default: "eastus2" },
+  registry: { type: "string" },
+  prefix: { type: "string", default: "orchestra" },
+  "app-name": { type: "string", default: "orchestra-control" },
+  "entra-api-client-id": { type: "string" },
+  "entra-scope": { type: "string", default: "user_impersonation" },
+  "web-client-id": { type: "string" },
+  "allowed-users": { type: "string" },
+  sand: { type: "string" },
+  store: { type: "string", default: "sqlite" },
+  "sync-interval": { type: "string", default: "1s" },
+  "db-sku": { type: "string", default: "Standard_B1ms" },
+  "min-replicas": { type: "string", default: "0" },
+  "image-tag": { type: "string" },
+  "skip-entra": { type: "boolean", default: false },
+  "dry-run": { type: "boolean", default: false },
+} as const;
+
+/** The profile fields and their flags. */
+const FIELDS = {
+  subscription: "subscription", resourceGroup: "resource-group", location: "location", registry: "registry",
+  prefix: "prefix", appName: "app-name", entraApiClientId: "entra-api-client-id", entraScope: "entra-scope",
+  webClientId: "web-client-id", allowedUsers: "allowed-users", sand: "sand", store: "store", syncInterval: "sync-interval",
+  dbSku: "db-sku", minReplicas: "min-replicas",
+  imageTag: "image-tag",
+} as const;
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const NAME = /^[a-z][a-z0-9-]{1,30}[a-z0-9]$/;
+const SCOPE_NAME = /^[A-Za-z][A-Za-z0-9_.-]*$/;
+
+export interface OrchestraSandConnection {
+  url: string;
+  scope: string;
+  userScope: string;
+  webUrl?: string;
+}
+
+function httpsUrl(value: unknown, field: string): string {
+  if (typeof value !== "string") throw new Error(`sand.${field} must be an HTTPS URL`);
+  try {
+    const url = new URL(value);
+    if (url.protocol !== "https:" || !url.hostname || url.username || url.password || url.search || url.hash) throw new Error();
+  } catch {
+    throw new Error(`sand.${field} must be an HTTPS URL without credentials, query, or fragment`);
+  }
+  return value;
+}
+
+function resourceUri(value: string, field: string): string {
+  if (!/^api:\/\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value)) {
+    throw new Error(`sand.${field} must use the Sand API app URI api://<client ID>`);
+  }
+  return value;
+}
+
+function parseSand(value: unknown): OrchestraSandConnection {
+  if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("sand must be an object with url, scope, and userScope");
+  const raw = value as Record<string, unknown>;
+  for (const key of Object.keys(raw)) if (!["url", "scope", "userScope", "webUrl"].includes(key)) throw new Error(`sand has an unknown field "${key}"`);
+  const url = httpsUrl(raw.url, "url");
+  const scope = raw.scope;
+  const userScope = raw.userScope;
+  if (typeof scope !== "string" || !scope.endsWith("/.default")) throw new Error('sand.scope must be a full Sand API scope ending in "/.default"');
+  const api = resourceUri(scope.slice(0, -"/.default".length), "scope");
+  if (typeof userScope !== "string") throw new Error("sand.userScope must be a full delegated Sand API scope");
+  const split = userScope.lastIndexOf("/");
+  if (split < 0 || !SCOPE_NAME.test(userScope.slice(split + 1)) || resourceUri(userScope.slice(0, split), "userScope") !== api) {
+    throw new Error("sand.userScope must name a delegated scope on the same Sand API as sand.scope");
+  }
+  return {
+    url,
+    scope,
+    userScope,
+    ...(raw.webUrl === undefined ? {} : { webUrl: httpsUrl(raw.webUrl, "webUrl") }),
+  };
+}
+
+export interface OrchestraDeployment {
+  subscription: string;
+  resourceGroup: string;
+  location: string;
+  registry: string;
+  prefix: string;
+  appName: string;
+  entraApiClientId: string;
+  entraScope: string;
+  webClientId: string;
+  allowedUsers: string[];
+  store: "sqlite" | "postgres";
+  syncInterval: string;
+  dbSku: string;
+  minReplicas: number;
+  imageTag: string | null;
+  skipEntra: boolean;
+  dryRun: boolean;
+  sand?: OrchestraSandConnection;
+}
+
+/** Reads the profile (JSON text) and the flags. Throws an Error with a message for the person. No Azure call. */
+export function parseDeployment(argv: string[], profileText?: string): OrchestraDeployment {
+  const { values: flags } = parseArgs({ args: argv, options: OPTIONS, strict: true, allowPositionals: false });
+  const explicit = new Set(argv.filter((a) => a.startsWith("--")).map((a) => a.slice(2).split("=")[0]));
+  const merged: Record<string, string | boolean | undefined> = { ...flags };
+  if (profileText !== undefined) {
+    const profile = JSON.parse(profileText) as Record<string, unknown>;
+    if (typeof profile !== "object" || profile === null || Array.isArray(profile)) throw new Error("the profile must be a JSON object");
+    for (const [key, value] of Object.entries(profile)) {
+      const flag = (FIELDS as Record<string, string>)[key];
+      if (!flag) throw new Error(`the profile has an unknown field "${key}"`);
+      if (explicit.has(flag)) continue;
+      merged[flag] = key === "sand" ? JSON.stringify(parseSand(value)) : key === "allowedUsers" ? JSON.stringify(value) : String(value);
+    }
+  }
+  let sand: OrchestraSandConnection | undefined;
+  if (typeof merged.sand === "string" && merged.sand) {
+    try {
+      sand = parseSand(JSON.parse(merged.sand));
+    } catch (error) {
+      if (error instanceof SyntaxError) throw new Error("sand must be valid JSON");
+      throw error;
+    }
+  }
+  const need = (flag: string): string => {
+    const value = merged[flag];
+    if (typeof value !== "string" || !value) throw new Error(`give --${flag} (or its profile field)`);
+    return value;
+  };
+  const entraApiClientId = need("entra-api-client-id");
+  if (!UUID.test(entraApiClientId)) throw new Error("entraApiClientId must be the client ID (a UUID) of the Orchestra app registration");
+  const webClientId = typeof merged["web-client-id"] === "string" && merged["web-client-id"] ? merged["web-client-id"] : entraApiClientId;
+  if (!UUID.test(webClientId)) throw new Error("webClientId must be a client ID (a UUID)");
+  let users: unknown;
+  try {
+    users = JSON.parse(need("allowed-users"));
+  } catch {
+    throw new Error("allowedUsers must be a JSON array of Entra object IDs");
+  }
+  if (!Array.isArray(users) || users.length === 0 || users.some((u) => typeof u !== "string" || !UUID.test(u))) {
+    throw new Error("allowedUsers must be a nonempty JSON array of Entra object IDs");
+  }
+  const prefix = need("prefix");
+  const appName = need("app-name");
+  for (const [field, value] of [["prefix", prefix], ["appName", appName]] as const) {
+    if (!NAME.test(value)) throw new Error(`${field} must have 3 to 32 lower-case letters, digits or "-"`);
+  }
+  // One replica at most (the blob lease, and the one-writer mutex of the store in db.ts): min 0 (sleep) or 1.
+  const minReplicas = Number(need("min-replicas"));
+  if (minReplicas !== 0 && minReplicas !== 1) throw new Error("minReplicas must be 0 or 1");
+  const store = need("store");
+  if (store !== "sqlite" && store !== "postgres") throw new Error("store must be sqlite or postgres");
+  const syncInterval = need("sync-interval");
+  if (!/^\d+(ms|s|m)$/.test(syncInterval)) throw new Error('syncInterval must be a time such as "1s" or "60s"');
+  const scope = need("entra-scope");
+  if (!/^[A-Za-z0-9_.-]+$/.test(scope)) throw new Error("entraScope must be the name of a scope, for example user_impersonation");
+  const subscription = need("subscription");
+  const resourceGroup = need("resource-group");
+  // The registry is Orchestra's own (ADR 0008): its name starts with the prefix. Default: <prefix><hash>.
+  const registry = typeof merged.registry === "string" && merged.registry
+    ? merged.registry
+    : resourceNames({ prefix, subscription, resourceGroup }).registry;
+  const registryPrefix = prefix.replace(/-/g, "");
+  if (!/^[a-z0-9]{5,50}$/.test(registry) || !registry.startsWith(registryPrefix)) {
+    throw new Error(`registry must be Orchestra's own registry: 5 to 50 lower-case letters and digits that start with "${registryPrefix}"`);
+  }
+  return {
+    subscription,
+    resourceGroup,
+    location: need("location"),
+    registry,
+    prefix,
+    appName,
+    entraApiClientId: entraApiClientId.toLowerCase(),
+    entraScope: scope,
+    webClientId: webClientId.toLowerCase(),
+    allowedUsers: [...new Set((users as string[]).map((u) => u.toLowerCase()))],
+    store,
+    syncInterval,
+    dbSku: need("db-sku"),
+    minReplicas,
+    imageTag: typeof merged["image-tag"] === "string" && merged["image-tag"] ? merged["image-tag"] : null,
+    skipEntra: merged["skip-entra"] === true,
+    dryRun: merged["dry-run"] === true,
+    ...(sand ? { sand } : {}),
+  };
+}
+
+/**
+ * The names of the Azure resources. Storage account, Key Vault and PostgreSQL names are global: the storage account
+ * name has a short hash of the subscription and the resource group; the others come from the prefix (keep it unique).
+ */
+export function resourceNames(d: Pick<OrchestraDeployment, "prefix" | "subscription" | "resourceGroup">) {
+  const unique = createHash("sha256").update(`${d.subscription}/${d.resourceGroup}`.toLowerCase()).digest("hex").slice(0, 8);
+  return {
+    /** The container registry, in the resource group: 5 to 50 lower-case letters and digits. */
+    registry: `${d.prefix.replace(/-/g, "").slice(0, 40)}${unique}`,
+    identity: `${d.prefix}-id`,
+    logs: `${d.prefix}-logs`,
+    environment: `${d.prefix}-env`,
+    /** sqlite: the copy of the file and the lease blob. 3 to 24 lower-case letters and digits. */
+    storage: `${d.prefix.replace(/-/g, "").slice(0, 14)}st${unique}`,
+    replicaContainer: "sqlite",
+    /** sqlite: the rows of the tables that a version drops (archive.ts), one blob for each table and version. */
+    archiveContainer: "archive",
+    replicaPath: "orchestra",
+    /** postgres only. */
+    vault: `${d.prefix}-kv`.slice(0, 24),
+    postgres: `${d.prefix}-pg`,
+    database: "orchestra",
+    dbUser: "orchestra",
+  };
+}
+
+/** The local SQLite file: on an EmptyDir disk that only this replica has (SQLite locks are not reliable on a share). */
+const DATA_PATH = "/data";
+
+/** The ids that the spec needs from Azure. */
+export interface AppIds {
+  environmentId: string;
+  identityId: string;
+  identityClientId: string;
+  tenantId: string;
+  image: string;
+  /** postgres: the vault address, "https://<vault>.vault.azure.net/". */
+  vaultUri?: string;
+}
+
+type EnvVar = { name: string; value: string } | { name: string; secretRef: string };
+type Secret = { name: string; keyVaultUrl: string; identity: string } | { name: string; value: string };
+
+/**
+ * The platform dashboard (platform ADR 0009): the status key and the dashboard's endpoint IDs, from the environment
+ * of the deploy (the release workflow gives the secret PLATFORM_STATUS_KEY and the variable PLATFORM_DASHBOARD_IDS
+ * of the environment poc). Null when either is missing: the deploy then changes nothing for the dashboard.
+ */
+export interface PlatformStatus {
+  /** 64 hexadecimal characters. A secret. */
+  key: string;
+  /** Endpoint IDs, separated by commas. */
+  dashboardIds: string;
+}
+
+export function platformStatusFromEnv(env: Record<string, string | undefined>): PlatformStatus | null {
+  const key = env.PLATFORM_STATUS_KEY?.trim() ?? "";
+  const dashboardIds = env.PLATFORM_DASHBOARD_IDS?.trim() ?? "";
+  if (!key || !dashboardIds) return null;
+  // Never in a message: the key is a secret.
+  if (!/^[0-9a-fA-F]{64}$/.test(key)) throw new Error("PLATFORM_STATUS_KEY is not 64 hexadecimal characters");
+  if (!/^[0-9a-fA-F]{64}(,[0-9a-fA-F]{64})*$/.test(dashboardIds.replace(/\s+/g, ""))) {
+    throw new Error("PLATFORM_DASHBOARD_IDS: endpoint IDs (64 hexadecimal characters), separated by commas");
+  }
+  return { key: key.toLowerCase(), dashboardIds: dashboardIds.replace(/\s+/g, "").toLowerCase() };
+}
+
+/** The spec for the screen (--dry-run): the value of each secret replaced. */
+export function redactSpec<T extends { properties: { configuration: { secrets: Secret[] } } }>(spec: T): T {
+  const copy = structuredClone(spec);
+  copy.properties.configuration.secrets = copy.properties.configuration.secrets.map((secret) =>
+    "value" in secret ? { ...secret, value: "<secret>" } : secret,
+  );
+  return copy;
+}
+
+/**
+ * The container app, as the spec of `az containerapp create|update --yaml` (JSON is YAML). With postgres, the
+ * password is a Key Vault reference that the identity of the app reads. With the platform status, the spec has one
+ * secret value, the status key: it goes to Azure through a temporary file and is never printed (redactSpec).
+ */
+export function appSpec(d: OrchestraDeployment, ids: AppIds, status: PlatformStatus | null = null) {
+  const n = resourceNames(d);
+  const env: EnvVar[] = [
+    { name: "ORCHESTRA_ENTRA_TENANT_ID", value: ids.tenantId },
+    { name: "ORCHESTRA_ENTRA_CLIENT_ID", value: d.entraApiClientId },
+    { name: "ORCHESTRA_ENTRA_SCOPE", value: d.entraScope },
+    { name: "ORCHESTRA_WEB_CLIENT_ID", value: d.webClientId },
+    { name: "ORCHESTRA_ALLOWED_USERS", value: JSON.stringify(d.allowedUsers) },
+    // The Azure SDK in the service and Litestream use this value to select the identity.
+    { name: "AZURE_CLIENT_ID", value: ids.identityClientId },
+  ];
+  if (d.sand) {
+    env.push(
+      { name: "ORCHESTRA_SAND_URL", value: d.sand.url },
+      { name: "ORCHESTRA_SAND_SCOPE", value: d.sand.scope },
+      { name: "ORCHESTRA_SAND_USER_SCOPE", value: d.sand.userScope },
+      { name: "ORCHESTRA_SAND_WEB_URL", value: d.sand.webUrl ?? d.sand.url },
+      { name: "ORCHESTRA_SAND_MANAGED_IDENTITY_CLIENT_ID", value: ids.identityClientId },
+    );
+  }
+  const secrets: Secret[] = [];
+  const sqlite = d.store === "sqlite";
+  if (sqlite) {
+    env.push(
+      { name: "ORCHESTRA_DB", value: `${DATA_PATH}/orchestra.db` },
+      { name: "ORCHESTRA_REPLICA_ACCOUNT", value: n.storage },
+      { name: "ORCHESTRA_REPLICA_CONTAINER", value: n.replicaContainer },
+      { name: "ORCHESTRA_ARCHIVE_CONTAINER", value: n.archiveContainer },
+      { name: "ORCHESTRA_REPLICA_PATH", value: n.replicaPath },
+      { name: "ORCHESTRA_REPLICA_SYNC_INTERVAL", value: d.syncInterval },
+      // The read extension of Litestream reads this value when it loads.
+      { name: "LITESTREAM_REPLICA_URL", value: `abs://${n.storage}@${n.replicaContainer}/${n.replicaPath}` },
+    );
+  } else {
+    if (!ids.vaultUri) throw new Error("the postgres store needs the Key Vault address");
+    secrets.push({ name: "db-password", keyVaultUrl: `${ids.vaultUri}secrets/db-password`, identity: ids.identityId });
+    env.push(
+      { name: "ORCHESTRA_DB_HOST", value: `${n.postgres}.postgres.database.azure.com` },
+      { name: "ORCHESTRA_DB_USER", value: n.dbUser },
+      { name: "ORCHESTRA_DB_NAME", value: n.database },
+      { name: "ORCHESTRA_DB_PASSWORD", secretRef: "db-password" },
+    );
+  }
+  if (status) {
+    secrets.push({ name: "platform-status-key", value: status.key });
+    env.push(
+      { name: "PLATFORM_STATUS_KEY", secretRef: "platform-status-key" },
+      { name: "PLATFORM_DASHBOARD_IDS", value: status.dashboardIds },
+    );
+  }
+  return {
+    location: d.location,
+    identity: { type: "UserAssigned", userAssignedIdentities: { [ids.identityId]: {} } },
+    properties: {
+      managedEnvironmentId: ids.environmentId,
+      configuration: {
+        activeRevisionsMode: "Single",
+        ingress: { external: true, targetPort: 8080, transport: "auto", allowInsecure: false },
+        registries: [{ server: `${d.registry}.azurecr.io`, identity: ids.identityId }],
+        secrets,
+      },
+      template: {
+        containers: [
+          {
+            name: "orchestra-control",
+            image: ids.image,
+            resources: { cpu: 0.25, memory: "0.5Gi" },
+            env,
+            volumeMounts: sqlite ? [{ volumeName: "data", mountPath: DATA_PATH }] : [],
+            probes: [
+              // Ready: reads work. A new revision gets traffic before it is the writer, and holds the writes.
+              { type: "Startup", httpGet: { path: "/ready", port: 8080 }, periodSeconds: 3, failureThreshold: 40 },
+              { type: "Liveness", tcpSocket: { port: 8080 }, periodSeconds: 30 },
+              { type: "Readiness", httpGet: { path: "/ready", port: 8080 }, periodSeconds: 5 },
+            ],
+          },
+        ],
+        volumes: sqlite ? [{ name: "data", storageType: "EmptyDir" }] : [],
+        // Time for the last sync to Blob Storage and for the release of the lease.
+        terminationGracePeriodSeconds: 30,
+        // One replica at most. During a deploy two revisions run together: the blob lease selects the writer.
+        scale: {
+          minReplicas: d.minReplicas,
+          maxReplicas: 1,
+          rules: [{ name: "http", http: { metadata: { concurrentRequests: "50" } } }],
+        },
+      },
+    },
+  };
+}
+
+/** Entra commands for an operator. The deploy script prints these and never executes them. */
+export function sandEntraCommands(d: OrchestraDeployment, servicePrincipalObjectId: string): string[] {
+  if (!d.sand) return [];
+  const resource = d.sand.scope.slice(0, -"/.default".length);
+  const sandApiClientId = resource.slice("api://".length);
+  const delegatedScope = d.sand.userScope.slice(d.sand.userScope.lastIndexOf("/") + 1);
+  const quote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`;
+  return [
+    `az ad app role assignment create --assignee-object-id ${quote(servicePrincipalObjectId)} --assignee-principal-type ServicePrincipal --app-role-id "$(az ad app show --id ${quote(sandApiClientId)} --query "appRoles[?value=='Sand.Service' && isEnabled && contains(allowedMemberTypes, 'Application')].id | [0]" -o tsv)" --resource-id "$(az ad sp show --id ${quote(sandApiClientId)} --query id -o tsv)"`,
+    `az ad app permission add --id ${quote(d.webClientId)} --api ${quote(sandApiClientId)} --api-permissions "$(az ad app show --id ${quote(sandApiClientId)} --query "api.oauth2PermissionScopes[?value=='${delegatedScope}' && isEnabled].id | [0]" -o tsv)=Scope"`,
+    `az ad app permission admin-consent --id ${quote(d.webClientId)}`,
+  ];
+}
+
+/** The Log Analytics workspace and the Container Apps environment. The workspace key is read inside the template. */
+export function environmentTemplate(d: OrchestraDeployment) {
+  const n = resourceNames(d);
+  const workspace = `resourceId('Microsoft.OperationalInsights/workspaces', '${n.logs}')`;
+  return {
+    $schema: "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+    contentVersion: "1.0.0.0",
+    resources: [
+      {
+        type: "Microsoft.OperationalInsights/workspaces",
+        apiVersion: "2023-09-01",
+        name: n.logs,
+        location: d.location,
+        properties: { sku: { name: "PerGB2018" }, retentionInDays: 30 },
+      },
+      {
+        type: "Microsoft.App/managedEnvironments",
+        apiVersion: "2024-03-01",
+        name: n.environment,
+        location: d.location,
+        dependsOn: [`[${workspace}]`],
+        properties: {
+          appLogsConfiguration: {
+            destination: "log-analytics",
+            logAnalyticsConfiguration: {
+              customerId: `[reference(${workspace}, '2023-09-01').customerId]`,
+              sharedKey: `[listKeys(${workspace}, '2023-09-01').primarySharedKey]`,
+            },
+          },
+        },
+      },
+    ],
+  };
+}
+
+/** The ARM template of the postgres store. Its password parameter is a Key Vault reference (postgresParameters). */
+export function postgresTemplate(d: OrchestraDeployment) {
+  const n = resourceNames(d);
+  const server = `[resourceId('Microsoft.DBforPostgreSQL/flexibleServers', '${n.postgres}')]`;
+  return {
+    $schema: "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+    contentVersion: "1.0.0.0",
+    parameters: { administratorLoginPassword: { type: "securestring" } },
+    resources: [
+      {
+        type: "Microsoft.DBforPostgreSQL/flexibleServers",
+        apiVersion: "2024-08-01",
+        name: n.postgres,
+        location: d.location,
+        sku: { name: d.dbSku, tier: "Burstable" },
+        properties: {
+          version: "16",
+          administratorLogin: n.dbUser,
+          administratorLoginPassword: "[parameters('administratorLoginPassword')]",
+          storage: { storageSizeGB: 32 },
+          backup: { backupRetentionDays: 7, geoRedundantBackup: "Disabled" },
+          highAvailability: { mode: "Disabled" },
+          network: { publicNetworkAccess: "Enabled" },
+        },
+      },
+      {
+        type: "Microsoft.DBforPostgreSQL/flexibleServers/databases",
+        apiVersion: "2024-08-01",
+        name: `${n.postgres}/${n.database}`,
+        dependsOn: [server],
+      },
+      {
+        // 0.0.0.0 means "services in Azure"; TLS and the password are required too. TODO: private networking
+        // (docs/orchestra.md).
+        type: "Microsoft.DBforPostgreSQL/flexibleServers/firewallRules",
+        apiVersion: "2024-08-01",
+        name: `${n.postgres}/azure-services`,
+        dependsOn: [server],
+        properties: { startIpAddress: "0.0.0.0", endIpAddress: "0.0.0.0" },
+      },
+    ],
+  };
+}
+
+/** The parameters of postgresTemplate: the password is a reference, so Azure Resource Manager reads it from the vault. */
+export function postgresParameters(vaultId: string) {
+  return {
+    $schema: "https://schema.management.azure.com/schemas/2019-04-01/deploymentParameters.json#",
+    contentVersion: "1.0.0.0",
+    parameters: { administratorLoginPassword: { reference: { keyVault: { id: vaultId }, secretName: "db-password" } } },
+  };
+}
+
+type HealthFetcher = (url: string, init?: RequestInit) => Promise<Response>;
+
+type HealthCheckOptions = {
+  fetcher?: HealthFetcher;
+  listRevisionImages?: (timeoutMs: number) => Promise<string[] | undefined>;
+  timeoutMs?: number;
+  intervalMs?: number;
+  maxWaitMs?: number;
+  now?: () => number;
+  sleep?: (milliseconds: number) => Promise<void>;
+  log?: (message: string) => void;
+};
+
+function imageHasTag(image: string, tag: string): boolean {
+  return image === tag || image.endsWith(`:${tag}`);
+}
+
+function healthImageTags(value: unknown): string[] {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return [];
+  const tags: string[] = [];
+  if ("imageTag" in value && typeof value.imageTag === "string") tags.push(value.imageTag);
+  if ("tag" in value && typeof value.tag === "string") tags.push(value.tag);
+  if ("image" in value && typeof value.image === "string") tags.push(value.image);
+  return tags;
+}
+
+/** Polls health until the deployed revision is serving, or returns 2 when verification times out. */
+export async function checkDeploymentHealth(
+  url: string,
+  expectedTag: string,
+  options: HealthCheckOptions = {},
+): Promise<0 | 2> {
+  const fetcher = options.fetcher ?? fetch;
+  const now = options.now ?? Date.now;
+  const sleep = options.sleep ?? ((milliseconds: number) => Bun.sleep(milliseconds));
+  const log = options.log ?? console.log;
+  const timeoutMs = options.timeoutMs ?? 20_000;
+  const intervalMs = options.intervalMs ?? 5_000;
+  const deadline = now() + (options.maxWaitMs ?? 5 * 60_000);
+
+  while (now() < deadline) {
+    try {
+      const requestTimeout = Math.max(1, Math.ceil(Math.min(timeoutMs, deadline - now())));
+      const response = await fetcher(url, { signal: AbortSignal.timeout(requestTimeout) });
+      const body = await response.text();
+      if (now() >= deadline) break;
+      if (response.status !== 200) {
+        log(`  GET /healthz: HTTP ${response.status}: ${body.slice(0, 200)}`);
+      } else {
+        let health: unknown;
+        try {
+          health = JSON.parse(body);
+        } catch {
+          log(`  GET /healthz: HTTP ${response.status}: ${body.slice(0, 200)}`);
+        }
+        if (health !== undefined) {
+          const tags = healthImageTags(health);
+          if (!health || typeof health !== "object" || Array.isArray(health) || !("ok" in health) || health.ok !== true) {
+            log(`  GET /healthz: HTTP ${response.status} (health not ready): ${body.slice(0, 200)}`);
+          } else if (tags.length > 0 && !tags.some((tag) => imageHasTag(tag, expectedTag))) {
+            log(`  GET /healthz: HTTP ${response.status} (expected image tag ${expectedTag}): ${body.slice(0, 200)}`);
+          } else {
+            let revisionImages: string[] | undefined;
+            try {
+              revisionImages = await options.listRevisionImages?.(Math.max(1, Math.ceil(Math.min(timeoutMs, deadline - now()))));
+              if (now() >= deadline) break;
+            } catch {
+              // Health remains the readiness signal if Azure's optional revision metadata is unavailable.
+            }
+            if (revisionImages?.length && !revisionImages.some((image) => imageHasTag(image, expectedTag))) {
+              log(`  GET /healthz: HTTP ${response.status} (active revision does not show image tag ${expectedTag}): ${body.slice(0, 200)}`);
+            } else {
+              log(`  GET /healthz: ${JSON.stringify(health)}`);
+              return 0;
+            }
+          }
+        }
+      }
+    } catch {
+      log("  GET /healthz: request timed out or failed; retrying");
+    }
+    const delay = Math.min(intervalMs, deadline - now());
+    if (delay > 0) await sleep(delay);
+  }
+  return 2;
+}
+
+async function main(): Promise<void> {
+  const configPath = parseArgs({ options: { config: { type: "string" } }, strict: false, allowPositionals: true }).values.config;
+  let d: OrchestraDeployment;
+  try {
+    d = parseDeployment(process.argv.slice(2), typeof configPath === "string" ? await Bun.file(configPath).text() : undefined);
+  } catch (error) {
+    console.error(`deploy-orchestra: ${(error as Error).message}`);
+    process.exit(2);
+  }
+  // The platform dashboard is optional: a bad value is a warning, and the app gets no status settings.
+  let status: PlatformStatus | null = null;
+  try {
+    status = platformStatusFromEnv(process.env);
+  } catch (error) {
+    console.warn(`deploy-orchestra: warning: platform dashboard skipped: ${(error as Error).message}`);
+  }
+  const n = resourceNames(d);
+  const sub = ["--subscription", d.subscription];
+  const rg = [...sub, "--resource-group", d.resourceGroup];
+
+  /** Runs the Azure CLI. The output does not go to the screen, because it can have secrets. --dry-run only prints. */
+  async function az(args: string[], options: { allowFailure?: boolean; timeoutMs?: number } = {}): Promise<string> {
+    if (d.dryRun) {
+      console.log(`  az ${args.map((a) => (/\s/.test(a) ? JSON.stringify(a) : a)).join(" ")}`);
+      return "";
+    }
+    const command = process.platform === "win32" ? ["cmd", "/c", "az", ...args] : ["az", ...args];
+    const child = Bun.spawn(command, { stdin: "ignore", stdout: "pipe", stderr: "pipe" });
+    const timer = options.timeoutMs === undefined ? undefined : setTimeout(() => child.kill(), options.timeoutMs);
+    try {
+      const [out, err, code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
+      if (code !== 0 && !options.allowFailure) throw new Error(`az ${args.slice(0, 3).join(" ")} failed:\n${err.trim()}`);
+      return code === 0 ? out.trim() : "";
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  const exists = async (args: string[]) => !d.dryRun && (await az([...args, "--query", "id", "-o", "tsv"], { allowFailure: true })) !== "";
+  const read = async (args: string[], dry: string) => (d.dryRun ? (await az(args), dry) : az(args));
+  const step = (text: string) => console.log(`\n== ${text}`);
+  /** A temporary file for a body, a spec or a secret; it is removed after `work`, also on a failure. */
+  async function withFile<T>(name: string, text: string, work: (path: string) => Promise<T>): Promise<T> {
+    const path = join(tmpdir(), `orchestra-${name}-${crypto.randomUUID()}`);
+    await Bun.write(path, text);
+    try {
+      return await work(path);
+    } finally {
+      await Bun.file(path).delete();
+    }
+  }
+  const role = (assignee: string, type: "User" | "ServicePrincipal", name: string, scope: string) =>
+    az(["role", "assignment", "create", "--assignee-object-id", assignee, "--assignee-principal-type", type, "--role", name, "--scope", scope, "-o", "none"], { allowFailure: true });
+
+  /** A role of a service principal: kept when it is there, else made (that needs the right to assign roles). */
+  async function ensureRole(assignee: string, name: string, scope: string): Promise<void> {
+    if (!d.dryRun) {
+      const have = await az(["role", "assignment", "list", "--assignee", assignee, "--role", name, "--scope", scope, "--query", "[0].id", "-o", "tsv"], { allowFailure: true });
+      if (have) return;
+    }
+    await role(assignee, "ServicePrincipal", name, scope);
+    if (!d.dryRun && !(await az(["role", "assignment", "list", "--assignee", assignee, "--role", name, "--scope", scope, "--query", "[0].id", "-o", "tsv"], { allowFailure: true }))) {
+      console.warn(`  Warning: the identity has no "${name}" on ${scope}, and this sign-in cannot give it. An Owner gives it.`);
+    }
+  }
+
+  if (d.dryRun) console.log("Dry run: the az commands are printed, not run. Reads print too and give a placeholder.");
+  console.log(`store: ${d.store}, min replicas: ${d.minReplicas}`);
+  if (d.store === "postgres" && d.minReplicas === 0) console.log("note: sand uses --store postgres with --min-replicas 1; the server has a cost for each hour either way");
+
+  step(d.skipEntra ? "Entra: skipped (--skip-entra)" : "Entra: the Orchestra app registration (reuse, never create)");
+  const tenantId = await read(["account", "show", ...sub, "--query", "tenantId", "-o", "tsv"], "<tenant>");
+  if (!d.dryRun && !d.skipEntra) {
+    const app = JSON.parse(await az(["ad", "app", "show", "--id", d.entraApiClientId, "-o", "json"])) as {
+      identifierUris?: string[];
+      api?: { oauth2PermissionScopes?: { value: string; isEnabled: boolean }[] };
+    };
+    const scopes = app.api?.oauth2PermissionScopes ?? [];
+    if (!scopes.some((s) => s.value === d.entraScope && s.isEnabled)) {
+      throw new Error(`the Orchestra registration does not expose the scope "${d.entraScope}" (it has: ${scopes.map((s) => s.value).join(", ") || "none"})`);
+    }
+    if (!(app.identifierUris ?? []).includes(`api://${d.entraApiClientId}`)) {
+      throw new Error(`the Orchestra registration has no identifier api://${d.entraApiClientId}; tokens would not have the audience`);
+    }
+  }
+
+  step("Base resources");
+  await az(["group", "create", ...sub, "--name", d.resourceGroup, "--location", d.location, "-o", "none"]);
+  await az(["identity", "create", ...rg, "--name", n.identity, "-o", "none"]);
+  const identityId = await read(["identity", "show", ...rg, "--name", n.identity, "--query", "id", "-o", "tsv"], "<identity id>");
+  const principalId = await read(["identity", "show", ...rg, "--name", n.identity, "--query", "principalId", "-o", "tsv"], "<principal id>");
+  const identityClientId = await read(["identity", "show", ...rg, "--name", n.identity, "--query", "clientId", "-o", "tsv"], "<identity client id>");
+  if (d.sand) {
+    step("Entra: operator grants for Sand (printed only; not run)");
+    console.log(`  service principal object ID of ${n.identity}: ${principalId}`);
+    for (const command of sandEntraCommands(d, principalId)) console.log(`  ${command}`);
+    console.log("  A person grants Orchestra in Sand Settings -> Services.");
+  }
+  // Orchestra's own registry, in the resource group (`acr show` with the group fails for a registry elsewhere).
+  if (!(await exists(["acr", "show", ...rg, "--name", d.registry]))) {
+    await az(["acr", "create", ...rg, "--name", d.registry, "--location", d.location, "--sku", "Basic", "--admin-enabled", "false", "-o", "none"]);
+  }
+  const registryId = await read(["acr", "show", ...rg, "--name", d.registry, "--query", "id", "-o", "tsv"], "<registry id>");
+  await ensureRole(principalId, "AcrPull", registryId);
+  // The workspace and the environment as one small ARM deployment: the shared key of the workspace stays in Azure
+  // Resource Manager (listKeys in the template), not on a command line.
+  await withFile("env-template.json", JSON.stringify(environmentTemplate(d)), (template) =>
+    az(["deployment", "group", "create", ...rg, "--name", `${d.prefix}-environment`, "--template-file", template, "-o", "none"]),
+  );
+  const environmentId = await read(["containerapp", "env", "show", ...rg, "--name", n.environment, "--query", "id", "-o", "tsv"], "<environment id>");
+
+  let vaultUri: string | undefined;
+  if (d.store === "sqlite") {
+    step("Store: SQLite with Litestream in Blob Storage (no secret)");
+    if (!(await exists(["storage", "account", "show", ...rg, "--name", n.storage]))) {
+      // Only the identity of the service reads the copy: shared keys and public blobs are off.
+      await az([
+        "storage", "account", "create", ...rg, "--name", n.storage, "--location", d.location, "--sku", "Standard_LRS",
+        "--kind", "StorageV2", "--allow-shared-key-access", "false", "--allow-blob-public-access", "false",
+        "--min-tls-version", "TLS1_2", "--https-only", "true", "-o", "none",
+      ]);
+    }
+    await az(["storage", "container-rm", "create", ...rg, "--storage-account", n.storage, "--name", n.replicaContainer, "-o", "none"], { allowFailure: true });
+    await az(["storage", "container-rm", "create", ...rg, "--storage-account", n.storage, "--name", n.archiveContainer, "-o", "none"], { allowFailure: true });
+    const storageId = await read(["storage", "account", "show", ...rg, "--name", n.storage, "--query", "id", "-o", "tsv"], "<storage id>");
+    // The writer needs "Contributor": Litestream writes the copy, the handoff writes the lease blob.
+    await ensureRole(principalId, "Storage Blob Data Contributor", storageId);
+  } else {
+    step("Store: PostgreSQL, the password generated into Key Vault");
+    if (!(await exists(["keyvault", "show", ...rg, "--name", n.vault]))) {
+      await az(["keyvault", "create", ...rg, "--name", n.vault, "--location", d.location, "--enable-rbac-authorization", "true", "--enabled-for-template-deployment", "true", "-o", "none"]);
+    } else {
+      // The ARM deployment below reads the password with a Key Vault reference.
+      await az(["keyvault", "update", ...rg, "--name", n.vault, "--enabled-for-template-deployment", "true", "-o", "none"]);
+    }
+    const vaultId = await read(["keyvault", "show", ...rg, "--name", n.vault, "--query", "id", "-o", "tsv"], "<vault id>");
+    vaultUri = await read(["keyvault", "show", ...rg, "--name", n.vault, "--query", "properties.vaultUri", "-o", "tsv"], "https://<vault>.vault.azure.net/");
+    const me = await read(["ad", "signed-in-user", "show", "--query", "id", "-o", "tsv"], "<your object id>");
+    // "Key Vault Secrets Officer" for the deployer (to write the password), "Key Vault Secrets User" for the service.
+    await role(me, "User", "Key Vault Secrets Officer", vaultId);
+    await role(principalId, "ServicePrincipal", "Key Vault Secrets User", vaultId);
+    // The password: only if it is not there (as sand's ensureSecret). Generated here, written through a temporary
+    // file, never printed, never an argument. The role of the deployer on a new vault can need some minutes.
+    if (d.dryRun) console.log("  (if the vault has no db-password: a random password goes to it through a temporary file)");
+    else await ensureSecret(n.vault, "db-password");
+    await withFile("pg-template.json", JSON.stringify(postgresTemplate(d)), (template) =>
+      withFile("pg-parameters.json", JSON.stringify(postgresParameters(vaultId)), (parameters) =>
+        az([
+          "deployment", "group", "create", ...rg, "--name", `${d.prefix}-postgres`,
+          "--template-file", template, "--parameters", `@${parameters}`, "-o", "none",
+        ]),
+      ),
+    );
+  }
+
+  async function ensureSecret(vault: string, name: string): Promise<void> {
+    const show = ["keyvault", "secret", "show", "--vault-name", vault, "--name", name, "--query", "id", "-o", "tsv"];
+    for (let attempt = 0; attempt < 20; attempt += 1) {
+      if (await az(show, { allowFailure: true })) return;
+      const password = Buffer.from(crypto.getRandomValues(new Uint8Array(24))).toString("hex");
+      const made = await withFile("secret", password, (file) =>
+        az(["keyvault", "secret", "set", "--vault-name", vault, "--name", name, "--file", file, "--query", "id", "-o", "tsv"], { allowFailure: true }),
+      );
+      if (made) {
+        console.log(`  made the secret "${name}"`);
+        return;
+      }
+      await Bun.sleep(15_000);
+    }
+    throw new Error(`cannot write the secret "${name}" to the Key Vault ${vault}`);
+  }
+
+  step("Service image");
+  const tag = d.imageTag ?? (d.dryRun ? "<git short sha>" : (await Bun.$`git rev-parse --short HEAD`.text()).trim());
+  const image = `${d.registry}.azurecr.io/orchestra-control:${tag}`;
+  // A tag is built once: a redeploy of a release (the manual run of the release workflow) uses the image that is there.
+  const built = !d.dryRun && (await az(["acr", "repository", "show", ...sub, "--name", d.registry, "--image", `orchestra-control:${tag}`, "--query", "digest", "-o", "tsv"], { allowFailure: true })) !== "";
+  if (built) console.log(`  ${image} is in the registry: no build`);
+  else await az(["acr", "build", ...sub, "--registry", d.registry, "--image", `orchestra-control:${tag}`, "--file", "images/orchestra/Dockerfile", "--no-logs", ".", "-o", "none"]);
+
+  step("Service");
+  console.log(status ? "  platform dashboard: status key and dashboard IDs set" : "  platform dashboard: off");
+  const spec = appSpec(d, { environmentId, identityId, identityClientId, tenantId, image, vaultUri }, status);
+  if (d.dryRun) console.log(`  the spec (no secret values):\n${JSON.stringify(redactSpec(spec), null, 2).replace(/^/gm, "    ")}`);
+  const verb = (await exists(["containerapp", "show", ...rg, "--name", d.appName])) ? "update" : "create";
+  await withFile("app.yaml", JSON.stringify(spec), (file) => az(["containerapp", verb, ...rg, "--name", d.appName, "--yaml", file, "-o", "none"]));
+  const fqdn = await read(["containerapp", "show", ...rg, "--name", d.appName, "--query", "properties.configuration.ingress.fqdn", "-o", "tsv"], "<app address>");
+
+  step(d.skipEntra ? "Entra: the SPA redirect address, skipped (--skip-entra)" : "Entra: the SPA redirect address of the web app (additive)");
+  const redirect = `https://${fqdn}/app/`;
+  if (d.skipEntra) {
+    console.log(`  (not checked: ${redirect} must be a SPA redirect address of ${d.webClientId})`);
+  } else if (!d.dryRun) {
+    const objectId = await az(["ad", "app", "show", "--id", d.webClientId, "--query", "id", "-o", "tsv"]);
+    const now = JSON.parse((await az(["ad", "app", "show", "--id", d.webClientId, "--query", "spa.redirectUris", "-o", "json"])) || "[]") as string[];
+    if (!now.includes(redirect)) {
+      await withFile("spa.json", JSON.stringify({ spa: { redirectUris: [...now, redirect] } }), (file) =>
+        az(["rest", "--method", "PATCH", "--url", `https://graph.microsoft.com/v1.0/applications/${objectId}`, "--headers", "Content-Type=application/json", "--body", `@${file}`, "-o", "none"]),
+      );
+    }
+  } else {
+    console.log(`  (adds ${redirect} to the SPA redirect addresses of ${d.webClientId} when it is not there)`);
+  }
+
+  step("Check");
+  if (!d.dryRun) {
+    const result = await checkDeploymentHealth(`https://${fqdn}/healthz`, tag, {
+      listRevisionImages: async (timeoutMs) => {
+        const output = await az([
+          "containerapp", "revision", "list", ...rg, "--name", d.appName,
+          "--query", "[?properties.active].properties.template.containers[0].image", "-o", "tsv",
+        ], { allowFailure: true, timeoutMs });
+        const images = output.split(/\r?\n/).map((image) => image.trim()).filter(Boolean);
+        return images.length ? images : undefined;
+      },
+    });
+    if (result === 2) {
+      console.warn(`  Warning: deployment applied but not verified within 5 minutes (expected image tag ${tag}).`);
+      console.warn(`  Check revision state with: az containerapp revision list --name ${d.appName} ${rg.join(" ")} -o table`);
+      process.exitCode = 2;
+    }
+  }
+  console.log(`\nOrchestra: ${redirect}`);
+}
+
+if (import.meta.main) {
+  await main().catch((error) => {
+    console.error(`deploy-orchestra: ${(error as Error).message}`);
+    process.exit(1);
+  });
+}

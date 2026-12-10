@@ -1,0 +1,422 @@
+// The API of orchestra-control. Entra's shared PKCE setup lives in @orchestra/ui-session.
+import { HttpApi } from "@orchestra/client-core/http.ts";
+import type { EntraSignIn } from "@orchestra/client-core/signin.ts";
+import { namespacedStorage, setupEntraSession } from "@orchestra/ui-session/lib/entra-session.ts";
+import type { ApprovalMode, ModelChoices, RequestDecision, SessionSnapshot, SessionSummary, StreamEvent } from "@orchestra/client-core/types.ts";
+import { DevSand } from "./dev-sand.ts";
+
+import {
+  createProjectSessionInput,
+  DEV_TOKEN_PREFIX,
+  type ApiError,
+  type DispatchDetail,
+  type DispatchItemResult,
+  type DispatchSettings,
+  type DispatchSettingsBody,
+  type Me,
+  type Member,
+  type MemberList,
+  type Project,
+  type ProjectList,
+  type ProjectRepo,
+  type ProjectRepoList,
+  type Role,
+  type WebConfig,
+  type NeedsYouCard,
+  type WorkItem,
+  type WorkItemDetail,
+  type WorkState,
+  type AvailableProjectRepoList,
+  type SessionWorkLink,
+  type WorkCommentList,
+  type Lead,
+  type LeadDelegation,
+  type LeadDelegationDetail,
+  type LeadSettingsBody,
+  type LeadThread,
+  type LeadThreadCreateBody,
+  type LeadThreadListQuery,
+  type LeadTranscript,
+} from "@orchestra/orchestra-contract";
+
+const DEV_USER = "orchestra.dev.user";
+
+export class ApiFailure extends Error {
+  constructor(readonly status: number, readonly code: string, message: string) {
+    super(message);
+  }
+}
+
+export interface Auth {
+  readonly mode: "dev" | "entra";
+  readonly signedIn: boolean;
+  readonly sandApiUrl: string | null;
+  readonly sandWebUrl: string | null;
+  readonly sandSessionConfigured: boolean;
+  token(): Promise<string | null>;
+  silentSandToken(): Promise<string | null>;
+  sandToken(): Promise<string | null>;
+  connectSand(): Promise<void>;
+  /** Entra: goes to the sign-in page. Dev: signs in as `userId`. */
+  start(userId?: string): Promise<void>;
+  signOut(): void;
+}
+
+class DevSignIn implements Auth {
+  readonly mode = "dev" as const;
+  readonly sandApiUrl: string | null;
+  readonly sandWebUrl: string | null;
+  readonly sandSessionConfigured = false;
+  constructor(sand: WebConfig["sand"]) {
+    this.sandApiUrl = sand?.apiUrl ?? null;
+    this.sandWebUrl = sand?.webUrl ?? null;
+  }
+  private user(): string | null {
+    try {
+      return sessionStorage.getItem(DEV_USER);
+    } catch {
+      return null;
+    }
+  }
+  get signedIn() {
+    return this.user() !== null;
+  }
+  async token() {
+    const user = this.user();
+    return user ? DEV_TOKEN_PREFIX + user : null;
+  }
+  async silentSandToken() {
+    return null;
+  }
+  async sandToken() {
+    return this.silentSandToken();
+  }
+  async connectSand() {
+    throw new Error("Sand sign-in is unavailable in dev mode.");
+  }
+  async start(userId?: string) {
+    if (userId) sessionStorage.setItem(DEV_USER, userId.trim());
+  }
+  signOut() {
+    sessionStorage.removeItem(DEV_USER);
+  }
+}
+
+export class EntraAuth implements Auth {
+  readonly mode = "entra" as const;
+  readonly sandApiUrl: string | null;
+  readonly sandWebUrl: string | null;
+  readonly sandSessionConfigured: boolean;
+  private readonly sandUserScope: string | null;
+
+  constructor(private readonly entra: EntraSignIn, private readonly sandSignIn: EntraSignIn | null, sand: WebConfig["sand"]) {
+    this.sandApiUrl = sand?.apiUrl ?? null;
+    this.sandWebUrl = sand?.webUrl ?? null;
+    this.sandSessionConfigured = sandSignIn !== null;
+    this.sandUserScope = sandSignIn ? sand?.userScope ?? null : null;
+  }
+
+  get signedIn() {
+    return this.entra.signedIn;
+  }
+
+  token() {
+    return this.entra.token();
+  }
+
+  async silentSandToken() {
+    return this.sandUserScope ? await this.entra.tokenFor(this.sandUserScope) ?? null : null;
+  }
+
+  async sandToken() {
+    return await this.silentSandToken() ?? this.sandSignIn?.token() ?? null;
+  }
+
+  async connectSand() {
+    if (!this.sandSignIn) throw new Error("Sand web sign-in is not configured.");
+    await this.sandSignIn.start();
+  }
+
+  async start() {
+    await this.entra.start();
+  }
+
+  signOut() {
+    const storage = namespacedStorage(localStorage, "orchestra.sand.");
+    storage.removeItem("sand.web.sign");
+    storage.removeItem("sand.web.pkce");
+    storage.removeItem("sand.web.restart");
+    this.entra.signOut();
+  }
+}
+
+/** Reads the service config and completes the Entra redirect for the resource that initiated it. */
+export async function loadAuth(): Promise<Auth> {
+  const answer = await fetch("/v1/config");
+  if (!answer.ok) throw new Error(`The service did not give its settings: GET /v1/config answered ${answer.status}.`);
+  const config = (await answer.json()) as WebConfig;
+  if (config.auth.mode === "dev") return new DevSignIn(config.sand);
+  const env = {
+    fetch: (url: string, init: RequestInit) => fetch(url, init),
+    navigate: (url: string) => location.assign(url),
+    redirectUri: location.origin + import.meta.env.BASE_URL,
+  };
+  const sand = config.sand?.apiUrl && config.sand.userScope
+    ? {
+        config: { tenantId: config.auth.tenantId, clientId: config.auth.clientId, scope: config.sand.userScope },
+        storage: namespacedStorage(localStorage, "orchestra.sand."),
+      }
+    : undefined;
+  const { primary, secondary } = await setupEntraSession({
+    primary: { config: config.auth, storage: localStorage },
+    secondary: sand,
+    env,
+    search: location.search,
+    cleanUrl: location.pathname + location.hash,
+    replaceUrl: (url) => history.replaceState(null, "", url),
+  });
+  return new EntraAuth(primary, secondary, config.sand);
+}
+
+
+export class OrchestraApi {
+  private readonly sandApi: HttpApi | null;
+  private readonly devSand: DevSand | null;
+  private demoProjectPromise: Promise<Project> | null = null;
+  constructor(private readonly auth: Auth, private readonly onSignedOut: () => void) {
+    this.sandApi = auth.sandApiUrl ? new HttpApi({ baseUrl: auth.sandApiUrl, token: () => auth.sandToken() }) : null;
+    this.devSand = auth.mode === "dev" ? new DevSand() : null;
+  }
+  get dispatchEnabled() {
+    return this.auth.sandApiUrl !== null;
+  }
+  get sandSessionConfigured() {
+    return this.devSand !== null || this.auth.sandSessionConfigured;
+  }
+  get sandConsoleUrl(): string | null {
+    const url = this.auth.sandWebUrl;
+    return url ? `${url.replace(/\/+$/, "")}/app/` : null;
+  }
+
+  private async call<T>(method: string, path: string, body?: unknown): Promise<T> {
+    const token = await this.auth.token();
+    if (!token) {
+      this.onSignedOut();
+      throw new ApiFailure(401, "unauthorized", "Sign in again.");
+    }
+    const headers: Record<string, string> = { authorization: `Bearer ${token}` };
+    if (body !== undefined) headers["content-type"] = "application/json";
+    const response = await fetch(path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
+    if (response.status === 401) this.onSignedOut();
+    if (response.status === 204) return undefined as T;
+    const value = (await response.json().catch(() => null)) as T | ApiError | null;
+    if (!response.ok) {
+      const error = (value as ApiError | null)?.error;
+      throw new ApiFailure(response.status, error?.code ?? "internal", error?.message ?? `The service answered ${response.status}.`);
+    }
+    return value as T;
+  }
+
+  me = () => this.call<Me>("GET", "/v1/me");
+  projects = async (state: "active" | "archived" | "all" = "active") => {
+    const projects = (await this.call<ProjectList>("GET", `/v1/projects?state=${state}`)).items;
+    if (!this.devSand || state !== "active") return projects;
+    const demo = projects.find((project) => project.name === "Orchestra demo");
+    if (demo) {
+      this.devSand.setProject(demo.id);
+      return projects;
+    }
+    if (projects.length > 0) return projects;
+    this.demoProjectPromise ??= this.call<Project>("POST", "/v1/projects", { name: "Orchestra demo", clientProjectId: "orchestra-dev-demo-project" });
+    try {
+      const seeded = await this.demoProjectPromise;
+      this.devSand.setProject(seeded.id);
+      return [seeded];
+    } catch (error) {
+      this.demoProjectPromise = null;
+      throw error;
+    }
+  };
+  createProject = (name: string) => this.call<Project>("POST", "/v1/projects", { name, clientProjectId: crypto.randomUUID() });
+  project = (id: string) => this.call<Project>("GET", `/v1/projects/${encodeURIComponent(id)}`);
+  rename = (id: string, name: string) => this.call<Project>("PATCH", `/v1/projects/${encodeURIComponent(id)}`, { name });
+  archive = (id: string) => this.call<Project>("POST", `/v1/projects/${encodeURIComponent(id)}/archive`, { reason: "owner_request" });
+  members = (id: string) => this.call<MemberList>("GET", `/v1/projects/${encodeURIComponent(id)}/members`).then((r) => r.items);
+  setMember = (id: string, ref: string, role: Role) =>
+    this.call<Member>("PUT", `/v1/projects/${encodeURIComponent(id)}/members/${encodeURIComponent(ref)}`, { role });
+  removeMember = (id: string, ref: string) =>
+    this.call<void>("DELETE", `/v1/projects/${encodeURIComponent(id)}/members/${encodeURIComponent(ref)}`);
+  repositories = (projectId: string) =>
+    this.call<ProjectRepoList>("GET", `/v1/projects/${encodeURIComponent(projectId)}/repos`).then((r) => r.items);
+  availableRepositories = (projectId: string) =>
+    this.call<AvailableProjectRepoList>("GET", `/v1/projects/${encodeURIComponent(projectId)}/repos/available`);
+  addRepository = (projectId: string, repo: string, baseBranch?: string) =>
+    this.call<ProjectRepo>("POST", `/v1/projects/${encodeURIComponent(projectId)}/repos`, {
+      repo,
+      ...(baseBranch ? { baseBranch } : {}),
+    });
+  removeRepository = (projectId: string, repo: string) =>
+    this.call<void>("DELETE", `/v1/projects/${encodeURIComponent(projectId)}/repos/${encodeURIComponent(repo)}`);
+  workItems = (projectId: string, state?: WorkState) => {
+    const query = state ? `?state=${encodeURIComponent(state)}` : "";
+    return this.call<{ items: WorkItem[] }>("GET", `/v1/projects/${encodeURIComponent(projectId)}/work${query}`).then((r) => r.items);
+  };
+  lead = (projectId: string) => this.call<Lead>("GET", `/v1/projects/${encodeURIComponent(projectId)}/lead`);
+  leadThreads = (projectId: string, owner: LeadThreadListQuery["owner"] = "all") =>
+    this.call<{ items: LeadThread[] }>("GET", `/v1/projects/${encodeURIComponent(projectId)}/lead/threads?owner=${owner}`).then((r) => r.items);
+  createLeadThread = (projectId: string, input: LeadThreadCreateBody) =>
+    this.call<LeadThread>("POST", `/v1/projects/${encodeURIComponent(projectId)}/lead/threads`, input);
+  saveLeadSettings = (projectId: string, settings: LeadSettingsBody) =>
+    this.call<Lead>("PUT", `/v1/projects/${encodeURIComponent(projectId)}/lead/settings`, settings);
+  leadTranscript = (threadId: string, after = 0) =>
+    this.call<LeadTranscript>("GET", `/v1/lead/threads/${encodeURIComponent(threadId)}/transcript?after=${after}`);
+  delegationTranscript = (delegationId: string, after = 0) =>
+    this.call<LeadTranscript>("GET", `/v1/lead/delegations/${encodeURIComponent(delegationId)}/transcript?after=${after}`);
+  archiveLeadThread = (threadId: string) =>
+    this.call<LeadThread>("POST", `/v1/lead/threads/${encodeURIComponent(threadId)}/archive`, {});
+  approveLeadDelegation = (delegationId: string) =>
+    this.call<LeadDelegation>("POST", `/v1/lead/delegations/${encodeURIComponent(delegationId)}/approve`, {});
+  rejectLeadDelegation = (delegationId: string) =>
+    this.call<LeadDelegation>("POST", `/v1/lead/delegations/${encodeURIComponent(delegationId)}/reject`, {});
+  stopLeadDelegation = (delegationId: string) =>
+    this.call<LeadDelegation>("POST", `/v1/lead/delegations/${encodeURIComponent(delegationId)}/stop`, {});
+  needsYou = () => this.call<{ items: NeedsYouCard[] }>("GET", "/v1/needs-you").then((r) => r.items);
+  createWorkItem = (projectId: string, title: string) =>
+    this.call<WorkItem>("POST", `/v1/projects/${encodeURIComponent(projectId)}/work`, {
+      title, description: "", priority: 0, clientItemId: crypto.randomUUID(), dependencies: [],
+    });
+  promoteWorkItem = (projectId: string, itemId: string, expectedVersion: number) =>
+    this.call<WorkItem>("POST", `/v1/projects/${encodeURIComponent(projectId)}/work/${encodeURIComponent(itemId)}/promote`, { expectedVersion });
+  cancelWorkItem = (projectId: string, itemId: string, expectedVersion: number) =>
+    this.call<WorkItem>("POST", `/v1/projects/${encodeURIComponent(projectId)}/work/${encodeURIComponent(itemId)}/cancel`, { expectedVersion, reason: "person_cancelled" });
+  completeWorkItem = (projectId: string, itemId: string, expectedVersion: number) =>
+    this.call<WorkItem>("POST", `/v1/projects/${encodeURIComponent(projectId)}/work/${encodeURIComponent(itemId)}/complete`, { expectedVersion });
+  returnWorkItem = (projectId: string, itemId: string, expectedVersion: number) =>
+    this.call<WorkItem>("POST", `/v1/projects/${encodeURIComponent(projectId)}/work/${encodeURIComponent(itemId)}/return`, { expectedVersion, reason: "review_failed" });
+  workItem = (projectId: string, itemId: string) =>
+    this.call<WorkItemDetail>("GET", `/v1/projects/${encodeURIComponent(projectId)}/work/${encodeURIComponent(itemId)}`);
+  createSessionWorkItem = (projectId: string, prompt: string, sandboxName: string, clientItemId: string) =>
+    this.call<WorkItem>("POST", `/v1/projects/${encodeURIComponent(projectId)}/sessions/work-item`, { prompt, sandboxName, clientItemId });
+  linkProjectSession = (projectId: string, input: { sessionId: string; sandboxName: string; workItemId: string; clientItemId: string }) =>
+    this.call<WorkItemDetail>("POST", `/v1/projects/${encodeURIComponent(projectId)}/sessions/link`, input);
+  sessionWorkLinks = (projectId: string) =>
+    this.call<{ items: SessionWorkLink[] }>("GET", `/v1/projects/${encodeURIComponent(projectId)}/sessions/links`).then((r) => r.items);
+  workSessions = (projectId: string, itemId: string) =>
+    this.call<{ items: SessionWorkLink[] }>("GET", `/v1/projects/${encodeURIComponent(projectId)}/work/${encodeURIComponent(itemId)}/sessions`).then((r) => r.items);
+  reviewSessionWork = (projectId: string, itemId: string, expectedVersion: number) =>
+    this.call<WorkItem>("POST", `/v1/projects/${encodeURIComponent(projectId)}/work/${encodeURIComponent(itemId)}/review`, { expectedVersion });
+  workComments = (projectId: string, itemId: string) =>
+    this.call<WorkCommentList>("GET", `/v1/projects/${encodeURIComponent(projectId)}/work/${encodeURIComponent(itemId)}/comments`).then((r) => r.items);
+  dispatchForItem = (projectId: string, itemId: string) =>
+    this.call<DispatchItemResult>("GET", `/v1/projects/${encodeURIComponent(projectId)}/work/${encodeURIComponent(itemId)}/dispatch`);
+  dispatches = (projectId: string) =>
+    this.call<{ items: DispatchDetail[] }>("GET", `/v1/projects/${encodeURIComponent(projectId)}/dispatches`).then((r) => r.items);
+  dispatchSettings = (projectId: string) =>
+    this.call<DispatchSettings>("GET", `/v1/projects/${encodeURIComponent(projectId)}/settings/dispatch`);
+  saveDispatchSettings = (projectId: string, settings: DispatchSettingsBody) =>
+    this.call<DispatchSettings>("PUT", `/v1/projects/${encodeURIComponent(projectId)}/settings/dispatch`, settings);
+  startDispatch = (projectId: string, itemId: string) =>
+    this.call<DispatchDetail>("POST", `/v1/projects/${encodeURIComponent(projectId)}/work/${encodeURIComponent(itemId)}/dispatch`, {});
+  resumeDispatch = (projectId: string, itemId: string) =>
+    this.call<DispatchDetail>("POST", `/v1/projects/${encodeURIComponent(projectId)}/work/${encodeURIComponent(itemId)}/dispatch/resume`, {});
+  cancelDispatch = (projectId: string, itemId: string) =>
+    this.call<DispatchDetail>("POST", `/v1/projects/${encodeURIComponent(projectId)}/work/${encodeURIComponent(itemId)}/dispatch/cancel`, {});
+  leadThread = (threadId: string) => this.call<LeadThread>("GET", `/v1/lead/threads/${encodeURIComponent(threadId)}`);
+  leadDelegation = (delegationId: string) => this.call<LeadDelegationDetail>("GET", `/v1/lead/delegations/${encodeURIComponent(delegationId)}`);
+
+  silentSandToken = () => this.auth.silentSandToken();
+  sandToken = () => this.auth.sandToken();
+  sandAvailable = async () => this.devSand !== null || (await this.auth.sandToken()) !== null;
+  connectSand = () => this.auth.connectSand();
+  searchSandTranscripts = (query: string) => this.devSand ? Promise.resolve([]) : this.requireSand().searchTranscripts(query);
+  subscribeSandSessions = (onChange: () => void): (() => void) => this.devSand
+    ? this.devSand.subscribeList("", onChange)
+    : this.requireSand().subscribeList(onChange);
+  projectSessions = (projectId: string): Promise<SessionSummary[]> => this.devSand
+    ? this.devSand.listSessions(projectId)
+    : this.requireSand().listSessions({ labels: { "orchestra.project": projectId } });
+  plainSessions = (): Promise<SessionSummary[]> => this.devSand
+    ? this.devSand.listPlainSessions()
+    : this.requireSand().listSessions().then((sessions) => sessions.filter((session) => session.labels?.["orchestra.project"] === undefined));
+  sandSession = (id: string): Promise<SessionSnapshot | undefined> => this.devSand
+    ? this.devSand.getSession(id)
+    : this.requireSand().getSession(id);
+  subscribeSand = (id: string, after: number, onEvent: (event: StreamEvent) => void): (() => void) => this.devSand
+    ? this.devSand.subscribe(id, after, onEvent)
+    : this.requireSand().subscribe(id, after, onEvent);
+  sandModels = (harness: string): Promise<ModelChoices> => this.devSand ? Promise.resolve(this.devSand.models()) : this.requireSand().listModels(harness);
+  sandBackend = async (): Promise<string | null> => {
+    if (this.devSand) return this.devSand.backend();
+    const sand = this.requireSand();
+    const overview = await sand.getSandboxes();
+    return overview.cloud && overview.terminals ? overview.cloud.backend : null;
+  };
+  createProjectSession = async (projectId: string, backendId: string, prompt: string, model: string | undefined, repositories: ProjectRepo[], approvalMode: ApprovalMode = "auto", workItemId?: string, clientItemId = crypto.randomUUID(), sandboxName = `orchestra-${crypto.randomUUID().slice(0, 8)}`): Promise<string> => {
+    const requiredState = workItemId ? "ready" : "in_work";
+    const item = workItemId
+      ? (await this.workItems(projectId, "ready")).find((candidate) => candidate.id === workItemId)
+      : await this.createSessionWorkItem(projectId, prompt, sandboxName, clientItemId);
+    if (!item) throw new ApiFailure(409, "invalid_state", "The selected work item is no longer ready.");
+    if (item.state !== requiredState) throw new ApiFailure(409, "invalid_state", "The work item has already moved; select a ready item or create a new one.");
+    const sessionId = this.devSand
+      ? await this.devSand.createSession(projectId, prompt, model, approvalMode)
+      : (await this.requireSand().createSession(createProjectSessionInput({
+        projectId,
+        workItemId: item.id,
+        backendId,
+        prompt,
+        model,
+        sandboxName,
+        repositories,
+        approvalMode,
+      }))).id;
+    await this.linkProjectSession(projectId, { sessionId, sandboxName, workItemId: item.id, clientItemId });
+    return sessionId;
+  };
+  /** Creates a blank cloud session without an Orchestra project id or labels. */
+  createPlainSession = async (backendId: string, model: string): Promise<string> => {
+    if (this.devSand) return this.devSand.createPlainSession(model);
+    const created = await this.requireSand().createSession({
+      newSandbox: true,
+      repos: [],
+      backendId,
+      harness: "omp",
+      environment: "",
+      prompt: "",
+      model,
+      approvalMode: "auto",
+    });
+    return created.id;
+  };
+  sandMarkRead = (id: string): Promise<void> => this.devSand ? this.devSand.markRead(id) : this.requireSand().markRead(id);
+  sandSendPrompt = (id: string, text: string, intent: "queue" | "steer"): Promise<void> => this.devSand
+    ? this.devSand.sendPrompt(id, text, intent)
+    : this.requireSand().sendPrompt(id, text, intent);
+  sandCancelPrompt = (id: string, promptId: string): Promise<void> => this.devSand ? this.devSand.cancelPrompt(id, promptId) : this.requireSand().cancelPrompt(id, promptId);
+  sandConfigure = (id: string, settings: { model: string }): Promise<void> => this.devSand ? this.devSand.configure(id, settings) : this.requireSand().configure(id, settings);
+  sandSetApprovalMode = (id: string, approvalMode: ApprovalMode): Promise<void> => this.devSand
+    ? this.devSand.setApprovalMode(id, approvalMode)
+    : this.requireSand().setApprovalMode(id, approvalMode);
+  sandRetryPrompt = (id: string, promptId: string, model?: string): Promise<void> => this.devSand
+    ? this.devSand.retryPrompt(id, promptId, model)
+    : this.requireSand().retryPrompt(id, promptId, model);
+  sandAnswerRequest = (id: string, requestId: string, decision: RequestDecision): Promise<void> => this.devSand
+    ? this.devSand.answerRequest(id, requestId, decision)
+    : this.requireSand().answerRequest(id, requestId, decision);
+  sandInterrupt = (id: string): Promise<void> => this.devSand ? this.devSand.interrupt(id) : this.requireSand().interrupt(id);
+  private requireSand(): HttpApi {
+    if (!this.sandApi) throw new Error("Sand sessions are not configured.");
+    return this.sandApi;
+  }
+  sandLink = (sessionId: string): string | null =>
+    this.auth.sandWebUrl ? `${this.auth.sandWebUrl.replace(/\/+$/, "")}/app/s/${encodeURIComponent(sessionId)}` : null;
+}
+
+/** The message of a failure, for the page. */
+export function describe(error: unknown): string {
+  if (error instanceof ApiFailure) {
+    if (error.code === "not_found") return "Not found, or you have no access to it.";
+    return error.message;
+  }
+  return error instanceof Error ? error.message : String(error);
+}

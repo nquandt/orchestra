@@ -1,0 +1,731 @@
+import {
+  type ClaimActionBody,
+  type ClaimWorkItemBody,
+  type CreateWorkItemBody,
+  type NeedsYouCard,
+  type ReturnWorkItemBody,
+  type UpdateWorkItemBody,
+  type WorkClaimed,
+  type WorkItem,
+  type WorkItemDetail,
+  type WorkReturnLimit,
+  type WorkState,
+} from "@orchestra/orchestra-contract";
+import { allows, sessionWorkItemTitle } from "@orchestra/orchestra-contract";
+import type { Tx, Db } from "./db.ts";
+import { looksLikeSecret, OrchestraError, type Caller } from "./store.ts";
+
+type ItemRow = {
+  id: string;
+  project_id: string;
+  title: string;
+  description: string;
+  state: string;
+  priority: number;
+  created_at: string;
+  updated_at: string;
+  version: number;
+  claim_holder: string | null;
+  claim_number: number;
+  claim_until: string | null;
+  returns: number;
+  parked_reason: string | null;
+  cause: string;
+  client_item_id: string;
+  last_claim_holder: string | null;
+  dependency_count?: number;
+};
+
+type ProjectRow = { state: string; role: string };
+type TransitionRow = { from_state: string | null; to_state: string; cause: string; actor: string; at: string };
+type TimeoutRow = { reason: "pickup" | "review"; since: string };
+
+const DEFAULT_RETURN_LIMIT = 3;
+const CLAIM_LIMIT_MS = 30 * 60_000;
+const PICKUP_LIMIT_MS = 24 * 60 * 60_000;
+const REVIEW_LIMIT_MS = 24 * 60 * 60_000;
+const MAX_DESCRIPTION_BYTES = 16 * 1024;
+const MAX_DEPENDENCIES = 50;
+const MAX_OPEN_ITEMS = 5000;
+const SYSTEM_ACTOR = "system:work-sweep";
+const FINAL: Record<string, true> = { done: true, cancelled: true };
+const RETURN_REASONS: Record<string, true> = { review_failed: true, denied: true, gate_expired: true };
+
+const itemSelect = `SELECT w.*,
+  (SELECT COUNT(*) FROM work_deps d WHERE d.item_id = w.id) AS dependency_count
+  FROM work_items w`;
+
+function itemView(row: ItemRow): WorkItem {
+  return {
+    id: row.id,
+    projectId: row.project_id,
+    title: row.title,
+    description: row.description,
+    state: row.state as WorkState,
+    priority: Number(row.priority),
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+    version: Number(row.version),
+    claimHolder: row.claim_holder,
+    claimNumber: Number(row.claim_number),
+    claimUntil: row.claim_until,
+    returns: Number(row.returns),
+    parkedReason: row.parked_reason,
+    cause: row.cause,
+    clientItemId: row.client_item_id,
+    dependencyCount: Number(row.dependency_count ?? 0),
+  };
+}
+
+function validText(title: string, description: string): void {
+  if (!title.trim()) throw new OrchestraError("invalid_input", "the title is required");
+  if (looksLikeSecret(title) || looksLikeSecret(description)) throw new OrchestraError("secret_detected", "work text looks like a secret");
+  if (Buffer.byteLength(description, "utf8") > MAX_DESCRIPTION_BYTES) {
+    throw new OrchestraError("limit_reached", `a description is limited to ${MAX_DESCRIPTION_BYTES} bytes`);
+  }
+}
+
+export interface WorkStoreOptions {
+  now?: () => Date;
+}
+
+/** Work records and rules. Each mutation, its transition (when the state changes), and its audit row share one transaction. */
+export class WorkStore {
+  private readonly now: () => Date;
+
+  constructor(readonly db: Db, options: WorkStoreOptions = {}) {
+    this.now = options.now ?? (() => new Date());
+  }
+
+  private time(): string {
+    return this.now().toISOString();
+  }
+
+  private async projectAccess(tx: Tx, caller: Caller, projectId: string, level: "read" | "write" | "admin"): Promise<ProjectRow> {
+    const project = await tx.get<ProjectRow>(
+      `SELECT p.state, m.role FROM projects p JOIN project_members m ON m.project_id = p.id
+       WHERE p.id = ? AND p.tenant_id = ? AND m.user_id = ?`,
+      projectId, caller.tenant, caller.id,
+    );
+    if (!project) throw new OrchestraError("not_found", "no such project");
+    if (!allows(project.role as "owner" | "member" | "viewer", level)) {
+      throw new OrchestraError("forbidden", level === "admin" ? "only an owner may change this setting" : "only a project member may change work");
+    }
+    if (level !== "read" && project.state !== "active") throw new OrchestraError("invalid_state", "the project is archived");
+    return project;
+  }
+
+  private async itemAccess(tx: Tx, caller: Caller, itemId: string, level: "read" | "write"): Promise<ItemRow> {
+    const row = await tx.get<ItemRow>(`${itemSelect} WHERE w.id = ?`, itemId);
+    if (!row) throw new OrchestraError("not_found", "no such work item");
+    await this.projectAccess(tx, caller, row.project_id, level);
+    return row;
+  }
+
+  private async audit(
+    tx: Tx,
+    actor: string,
+    action: string,
+    projectId: string,
+    target: string | null,
+    details: Record<string, string> = {},
+  ): Promise<void> {
+    await tx.run(
+      `INSERT INTO audit (id, at, actor, action, result, project_id, target, details)
+       VALUES (?, ?, ?, ?, 'ok', ?, ?, ?)`,
+      crypto.randomUUID(), this.time(), actor, action, projectId, target, JSON.stringify(details),
+    );
+  }
+
+  private async transition(
+    tx: Tx,
+    actor: string,
+    row: ItemRow,
+    to: WorkState,
+    cause: string,
+    options: { returns?: number; parkedReason?: string | null; claimHolder?: string | null; claimUntil?: string | null } = {},
+  ): Promise<ItemRow> {
+    const at = this.time();
+    const from = row.state;
+    const claimHolder = options.claimHolder ?? null;
+    const claimUntil = options.claimUntil ?? null;
+    const parkedReason = options.parkedReason === undefined ? null : options.parkedReason;
+    const returns = options.returns ?? Number(row.returns);
+    const lastHolder = options.claimHolder ? options.claimHolder : row.last_claim_holder;
+    const updated = await tx.get<{ version: number }>(
+      `UPDATE work_items SET state = ?, updated_at = ?, version = version + 1, claim_holder = ?, claim_until = ?,
+       returns = ?, parked_reason = ?, cause = ?, last_claim_holder = ? WHERE id = ? AND version = ? RETURNING version`,
+      to, at, claimHolder, claimUntil, returns, parkedReason, cause, lastHolder, row.id, row.version,
+    );
+    if (!updated) throw new OrchestraError("version_conflict", "the work item version changed");
+    await tx.run(
+      `INSERT INTO work_transitions (id, item_id, "from", "to", cause, actor, at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      `${row.id}:${String(Number(row.version) + 1).padStart(16, "0")}`, row.id, from, to, cause, actor, at,
+    );
+    await tx.run("DELETE FROM work_timeouts WHERE item_id = ?", row.id);
+    await this.audit(tx, actor, "work_item.moved", row.project_id, row.id, { from, to, cause });
+    return (await tx.get<ItemRow>(`${itemSelect} WHERE w.id = ?`, row.id))!;
+  }
+
+  private async addTransition(
+    tx: Tx,
+    actor: string,
+    itemId: string,
+    from: string | null,
+    to: WorkState,
+    cause: string,
+    at: string,
+  ): Promise<void> {
+    await tx.run(
+      `INSERT INTO work_transitions (id, item_id, "from", "to", cause, actor, at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      `${itemId}:${String(1).padStart(16, "0")}`, itemId, from, to, cause, actor, at,
+    );
+  }
+
+  private async dependencyIsOpen(tx: Tx, itemId: string): Promise<boolean> {
+    const row = await tx.get<{ open: number }>(
+      `SELECT 1 AS open FROM work_deps d JOIN work_items dep ON dep.id = d.depends_on_id
+       WHERE d.item_id = ? AND dep.state <> 'done' LIMIT 1`, itemId,
+    );
+    return row !== null;
+  }
+
+  async create(caller: Caller, projectId: string, input: CreateWorkItemBody): Promise<WorkItem> {
+    return this.createWithSession(caller, projectId, input, null, "proposed");
+  }
+
+  async createForSession(
+    caller: Caller,
+    projectId: string,
+    input: CreateWorkItemBody,
+    sessionId: string,
+    status: "proposed" | "in_work",
+  ): Promise<WorkItem | WorkClaimed> {
+    return this.createWithSession(caller, projectId, input, sessionId, status);
+  }
+
+  private createWithSession(caller: Caller, projectId: string, input: CreateWorkItemBody, sessionId: null, status: "proposed"): Promise<WorkItem>;
+  private createWithSession(caller: Caller, projectId: string, input: CreateWorkItemBody, sessionId: string, status: "proposed"): Promise<WorkItem>;
+  private createWithSession(caller: Caller, projectId: string, input: CreateWorkItemBody, sessionId: string, status: "in_work"): Promise<WorkItem | WorkClaimed>;
+  private createWithSession(caller: Caller, projectId: string, input: CreateWorkItemBody, sessionId: string, status: "proposed" | "in_work"): Promise<WorkItem | WorkClaimed>;
+  private async createWithSession(
+    caller: Caller,
+    projectId: string,
+    input: CreateWorkItemBody,
+    sessionId: string | null,
+    status: "proposed" | "in_work",
+  ): Promise<WorkItem | WorkClaimed> {
+    return this.db.tx(async (tx) => {
+      await this.projectAccess(tx, caller, projectId, "write");
+      const existing = await tx.get<ItemRow>(`${itemSelect} WHERE w.project_id = ? AND w.client_item_id = ?`, projectId, input.clientItemId);
+      if (existing) return itemView(existing);
+      validText(input.title, input.description);
+      const dependencyIds = [...new Set(input.dependencies)];
+      if (dependencyIds.length > MAX_DEPENDENCIES) throw new OrchestraError("limit_reached", "an item may have at most 50 dependencies");
+      const openCount = await tx.get<{ n: number }>(
+        "SELECT COUNT(*) AS n FROM work_items WHERE project_id = ? AND state NOT IN ('done', 'cancelled')", projectId,
+      );
+      if (Number(openCount?.n ?? 0) >= MAX_OPEN_ITEMS) throw new OrchestraError("limit_reached", "the project has reached its open work item limit");
+      for (const dependencyId of dependencyIds) {
+        const dependency = await tx.get<{ project_id: string; state: string }>("SELECT project_id, state FROM work_items WHERE id = ?", dependencyId);
+        if (!dependency) throw new OrchestraError("not_found", "no such dependency");
+        if (dependency.project_id !== projectId) throw new OrchestraError("cross_project", "dependencies must belong to this project");
+        if (FINAL[dependency.state]) throw new OrchestraError("invalid_state", "a dependency cannot refer to a final item");
+      }
+
+      const inWork = status === "in_work" && sessionId !== null;
+      const initialState: WorkState = inWork ? "in_work" : "proposed";
+      const cause = inWork ? "claimed" : "created";
+      const claimUntil = inWork ? new Date(this.now().getTime() + CLAIM_LIMIT_MS).toISOString() : null;
+      const claimHolder = inWork ? sessionId : null;
+      const claimNumber = inWork ? 1 : 0;
+      const id = `wi_${crypto.randomUUID()}`;
+      const at = this.time();
+      const inserted = await tx.get<{ id: string }>(
+        `INSERT INTO work_items (id, project_id, title, description, state, priority, created_at, updated_at, version,
+         claim_holder, claim_number, claim_until, returns, parked_reason, cause, client_item_id, last_claim_holder)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, 0, NULL, ?, ?, ?)
+         ON CONFLICT (project_id, client_item_id) DO NOTHING RETURNING id`,
+        id, projectId, input.title, input.description, initialState, input.priority, at, at,
+        claimHolder, claimNumber, claimUntil, cause, input.clientItemId, claimHolder,
+      );
+      if (!inserted) {
+        const duplicate = await tx.get<ItemRow>(`${itemSelect} WHERE w.project_id = ? AND w.client_item_id = ?`, projectId, input.clientItemId);
+        if (duplicate) return itemView(duplicate);
+        throw new OrchestraError("conflict", "the work item could not be created");
+      }
+      for (const dependencyId of dependencyIds) {
+        await tx.run("INSERT INTO work_deps (item_id, depends_on_id) VALUES (?, ?)", id, dependencyId);
+      }
+      await this.addTransition(tx, caller.id, id, null, initialState, cause, at);
+      await tx.run("INSERT INTO work_dispatch_requesters (item_id, user_id, updated_at) VALUES (?, ?, ?)", id, caller.id, at);
+      await this.audit(tx, caller.id, "work_item.created", projectId, id, { cause: "created" });
+      if (inWork) {
+        await this.audit(tx, caller.id, "work_item.claimed", projectId, id, { sessionId: sessionId!, claimNumber: "1" });
+      }
+      if (sessionId) {
+        await tx.run(
+          `INSERT INTO agent_work_links (project_id, item_id, person_id, session_id, linked_at)
+           VALUES (?, ?, ?, ?, ?) ON CONFLICT (session_id, item_id) DO NOTHING`,
+          projectId, id, caller.id, sessionId, at,
+        );
+      }
+      const item = itemView((await tx.get<ItemRow>(`${itemSelect} WHERE w.id = ?`, id))!);
+      if (inWork) return { item, claimNumber, claimUntil: claimUntil! };
+      return item;
+    });
+  }
+
+  /** Create or reuse an item whose initial state is in_work, without an Orchestra claim. */
+  async createSessionItem(caller: Caller, projectId: string, input: { clientItemId: string; prompt: string; sandboxName: string; title?: string }): Promise<WorkItem> {
+    return this.db.tx(async (tx) => {
+      await this.projectAccess(tx, caller, projectId, "write");
+      const existing = await tx.get<ItemRow>(`${itemSelect} WHERE w.project_id = ? AND w.client_item_id = ?`, projectId, input.clientItemId);
+      if (existing) return itemView(existing);
+      const title = input.title ?? sessionWorkItemTitle(input.prompt, input.sandboxName);
+      validText(title, input.prompt);
+      const openCount = await tx.get<{ n: number }>(
+        "SELECT COUNT(*) AS n FROM work_items WHERE project_id = ? AND state NOT IN ('done', 'cancelled')", projectId,
+      );
+      if (Number(openCount?.n ?? 0) >= MAX_OPEN_ITEMS) throw new OrchestraError("limit_reached", "the project has reached its open work item limit");
+      const id = `wi_${crypto.randomUUID()}`;
+      const at = this.time();
+      const inserted = await tx.get<{ id: string }>(
+        `INSERT INTO work_items (id, project_id, title, description, state, priority, created_at, updated_at, version,
+         claim_holder, claim_number, claim_until, returns, parked_reason, cause, client_item_id, last_claim_holder)
+         VALUES (?, ?, ?, ?, 'in_work', 0, ?, ?, 1, NULL, 0, NULL, 0, NULL, 'session_created', ?, NULL)
+         ON CONFLICT (project_id, client_item_id) DO NOTHING RETURNING id`,
+        id, projectId, title, input.prompt, at, at, input.clientItemId,
+      );
+      if (!inserted) {
+        const duplicate = await tx.get<ItemRow>(`${itemSelect} WHERE w.project_id = ? AND w.client_item_id = ?`, projectId, input.clientItemId);
+        if (duplicate) return itemView(duplicate);
+        throw new OrchestraError("conflict", "the work item could not be created");
+      }
+      await this.addTransition(tx, caller.id, id, null, "in_work", "session_created", at);
+      await this.audit(tx, caller.id, "work_item.created", projectId, id, { cause: "session_created" });
+      return itemView((await tx.get<ItemRow>(`${itemSelect} WHERE w.id = ?`, id))!);
+    });
+  }
+
+  /** Explicitly move linked, unclaimed person-session work to review. */
+  async reviewLinkedSession(caller: Caller, itemId: string, expectedVersion: number): Promise<WorkItem> {
+    return this.db.tx(async (tx) => {
+      const row = await this.itemAccess(tx, caller, itemId, "write");
+      if (Number(row.version) !== expectedVersion) throw new OrchestraError("version_conflict", "the work item version changed");
+      if ((row.state !== "ready" && row.state !== "in_work") || row.claim_holder !== null) {
+        throw new OrchestraError("invalid_transition", "only unclaimed linked work can move to review");
+      }
+      const linked = await tx.get<{ present: number }>("SELECT 1 AS present FROM work_sessions WHERE item_id = ? LIMIT 1", itemId);
+      if (!linked) throw new OrchestraError("invalid_transition", "the work item has no linked person session");
+      return itemView(await this.transition(tx, caller.id, row, "in_review", "person_reviewed_session"));
+    });
+  }
+
+  async get(caller: Caller, projectId: string, itemId: string): Promise<WorkItemDetail> {
+    return this.db.tx(async (tx) => {
+      const row = await this.itemAccess(tx, caller, itemId, "read");
+      if (row.project_id !== projectId) throw new OrchestraError("not_found", "no such work item");
+      const [dependencies, transitions, submission] = await Promise.all([
+        tx.all<{ depends_on_id: string }>("SELECT depends_on_id FROM work_deps WHERE item_id = ? ORDER BY depends_on_id", itemId),
+        tx.all<TransitionRow>(`SELECT "from" AS from_state, "to" AS to_state, cause, actor, at FROM work_transitions WHERE item_id = ? ORDER BY at, id`, itemId),
+        tx.get<{ output_kind: "report"; output_ref: string; submitted_at: string }>("SELECT output_kind, output_ref, submitted_at FROM work_submissions WHERE item_id = ?", itemId),
+      ]);
+      const claim = row.state === "in_work" && row.claim_holder && row.claim_until
+        ? { holder: row.claim_holder, number: Number(row.claim_number), until: row.claim_until }
+        : null;
+      return {
+        ...itemView(row),
+        dependencies: dependencies.map((dependency) => dependency.depends_on_id),
+        claim,
+        submission: submission ? { kind: submission.output_kind, ref: submission.output_ref, submittedAt: submission.submitted_at } : null,
+        transitions: transitions.map((transition) => ({
+          from: transition.from_state as WorkState | null,
+          to: transition.to_state as WorkState,
+          cause: transition.cause,
+          actor: transition.actor,
+          at: transition.at,
+        })),
+      };
+    });
+  }
+
+  async list(caller: Caller, projectId: string, state?: WorkState): Promise<WorkItem[]> {
+    return this.db.tx(async (tx) => {
+      await this.projectAccess(tx, caller, projectId, "read");
+      const rows = state
+        ? await tx.all<ItemRow>(`${itemSelect} WHERE w.project_id = ? AND w.state = ? ORDER BY w.created_at, w.id`, projectId, state)
+        : await tx.all<ItemRow>(`${itemSelect} WHERE w.project_id = ? ORDER BY w.created_at, w.id`, projectId);
+      return rows.map(itemView);
+    });
+  }
+
+  async update(caller: Caller, itemId: string, input: UpdateWorkItemBody): Promise<WorkItem> {
+    return this.db.tx(async (tx) => {
+      const row = await this.itemAccess(tx, caller, itemId, "write");
+      if (FINAL[row.state]) throw new OrchestraError("invalid_state", "a final work item cannot change");
+      if (Number(row.version) !== input.expectedVersion) throw new OrchestraError("version_conflict", "the work item version changed");
+      validText(input.title, input.description);
+      const at = this.time();
+      const updated = await tx.get<{ version: number }>(
+        "UPDATE work_items SET title = ?, description = ?, priority = ?, updated_at = ?, version = version + 1 WHERE id = ? AND version = ? RETURNING version",
+        input.title, input.description, input.priority, at, itemId, input.expectedVersion,
+      );
+      if (!updated) throw new OrchestraError("version_conflict", "the work item version changed");
+      await this.audit(tx, caller.id, "work_item.updated", row.project_id, itemId, { fields: "title,description,priority" });
+      return itemView((await tx.get<ItemRow>(`${itemSelect} WHERE w.id = ?`, itemId))!);
+    });
+  }
+
+  async promote(caller: Caller, itemId: string, expectedVersion: number): Promise<WorkItem> {
+    return this.db.tx(async (tx) => {
+      const row = await this.itemAccess(tx, caller, itemId, "write");
+      if (Number(row.version) !== expectedVersion) throw new OrchestraError("version_conflict", "the work item version changed");
+      if (row.state !== "proposed") throw new OrchestraError("invalid_transition", "only a proposed item can be promoted");
+      const promoted = await this.transition(tx, caller.id, row, "ready", "lead_promoted", { returns: 0, parkedReason: null });
+      await tx.run("INSERT INTO work_dispatch_requesters (item_id, user_id, updated_at) VALUES (?, ?, ?) ON CONFLICT (item_id) DO UPDATE SET user_id = excluded.user_id, updated_at = excluded.updated_at", row.id, caller.id, this.time());
+      return itemView(promoted);
+    });
+  }
+
+  async cancel(caller: Caller, itemId: string, expectedVersion: number, reason: string): Promise<WorkItem> {
+    return this.db.tx(async (tx) => {
+      const row = await this.itemAccess(tx, caller, itemId, "write");
+      if (Number(row.version) !== expectedVersion) throw new OrchestraError("version_conflict", "the work item version changed");
+      if (FINAL[row.state]) throw new OrchestraError("invalid_transition", "a final work item cannot be cancelled");
+      const cancelled = await this.transition(tx, caller.id, row, "cancelled", reason);
+      const dispatch = await tx.get<{ id: string; state: string; session_id: string | null }>(
+        "SELECT id, state, session_id FROM dispatches WHERE item_id = ? AND state <> 'settled'", itemId,
+      );
+      if (dispatch) {
+        const at = this.time();
+        await tx.run("UPDATE dispatches SET state = 'settled', result = 'cancelled', next_at = NULL, claim_number = NULL, updated_at = ?, version = version + 1 WHERE id = ?", at, dispatch.id);
+        await tx.run(
+          `INSERT INTO dispatch_transitions (id, dispatch_id, "from", "to", cause, actor, at) VALUES (?, ?, ?, 'settled', 'item_cancelled', ?, ?)`,
+          crypto.randomUUID(), dispatch.id, dispatch.state, caller.id, at,
+        );
+        await tx.run("UPDATE dispatch_runs SET end_code = 'stop_requested' WHERE dispatch_id = ? AND ended_at IS NULL", dispatch.id);
+        await this.audit(tx, caller.id, "dispatch.moved", row.project_id, dispatch.id, { from: dispatch.state, to: "settled", result: "cancelled" });
+      }
+      return itemView(cancelled);
+    });
+  }
+
+  /** Refuses (404) an item that is not in the project of the URL. The project of an item never changes. */
+  async inProject(projectId: string, itemId: string): Promise<void> {
+    const row = await this.db.tx((tx) => tx.get<{ project_id: string }>("SELECT project_id FROM work_items WHERE id = ?", itemId));
+    if (row && row.project_id !== projectId) throw new OrchestraError("not_found", "no such work item");
+  }
+
+  async addDependency(caller: Caller, itemId: string, dependsOnId: string): Promise<WorkItem> {
+    return this.db.tx(async (tx) => {
+      const row = await this.itemAccess(tx, caller, itemId, "write");
+      if (FINAL[row.state]) throw new OrchestraError("invalid_state", "a final work item cannot change");
+      const dependency = await tx.get<{ project_id: string; state: string }>("SELECT project_id, state FROM work_items WHERE id = ?", dependsOnId);
+      if (!dependency) throw new OrchestraError("not_found", "no such dependency");
+      if (dependency.project_id !== row.project_id) throw new OrchestraError("cross_project", "dependencies must belong to this project");
+      const existing = await tx.get<{ present: number }>("SELECT 1 AS present FROM work_deps WHERE item_id = ? AND depends_on_id = ?", itemId, dependsOnId);
+      if (existing) return itemView(row);
+      if (FINAL[dependency.state]) throw new OrchestraError("invalid_state", "a dependency cannot refer to a final item");
+      const count = await tx.get<{ n: number }>("SELECT COUNT(*) AS n FROM work_deps WHERE item_id = ?", itemId);
+      if (Number(count?.n ?? 0) >= MAX_DEPENDENCIES) throw new OrchestraError("limit_reached", "an item may have at most 50 dependencies");
+      const edges = await tx.all<{ item_id: string; depends_on_id: string }>(
+        `SELECT d.item_id, d.depends_on_id FROM work_deps d JOIN work_items i ON i.id = d.item_id WHERE i.project_id = ?`, row.project_id,
+      );
+      const graph = new Map<string, string[]>();
+      for (const edge of edges) graph.set(edge.item_id, [...(graph.get(edge.item_id) ?? []), edge.depends_on_id]);
+      const pending = [dependsOnId];
+      const seen = new Set<string>();
+      while (pending.length) {
+        const current = pending.pop()!;
+        if (current === itemId) throw new OrchestraError("cycle_detected", "the dependency would create a cycle");
+        if (seen.has(current)) continue;
+        seen.add(current);
+        pending.push(...(graph.get(current) ?? []));
+      }
+      await tx.run("INSERT INTO work_deps (item_id, depends_on_id) VALUES (?, ?)", itemId, dependsOnId);
+      await this.audit(tx, caller.id, "work_item_dependency.added", row.project_id, itemId, { dependsOnId });
+      return itemView((await tx.get<ItemRow>(`${itemSelect} WHERE w.id = ?`, itemId))!);
+    });
+  }
+
+  async removeDependency(caller: Caller, itemId: string, dependsOnId: string): Promise<WorkItem> {
+    return this.db.tx(async (tx) => {
+      const row = await this.itemAccess(tx, caller, itemId, "write");
+      if (FINAL[row.state]) throw new OrchestraError("invalid_state", "a final work item cannot change");
+      const result = await tx.get<{ present: number }>("SELECT 1 AS present FROM work_deps WHERE item_id = ? AND depends_on_id = ?", itemId, dependsOnId);
+      if (!result) return itemView(row);
+      await tx.run("DELETE FROM work_deps WHERE item_id = ? AND depends_on_id = ?", itemId, dependsOnId);
+      await this.audit(tx, caller.id, "work_item_dependency.removed", row.project_id, itemId, { dependsOnId });
+      return itemView((await tx.get<ItemRow>(`${itemSelect} WHERE w.id = ?`, itemId))!);
+    });
+  }
+
+  async next(caller: Caller, projectId: string, count: number): Promise<WorkItem[]> {
+    if (!Number.isInteger(count) || count < 1 || count > 100) throw new OrchestraError("invalid_input", "count must be between 1 and 100");
+    return this.db.tx(async (tx) => {
+      await this.projectAccess(tx, caller, projectId, "read");
+      const rows = await tx.all<ItemRow>(
+        `${itemSelect} WHERE w.project_id = ? AND w.state = 'ready' AND NOT EXISTS (
+           SELECT 1 FROM work_deps d JOIN work_items dep ON dep.id = d.depends_on_id
+           WHERE d.item_id = w.id AND dep.state <> 'done'
+         ) ORDER BY w.priority, w.created_at, w.id LIMIT ?`,
+        projectId, count,
+      );
+      return rows.map(itemView);
+    });
+  }
+
+  async claim(caller: Caller, itemId: string, input: ClaimWorkItemBody): Promise<WorkClaimed> {
+    return this.db.tx(async (tx) => {
+      const row = await this.itemAccess(tx, caller, itemId, "write");
+      if (row.state === "in_work") throw new OrchestraError("already_claimed", "the item already has a claim");
+      if (row.state !== "ready") throw new OrchestraError("invalid_transition", "only a ready item can be claimed");
+      if (Number(row.version) !== input.expectedVersion) throw new OrchestraError("version_conflict", "the work item version changed");
+      if (await this.dependencyIsOpen(tx, itemId)) throw new OrchestraError("dependency_open", "the item has an open dependency");
+      const claimUntil = new Date(this.now().getTime() + CLAIM_LIMIT_MS).toISOString();
+      const claimed = await this.transition(tx, caller.id, row, "in_work", "claimed", { claimHolder: input.sessionId, claimUntil });
+      await tx.run("UPDATE work_items SET claim_number = ?, last_claim_holder = ? WHERE id = ?", Number(row.claim_number) + 1, input.sessionId, itemId);
+      await this.audit(tx, caller.id, "work_item.claimed", row.project_id, itemId, { sessionId: input.sessionId, claimNumber: String(Number(row.claim_number) + 1) });
+      const item = itemView((await tx.get<ItemRow>(`${itemSelect} WHERE w.id = ?`, itemId))!);
+      return { item, claimNumber: Number(row.claim_number) + 1, claimUntil };
+    });
+  }
+  async claimForDispatch(itemId: string, sessionId: string): Promise<WorkClaimed> {
+    return this.db.tx(async (tx) => {
+      const row = await tx.get<ItemRow>(`${itemSelect} WHERE w.id = ?`, itemId);
+      if (!row) throw new OrchestraError("not_found", "no such work item");
+      const project = await tx.get<{ state: string }>("SELECT state FROM projects WHERE id = ?", row.project_id);
+      if (project?.state !== "active") throw new OrchestraError("invalid_state", "the project is archived");
+      if (row.state === "in_work") {
+        if (row.claim_holder === sessionId && row.claim_until && Date.parse(row.claim_until) > this.now().getTime()) {
+          return { item: itemView(row), claimNumber: Number(row.claim_number), claimUntil: row.claim_until };
+        }
+        throw new OrchestraError("already_claimed", "the item already has a claim");
+      }
+      if (await this.dependencyIsOpen(tx, itemId)) throw new OrchestraError("dependency_open", "the item has an open dependency");
+      const claimUntil = new Date(this.now().getTime() + CLAIM_LIMIT_MS).toISOString();
+      const actor = "system:orchestra-dispatch";
+      const claimed = await this.transition(tx, actor, row, "in_work", "claimed", { claimHolder: sessionId, claimUntil });
+      const claimNumber = Number(row.claim_number) + 1;
+      await tx.run("UPDATE work_items SET claim_number = ?, last_claim_holder = ? WHERE id = ?", claimNumber, sessionId, itemId);
+      await this.audit(tx, actor, "work_item.claimed", row.project_id, itemId, { sessionId, claimNumber: String(claimNumber) });
+      return { item: itemView((await tx.get<ItemRow>(`${itemSelect} WHERE w.id = ?`, itemId)) ?? claimed), claimNumber, claimUntil };
+    });
+  }
+
+  private async requireDispatchClaim(tx: Tx, itemId: string, sessionId: string, claimNumber: number, allowExpired = false): Promise<ItemRow> {
+    const row = await tx.get<ItemRow>(`${itemSelect} WHERE w.id = ?`, itemId);
+    if (!row) throw new OrchestraError("not_found", "no such work item");
+    if (row.state !== "in_work" || row.claim_holder !== sessionId || Number(row.claim_number) !== claimNumber || !row.claim_until || (!allowExpired && Date.parse(row.claim_until) <= this.now().getTime())) {
+      throw new OrchestraError("claim_lost", "the dispatch no longer holds the claim");
+    }
+    return row;
+  }
+
+  async renewForDispatch(itemId: string, sessionId: string, claimNumber: number): Promise<void> {
+    await this.db.tx(async (tx) => {
+      const row = await this.requireDispatchClaim(tx, itemId, sessionId, claimNumber);
+      const claimUntil = new Date(this.now().getTime() + CLAIM_LIMIT_MS).toISOString();
+      await tx.run("UPDATE work_items SET claim_until = ?, updated_at = ? WHERE id = ?", claimUntil, this.time(), itemId);
+      await this.audit(tx, "system:orchestra-dispatch", "work_claim.renewed", row.project_id, itemId, { claimNumber: String(claimNumber) });
+    });
+  }
+
+  async releaseForDispatch(itemId: string, sessionId: string, claimNumber: number, afterRelease?: (tx: Tx) => Promise<void>): Promise<void> {
+    await this.db.tx(async (tx) => {
+      const current = await tx.get<ItemRow>(`${itemSelect} WHERE w.id = ?`, itemId);
+      if (!current) throw new OrchestraError("not_found", "no such work item");
+      if (current.state === "ready" && current.last_claim_holder === sessionId && Number(current.claim_number) === claimNumber) {
+        await afterRelease?.(tx);
+        return;
+      }
+      const row = await this.requireDispatchClaim(tx, itemId, sessionId, claimNumber, true);
+      await this.transition(tx, "system:orchestra-dispatch", row, "ready", "claim_released");
+      await afterRelease?.(tx);
+    });
+  }
+
+  async submitForDispatch(itemId: string, sessionId: string, claimNumber: number, afterSubmit?: (tx: Tx) => Promise<void>): Promise<void> {
+    await this.db.tx(async (tx) => {
+      const row = await this.requireDispatchClaim(tx, itemId, sessionId, claimNumber);
+      await this.transition(tx, "system:orchestra-dispatch", row, "in_review", "submitted");
+      await tx.run(
+        `INSERT INTO work_submissions (item_id, output_kind, output_ref, submitted_at) VALUES (?, 'report', ?, ?)
+         ON CONFLICT (item_id) DO UPDATE SET output_kind = excluded.output_kind, output_ref = excluded.output_ref, submitted_at = excluded.submitted_at`,
+        itemId, sessionId, this.time(),
+      );
+      await afterSubmit?.(tx);
+    });
+  }
+
+  private async requireClaim(
+    tx: Tx,
+    caller: Caller,
+    itemId: string,
+    input: ClaimActionBody,
+  ): Promise<ItemRow> {
+    const row = await this.itemAccess(tx, caller, itemId, "write");
+    if (row.state !== "in_work" || !row.claim_holder) {
+      if (row.state === "ready") throw new OrchestraError("claim_lost", "the claim is no longer active");
+      throw new OrchestraError("invalid_transition", "the item has no active claim");
+    }
+    if (Number(row.claim_number) !== input.claimNumber || !row.claim_until || Date.parse(row.claim_until) <= this.now().getTime()) {
+      throw new OrchestraError("claim_lost", "the claim is no longer active");
+    }
+    if (row.claim_holder !== input.sessionId) throw new OrchestraError("forbidden", "the session does not hold this claim");
+    return row;
+  }
+
+  async renew(caller: Caller, itemId: string, input: ClaimActionBody): Promise<{ claimUntil: string }> {
+    return this.db.tx(async (tx) => {
+      const row = await this.requireClaim(tx, caller, itemId, input);
+      const claimUntil = new Date(this.now().getTime() + CLAIM_LIMIT_MS).toISOString();
+      await tx.run("UPDATE work_items SET claim_until = ?, updated_at = ? WHERE id = ?", claimUntil, this.time(), itemId);
+      await this.audit(tx, caller.id, "work_claim.renewed", row.project_id, itemId, { claimNumber: String(input.claimNumber) });
+      return { claimUntil };
+    });
+  }
+
+  async release(caller: Caller, itemId: string, input: ClaimActionBody): Promise<WorkItem> {
+    return this.db.tx(async (tx) => {
+      const row = await this.requireClaim(tx, caller, itemId, input);
+      return itemView(await this.transition(tx, caller.id, row, "ready", "claim_released"));
+    });
+  }
+
+  async submit(caller: Caller, itemId: string, input: ClaimActionBody): Promise<WorkItem> {
+    return this.db.tx(async (tx) => {
+      const row = await this.requireClaim(tx, caller, itemId, input);
+      const submitted = await this.transition(tx, caller.id, row, "in_review", "submitted");
+      return itemView(submitted);
+    });
+  }
+
+  async complete(caller: Caller, itemId: string, expectedVersion: number): Promise<WorkItem> {
+    return this.db.tx(async (tx) => {
+      const row = await this.itemAccess(tx, caller, itemId, "write");
+      if (Number(row.version) !== expectedVersion) throw new OrchestraError("version_conflict", "the work item version changed");
+      if (row.state !== "in_review") throw new OrchestraError("invalid_transition", "only an item in review can be completed");
+      if (row.last_claim_holder === caller.id) throw new OrchestraError("self_complete", "the claiming session cannot complete its own item");
+      return itemView(await this.transition(tx, caller.id, row, "done", "completed"));
+    });
+  }
+
+  async returnItem(caller: Caller, itemId: string, input: ReturnWorkItemBody): Promise<WorkItem> {
+    return this.db.tx(async (tx) => {
+      const row = await this.itemAccess(tx, caller, itemId, "write");
+      if (!RETURN_REASONS[input.reason]) throw new OrchestraError("invalid_reason", "the return reason is not supported");
+      if (Number(row.version) !== input.expectedVersion) throw new OrchestraError("version_conflict", "the work item version changed");
+      if (row.state !== "in_review") throw new OrchestraError("invalid_transition", "only an item in review can be returned");
+      const setting = await tx.get<{ work_return_limit: number }>("SELECT work_return_limit FROM project_settings WHERE project_id = ?", row.project_id);
+      const returns = Number(row.returns) + 1;
+      const limit = Number(setting?.work_return_limit ?? DEFAULT_RETURN_LIMIT);
+      if (returns >= limit) {
+        return itemView(await this.transition(tx, caller.id, row, "proposed", "return_limit", { returns, parkedReason: "return_limit" }));
+      }
+      const returned = await this.transition(tx, caller.id, row, "ready", input.reason, { returns });
+      await tx.run("INSERT INTO work_dispatch_requesters (item_id, user_id, updated_at) VALUES (?, ?, ?) ON CONFLICT (item_id) DO UPDATE SET user_id = excluded.user_id, updated_at = excluded.updated_at", row.id, caller.id, this.time());
+      return itemView(returned);
+    });
+  }
+
+  async getReturnLimit(caller: Caller, projectId: string): Promise<WorkReturnLimit> {
+    return this.db.tx(async (tx) => {
+      await this.projectAccess(tx, caller, projectId, "read");
+      const setting = await tx.get<{ work_return_limit: number }>("SELECT work_return_limit FROM project_settings WHERE project_id = ?", projectId);
+      return { workReturnLimit: Number(setting?.work_return_limit ?? DEFAULT_RETURN_LIMIT) };
+    });
+  }
+
+  async setReturnLimit(caller: Caller, projectId: string, workReturnLimit: number): Promise<WorkReturnLimit> {
+    if (!Number.isInteger(workReturnLimit) || workReturnLimit < 1 || workReturnLimit > 10) {
+      throw new OrchestraError("invalid_input", "work_return_limit must be an integer from 1 to 10");
+    }
+    return this.db.tx(async (tx) => {
+      await this.projectAccess(tx, caller, projectId, "admin");
+      await tx.run(
+        `INSERT INTO project_settings (project_id, work_return_limit) VALUES (?, ?)
+         ON CONFLICT (project_id) DO UPDATE SET work_return_limit = excluded.work_return_limit`,
+        projectId, workReturnLimit,
+      );
+      await this.audit(tx, caller.id, "project_setting.work_return_limit_set", projectId, null, { workReturnLimit: String(workReturnLimit) });
+      return { workReturnLimit };
+    });
+  }
+
+  async needsYou(caller: Caller): Promise<NeedsYouCard[]> {
+    return this.db.tx(async (tx) => {
+      const cards: NeedsYouCard[] = [];
+      const parked = await tx.all<{ project_id: string; item_id: string; title: string; since: string }>(
+        `SELECT w.project_id, w.id AS item_id, w.title,
+         COALESCE((SELECT t.at FROM work_transitions t WHERE t.item_id = w.id ORDER BY t.at DESC, t.id DESC LIMIT 1), w.updated_at) AS since
+         FROM work_items w JOIN project_members m ON m.project_id = w.project_id
+         JOIN projects p ON p.id = w.project_id
+         WHERE p.tenant_id = ? AND m.user_id = ? AND w.state = 'proposed' AND w.parked_reason = 'return_limit'
+         ORDER BY since, w.project_id, w.id`, caller.tenant, caller.id,
+      );
+      for (const row of parked) cards.push({
+        kind: "return_limit", projectId: row.project_id, itemId: row.item_id, title: row.title, reason: "return_limit", since: row.since,
+      });
+      const timedOut = await tx.all<{ project_id: string; item_id: string; title: string; reason: "pickup" | "review"; since: string }>(
+        `SELECT w.project_id, w.id AS item_id, w.title, t.reason, t.since
+         FROM work_items w JOIN work_timeouts t ON t.item_id = w.id
+         JOIN project_members m ON m.project_id = w.project_id
+         JOIN projects p ON p.id = w.project_id
+         WHERE p.tenant_id = ? AND m.user_id = ? ORDER BY t.since, w.project_id, w.id`, caller.tenant, caller.id,
+      );
+      for (const row of timedOut) cards.push({
+        kind: "timed_out", projectId: row.project_id, itemId: row.item_id, title: row.title, reason: row.reason, since: row.since,
+      });
+      return cards.sort((a, b) => a.since.localeCompare(b.since) || a.projectId.localeCompare(b.projectId) || a.itemId.localeCompare(b.itemId));
+    });
+  }
+
+  /** Lapse expired claims not linked to an agent session and record pickup/review timeout cards. */
+  async sweep(now = this.now()): Promise<number> {
+    const nowText = now.toISOString();
+    const pickupBefore = new Date(now.getTime() - PICKUP_LIMIT_MS).toISOString();
+    const reviewBefore = new Date(now.getTime() - REVIEW_LIMIT_MS).toISOString();
+    return this.db.tx(async (tx) => {
+      let changed = 0;
+
+      const claims = await tx.all<ItemRow>(
+        `${itemSelect} WHERE w.state = 'in_work' AND w.claim_until IS NOT NULL AND w.claim_until <= ?
+         AND NOT EXISTS (SELECT 1 FROM agent_work_links l WHERE l.project_id = w.project_id AND l.item_id = w.id AND l.session_id = w.claim_holder)
+         ORDER BY w.claim_until, w.id`,
+        nowText,
+      );
+      for (const row of claims) {
+        await this.transition(tx, SYSTEM_ACTOR, row, "ready", "claim_lapsed");
+        changed++;
+      }
+      const due = await tx.all<ItemRow>(
+        `${itemSelect} WHERE w.state IN ('ready', 'in_review') AND NOT EXISTS (
+           SELECT 1 FROM work_timeouts t WHERE t.item_id = w.id
+         ) AND COALESCE((SELECT MAX(t.at) FROM work_transitions t WHERE t.item_id = w.id AND t."to" = w.state), w.created_at) <= ?
+         ORDER BY w.project_id, w.created_at, w.id`,
+        // Pickup and review have the same default limit, but keep both branches explicit for later policy changes.
+        pickupBefore < reviewBefore ? pickupBefore : reviewBefore,
+      );
+      for (const row of due) {
+        const entry = await tx.get<{ at: string }>(
+          `SELECT MAX(at) AS at FROM work_transitions WHERE item_id = ? AND "to" = ?`, row.id, row.state,
+        );
+        const enteredAt = entry?.at ?? row.created_at;
+        const limit = row.state === "ready" ? PICKUP_LIMIT_MS : REVIEW_LIMIT_MS;
+        if (Date.parse(enteredAt) + limit > now.getTime()) continue;
+        const reason = row.state === "ready" ? "pickup" : "review";
+        const inserted = await tx.get<TimeoutRow>(
+          `INSERT INTO work_timeouts (item_id, reason, since) VALUES (?, ?, ?)
+           ON CONFLICT (item_id) DO NOTHING RETURNING reason, since`,
+          row.id, reason, nowText,
+        );
+        if (!inserted) continue;
+        await this.audit(tx, SYSTEM_ACTOR, "work_item.timed_out", row.project_id, row.id, { state: row.state, reason });
+        changed++;
+      }
+      return changed;
+    });
+  }
+}

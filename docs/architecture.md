@@ -1,0 +1,353 @@
+# Orchestra
+
+Orchestra is the opinionated project/work layer above sand's primitives (sandboxes, sessions and identity). It owns projects and work items. A person starts work manually; Orchestra does not pick up ready work automatically. This is version 5 (V5). It replaces the .NET V4 (`nquandt/orchestra`, branch `v4`), whose rules for projects, members, and work it ports.
+
+Status: owners and members can create browser project chats with their delegated Sand token and model login. Project work, ordered repository bindings and dispatch are implemented. A person must manually start each dispatch; the current work-item path uses the Orchestra app-only service token on behalf of that person and can retry according to its settings.
+
+## What is in the repository
+
+| Path | What it is |
+| --- | --- |
+| `services/orchestra-control` | The HTTP service (Bun, TypeScript). Its own database: a SQLite file (in a deploy, kept in Blob Storage by Litestream, as sand), or PostgreSQL as an option. |
+| `apps/orchestra-web` | The web app (Vite, React, Tailwind). The service serves the built app under `/app/`. |
+| `packages/orchestra-contract` | `@orchestra/orchestra-contract`: the zod schemas and types used by the service, web app, and project-session builder. |
+| `packages/repo-key` | `@orchestra/repo-key`: repository-key normalization for project bindings (the same rules as Sand's copy). |
+| `packages/entra` | `@orchestra/entra`: the Entra access-token check. Copied from Sand; Orchestra owns this copy. |
+| `packages/handoff` | `@orchestra/handoff`: one SQLite writer with Litestream on Blob Storage and a blob lease. Copied from Sand; Orchestra owns this copy. |
+| `packages/client-core`, `packages/ui-session` | Entra sign-in, the Sand session client and the shared UI (app frame, theme, states, session chat). Copied from Sand. |
+| `images/orchestra/Dockerfile` | The image: the service and the built web app. No Sand code is in it. |
+| `scripts/deploy-orchestra.ts` | The deploy to Azure with a profile, into `rg-orchestra` only; the release workflow runs it for a tag (README, "Release and deploy"). |
+| `docs/design/orchestra-6.md` | The design and build plan of Orchestra 6 (5.1.0 is its first phase). |
+
+The `sand` CLI (in the Sand repository) has the Orchestra project-session commands; it calls Orchestra's public API. Orchestra has no CLI of its own.
+
+## Web app
+
+The web app uses the responsive frame and menu of `@orchestra/ui-session`: a left navigation rail on wide screens, content-level page headers and back links on phones, safe-area padding, and the theme/Settings/app-version/reload menu. Settings has the theme, app, and account sections; the account section shows the signed-in name and Sign out.
+
+`#/` is the Orchestra landing page and uses the shared `SessionListPane`, grouped by the `orchestra.project` label with the current project name. Active projects with no sessions remain visible; only owners and members get a per-project New session action. The list supports status grouping, ended sessions, search, shared loading/error states, and live refresh. Sand accepts label filters only as `key=value`, so Orchestra lists the person's sessions with one filtered request per active project (up to 50, in parallel) and merges the results.
+
+## The Orchestra front door
+
+Home is `#/`: on desktop, it uses the sessions-style split pane; the project-grouped left list pins each project's **Lead** entry above the current person's sessions. Selecting Lead opens the channel in the main pane. On phones, Home is the list; opening Lead shows the thread list, and opening a thread shows its conversation. Back returns one level. The main pane retains cross-project **Needs you** cards and running sessions when no Lead is selected. The private sessions-only list remains at `#/sessions`. Navigation includes Home, Sessions, New session, Projects, Settings, and a **Sand console** link only when `ORCHESTRA_SAND_WEB_URL` is configured.
+
+Project pages use the `PROJECT_TABS` registry in `apps/orchestra-web/src/project-tabs.tsx`: Overview, Lead, Work, Sessions, Leads, and Settings. The Knowledge and Code placeholder tabs were removed in 5.1.0; an old `#/projects/{id}/knowledge` or `/code` link opens the project. Work-state API values are unchanged; the web UI labels `in_work` as **In progress** and shows the other states as Proposed, Ready, In review, Done, and Cancelled.
+
+## The API
+
+All bodies are JSON and are checked with the schemas of `@orchestra/orchestra-contract`. An error is `{ "error": { "code", "message" } }`.
+
+| Route | Who | What |
+| --- | --- | --- |
+| `GET /healthz` | anyone | `{ ok, db: "ok" \| "error", version }`; 503 when the database does not answer |
+| `GET /v1/version` | anyone | `{ version, api, requires }`: the deployed version, the API version and what it needs from Sand (README, "Compatibility") |
+| `GET /v1/config` | anyone | the version and the sign-in mode of the web app (`entra` with the public ids, or `dev`) |
+| `GET /v1/me` | signed in | the caller |
+| `GET /v1/projects?state=active\|archived\|all` | signed in | the projects where the caller has a role, oldest first |
+| `POST /v1/projects` | signed in | `{ name, clientProjectId? }`: 201 new, 200 the same project again (same client id and name), 409 `conflict` (same client id, other name) |
+| `GET /v1/projects/{id}` | viewer | the project with the caller's role |
+| `PATCH /v1/projects/{id}` | owner | `{ name }`: rename |
+| `POST /v1/projects/{id}/archive` | owner | `{ reason: "owner_request" }` |
+| `GET /v1/projects/{id}/members` | viewer | the members |
+| `PUT /v1/projects/{id}/members/{user}` | owner | `{ role }`: add a member or change a role. `{user}` is a user id (an Entra object ID) or the sign-in name of a person who has signed in to Orchestra once |
+| `DELETE /v1/projects/{id}/members/{user}` | owner | remove a member (204) |
+| `GET /v1/projects/{id}/repos` | viewer | The project's repository bindings in dispatch order. Every member may read. |
+| `GET /v1/projects/{id}/repos/available` | owner | List the caller's Git-host repositories from Sand without persisting the list; each has `key`, `private`, `pushedAt`, and whether it is already bound. Requires a configured Sand connection (503 `unavailable`). |
+| `POST /v1/projects/{id}/repos` | owner | `{ repo, baseBranch? }`: normalize and add a repository; 201. |
+| `DELETE /v1/projects/{id}/repos/{key...}` | owner | Remove a canonical repository key (percent-encode the key as one path value); 204. |
+
+## The rules (ported from V4)
+
+`services/orchestra-control/src/store.ts` has the rules, each with the V4 path that it comes from.
+
+- Roles: `owner` (admin), `member` (write), `viewer` (read) (V4 `Projects/ProjectRights.cs`, `WellKnown.cs`).
+- A person with no role on a project gets `404 not_found`, the same as for a project that does not exist (V4 PRJ-1, "404 not 403"). A role that is too small gets `403 forbidden`.
+- The creator of a project stays an owner, and the last owner cannot be demoted or removed: `409 last_owner` (V4 `Api/MemberRoutes.cs`).
+- A project name has 1 to 80 characters and no control character; a name that looks like a secret is refused, `400 secret_detected` (V4 `ProjectsNames.cs`, `InMemoryProjects.cs` SecretMarks).
+- At most 50 active projects per account; archived projects do not count (V4 PRJ-11).
+- The id of a project is fixed by the tenant, the owner and the client project id, so a retry gives the same project (V4 PRJ-9).
+- An archived project takes no change: `409 invalid_state` (V4 PRJ-5).
+- Each change and each refusal writes an audit row in the same transaction; a row has ids and codes, never a project name (V4 PRJ-14).
+
+Not ported yet: invites, paging of the project list (the list stops at 200), a restore of an archived project, and the V4 events.
+
+## Project sessions
+
+The browser and CLI project-chat flows let an owner or member create a session with their own delegated Sand token. The person's Sand model login supplies inference; Orchestra does not use a project-level inference account for this flow.
+
+Each session has the opaque labels `orchestra.project=<projectId>` and `orchestra.work=<workItemId>`. Creation includes the project's repository bindings in their stored order and passes `baseBranch` only when a binding has an override. The landing list loads each active project with `GET /v1/sessions?label=orchestra.project=<projectId>`, joins the Orchestra work link, and listens to the person's Sand session stream for updates.
+
+Sessions remain private to their Sand owner. A project member sees only **Your sessions**, not other members' sessions. Owners and members may create; viewers may not. Sand's person scope applies before the project-label filter, so the label does not widen visibility.
+
+### Lead tab (Track L2)
+
+Each project has a **Lead** tab with a project-wide thread list for owners, members and viewers, plus a fixed composer for the current person's own thread. The list shows each owner's name and provides **Mine / All** filtering. All project members can read every lead transcript, delegation and child transcript through Orchestra's sanitized transcript routes; this does not widen Sand's person-scoped session visibility. Only a thread's owner can prompt, steer, stop, approve/reject, archive or change their lead settings. Other members get a read-only view with the notice **Read-only: this lead uses <owner>'s inference**. The owner's thread uses the shared live Sand chat; other owners' transcripts are read from Orchestra, with no tool output dumps, environment or secrets.
+
+Lead settings use optimistic `expectedVersion` updates for auto start and model. The web client calls the fixed `/v1/projects/{id}/lead/*` and `/v1/lead/*` routes; delegation limits, app-only session creation, grant checks and event processing remain service responsibilities. The browser watches and prompts only the person's own lead/child sessions with their delegated Sand token. No new environment variable or Azure resource is required beyond the configured Orchestra-to-Sand connection and the person's active service grant described above.
+
+### Work-linked person sessions
+
+Every browser or CLI project session has a work item, but choosing one is optional. With no selection, the client first calls `POST /v1/projects/{id}/sessions/work-item` with a `clientItemId`, the prompt, and the sandbox name. Orchestra creates the item directly in `in_work` as its initial state, without a claim or a state move; its title is the trimmed first prompt line (at most 80 characters), or `Session in <sandboxName>` when there is no prompt, and its description is the prompt. The client then creates the Sand session with both project and work labels using the person's delegated Sand token, and calls `POST /v1/projects/{id}/sessions/link`. The link request can create the item too when no `workItemId` is supplied. Repeating an item-create call with the same client id does not overwrite its text; repeating a link for the same session and item is idempotent.
+
+`POST /v1/projects/{id}/sessions/link` stores the Sand session id, sandbox name, link time, linker, and role in the additive `work_sessions` table. A Sand session id can link to at most one item; an item can have many sessions. The first is `primary`, later links are `follow-up`. Selecting an existing item is limited to `ready` work; viewers cannot create or link sessions.
+
+Person-driven session creation and turn completion do not move work. Selecting an existing item is limited to `ready` work; linking it leaves it `ready`. A project member explicitly moves a linked, unclaimed `ready` or `in_work` item with **Move to In review** (`POST /v1/projects/{id}/work/{itemId}/review`, with `expectedVersion`). A claimed dispatch item must use its claim lifecycle. No Sand sweep updates person-session work state.
+
+The work item page displays the Sand session's current status, model, reported repositories, and branch when the current person's delegated Sand token can read that session; these are read-only observations. If Sand does not expose the session to that person, the status and metadata are unavailable. The page shows creation, linked sessions and state transitions; the session header links to its work item, and the landing list shows the work title. Session content remains private to its Sand owner.
+
+When a project has no repository bindings, the shared session builder sends `repos: []`; Sand creates the sandbox with an empty folder, where the person can install tools.
+
+### Work-item dispatch sessions
+
+A member must select **Start** for one ready work item; the dispatcher sweep does not pick up ready work. After that manual action, the Orchestra server creates the Sand session with its app-only service token and `x-sand-on-behalf-of` set to the requester. This differs from the delegated-token browser project-chat flow. A failed manually started dispatch can be retried automatically under the configured retry limit. There is no project-level inference account. The work-item path does not currently use the person's delegated Sand token.
+
+## Project sessions from the sand CLI
+
+Orchestra project-session operations are a command group in the single `sand` CLI; there is no separate `orchestra` CLI. Configure Orchestra in `~/.sand/config.json` under `orchestra` or run `sand config set orchestra.url https://orchestra.example.test` and `sand config set orchestra.scope api://<Orchestra API client ID>/user_impersonation`. `ORCHESTRA_URL` and `ORCHESTRA_SCOPE` override those values; `ORCHESTRA_TOKEN` can supply an Orchestra API token. Sign in to Sand with `sand signin` (or `sand signin --device`), and sign in to Azure CLI with `az login` for the delegated Orchestra API token. There is no separate Sand scope or token configuration: the CLI uses its existing Sand configuration and sign-in.
+
+Before use, an Entra operator must pre-authorize the Azure CLI public client `04b07795-8ddb-461a-bbee-02f9e1bf7b46` for the Orchestra API delegated scope, and grant tenant consent if required. The upgrade note records this operator step.
+
+Commands:
+
+```sh
+sand project list [--json]
+sand project repos <project-name|id> [--json]
+sand project sessions [<project-name|id>] [--json]
+sand projects [--json] # alias for sand project list
+sand new <name> --project <project-name|id> [--work <item-id>] [--model provider/model] [--backend azure] [--prompt "..."] [--prompt-file path] [--json]
+```
+
+`sand new --project` creates a private session for an owner or member of an active project, using its repositories and both the `orchestra.project=<id>` and `orchestra.work=<id>` labels. Without `--work`, Orchestra creates an item directly in `in_work`; with `--work`, the CLI requires a ready item and linking does not change its state. Session results never move work automatically. The session remains private to its Sand owner; project labels do not widen visibility. Project listing, repositories, and sessions use the Orchestra API through the configured project command group.
+
+Coordinator flow: run `sand new <name> --project <project-name|id>`, then `sand wait <name>` and `sand result <name>`. The agent pushes its feature branch and opens a PR. The `sand` CLI adopts the API-created Azure sandbox for the follow-up commands; configure the CLI for the same Sand control plane. Project sessions remain visible only to their owner.
+
+The Orchestra API and web app remain separate from Sand. The `sand` CLI is an API client; it does not bundle or import Orchestra server or web code.
+
+## Sandboxes (plain Sand sessions)
+
+Orchestra's **Sandboxes** page lists the signed-in person's Sand sessions without the `orchestra.project` label. The web app reads the person's session list through Sand's public API and filters on the returned opaque labels; it does not ask Orchestra's service identity to proxy session data.
+
+**New sandbox** creates a cloud chat session through the person's delegated Sand token, using the configured backend, OMP, and the person's default model. Its request has `repos: []`, no `project`, and no labels, so it remains a plain Sand session and is not grouped under an Orchestra project. When Sand web is configured, each row links there to open the session. No new Azure resource or service permission is required beyond the existing delegated Sand connection and cloud backend.
+
+## Agent channel (Track B2)
+
+The offline agent intent channel (the `orchestra-intent` command, transcript scanning, and `POST /v1/projects/{id}/agent-intents`) was removed; the agent tools below replace it. Its tables `agent_intents`, `lead_intents`, and `lead_item_receipts` were exported to the archive and dropped in 5.1.0 (see "Dropped tables and the archive").
+
+## Agent tools (MCP through the Sand relay)
+
+An agent in a sandbox that Orchestra started calls Orchestra tools over MCP. The agent talks to Sand; Sand's relay forwards the call to `POST /sand-relay/mcp` with an app token of Sand's managed identity and the headers `x-sand-user` (the person), `x-sand-session`, `x-sand-sandbox`, `x-sand-labels` (the session labels as JSON) and `x-sand-request-id`. No Orchestra token is in the sandbox.
+
+**Capabilities** (`agent_capabilities`, `src/capabilities.ts`). Before each Sand create call Orchestra writes one row: a lead thread (kind `lead`), a delegated child (`child`), or a dispatch try (`dispatch`). The row has the project, the person, the thread and work item, and the Sand client request id of the try, so a retry of a dispatch gets a new capability and the old try is revoked (`replaced`). A call finds its row by the `orchestra.*` labels (`orchestra.delegation`, else `orchestra.dispatch`, else `orchestra.thread`; `orchestra.project` must match). The person of the row must be `x-sand-user`. The first call pins `x-sand-session` (Orchestra also pins the session when Sand answers the create call); later calls from another session are refused. Pinning links the session to its work item (`agent_work_links`). A lead capability lasts 24 hours from the last thread activity (a Sand event of the thread or a tool call); a child or dispatch capability lasts 12 hours. A revoke is final. Revokes: thread archive (the lead and its children), delegation stop, reject or end, dispatch end, project archive, and the Sand events of the pinned session: `session.deleted`, `sandbox.lost` and `session.stopped` for a child or dispatch, and `session.deleted` only for a lead. A lead keeps its capability when Sand pauses its session, marks it failed or loses its sandbox, because the person can continue the thread in the same Sand session.
+
+**The endpoint** (`src/mcp.ts`). Stateless MCP over JSON-RPC 2.0 with JSON answers only (no SSE, no MCP session): `initialize`, `notifications/initialized` (202), `ping`, `tools/list`, `tools/call`. GET and other methods get 405. `tools/list` shows the tools of the capability kind:
+
+| Tool | Kinds | Write |
+|---|---|---|
+| `work_create` | all (a lead: proposed only) | yes |
+| `work_update` (title/description, or `in_work` / `in_review`) | all | yes |
+| `work_comment` | all | yes |
+| `work_get` | all | no |
+| `memory_add` | all | yes |
+| `lead_delegate`, `lead_steer`, `thread_rename` | lead | yes |
+| `lead_delegation_get` | lead | no |
+
+The schemas are in `packages/orchestra-contract/src/agent-tools.ts`; `inputSchema` comes from zod's `toJSONSchema`. Work tools act only on items linked to the session (its own item, items it created, and for a lead the items of its children). Every call checks the relay token, that the person is admitted, the capability, the project role (write tools need owner or member of an active project) and the secret marks of all string arguments. Write tools take a `clientId`; `agent_tool_receipts` (key capability and clientId) keeps a hash of the tool and its arguments and the result. A retry returns the stored result; the same clientId with other arguments is `conflict`; a failed call can be tried again. A tool error is a result with `isError: true` and `structuredContent: {code, message}`. A bad relay token is HTTP 401; a person who is not admitted or a session without a live capability is HTTP 403 with the reason in `error.data.code` (`missing_labels`, `no_capability`, `revoked`, `expired`, `wrong_person`, `wrong_session`, `forbidden`).
+
+**Sign-in of the relay** (`SandRelayAuth` in `src/auth.ts`). The token must have the issuer of the configured tenant (v1 or v2), `tid` of that tenant, `aud` = `ORCHESTRA_SAND_RELAY_AUDIENCE` (the GUID or `api://` form), `azp` or `appid` = `ORCHESTRA_SAND_RELAY_CALLER`, `idtyp` = `app`, and the app role `Orchestra.SandRelay` in `roles`. It names no person. The person sign-in on `/v1` refuses it (it has no `scp`). The endpoint is off (404) unless the settings are given:
+
+- `ORCHESTRA_SAND_RELAY_AUDIENCE`: the audience of the relay token, the app ID (or `api://` URI) of the app registration that defines the role.
+- `ORCHESTRA_SAND_RELAY_CALLER`: the application (client) ID of Sand's managed identity.
+- `ORCHESTRA_SAND_RELAY_TENANT_ID`: the tenant (default `ORCHESTRA_ENTRA_TENANT_ID`; required with the dev sign-in).
+
+Both of the first two or neither. Operator set-up: on the audience app registration (the `Orchestra` API registration works), add an app role `Orchestra.SandRelay` with allowed member type Application, and assign it to Sand's managed identity (an app role assignment on the service principal). Sand's relay is set to request a token for that audience. The person of each call must still be in `ORCHESTRA_ALLOWED_USERS`.
+
+Work comments (`GET /v1/projects/{id}/work/{itemId}/comments`) and project memory entries stay; they appear on the work-item page.
+
+Proposed items never auto-promote. Claims linked to an agent session do not lapse; a person can promote proposed work or release a claim. The sweep lapses unlinked claims and records pickup/review timeouts.
+
+## Work items (slice 5)
+
+Work belongs to one project. Queue order is priority (lower first), creation time, then id. An item with an open dependency cannot be claimed; dependencies are open until the target is `done`.
+
+| State | Owner and next move | Limit |
+| --- | --- | --- |
+| `proposed` | Member promotes to `ready`, or cancels | Stays proposed until a person promotes it; `return_limit` parked items wait for a person |
+| `ready` | Queue; a member caller claims to `in_work`, links a person session without changing state, or cancels | Pickup timeout after 24 hours creates a needs-you card; state stays ready |
+| `in_work` | A claimed session submits/releases through its claim; a person-created session item has no claim; a person may move linked unclaimed work to review or cancel | Unlinked claims expire after 30 minutes and return to ready; agent-linked claims wait for a person/session; person-created items have no claim deadline |
+| `in_review` | Member completes to `done`, returns to `ready` (or parks at the return limit), or cancels | Review timeout after 24 hours creates a needs-you card; state stays in review |
+| `done` | Final; the UI action is **Done (on production)**, and only a person may use it after the change is on production | None
+| `cancelled` | Final | None |
+
+Owners and members can read, create, update, manage dependencies, promote, cancel, claim, renew, release, submit, return, and complete work. Viewers can read work and the queue but cannot change them. Only an owner can set `work_return_limit` (1–10, default 3). The claim operations carry an opaque `sessionId`; each claim lasts 30 minutes. A missing project membership is `404 not_found`; a viewer trying a write gets `403 forbidden`.
+
+| Route | What it does |
+| --- | --- |
+| `GET /v1/projects/{id}/work?state=...` | List project work, optionally by state |
+| `POST /v1/projects/{id}/work` | Create; `clientItemId` makes a retry idempotent |
+| `GET` / `PATCH /v1/projects/{id}/work/{itemId}` | Read details / update title, description, priority by expected version |
+| `POST .../{itemId}/promote`, `/cancel`, `/complete`, `/return`, `/review` | Explicit person moves; `/review` requires a linked session and `expectedVersion` |
+| `POST .../{itemId}/dependencies`, `DELETE .../{itemId}/dependencies/{dependsOnId}` | Add or remove a same-project dependency (50 maximum, no cycles) |
+| `POST .../{itemId}/claim`, `/claim/renew`, `/claim/release`, `/submit` | Claim lifecycle; claim calls include session id and claim number |
+| `GET /v1/projects/{id}/queue/next?count=...` | Return ready, unblocked items in queue order |
+| `GET /v1/needs-you` | List parked-by-return-limit, pickup-timeout, and review-timeout cards for the caller's projects |
+| `GET` / `PUT /v1/projects/{id}/settings/work-return-limit` | Read or set the owner-controlled return limit |
+
+The sweep lapses claims and records pickup/review timeouts; proposed items never auto-promote. Every state move has an append-only transition and audit row in the same transaction. The additive `work_sessions` table records links; no session-result status is stored or written back to work.
+
+## Dispatch (slice 7)
+
+Each project has owner-managed dispatch settings: pickup is manual only, live session cap (1–10, default 2), automatic retry limit (0–10, default 1), backoff start (default 2 minutes, doubles for each retry), and start limit (default 2 minutes). A member starts one ready item from its page; the dispatcher sweep does not pick up ready work. A legacy stored `auto` value is treated as manual and retained, and settings `PUT` rejects a new `auto` value with HTTP 400 (`automatic pickup is no longer supported; use manual`). A held dispatch is skipped. Only one unsettled dispatch can exist for an item.
+
+The states are `requested` (waiting for Sand to start and work to be claimed), `active` (Sand session and claim live), `retry_wait` (claim released until `nextAt`), `held` (a person must decide), and `settled` (`submitted`, `cancelled`, or `start_failed`). The dispatcher renews an active work claim. A session that misses the start limit settles `start_failed` and leaves the item ready. Canceling a work item settles its dispatch and interrupts the Sand session.
+
+| Sand result | Work and dispatch result |
+| --- | --- |
+| Prompt completes (`done`) | Submit the item for review (`in_review`); settled `submitted`, with the Sand session ID as the report reference. |
+| Person interrupts or cancels | Release the claim; settled `cancelled`. |
+| `session_timeout`, `turn_timeout`, `finish_timeout`, `sandbox_lost`, `boot_timeout`, `start_timeout` | Release the claim; `retry_wait` with exponential backoff while automatic retries remain. Otherwise hold. |
+| `harness_error`, `bad_env`, `protocol_mismatch`, or any unknown failure code | Release the claim; `held`. |
+| Sand refuses create because the person has not granted Orchestra | `held` with `no_grant`, plus a `sand_grant` needs-you card. |
+| Network failure | No dispatch settlement; a later sweep retries the same request. |
+
+Project routes: `GET /v1/projects/{id}/dispatches`, `GET /v1/projects/{id}/work/{item}/dispatch`, `POST .../dispatch`, `POST .../dispatch/resume`, `POST .../dispatch/cancel`, and `GET` / `PUT /v1/projects/{id}/settings/dispatch`. The settings `PUT` is owner-only and uses `expectedVersion`. Held dispatches appear in `GET /v1/needs-you`.
+
+The service consumes Sand's app-only global `GET /v1/events?after=<number>&wait=<seconds>` feed (without a label filter or on-behalf-of header), then routes events locally by `labels.orchestra.dispatch`. It uses one durable cursor because the feed cursor is global; independent per-dispatch filtered requests could skip other dispatches' events. Each handled cursor is advanced in the same database transaction as its dispatch settlement, so a restart resumes safely. If Sand reports `cursor_expired`, Orchestra polls active sessions once and resumes at Sand's latest cursor, but keeps the cursor pinned if any recovery poll fails. Polling also runs immediately after a dispatch becomes active (covering terminal events seen while it was requested) and every five minutes for every active session. Feed errors do not apply partial event batches, and failed polls leave dispatch state unchanged; the consumer backs off feed retries from one to 30 seconds.
+
+The Sand API URL, service token scope, web scope and optional web link are public runtime configuration: `ORCHESTRA_SAND_URL`, `ORCHESTRA_SAND_SCOPE`, `ORCHESTRA_SAND_USER_SCOPE`, and `ORCHESTRA_SAND_WEB_URL`. `ORCHESTRA_SAND_BACKEND` and `ORCHESTRA_SAND_HARNESS` default to `azure` and `omp`. Service authentication uses either `ORCHESTRA_SAND_TENANT_ID`, `ORCHESTRA_SAND_CLIENT_ID`, `ORCHESTRA_SAND_CLIENT_SECRET`, or a managed identity (optionally `ORCHESTRA_SAND_MANAGED_IDENTITY_CLIENT_ID`). No Sand URL means dispatch is disabled. The service calls Sand in app mode with the `Sand.Service` role; session calls use `x-sand-on-behalf-of` set to the recorded requester, while feed reads do not.
+
+A configured Sand URL and service scope also enable repository checks on add, independently of dispatch pickup. Orchestra calls Sand in app mode with `x-sand-on-behalf-of` set to the owner adding the repository; Sand applies that person's service grant and Git access.
+
+Operators allow the Orchestra service app in Sand's `SAND_SERVICES` (mode `app`) and assign its service principal the Sand API role `Sand.Service`. A person grants Orchestra in sand web under **Settings → Services**, or in the CLI with `sand services grant orchestra`. The app-only service can create/read/interrupt only its own sessions and only while that person's grant is active. The web app separately obtains the person's own Sand API token using `ORCHESTRA_SAND_USER_SCOPE`; the Sand web URL is used when direct session viewing is not configured. Sand must allow the Orchestra web origin for the browser's authenticated cross-origin API and stream requests. See the Sand repository, `docs/service-callers.md` and `docs/control-plane.md`, “Session labels”.
+
+For `scripts/deploy-orchestra.ts`, add an optional `sand` object to the existing profile. `url`, `scope`, and `userScope` are required; `webUrl` is optional and defaults to `url`. Use HTTPS URLs, the app-only resource scope ending in `/.default`, and the delegated user scope on the same Sand API. When enabled the deploy sets `ORCHESTRA_SAND_URL`, `ORCHESTRA_SAND_SCOPE`, `ORCHESTRA_SAND_USER_SCOPE`, `ORCHESTRA_SAND_WEB_URL`, and `ORCHESTRA_SAND_MANAGED_IDENTITY_CLIENT_ID` from the existing `<prefix>-id` identity. No client secret is stored or emitted. `webClientId` defaults to `entraApiClientId`. The service caller is the managed identity `<prefix>-id` (its client ID goes in Sand's `services`); the browser app sends delegated Sand tokens as a person client (its client ID goes in Sand's `personClients`).
+
+The deploy prints (but does not run) the Entra commands to assign Sand's `Sand.Service` app role to the service principal object ID of `<prefix>-id`, add the delegated scope to the Orchestra web app, and grant tenant admin consent. Sand's API app registration must define the enabled `Sand.Service` app role with allowed member type `Application`; `scripts/deploy-control.ts` adds it without replacing other roles. A profile that explicitly reuses existing registration IDs does not create registrations. After deploying Sand, include the client ID of the managed identity `<prefix>-id` in Sand's `services` profile with mode `app` (the app-only token of that identity is the service caller), include the Orchestra web client ID in `personClients`, and add the Orchestra web origin to `webOrigins`. Sand's deploy always includes its own CLI and web client IDs in `SAND_PERSON_CLIENTS`. The person must still grant Orchestra in Sand **Settings → Services**. See `docs/service-callers.md` and `docs/deploy-new-tenant.md` in the Sand repository.
+
+## Repositories (slice 8c)
+
+A project binds at most 20 repositories, matching Sand's `MAX_REPOS`. The key is unique within a project and list order is the order bindings were added. `@orchestra/repo-key` is the single normalizer used by Sand and Orchestra: it accepts `owner/name`, GitHub remote URLs, Azure DevOps URLs, and the other remote forms that Sand already recognizes. It stores a canonical key only; URL scheme, user name, password, token, port, query, fragment, and `.git` are not retained.
+
+Any project member may list repositories. Only an owner may add or remove one, matching V4 `git.admin` and the V5 project-admin role. A binding stores the optional base-branch override, the Git host's default branch when checked, a verified flag, order, the adding user's object ID, and the add time.
+
+When Orchestra has the Sand API URL and service scope configured (the same connection used for dispatch), adding a repository calls Sand's `GET /v1/repositories/check?repo=<key-or-url>` as the owner who adds it. Sand checks through that person's existing Git login; it creates and returns no credential. Missing Git login is `409 git_login_missing` with a sign-in instruction, an inaccessible repository is `422 repo_unreachable`, and a Git host failure is `502 host_unavailable`; none of those refusals stores the binding. A successful check stores the reported default branch and `verified: true`.
+
+The owner-only `GET /v1/projects/{id}/repos/available` calls Sand's `GET /v1/repositories` with `x-sand-on-behalf-of` set to the caller. It returns the caller's Git login and host plus available repository keys, privacy, push time, and a case-insensitive bound marker. The list is not stored. A missing Sand connection returns 503 `unavailable`; Sand 403 returns a sanitized `forbidden` grant message, and other Sand failures (including 409/502) return sanitized 502 `host_unavailable`. The owner check happens before the Sand call. Sand response data is validated before use; credentials and upstream error details are never returned.
+
+`baseBranch` remains a person-supplied override: an empty or omitted value is stored as no override, and Sand chooses the repository default at dispatch. Without a configured Sand connection, Orchestra stores the binding as unverified with no default branch and returns `verified: false`. The repository list shows the stored default branch and verification state. Orchestra stores no Git credential or token; dispatch passes bindings in project order to `CreateSessionBody.repos`.
+
+The additive `project_repos` table and the appended schema statements store repository bindings, `default_branch`, and `verified`. Add and remove audit rows contain the canonical repo key and caller ID, never the submitted URL or Git credentials.
+
+## Wake pings and reconcile (5.1.0)
+
+Container Apps scales Orchestra and Sand on inbound HTTP, to zero after 300 s with no request. Orchestra's own timers (the 60 s sweep, the Sand event feed) do not keep it or Sand awake, and they stop while Orchestra sleeps. Orchestra 5.1.0 handles both sides (`docs/design/orchestra-6.md` sections 9.2 and 9.3):
+
+- **Wake pings** (`services/orchestra-control/src/wake.ts`, a copy of Agent Plane's rule). At process start, one `GET <ORCHESTRA_SAND_URL>/healthz` (no auth, no body, 60 s time-out, never an error for a caller). After that, a person's signed-in request sends a ping at once when the last one is 240 s old or more, and every 240 s a ping goes while a person's request is at most 600 s old or a dispatch is `requested` or `active` with a change in the last 30 minutes. Else no ping, and Sand scales to zero. Each round writes a log line `orchestra-control: wake (start|activity|keepalive): sand <status> in <ms> ms` and a row in `wake_state` (the last ping, the last answer). The target is the Sand URL that the deploy sets from the profile's `sand.url`; `ORCHESTRA_WAKE=off` turns the pings off. `ORCHESTRA_WAKE_INTERVAL_SECONDS` (240), `ORCHESTRA_WAKE_IDLE_SECONDS` (600), `ORCHESTRA_WAKE_TIMEOUT_SECONDS` (60) and `ORCHESTRA_WAKE_RUN_SECONDS` (1800) change the times.
+- **Reconcile on wake** (`src/reconcile.ts`). At start: the item time-outs (`WorkStore.sweep`) and the dispatches (`DispatchStore.reconcile`: due retries, start limits, pending stops, and the state of each active dispatch read from Sand).
+- **Reconcile on read.** Before a person's `GET /v1/needs-you`, `GET /v1/projects/{id}/work...` or `GET /v1/projects/{id}/dispatches`, at most once in 15 s: the item time-outs before the answer, the Sand part in the background (a cold Sand can need half a minute; its result shows at the next read). A failure is logged and never given to the reader.
+
+So a result can wait until the next inbound request, but it is not lost.
+
+## Dropped tables and the archive
+
+A table is dropped only by a numbered step that first exports its rows (`services/orchestra-control/src/archive.ts`). In one write transaction the step writes the rows as JSON lines to the archive, reads the blob back and checks that its line count is the row count, then drops the table and writes a row in `migrations` (id `<version>:drop:<table>`, with the row count and the blob address). A failed write or a wrong count keeps the table and records nothing; the step runs again at the next 60 s sweep. A recorded step never runs again. A store without the table (a new one) records the step with 0 rows and no blob.
+
+5.1.0 drops `agent_intents`, `lead_intents` and `lead_item_receipts` (unused since the intent channel was removed). The archive:
+
+- A deploy with the default store: the container `archive` of the store's storage account (`<prefix>st<hash>` in `rg-orchestra`), one blob per table and version: `5.1.0/agent_intents.jsonl`, `5.1.0/lead_intents.jsonl`, `5.1.0/lead_item_receipts.jsonl`. The deploy makes the container (`ORCHESTRA_ARCHIVE_CONTAINER`, default `archive`); the service identity writes with its "Storage Blob Data Contributor" role.
+- A local SQLite file without a replica: the folder `archive/` next to the file, or `ORCHESTRA_ARCHIVE_DIR`.
+- A memory database, or PostgreSQL with no storage account: no archive; the tables are kept and a log line says so.
+
+The log at start says what was done: `orchestra-control: table <name>: <n> rows exported to <address>, then dropped`.
+
+## Sign-in
+
+- `entra` (the default): one Entra sign-in gives the Orchestra API token. `EntraSignIn.tokenFor` silently reuses its refresh token for the person's Sand API token; the separate “Sign in to Sand” redirect is only a fallback when Entra requires interaction or consent. That fallback needs the Orchestra web app registration to have the configured delegated Sand scope (commonly `sand.use`) with tenant admin consent; the deployment step below documents the operator setup.
+- `dev`: for a local test only. `ORCHESTRA_DEV_AUTH=1` turns it on; the token `dev:<user id>` signs in as that user (tenant `dev`, sign-in name `<user id>@dev.local`). It is off by default, and the service refuses to start with it when `ORCHESTRA_PRODUCTION=1` is set (the image sets it).
+
+The settings are in `services/orchestra-control/src/config.ts`.
+
+## Run it locally
+
+```sh
+bun install
+# The service, with the dev sign-in and a SQLite file (port 8090):
+ORCHESTRA_DEV_AUTH=1 ORCHESTRA_DB=.orchestra/dev.db bun services/orchestra-control/src/main.ts
+# The web app with hot reload (port 5190, http://localhost:5190/app/). It sends /v1 and /healthz to the service:
+cd apps/orchestra-web && bunx vite
+```
+
+Sign in with any user id (for example `alice`). To add a second person by sign-in name, sign in once as that person (for example `bob`, then add `bob@dev.local`).
+
+Or build the web app (`cd apps/orchestra-web && bun run build`): the service then serves it at `http://localhost:8090/app/`.
+
+Tests: `bun test` (all), or one folder, for example `bun test services/orchestra-control`. `test/boot.test.ts` starts the service as the image does (production settings, Entra sign-in, a SQLite file) and checks the health, the version, the web app, the wake ping and the export step. `services/orchestra-control/test/handoff.test.ts` runs the default deploy store (the handoff with a substitute lease and blob store). The store tests run on SQLite; with `ORCHESTRA_TEST_POSTGRES=postgres://user:password@host:port/database` they run on PostgreSQL too (they drop and make the Orchestra tables in that database, so use a throwaway one).
+
+## The boundary with Sand
+
+- Orchestra is a separate repository and service with its own database (platform ADR 0008). It calls Sand only through Sand's public HTTP API; it never reads Sand's database and has no Sand code at run time.
+- The packages copied from Sand (`packages/entra`, `packages/handoff`, `packages/client-core`, `packages/ui-session`) are Orchestra's own copies.
+- Orchestra code (`services/orchestra-control`, `apps/orchestra-web`, `packages/orchestra-contract`) imports only the packages (`packages/*`) and its own folder, never another app or service.
+
+## Deploy
+
+`scripts/deploy-orchestra.ts` follows the Sand way: one script, a profile outside the repository, plain Azure CLI steps (and two small ARM templates, so that no key goes on a command line), no jumpbox and no Bicep. It reuses the `Orchestra` app registration (it never makes one), makes a Container Apps environment, the store and the container app, builds the image in Orchestra's own registry, and adds the SPA redirect address. `--dry-run` prints the plan (with the container app spec) and calls nothing. The release workflow (`.github/workflows/release.yml`) runs it for a tag `v<version>` (README, "Release and deploy").
+
+The store is the same default as sand's control plane (`scripts/deploy-control.ts`):
+
+- `--store sqlite` (the default) with `--min-replicas 0`: a SQLite file on the container's own disk (EmptyDir), that Litestream keeps in Blob Storage (container `sqlite`; the container `archive` holds the rows of dropped tables), and a service that sleeps when there are no requests. During a deploy, the old and the new revision run together; a blob lease selects the one writer (`@orchestra/handoff`): the old revision syncs and releases the lease, then the new revision restores the file and writes. A write that comes to the new revision before that waits a short time, else gets 503 with `Retry-After`. `GET /ready` (the readiness probe) is the state of the handoff. The storage account has no shared keys and no public blobs; only the service identity ("Storage Blob Data Contributor") reads it. No secret exists. A crash of the writer loses the writes after the last sync (`syncInterval`, default 1s).
+- `--store postgres --min-replicas 1` (an option, a cost for each hour): a PostgreSQL flexible server with password sign-in. The script generates the password into a Key Vault (through a temporary file, as sand's `ensureSecret`); the server gets it through a Key Vault reference in an ARM parameters file, and the container app through a Key Vault secret reference. The password is never printed, never an argument, never in the profile. Microsoft Entra sign-in for PostgreSQL (no password at all) is a possible later step.
+
+Secrets: none on a command line, in a variable, in the output or in the profile. The shared key of the Log Analytics workspace stays in the ARM template of the environment (`listKeys`).
+
+TODO (private networking): the PostgreSQL option allows all Azure services (firewall rule 0.0.0.0) with TLS and the password, and the storage account takes requests from the internet with an Entra token only. A later slice puts the environment in a virtual network with private endpoints for the server and the storage account.
+
+A profile (all fields; the first five are required):
+
+```json
+{
+  "subscription": "<subscription id>",
+  "resourceGroup": "orchestra",
+  "registry": "<container registry name>",
+  "entraApiClientId": "<client ID of the Orchestra app registration>",
+  "allowedUsers": ["<Entra object ID>"],
+  "location": "eastus2",
+  "prefix": "orchestra",
+  "appName": "orchestra-control",
+  "entraScope": "user_impersonation",
+  "webClientId": "<optional; default: entraApiClientId>",
+  "sand": {
+    "url": "https://sand.example.test",
+    "scope": "api://<Sand API client ID>/.default",
+    "userScope": "api://<Sand API client ID>/sand.use",
+    "webUrl": "https://sand.example.test"
+  },
+  "syncInterval": "1s",
+  "dbSku": "<postgres only> Standard_B1ms",
+  "minReplicas": 0,
+  "imageTag": "<default: the git short SHA>"
+}
+```
+
+One replica at most (max replicas 1; `minReplicas` is 0 or 1): the store serializes its writes in one process (the mutex in `db.ts`), which fits the one SQLite writer of the default store.
+
+## Project leads
+
+A lead belongs to one project member (`owner_kind = 'person'`) and uses that person's own inference; shared project leads remain reserved. Every project owner, member, and viewer may read every lead thread, delegation card, and sanitized transcript in the project. Only a thread's owner may contribute, steer, stop, approve/reject, archive, or change that owner's lead settings. A project member who is not the thread owner gets 403 for writes; a person outside the project gets 404.
+
+`GET /v1/projects/{id}/lead/threads?owner=all|me` defaults to all threads and adds `ownerUserId` and `ownerName` to each thread. `GET /v1/lead/threads/{tid}` and `GET /v1/lead/delegations/{did}` provide shared thread and child-card views. `GET /v1/lead/threads/{tid}/transcript?after=N` and `GET /v1/lead/delegations/{did}/transcript?after=N` return paged sanitized items. These routes require project membership; viewers are read-only.
+
+The Orchestra web **Leads** tab has an **All / Mine** filter. The owner opens their own lead and child sessions in the live Sand chat with their delegated token. Other members get a polling read-only Orchestra transcript and the line **Read-only: this lead uses <owner>'s inference.** They see no composer or thread controls.
+
+
+`GET /v1/projects/{id}/lead` reads or initializes the caller's lead (auto start on, limits 3 live children per thread, 5 live children per person/project, and 20 delegations per UTC day). `PUT /v1/projects/{id}/lead/settings` changes `autoStart` and `model` with `expectedVersion`. A thread is one lead Sand session and one ready work item; `POST /v1/projects/{id}/lead/threads` accepts `{clientThreadId, title?, workItemId?, prompt}`. A selected item must be ready. A new item is promoted to ready, then claimed by the created lead session without overwriting a concurrent human change.
+
+Lead and child sessions are created by orchestra-control with its existing app-only Sand identity and `x-sand-on-behalf-of` set to the thread owner. Sand's delegated token remains person-scoped: it cannot read another person's sessions. Orchestra's service reads only sessions it created, on behalf of the recorded owner, and returns a sanitized transcript to project members. The transcript includes redacted user/assistant text and tool names with short summaries; known secret-like values and environment assignments are redacted, while tool outputs and command arguments are omitted. The owner's Sand service grant must remain active. No token, provider login, or service credential enters a session or prompt.
+
+The role prompt asks the lead to plan, write concise briefs, delegate, inspect results, and report; it explicitly forbids code pushes. When the Sand relay is configured, the lead has the tools `lead_delegate`, `lead_steer`, `lead_delegation_get` and `thread_rename` (see Agent tools); `LeadStore.delegate`, `steer`, and `renameThread` keep the validation and deterministic ids. A delegation from the tool follows the lead settings: it starts when auto start is on and there is capacity, else it stays `proposed`. The role prompt still says the lead has no tool; it changes when the relay is on in the deployments. Agents cannot set work to `done` or `cancelled`; a person owns those transitions.
+
+When auto start is off, or live capacity is full, a new delegation stays `proposed`; only the thread owner can approve or reject it. A new child work item is promoted to ready and claimed by its own Sand session. No work-item state moves automatically when a child turn ends. `POST /v1/lead/delegations/{id}/stop` interrupts a child; `POST /v1/lead/threads/{id}/archive` interrupts the lead and its live children. `GET /v1/lead/delegations/{id}` includes the brief; thread/list views omit briefs.
+
+The existing global Sand event-feed consumer routes `orchestra.thread` and `orchestra.delegation` labels. Event receipts make replay idempotent; delegation result state and the shared cursor commit in one transaction. If the event cursor expires, Orchestra polls child prompts before advancing it. For `report=reply`, completed first-prompt replies are limited to 2,000 characters, held for 30 seconds for batching, then sent to the lead with an explicit untrusted-data marker and a stable Sand prompt request id. `report=none` does not roll up. `report=notify` stores the result for the person's delegation view but does not send a separate push notification.
+
+No new environment variables, Azure resources, or runtime dependencies are introduced. Leads use the existing `ORCHESTRA_SAND_URL`, service scope/identity, Sand `Sand.Service` role, and per-person Orchestra grant described under [Dispatch](#dispatch-slice-7). Startup applies additive `leads`, `lead_threads`, `lead_delegations`, and receipt tables. The shared `leadRolePrompt` v2 includes bound repository context, instructs the lead not to push, and requires stand-alone child briefs.
+

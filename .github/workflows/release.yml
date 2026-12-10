@@ -1,0 +1,151 @@
+name: release
+
+# A tag v<version> (the version in the root package.json) tests Orchestra, builds the image
+# orchestra-control:v<version> in Orchestra's own registry and deploys it to the POC (platform ADR 0008).
+# A manual run redeploys a tag that exists: the image of the tag is used again when it is in the registry.
+#
+# The environment poc has the variables AZURE_CLIENT_ID (the Entra app orchestra-deploy, Contributor on rg-orchestra
+# only), AZURE_TENANT_ID and AZURE_SUBSCRIPTION_ID, and the secret ORCHESTRA_DEPLOY_PROFILE (the deploy profile JSON
+# of scripts/deploy-orchestra.ts).
+#
+# The platform dashboard (platform ADR 0009) is optional: the secret PLATFORM_STATUS_KEY and the variable
+# PLATFORM_DASHBOARD_IDS give the service its status endpoint; the variables PLATFORM_DASHBOARD_URL and
+# PLATFORM_DASHBOARD_AUDIENCE register the deploy. Without them, the release does what it did before.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: The tag to deploy, for example v5.0.0
+        required: true
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: deploy-poc
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    environment: poc
+    timeout-minutes: 45
+    env:
+      TAG: ${{ inputs.tag || github.ref_name }}
+    steps:
+      # The Azure IDs are variables, and variables are not masked: mask them before any step prints them.
+      - name: Mask the Azure IDs
+        env:
+          CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
+          TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+          SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+          DASHBOARD_IDS: ${{ vars.PLATFORM_DASHBOARD_IDS }}
+          DASHBOARD_URL: ${{ vars.PLATFORM_DASHBOARD_URL }}
+          DASHBOARD_AUDIENCE: ${{ vars.PLATFORM_DASHBOARD_AUDIENCE }}
+        run: |
+          for v in "$CLIENT_ID" "$TENANT_ID" "$SUBSCRIPTION_ID" "$DASHBOARD_IDS" "$DASHBOARD_URL" "$DASHBOARD_AUDIENCE"; do
+            if [ -n "$v" ]; then echo "::add-mask::$v"; fi
+          done
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ inputs.tag && format('refs/tags/{0}', inputs.tag) || github.ref }}
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.3.14
+
+      - name: The tag must be the version in package.json
+        run: |
+          version=$(bun -e 'console.log((await Bun.file("package.json").json()).version)')
+          if [ "v$version" != "$TAG" ]; then
+            echo "::error::The tag is $TAG, and package.json has the version $version."
+            exit 1
+          fi
+
+      - run: bun install --frozen-lockfile
+      - run: bun run typecheck
+      - run: bun test
+      - run: bun run build
+        working-directory: apps/orchestra-web
+
+      # The GitHub-hosted image has the Azure CLI. The deploy needs only the containerapp commands of the CLI itself.
+      - name: Azure CLI
+        run: az version -o tsv --query '"azure-cli"'
+
+      - uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+
+      # The profile goes to a file that only this job reads. It is never printed.
+      - name: Profile
+        env:
+          PROFILE: ${{ secrets.ORCHESTRA_DEPLOY_PROFILE }}
+        run: |
+          if [ -z "$PROFILE" ]; then
+            echo "::error::The environment poc has no secret ORCHESTRA_DEPLOY_PROFILE."
+            exit 1
+          fi
+          umask 077
+          printf '%s' "$PROFILE" > "$RUNNER_TEMP/orchestra-profile.json"
+
+      # The deploy app has no Entra permission: --skip-entra (the redirect address of the web app does not change).
+      - name: Deploy
+        id: deploy
+        env:
+          PLATFORM_STATUS_KEY: ${{ secrets.PLATFORM_STATUS_KEY }}
+          PLATFORM_DASHBOARD_IDS: ${{ vars.PLATFORM_DASHBOARD_IDS }}
+        # The deploy output names Azure resources and IDs, and the run log of a public repo is public: it goes to a
+        # file only. On a failure, only its error lines are printed.
+        run: |
+          if ! bun scripts/deploy-orchestra.ts --config "$RUNNER_TEMP/orchestra-profile.json" --image-tag "$TAG" --skip-entra \
+            > "$RUNNER_TEMP/deploy.log" 2>&1; then
+            echo "::error::The deploy failed. Its error lines follow; run the deploy locally for the full output."
+            awk 'tolower($0) ~ /error|fail/' "$RUNNER_TEMP/deploy.log" | tail -20
+            exit 1
+          fi
+          # The last line is "Orchestra: https://<app address>/app/".
+          url=$(sed -n 's|^Orchestra: \(https://[^/]*\)/app/$|\1|p' "$RUNNER_TEMP/deploy.log" | tail -1)
+          if [ -n "$url" ]; then echo "::add-mask::$url"; fi
+          echo "url=$url" >> "$GITHUB_OUTPUT"
+          echo "The deploy finished."
+
+      - name: Remove the profile and the deploy log
+        if: always()
+        run: rm -f "$RUNNER_TEMP/orchestra-profile.json" "$RUNNER_TEMP/deploy.log"
+
+      # Optional and never fails the release (platform ADR 0009): it warns when the dashboard does not answer.
+      # A new login first: the deploy can take longer than the federated token lives.
+      - uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        if: vars.PLATFORM_DASHBOARD_URL != ''
+        continue-on-error: true
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      - name: Register with the platform dashboard
+        if: vars.PLATFORM_DASHBOARD_URL != ''
+        continue-on-error: true
+        timeout-minutes: 3
+        env:
+          PLATFORM_DASHBOARD_URL: ${{ vars.PLATFORM_DASHBOARD_URL }}
+          PLATFORM_DASHBOARD_AUDIENCE: ${{ vars.PLATFORM_DASHBOARD_AUDIENCE }}
+          PLATFORM_STATUS_KEY: ${{ secrets.PLATFORM_STATUS_KEY }}
+          APP_URL: ${{ steps.deploy.outputs.url }}
+        run: |
+          bun services/orchestra-control/src/vendor/platform-status.ts register --product orchestra \
+            ${APP_URL:+--url "$APP_URL" --link "App=$APP_URL/app/"} \
+            --link "Repo=${{ github.server_url }}/${{ github.repository }}"
+
+      - name: Summary
+        run: |
+          {
+            echo "### orchestra $TAG"
+            echo "- image: \`orchestra-control:$TAG\` in Orchestra's registry (rg-orchestra)"
+            echo "- deployed to the container app orchestra-control (rg-orchestra)"
+          } >> "$GITHUB_STEP_SUMMARY"

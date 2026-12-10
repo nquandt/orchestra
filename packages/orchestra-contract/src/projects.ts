@@ -1,0 +1,156 @@
+import { z } from "zod";
+
+/**
+ * Projects and their members.
+ *
+ * Ported from Orchestra V4 (branch v4): the record and its states from `src/Orchestra.Projects/Contracts/ProjectsTypes.cs`
+ * and `docs/blocks/projects.md` (rules PRJ-1 to PRJ-15); the roles from `src/Orchestra.Identity/Contracts/WellKnown.cs`
+ * (`ProjectRoles`, IDN-26) and `src/Orchestra.Control/Api/ProjectRights.cs` (`ProjectLevel`, `Rank`, `Allows`).
+ */
+
+/** The project roles (V4 `ProjectRoles`): owner (admin), member (writes), viewer (reads). */
+export const ROLES = ["owner", "member", "viewer"] as const;
+export const Role = z.enum(ROLES);
+export type Role = z.infer<typeof Role>;
+
+/** What a role may do (V4 `ProjectLevel`). read: viewer and up. write: member and up. admin: owner. */
+export type Level = "read" | "write" | "admin";
+
+/** The rank of a role (V4 `ProjectRights.Rank`): the widest role wins. No role is 0. */
+export const roleRank = (role: Role | null | undefined): number =>
+  role === "owner" ? 3 : role === "member" ? 2 : role === "viewer" ? 1 : 0;
+
+/** V4 `ProjectRights.Allows`. */
+export function allows(role: Role | null | undefined, level: Level): boolean {
+  const rank = roleRank(role);
+  return level === "read" ? rank >= 1 : level === "write" ? rank >= 2 : rank >= 3;
+}
+
+/** The project states (PRJ-5). The only move is active to archived. */
+export const ProjectState = z.enum(["active", "archived"]);
+export type ProjectState = z.infer<typeof ProjectState>;
+
+/** The closed list of archive reasons (PRJ-7). V4 also reserves "account_closed" for a later account close. */
+export const ArchiveReason = z.enum(["owner_request"]);
+export type ArchiveReason = z.infer<typeof ArchiveReason>;
+
+const CONTROL = /[\u0000-\u001f\u007f-\u009f]/;
+
+/** A project name (PRJ-10): 1 to 80 characters, no control character. The service also refuses a name that looks like a secret. */
+export const ProjectName = z
+  .string()
+  .min(1, "the name is empty")
+  .max(80, "the name has more than 80 characters")
+  .refine((name) => !CONTROL.test(name), "the name has a control character")
+  .refine((name) => name.trim().length > 0, "the name is empty");
+
+/** An idempotency key from the client (PRJ-9): the same key gives the same project. */
+export const ClientProjectId = z
+  .string()
+  .min(1)
+  .max(128)
+  .refine((id) => !CONTROL.test(id), "the client project id has a control character");
+
+/** A person: an Entra object ID (or, with the dev sign-in, a test name). 1 to 128 characters, no control character. */
+export const UserId = z
+  .string()
+  .min(1)
+  .max(128)
+  .refine((id) => !CONTROL.test(id) && !/[\s/]/.test(id), "the user id is not valid");
+
+export const CreateProjectBody = z.strictObject({
+  name: ProjectName,
+  clientProjectId: ClientProjectId.optional(),
+});
+export type CreateProjectBody = z.infer<typeof CreateProjectBody>;
+
+export const RenameProjectBody = z.strictObject({ name: ProjectName });
+export type RenameProjectBody = z.infer<typeof RenameProjectBody>;
+
+export const ArchiveProjectBody = z.strictObject({ reason: ArchiveReason.default("owner_request") });
+export type ArchiveProjectBody = z.infer<typeof ArchiveProjectBody>;
+
+
+/** A project as the caller sees it, with the caller's role. */
+export const Project = z.object({
+  id: z.string(),
+  name: z.string(),
+  state: ProjectState,
+  /** Grows by one with each change (V4 `Project.Version`). */
+  version: z.number().int(),
+  /** The account that made the project. It stays an owner (V4 ADR 0008, `ProjectRights.RoleOf`). */
+  ownerId: z.string(),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+  archivedAt: z.string().nullable(),
+  role: Role,
+});
+export type Project = z.infer<typeof Project>;
+
+export const ProjectList = z.object({ items: z.array(Project) });
+export type ProjectList = z.infer<typeof ProjectList>;
+
+export const ProjectListQuery = z.object({ state: z.enum(["active", "archived", "all"]).default("active") });
+
+export const Member = z.object({
+  userId: z.string(),
+  role: Role,
+  /** The sign-in name, when the person has signed in to Orchestra once. */
+  login: z.string().nullable(),
+  /** True for the caller (V4 `MemberRoutes`: `you`). */
+  you: z.boolean(),
+  /** True for the account that made the project: it cannot be demoted or removed. */
+  creator: z.boolean(),
+  addedAt: z.string(),
+});
+export type Member = z.infer<typeof Member>;
+
+export const MemberList = z.object({ items: z.array(Member) });
+export type MemberList = z.infer<typeof MemberList>;
+
+/** Add a member or change a role. Only an owner. */
+export const SetMemberBody = z.strictObject({ role: Role });
+export type SetMemberBody = z.infer<typeof SetMemberBody>;
+
+/** A repository binding on one project, in dispatch order. */
+export const ProjectRepo = z.object({
+  repo: z.string(),
+  baseBranch: z.string().nullable(),
+  defaultBranch: z.string().nullable(),
+  verified: z.boolean(),
+  position: z.number().int().nonnegative(),
+  addedBy: z.string(),
+  addedAt: z.string(),
+});
+export type ProjectRepo = z.infer<typeof ProjectRepo>;
+
+export const ProjectRepoList = z.object({ items: z.array(ProjectRepo) });
+export type ProjectRepoList = z.infer<typeof ProjectRepoList>;
+
+/** A repository returned by owner-only Git-host discovery. */
+export const AvailableProjectRepo = z.strictObject({
+  key: z.string().min(1),
+  private: z.boolean(),
+  pushedAt: z.string().datetime({ offset: true }).nullable(),
+  bound: z.boolean(),
+});
+export type AvailableProjectRepo = z.infer<typeof AvailableProjectRepo>;
+
+export const AvailableProjectRepoList = z.strictObject({
+  login: z.enum(["ok", "missing"]),
+  host: z.string().nullable(),
+  repositories: z.array(AvailableProjectRepo),
+});
+export type AvailableProjectRepoList = z.infer<typeof AvailableProjectRepoList>;
+
+const RepoBaseBranch = z.string().max(255).refine(
+  (branch) => branch.length === 0 || (!/[\u0000-\u001f\u007f-\u009f]/.test(branch) && branch.trim().length > 0),
+  "the base branch must have at most 255 characters and no control character",
+);
+
+/** Add a canonical repository binding from a key or a git remote URL. */
+export const AddProjectRepoBody = z.strictObject({
+  repo: z.string().min(1).max(2000),
+  baseBranch: RepoBaseBranch.optional(),
+});
+export type AddProjectRepoBody = z.infer<typeof AddProjectRepoBody>;

@@ -1,0 +1,201 @@
+/**
+ * The tables of orchestra-control. The same DDL for SQLite and PostgreSQL, as in sand (sand: src/control/sessions/schema.ts):
+ * a list of idempotent statements that runs at each start. A later version adds statements at the end (a new table
+ * rather than an ALTER TABLE where it can); it never edits one that a deploy has run. The one exception is a table that
+ * a version drops: its statements leave this list, and a numbered step exports its rows, then drops it (archive.ts).
+ *
+ * Orchestra has its own database. It holds no sand data: a sand session is, in later slices, an opaque id here.
+ */
+import type { Db } from "./db.ts";
+
+const STATEMENTS = [
+  // The people that signed in once. The login is for people to read; the id (Entra object ID) is the key.
+  `CREATE TABLE IF NOT EXISTS users (
+    id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, login TEXT NOT NULL, first_seen_at TEXT NOT NULL, last_seen_at TEXT NOT NULL)`,
+  // V4 project record (src/Orchestra.Projects/Contracts/ProjectsTypes.cs) and its Postgres keys (docs/blocks/projects.md
+  // section 6): a unique key on account and client project id for the retry (PRJ-4, PRJ-9), an index for the list (PRJ-12).
+  `CREATE TABLE IF NOT EXISTS projects (
+    id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, name TEXT NOT NULL, owner_user_id TEXT NOT NULL,
+    client_project_id TEXT NOT NULL, state TEXT NOT NULL, version INTEGER NOT NULL,
+    created_at TEXT NOT NULL, updated_at TEXT NOT NULL, archived_at TEXT, archive_reason TEXT)`,
+  `CREATE UNIQUE INDEX IF NOT EXISTS projects_client ON projects (tenant_id, owner_user_id, client_project_id)`,
+  `CREATE INDEX IF NOT EXISTS projects_owner ON projects (tenant_id, owner_user_id, state, created_at, id)`,
+  // The role of a person on a project (V4: a grant of the identity block, ProjectRights.SetRoleAsync). One row for each
+  // person; the creator has a row with the role owner. A plain table, not a generic grant store (audit 2.2: no generic KV).
+  `CREATE TABLE IF NOT EXISTS project_members (
+    project_id TEXT NOT NULL, user_id TEXT NOT NULL, role TEXT NOT NULL, added_by TEXT NOT NULL, added_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL, PRIMARY KEY (project_id, user_id))`,
+  `CREATE INDEX IF NOT EXISTS project_members_user ON project_members (user_id, project_id)`,
+  // Append only. Written in the same transaction as the change (V4 PRJ-8, PRJ-14). Ids and codes, never a project name.
+  `CREATE TABLE IF NOT EXISTS audit (
+    id TEXT PRIMARY KEY, at TEXT NOT NULL, actor TEXT NOT NULL, action TEXT NOT NULL, result TEXT NOT NULL,
+    project_id TEXT, target TEXT, details TEXT NOT NULL)`,
+  `CREATE INDEX IF NOT EXISTS audit_project ON audit (project_id, at)`,
+  // Settings that were not part of the project record at its creation; missing legacy rows use the documented defaults.
+  `CREATE TABLE IF NOT EXISTS project_settings (
+    project_id TEXT PRIMARY KEY, work_return_limit INTEGER NOT NULL)`,
+  // Slice 5 work records. Keep these statements additive for existing SQLite and PostgreSQL databases.
+  `CREATE TABLE IF NOT EXISTS work_items (
+    id TEXT PRIMARY KEY, project_id TEXT NOT NULL, title TEXT NOT NULL, description TEXT NOT NULL,
+    state TEXT NOT NULL, priority INTEGER NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+    version INTEGER NOT NULL, claim_holder TEXT, claim_number INTEGER NOT NULL, claim_until TEXT,
+    returns INTEGER NOT NULL, parked_reason TEXT, cause TEXT NOT NULL, client_item_id TEXT NOT NULL,
+    last_claim_holder TEXT)`,
+  `CREATE UNIQUE INDEX IF NOT EXISTS work_items_client ON work_items (project_id, client_item_id)`,
+  `CREATE INDEX IF NOT EXISTS work_items_project_state ON work_items (project_id, state, created_at, id)`,
+  `CREATE INDEX IF NOT EXISTS work_items_queue ON work_items (project_id, state, priority, created_at, id)`,
+  `CREATE TABLE IF NOT EXISTS work_deps (
+    item_id TEXT NOT NULL, depends_on_id TEXT NOT NULL, PRIMARY KEY (item_id, depends_on_id))`,
+  `CREATE INDEX IF NOT EXISTS work_deps_target ON work_deps (depends_on_id, item_id)`,
+  `CREATE TABLE IF NOT EXISTS work_transitions (
+    id TEXT PRIMARY KEY, item_id TEXT NOT NULL, "from" TEXT, "to" TEXT NOT NULL,
+    cause TEXT NOT NULL, actor TEXT NOT NULL, at TEXT NOT NULL)`,
+  `CREATE INDEX IF NOT EXISTS work_transitions_item ON work_transitions (item_id, at, id)`,
+  `CREATE TABLE IF NOT EXISTS work_timeouts (
+    item_id TEXT PRIMARY KEY, reason TEXT NOT NULL, since TEXT NOT NULL)`,
+  `CREATE INDEX IF NOT EXISTS work_timeouts_since ON work_timeouts (since, item_id)`,
+  // Dispatch settings keep their defaults in code so existing projects need no backfill.
+  `CREATE TABLE IF NOT EXISTS dispatch_settings (
+    project_id TEXT PRIMARY KEY, pickup TEXT NOT NULL, cap INTEGER NOT NULL, retry_limit INTEGER NOT NULL,
+    backoff_start_ms INTEGER NOT NULL, start_limit_ms INTEGER NOT NULL, version INTEGER NOT NULL)`,
+  // The person who last made an item ready (or created it before an automatic promotion).
+  `CREATE TABLE IF NOT EXISTS work_dispatch_requesters (
+    item_id TEXT PRIMARY KEY, user_id TEXT NOT NULL, updated_at TEXT NOT NULL)`,
+  `CREATE TABLE IF NOT EXISTS dispatches (
+    id TEXT PRIMARY KEY, project_id TEXT NOT NULL, item_id TEXT NOT NULL, state TEXT NOT NULL, result TEXT,
+    tries INTEGER NOT NULL, next_at TEXT, session_id TEXT, prompt_id TEXT, claim_number INTEGER,
+    requested_by TEXT NOT NULL, start_limit_ms INTEGER NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, version INTEGER NOT NULL)`,
+  `CREATE UNIQUE INDEX IF NOT EXISTS dispatches_open_item ON dispatches (item_id) WHERE state <> 'settled'`,
+  `CREATE INDEX IF NOT EXISTS dispatches_project_state ON dispatches (project_id, state, created_at, id)`,
+  `CREATE INDEX IF NOT EXISTS dispatches_due ON dispatches (state, next_at, updated_at)`,
+  `CREATE TABLE IF NOT EXISTS dispatch_runs (
+    dispatch_id TEXT NOT NULL, try_number INTEGER NOT NULL, session_id TEXT NOT NULL,
+    started_at TEXT NOT NULL, ended_at TEXT, end_code TEXT, PRIMARY KEY (dispatch_id, try_number))`,
+  `CREATE INDEX IF NOT EXISTS dispatch_runs_open ON dispatch_runs (ended_at, dispatch_id)`,
+  `CREATE TABLE IF NOT EXISTS dispatch_transitions (
+    id TEXT PRIMARY KEY, dispatch_id TEXT NOT NULL, "from" TEXT, "to" TEXT NOT NULL,
+    cause TEXT NOT NULL, actor TEXT NOT NULL, at TEXT NOT NULL)`,
+  `CREATE INDEX IF NOT EXISTS dispatch_transitions_dispatch ON dispatch_transitions (dispatch_id, at, id)`,
+  `CREATE TABLE IF NOT EXISTS work_submissions (
+    item_id TEXT PRIMARY KEY, output_kind TEXT NOT NULL, output_ref TEXT NOT NULL, submitted_at TEXT NOT NULL)`,
+  // The single Orchestra event consumer resumes from this Sand feed cursor after restarts.
+  `CREATE TABLE IF NOT EXISTS dispatch_event_cursor (
+    id INTEGER PRIMARY KEY CHECK (id = 1), cursor BIGINT NOT NULL)`,
+  `INSERT INTO dispatch_event_cursor (id, cursor) VALUES (1, 0) ON CONFLICT (id) DO NOTHING`,
+  // Slice 8 project repository bindings. Keep the table append-only with respect to deployed statements.
+  `CREATE TABLE IF NOT EXISTS project_repos (
+    project_id TEXT NOT NULL, repo_key TEXT NOT NULL, base_branch TEXT, position INTEGER NOT NULL,
+    added_by TEXT NOT NULL, added_at TEXT NOT NULL, UNIQUE (project_id, repo_key))`,
+  `CREATE INDEX IF NOT EXISTS project_repos_order ON project_repos (project_id, position, added_at, repo_key)`,
+  `ALTER TABLE project_repos ADD COLUMN default_branch TEXT`,
+  `ALTER TABLE project_repos ADD COLUMN verified INTEGER NOT NULL DEFAULT 0`,
+  // Session links keep Sand's opaque session ids and person-owned work associations in Orchestra only.
+  `CREATE TABLE IF NOT EXISTS work_sessions (
+    session_id TEXT PRIMARY KEY, project_id TEXT NOT NULL, item_id TEXT NOT NULL, sandbox_name TEXT NOT NULL,
+    linked_at TEXT NOT NULL, linked_by TEXT NOT NULL, role TEXT NOT NULL, status TEXT NOT NULL)`,
+  `CREATE INDEX IF NOT EXISTS work_sessions_item ON work_sessions (item_id, linked_at, session_id)`,
+  `CREATE INDEX IF NOT EXISTS work_sessions_project ON work_sessions (project_id, linked_at, session_id)`,
+  // Agent channel receipts, comments and project memory are additive and idempotent.
+  // 5.1.0: agent_intents (unused since the offline intent channel was removed) is no longer made here. A store that has
+  // it exports its rows to the archive, then drops it (archive.ts, DROPPED_TABLES).
+  `CREATE TABLE IF NOT EXISTS work_comments (
+    id TEXT PRIMARY KEY, project_id TEXT NOT NULL, item_id TEXT NOT NULL, user_id TEXT NOT NULL,
+    session_id TEXT NOT NULL, client_id TEXT NOT NULL, text TEXT NOT NULL, created_at TEXT NOT NULL,
+    UNIQUE (session_id, client_id))`,
+  `CREATE INDEX IF NOT EXISTS work_comments_item ON work_comments (project_id, item_id, created_at, id)`,
+  `CREATE TABLE IF NOT EXISTS project_memory_entries (
+    id TEXT PRIMARY KEY, project_id TEXT NOT NULL, user_id TEXT NOT NULL, session_id TEXT NOT NULL,
+    client_id TEXT NOT NULL, text TEXT NOT NULL, created_at TEXT NOT NULL,
+    UNIQUE (project_id, session_id, client_id))`,
+  `CREATE INDEX IF NOT EXISTS project_memory_order ON project_memory_entries (project_id, created_at, id)`,
+  `CREATE TABLE IF NOT EXISTS agent_work_links (
+    project_id TEXT NOT NULL, item_id TEXT NOT NULL, person_id TEXT NOT NULL, session_id TEXT NOT NULL,
+    linked_at TEXT NOT NULL, PRIMARY KEY (session_id, item_id))`,
+  `CREATE INDEX IF NOT EXISTS agent_work_links_item ON agent_work_links (project_id, item_id, session_id)`,
+  // Private, person-owned project leads and their durable delegation receipts.
+  `CREATE TABLE IF NOT EXISTS leads (
+    id TEXT PRIMARY KEY, project_id TEXT NOT NULL, owner_kind TEXT NOT NULL, owner_user_id TEXT NOT NULL,
+    model TEXT, auto_start INTEGER NOT NULL, max_live_per_thread INTEGER NOT NULL, max_live INTEGER NOT NULL,
+    daily_limit INTEGER NOT NULL, version INTEGER NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+    UNIQUE (project_id, owner_kind, owner_user_id))`,
+  `CREATE INDEX IF NOT EXISTS leads_project_owner ON leads (project_id, owner_user_id)`,
+  `CREATE TABLE IF NOT EXISTS lead_threads (
+    id TEXT PRIMARY KEY, lead_id TEXT NOT NULL, project_id TEXT NOT NULL, client_thread_id TEXT NOT NULL,
+    title TEXT NOT NULL, session_id TEXT, sandbox_name TEXT, work_item_id TEXT NOT NULL, state TEXT NOT NULL,
+    model TEXT, initial_prompt TEXT NOT NULL, first_prompt_id TEXT, next_attempt_at TEXT,
+    created_at TEXT NOT NULL, last_activity_at TEXT NOT NULL,
+    UNIQUE (lead_id, client_thread_id))`,
+  `CREATE INDEX IF NOT EXISTS lead_threads_owner ON lead_threads (lead_id, created_at, id)`,
+  `CREATE TABLE IF NOT EXISTS lead_delegations (
+    id TEXT PRIMARY KEY, thread_id TEXT NOT NULL, title TEXT NOT NULL, work_item_id TEXT NOT NULL,
+    prompt TEXT NOT NULL, model TEXT, report_mode TEXT NOT NULL, state TEXT NOT NULL, child_session_id TEXT,
+    child_prompt_id TEXT, result_state TEXT, result_summary TEXT, rollup_state TEXT, rollup_due_at TEXT,
+    next_attempt_at TEXT, created_at TEXT NOT NULL, started_at TEXT, ended_at TEXT)`,
+  `CREATE INDEX IF NOT EXISTS lead_delegations_thread_state ON lead_delegations (thread_id, state, created_at, id)`,
+  `CREATE INDEX IF NOT EXISTS lead_delegations_project_day ON lead_delegations (created_at, state)`,
+  // 5.1.0: lead_intents, as agent_intents above (archive.ts).
+  `CREATE TABLE IF NOT EXISTS lead_event_receipts (
+    event_cursor BIGINT PRIMARY KEY, session_id TEXT NOT NULL, event_type TEXT NOT NULL, handled_at TEXT NOT NULL)`,
+  // 5.1.0: lead_item_receipts (the transcript scan for intents), as agent_intents above (archive.ts).
+  `CREATE TABLE IF NOT EXISTS lead_rollup_batches (
+    id TEXT PRIMARY KEY, thread_id TEXT NOT NULL, client_request_id TEXT NOT NULL, state TEXT NOT NULL,
+    created_at TEXT NOT NULL, sent_at TEXT, UNIQUE (thread_id, client_request_id))`,
+  // Agent tool capabilities (capabilities.ts): one row for each Sand session that Orchestra starts (a lead thread, a
+  // delegated child, a dispatch try). The id comes from the kind, the ref and the Sand client request id of the try.
+  `CREATE TABLE IF NOT EXISTS agent_capabilities (
+    id TEXT PRIMARY KEY, kind TEXT NOT NULL, ref_id TEXT NOT NULL, project_id TEXT NOT NULL, person_id TEXT NOT NULL,
+    thread_id TEXT, item_id TEXT, attempt TEXT NOT NULL, sand_session_id TEXT, tools TEXT NOT NULL,
+    expires_at TEXT NOT NULL, revoked_at TEXT, revoke_reason TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)`,
+  `CREATE INDEX IF NOT EXISTS agent_capabilities_ref ON agent_capabilities (kind, ref_id, created_at, id)`,
+  `CREATE INDEX IF NOT EXISTS agent_capabilities_session ON agent_capabilities (sand_session_id)`,
+  `CREATE INDEX IF NOT EXISTS agent_capabilities_project ON agent_capabilities (project_id, revoked_at)`,
+  `CREATE INDEX IF NOT EXISTS agent_capabilities_thread ON agent_capabilities (thread_id)`,
+  // Receipts of the agent write tools: (capability, clientId) is the idempotency key.
+  `CREATE TABLE IF NOT EXISTS agent_tool_receipts (
+    capability_id TEXT NOT NULL, client_id TEXT NOT NULL, tool TEXT NOT NULL, payload_hash TEXT NOT NULL,
+    status TEXT NOT NULL, result TEXT, created_at TEXT NOT NULL, completed_at TEXT,
+    PRIMARY KEY (capability_id, client_id))`,
+  // 5.1.0: the numbered steps that run once (archive.ts: a table drop after its export). One row for each step.
+  `CREATE TABLE IF NOT EXISTS migrations (
+    id TEXT PRIMARY KEY, applied_at TEXT NOT NULL, details TEXT NOT NULL)`,
+  // 5.1.0: the wake pings (wake.ts): the last ping to each product, and the last that it answered.
+  `CREATE TABLE IF NOT EXISTS wake_state (
+    product TEXT PRIMARY KEY, last_ping_at TEXT NOT NULL, last_ok_at TEXT)`,
+];
+
+
+function isDuplicateProjectRepoColumn(error: unknown, column: string): boolean {
+  if (typeof error !== "object" || error === null) return false;
+  const detail = error as { code?: unknown; message?: unknown };
+  if (detail.code === "42701") return true;
+  const message = typeof detail.message === "string" ? detail.message.toLowerCase() : "";
+  return message.includes(`duplicate column name: ${column}`) ||
+    message.includes(`column "${column}" of relation "project_repos" already exists`);
+}
+
+async function apply(db: Db, statement: string): Promise<void> {
+  try {
+    await db.exec(statement);
+  } catch (error) {
+    const column = /^ALTER TABLE project_repos ADD COLUMN (default_branch|verified)\b/.exec(statement)?.[1] ?? null;
+    if (!column || !isDuplicateProjectRepoColumn(error, column)) throw error;
+  }
+}
+
+function applySqlite(db: { exec(statement: string): unknown }, statement: string): void {
+  try {
+    db.exec(statement);
+  } catch (error) {
+    const column = /^ALTER TABLE project_repos ADD COLUMN (default_branch|verified)\b/.exec(statement)?.[1] ?? null;
+    if (!column || !isDuplicateProjectRepoColumn(error, column)) throw error;
+  }
+}
+
+export async function migrate(db: Db): Promise<void> {
+  for (const statement of STATEMENTS) await apply(db, statement);
+}
+
+/** The same statements on a plain SQLite database: the handoff runs it when this copy becomes the writer (main.ts). */
+export function migrateSqlite(db: { exec(statement: string): unknown }): void {
+  for (const statement of STATEMENTS) applySqlite(db, statement);
+}
