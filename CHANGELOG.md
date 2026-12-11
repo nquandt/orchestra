@@ -2,7 +2,10 @@
 
 Orchestra releases on a tag `v<version>`, the version in the root `package.json` (platform ADR 0008).
 
-## Unreleased
+## 5.3.0
+
+The deploy never runs `az acr build`: a missing image is built locally with Docker buildx, or the release
+workflow builds it. API 1, no change to the service; it needs Sand 0.18.0 or later, as 5.2.x.
 
 - Docs: `docs/design/orchestra-6.md` no longer cites file paths of the private archive or private work items;
   a deploy test uses a neutral registry name.
