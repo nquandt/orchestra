@@ -1,16 +1,17 @@
 name: release
 
 # A tag v<version> (the version in the root package.json) tests Orchestra, builds the image
-# orchestra-control:v<version> in Orchestra's own registry and deploys it to the POC (platform ADR 0008).
+# orchestra-control:v<version> on this GitHub-hosted runner (Docker buildx; never az acr build), pushes it to
+# Orchestra's own registry and deploys it to the POC (platform ADR 0008).
 # A manual run redeploys a tag that exists: the image of the tag is used again when it is in the registry.
 #
-# The environment poc has the variables AZURE_CLIENT_ID (the Entra app orchestra-deploy, Contributor on rg-orchestra
-# only), AZURE_TENANT_ID and AZURE_SUBSCRIPTION_ID, and the secret ORCHESTRA_DEPLOY_PROFILE (the deploy profile JSON
-# of scripts/deploy-orchestra.ts).
+# The environment poc has the secrets AZURE_CLIENT_ID (the Entra app orchestra-deploy, Contributor on rg-orchestra
+# only), AZURE_TENANT_ID, AZURE_SUBSCRIPTION_ID and ORCHESTRA_DEPLOY_PROFILE (the deploy profile JSON of
+# scripts/deploy-orchestra.ts). Variables of the same names still work, but variables are not masked in the logs.
 #
-# The platform dashboard (platform ADR 0009) is optional: the secret PLATFORM_STATUS_KEY and the variable
-# PLATFORM_DASHBOARD_IDS give the service its status endpoint; the variables PLATFORM_DASHBOARD_URL and
-# PLATFORM_DASHBOARD_AUDIENCE register the deploy. Without them, the release does what it did before.
+# The platform dashboard (platform ADR 0009) is optional: the secrets PLATFORM_STATUS_KEY and PLATFORM_DASHBOARD_IDS
+# give the service its status endpoint; the secrets PLATFORM_DASHBOARD_URL and PLATFORM_DASHBOARD_AUDIENCE register
+# the deploy. Without them, the release does what it did before.
 on:
   push:
     tags: ["v*"]
@@ -95,6 +96,46 @@ jobs:
           fi
           umask 077
           printf '%s' "$PROFILE" > "$RUNNER_TEMP/orchestra-profile.json"
+          # The registry as the deploy reads it: the profile's field registry, else the default name.
+          registry=$(bun -e '
+            import { parseDeployment } from "./scripts/deploy-orchestra.ts";
+            const path = process.argv[1];
+            console.log(parseDeployment(["--config", path], await Bun.file(path).text()).registry);
+          ' "$RUNNER_TEMP/orchestra-profile.json" 2>/dev/null) || registry=""
+          if [ -z "$registry" ]; then
+            echo "::error::ORCHESTRA_DEPLOY_PROFILE is not a valid deploy profile (run the deploy locally with --dry-run)."
+            exit 1
+          fi
+          echo "::add-mask::$registry"
+          echo "REGISTRY=$registry" >> "$GITHUB_ENV"
+
+      # The image is built here, on the GitHub-hosted runner, and pushed to Orchestra's registry: never in the registry
+      # (no az acr build, no ACR Task: Task time is billed). A tag is built once: a redeploy uses the image that is there,
+      # and the deploy finds the image and builds nothing.
+      - name: Registry login; is the image there
+        id: image
+        run: |
+          az acr login --name "$REGISTRY"
+          if az acr repository show --name "$REGISTRY" --image "orchestra-control:$TAG" -o none 2>/dev/null; then
+            echo "orchestra-control:$TAG is in the registry: not built again"; echo "build=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "orchestra-control:$TAG: build"; echo "build=true" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        if: steps.image.outputs.build == 'true'
+      - name: orchestra-control image
+        if: steps.image.outputs.build == 'true'
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: images/orchestra/Dockerfile
+          platforms: linux/amd64
+          push: true
+          provenance: false
+          sbom: false
+          tags: ${{ env.REGISTRY }}.azurecr.io/orchestra-control:${{ env.TAG }}
+          cache-from: type=gha,scope=orchestra-control
+          cache-to: type=gha,mode=max,scope=orchestra-control
 
       # The deploy app has no Entra permission: --skip-entra (the redirect address of the web app does not change).
       - name: Deploy

@@ -2,6 +2,21 @@
 
 Orchestra releases on a tag `v<version>`, the version in the root `package.json` (platform ADR 0008).
 
+## 5.2.1
+
+The first release from the public repository nquandt/orchestra. API 1, no change to the service; it needs Sand 0.18.0
+or later, as 5.2.0.
+
+- Release: every setting of the environment `poc` is a secret (`AZURE_CLIENT_ID`, `AZURE_TENANT_ID`,
+  `AZURE_SUBSCRIPTION_ID`, `ORCHESTRA_DEPLOY_PROFILE`, `PLATFORM_STATUS_KEY`, `PLATFORM_DASHBOARD_IDS`,
+  `PLATFORM_DASHBOARD_URL`, `PLATFORM_DASHBOARD_AUDIENCE`), so that the public run logs show no Azure ID or name.
+  Variables of the same names still work.
+- Release: the image `orchestra-control:v<version>` is built on the GitHub-hosted runner (Docker buildx, layers in the
+  GitHub Actions cache) and pushed to Orchestra's registry, never with `az acr build` (ACR Task time is billed). The
+  deploy finds the image and builds nothing. A tag in the registry is not built again.
+
+Rollback: run `release.yml` by hand with the tag `v5.2.0`.
+
 ## 5.2.0
 
 The platform dashboard (platform ADR 0009), optional and additive. API 1, no breaking change; it needs Sand 0.18.0 or
