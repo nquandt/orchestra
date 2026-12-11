@@ -36,7 +36,7 @@ test("the profile is checked before any Azure call", () => {
   expect(bad({ minReplicas: 2 })).toThrow("0 or 1");
   expect(bad({ store: "cosmos" })).toThrow("sqlite or postgres");
   expect(bad({ syncInterval: "soon" })).toThrow("syncInterval");
-  expect(bad({ registry: "sandnquandt" })).toThrow("Orchestra's own registry");
+  expect(bad({ registry: "sandregistry" })).toThrow("Orchestra's own registry");
   expect(bad({ registry: "orchestra-acr" })).toThrow("Orchestra's own registry");
   expect(() => parseDeployment([], undefined)).toThrow("give --");
   expect(() => parseDeployment(["--nope"], profile)).toThrow();

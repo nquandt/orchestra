@@ -4,6 +4,9 @@ Orchestra releases on a tag `v<version>`, the version in the root `package.json`
 
 ## Unreleased
 
+- Docs: `docs/design/orchestra-6.md` no longer cites file paths of the private archive or private work items;
+  a deploy test uses a neutral registry name.
+
 - Deploy: `scripts/deploy-orchestra.ts` never runs `az acr build` (an ACR Task, billed). A tag that is not in the
   registry (or no `--image-tag`) is built on the machine of the deploy with `docker buildx build --push` (linux/amd64,
   `images/orchestra/Dockerfile`, as the release workflow) after `az acr login`. Without Docker buildx the deploy stops
