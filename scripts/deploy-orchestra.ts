@@ -5,7 +5,7 @@
  *
  *   bun scripts/deploy-orchestra.ts --config /path/outside/repo/orchestra-personal.json
  *   bun scripts/deploy-orchestra.ts --config <profile> --dry-run      # print the plan, call nothing
- *   bun scripts/deploy-orchestra.ts --config <profile> --image-tag v5.0.0 --skip-entra   # as the release workflow
+ *   bun scripts/deploy-orchestra.ts --config <profile> --image-tag v5.0.0 --skip-entra --build none   # as the release workflow
  *   bun scripts/deploy-orchestra.ts --config <profile> --store postgres --min-replicas 1
  *
  * The profile style of scripts/deploy-control.ts: defaults < profile < flags. A profile has identifiers and paths,
@@ -37,8 +37,11 @@
  *      database "orchestra" and the firewall rule for Azure services, as a small ARM deployment whose password
  *      parameter is a Key Vault reference: the password never comes back to this script.
  * 4. The image orchestra-control:<tag> from the container registry. The release workflow builds and pushes it first
- *    (Docker buildx on the GitHub-hosted runner). Known gap: a tag that is not in the registry is still built here with
- *    az acr build (an ACR Task, billed).
+ *    (Docker buildx on the GitHub-hosted runner) and runs the deploy with --build none. A tag in the registry is used
+ *    as it is. A tag that is not there (or no --image-tag: the git short SHA) is built on this machine with
+ *    `docker buildx build --push` (linux/amd64, images/orchestra/Dockerfile, as the release workflow) after
+ *    `az acr login`; without Docker buildx the deploy stops and names the release workflow. The script never runs
+ *    az acr build (an ACR Task: its time is billed). --build none never builds: a missing image is an error.
  * 5. The container app, from a spec file (appSpec): the image, the variables of
  *    services/orchestra-control/src/config.ts, the disk for the SQLite file, the probes, the scale (max 1 replica);
  *    with postgres, the password as a Key Vault reference.
@@ -77,6 +80,7 @@ const OPTIONS = {
   "db-sku": { type: "string", default: "Standard_B1ms" },
   "min-replicas": { type: "string", default: "0" },
   "image-tag": { type: "string" },
+  build: { type: "string", default: "local" },
   "skip-entra": { type: "boolean", default: false },
   "dry-run": { type: "boolean", default: false },
 } as const;
@@ -157,9 +161,81 @@ export interface OrchestraDeployment {
   dbSku: string;
   minReplicas: number;
   imageTag: string | null;
+  build: BuildMode;
   skipEntra: boolean;
   dryRun: boolean;
   sand?: OrchestraSandConnection;
+}
+
+/**
+ * How a missing image is made: "local" builds it on this machine with Docker buildx and pushes it; "none" never builds
+ * (the release workflow: it pushed the image before the deploy). Never az acr build (an ACR Task, billed).
+ */
+export type BuildMode = "local" | "none";
+
+/** The Dockerfile of orchestra-control, as in .github/workflows/release.yml. */
+export const IMAGE_DOCKERFILE = "images/orchestra/Dockerfile";
+/** The platform of the container app, as in .github/workflows/release.yml. */
+export const IMAGE_PLATFORM = "linux/amd64";
+
+/** The full name of the image orchestra-control:<tag> in Orchestra's registry. */
+export function imageName(registry: string, tag: string): string {
+  return `${registry}.azurecr.io/orchestra-control:${tag}`;
+}
+
+/** The registry sign-in for Docker (it needs the Docker daemon); the arguments of az. */
+export function registryLoginArgs(registry: string, subscription: string): string[] {
+  return ["acr", "login", "--subscription", subscription, "--name", registry];
+}
+
+/**
+ * The local build and push, as the release workflow's build-push-action: the repository root as context, the same
+ * Dockerfile, platform and tag, no provenance and no SBOM. The arguments of docker, run in the repository root.
+ */
+export function buildxArgs(registry: string, tag: string): string[] {
+  return [
+    "buildx", "build", "--platform", IMAGE_PLATFORM, "--file", IMAGE_DOCKERFILE, "--tag", imageName(registry, tag),
+    "--provenance=false", "--sbom=false", "--push", ".",
+  ];
+}
+
+/** The release workflow run that builds and deploys a tag; for a tag that is not a version tag, a placeholder. */
+export function releaseWorkflowCommand(tag: string): string {
+  const version = /^v\d+\.\d+\.\d+/.test(tag) ? tag : "v<version>";
+  return `gh workflow run release.yml --ref ${version} -f tag=${version}`;
+}
+
+export type ImagePlan =
+  | { kind: "present" }
+  | { kind: "build"; login: string[]; build: string[] }
+  | { kind: "error"; message: string };
+
+/**
+ * What the deploy does for the image: use it (in the registry), build it here with Docker buildx and push it, or stop
+ * with a message. No path builds in the registry (az acr build).
+ */
+export function imagePlan(input: {
+  registry: string; subscription: string; tag: string; mode: BuildMode; present: boolean; buildx: boolean;
+}): ImagePlan {
+  if (input.present) return { kind: "present" };
+  const name = imageName(input.registry, input.tag);
+  const workflow = releaseWorkflowCommand(input.tag);
+  if (input.mode === "none") {
+    return {
+      kind: "error",
+      message: `${name} is not in the registry, and --build none builds nothing. Run the release workflow ` +
+        `(${workflow}), or deploy with --build local to build it here with Docker buildx.`,
+    };
+  }
+  if (!input.buildx) {
+    return {
+      kind: "error",
+      message: `${name} is not in the registry, and Docker buildx is not available here to build it ` +
+        `(docker buildx version failed). Run the release workflow (${workflow}), which builds it on a GitHub-hosted ` +
+        `runner, or install Docker (with buildx) and deploy again. The deploy never builds with az acr build.`,
+    };
+  }
+  return { kind: "build", login: registryLoginArgs(input.registry, input.subscription), build: buildxArgs(input.registry, input.tag) };
 }
 
 /** Reads the profile (JSON text) and the flags. Throws an Error with a message for the person. No Azure call. */
@@ -218,6 +294,8 @@ export function parseDeployment(argv: string[], profileText?: string): Orchestra
   if (!/^\d+(ms|s|m)$/.test(syncInterval)) throw new Error('syncInterval must be a time such as "1s" or "60s"');
   const scope = need("entra-scope");
   if (!/^[A-Za-z0-9_.-]+$/.test(scope)) throw new Error("entraScope must be the name of a scope, for example user_impersonation");
+  const build = need("build");
+  if (build !== "local" && build !== "none") throw new Error("--build must be local (build a missing image with Docker buildx) or none");
   const subscription = need("subscription");
   const resourceGroup = need("resource-group");
   // The registry is Orchestra's own (ADR 0008): its name starts with the prefix. Default: <prefix><hash>.
@@ -244,6 +322,7 @@ export function parseDeployment(argv: string[], profileText?: string): Orchestra
     dbSku: need("db-sku"),
     minReplicas,
     imageTag: typeof merged["image-tag"] === "string" && merged["image-tag"] ? merged["image-tag"] : null,
+    build,
     skipEntra: merged["skip-entra"] === true,
     dryRun: merged["dry-run"] === true,
     ...(sand ? { sand } : {}),
@@ -648,6 +727,20 @@ async function main(): Promise<void> {
       clearTimeout(timer);
     }
   }
+  /** Docker buildx is there when `docker buildx version` succeeds. */
+  async function hasBuildx(): Promise<boolean> {
+    try {
+      const child = Bun.spawn(["docker", "buildx", "version"], { stdin: "ignore", stdout: "ignore", stderr: "ignore" });
+      return (await child.exited) === 0;
+    } catch {
+      return false;
+    }
+  }
+  /** Runs docker in the repository root; its output (the build and the push) goes to the screen. */
+  async function docker(args: string[]): Promise<void> {
+    const child = Bun.spawn(["docker", ...args], { cwd: join(import.meta.dir, ".."), stdin: "ignore", stdout: "inherit", stderr: "inherit" });
+    if ((await child.exited) !== 0) throw new Error(`docker ${args.slice(0, 2).join(" ")} failed (the output is above)`);
+  }
   const exists = async (args: string[]) => !d.dryRun && (await az([...args, "--query", "id", "-o", "tsv"], { allowFailure: true })) !== "";
   const read = async (args: string[], dry: string) => (d.dryRun ? (await az(args), dry) : az(args));
   const step = (text: string) => console.log(`\n== ${text}`);
@@ -784,11 +877,27 @@ async function main(): Promise<void> {
 
   step("Service image");
   const tag = d.imageTag ?? (d.dryRun ? "<git short sha>" : (await Bun.$`git rev-parse --short HEAD`.text()).trim());
-  const image = `${d.registry}.azurecr.io/orchestra-control:${tag}`;
+  const image = imageName(d.registry, tag);
   // A tag is built once: a redeploy of a release (the manual run of the release workflow) uses the image that is there.
-  const built = !d.dryRun && (await az(["acr", "repository", "show", ...sub, "--name", d.registry, "--image", `orchestra-control:${tag}`, "--query", "digest", "-o", "tsv"], { allowFailure: true })) !== "";
-  if (built) console.log(`  ${image} is in the registry: no build`);
-  else await az(["acr", "build", ...sub, "--registry", d.registry, "--image", `orchestra-control:${tag}`, "--file", "images/orchestra/Dockerfile", "--no-logs", ".", "-o", "none"]);
+  // A missing image is built here with Docker buildx (--build local) or is an error (--build none); never az acr build.
+  const present = !d.dryRun && (await az(["acr", "repository", "show", ...sub, "--name", d.registry, "--image", `orchestra-control:${tag}`, "--query", "digest", "-o", "tsv"], { allowFailure: true })) !== "";
+  if (d.dryRun) {
+    const plan = imagePlan({ registry: d.registry, subscription: d.subscription, tag, mode: d.build, present: false, buildx: true });
+    if (plan.kind === "build") {
+      console.log(`  if the image is not in the registry (--build local):\n    az ${plan.login.join(" ")}\n    docker ${plan.build.join(" ")}`);
+    } else if (plan.kind === "error") {
+      console.log(`  if the image is not in the registry: ${plan.message}`);
+    }
+  } else {
+    const plan = imagePlan({ registry: d.registry, subscription: d.subscription, tag, mode: d.build, present, buildx: present || d.build === "none" ? false : await hasBuildx() });
+    if (plan.kind === "error") throw new Error(plan.message);
+    if (plan.kind === "present") console.log(`  ${image} is in the registry: no build`);
+    else {
+      console.log(`  ${image} is not in the registry: built here with Docker buildx and pushed`);
+      await az(plan.login);
+      await docker(plan.build);
+    }
+  }
 
   step("Service");
   console.log(status ? "  platform dashboard: status key and dashboard IDs set" : "  platform dashboard: off");

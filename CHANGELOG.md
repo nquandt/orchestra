@@ -4,9 +4,16 @@ Orchestra releases on a tag `v<version>`, the version in the root `package.json`
 
 ## Unreleased
 
+- Deploy: `scripts/deploy-orchestra.ts` never runs `az acr build` (an ACR Task, billed). A tag that is not in the
+  registry (or no `--image-tag`) is built on the machine of the deploy with `docker buildx build --push` (linux/amd64,
+  `images/orchestra/Dockerfile`, as the release workflow) after `az acr login`. Without Docker buildx the deploy stops
+  and names the release workflow (`gh workflow run release.yml --ref v<version> -f tag=v<version>`) or Docker. The new
+  flag `--build local|none` (default `local`); the release workflow deploys with `--build none`, so a missing image
+  fails its deploy. An image in the registry is used as before.
+
 - Docs: the README and `docs/architecture.md` match the public repository: 5.2.x in the compatibility table, a manual
   release run needs `--ref v<tag>`, the history and V4 are in a private archive, the deploy uses the image the
-  workflow built (known gap: a local deploy of a tag that is not in the registry still runs `az acr build`), and the
+  workflow built, and the
   profile's required fields.
 
 ## 5.2.1

@@ -1,6 +1,6 @@
 // The profile parsing of the Orchestra deploy (scripts/deploy-orchestra.ts). No Azure call.
 import { expect, test } from "bun:test";
-import { appSpec, checkDeploymentHealth, environmentTemplate, parseDeployment, platformStatusFromEnv, postgresParameters, postgresTemplate, redactSpec, resourceNames, sandEntraCommands } from "../scripts/deploy-orchestra.ts";
+import { appSpec, buildxArgs, checkDeploymentHealth, environmentTemplate, imagePlan, parseDeployment, platformStatusFromEnv, postgresParameters, postgresTemplate, redactSpec, resourceNames, sandEntraCommands } from "../scripts/deploy-orchestra.ts";
 
 const API = "22222222-2222-2222-2222-222222222222";
 const USER = "33333333-3333-3333-3333-33333333AAAA";
@@ -201,4 +201,81 @@ test("the registry is Orchestra's own: by default <prefix><hash> in the resource
   expect(names.registry.slice("orchestra".length)).toBe(names.storage.slice("orchestrast".length));
   expect(parseDeployment(["--config", "p.json", "--skip-entra"], profile).skipEntra).toBe(true);
   expect(parseDeployment(["--config", "p.json"], profile).skipEntra).toBe(false);
+});
+
+const IMAGE = { registry: "orchestraacr", subscription: "sub", tag: "v5.3.0" } as const;
+
+test("--build: local by default, none for the release workflow, nothing else", () => {
+  expect(parseDeployment(["--config", "p.json"], profile).build).toBe("local");
+  expect(parseDeployment(["--config", "p.json", "--build", "none"], profile).build).toBe("none");
+  expect(() => parseDeployment(["--config", "p.json", "--build", "acr"], profile)).toThrow("--build must be local");
+});
+
+test("an image in the registry is used: no build, also with --build none or no Docker", () => {
+  for (const mode of ["local", "none"] as const) {
+    for (const buildx of [true, false]) {
+      expect(imagePlan({ ...IMAGE, mode, present: true, buildx })).toEqual({ kind: "present" });
+    }
+  }
+});
+
+test("a missing image is built here with Docker buildx, as the release workflow builds it, after az acr login", () => {
+  expect(imagePlan({ ...IMAGE, mode: "local", present: false, buildx: true })).toEqual({
+    kind: "build",
+    login: ["acr", "login", "--subscription", "sub", "--name", "orchestraacr"],
+    build: [
+      "buildx", "build", "--platform", "linux/amd64", "--file", "images/orchestra/Dockerfile",
+      "--tag", "orchestraacr.azurecr.io/orchestra-control:v5.3.0", "--provenance=false", "--sbom=false", "--push", ".",
+    ],
+  });
+});
+
+test("the local build matches the release workflow's build-push-action", async () => {
+  const workflow = await Bun.file(new URL("../.github/workflows/release.yml", import.meta.url)).text();
+  const args = buildxArgs("orchestraacr", "v5.3.0");
+  const value = (flag: string) => args[args.indexOf(flag) + 1];
+  expect(workflow).toContain(`file: ${value("--file")}`);
+  expect(workflow).toContain(`platforms: ${value("--platform")}`);
+  expect(workflow).toContain("context: .");
+  expect(workflow).toContain("provenance: false");
+  expect(workflow).toContain("sbom: false");
+  expect(workflow).toContain("tags: ${{ env.REGISTRY }}.azurecr.io/orchestra-control:${{ env.TAG }}");
+  expect(workflow).toContain('--skip-entra --build none');
+});
+
+test("without Docker buildx, a missing image is an error that names the release workflow and Docker", () => {
+  const plan = imagePlan({ ...IMAGE, mode: "local", present: false, buildx: false });
+  expect(plan.kind).toBe("error");
+  const message = plan.kind === "error" ? plan.message : "";
+  expect(message).toContain("orchestraacr.azurecr.io/orchestra-control:v5.3.0 is not in the registry");
+  expect(message).toContain("gh workflow run release.yml --ref v5.3.0 -f tag=v5.3.0");
+  expect(message).toContain("install Docker");
+  // A git short SHA is not a release: the message gives the form of the command.
+  const sha = imagePlan({ ...IMAGE, tag: "abc1234", mode: "local", present: false, buildx: false });
+  expect(sha.kind === "error" && sha.message).toContain("gh workflow run release.yml --ref v<version> -f tag=v<version>");
+});
+
+test("--build none never builds: a missing image is an error, also with Docker", () => {
+  const plan = imagePlan({ ...IMAGE, mode: "none", present: false, buildx: true });
+  expect(plan.kind).toBe("error");
+  expect(plan.kind === "error" && plan.message).toContain("gh workflow run release.yml --ref v5.3.0 -f tag=v5.3.0");
+});
+
+test("no path runs az acr build (an ACR Task, billed)", async () => {
+  for (const mode of ["local", "none"] as const) {
+    for (const present of [true, false]) {
+      for (const buildx of [true, false]) {
+        const plan = imagePlan({ ...IMAGE, mode, present, buildx });
+        if (plan.kind === "build") {
+          expect(plan.login.slice(0, 2)).toEqual(["acr", "login"]);
+          expect(plan.build.slice(0, 2)).toEqual(["buildx", "build"]);
+          expect(plan.build).not.toContain("acr");
+        }
+      }
+    }
+  }
+  // The script has no az call with the arguments "acr", "build" (the old fallback).
+  const source = await Bun.file(new URL("../scripts/deploy-orchestra.ts", import.meta.url)).text();
+  expect(source).not.toMatch(/["']acr["']\s*,\s*["']build["']/);
+  expect(source).not.toMatch(/["']acr build/);
 });

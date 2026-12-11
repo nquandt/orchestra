@@ -112,7 +112,7 @@ jobs:
 
       # The image is built here, on the GitHub-hosted runner, and pushed to Orchestra's registry: never in the registry
       # (no az acr build, no ACR Task: Task time is billed). A tag is built once: a redeploy uses the image that is there,
-      # and the deploy finds the image and builds nothing.
+      # and the deploy finds the image and builds nothing (--build none: a missing image fails the deploy).
       - name: Registry login; is the image there
         id: image
         run: |
@@ -147,7 +147,7 @@ jobs:
         # The deploy output names Azure resources and IDs, and the run log of a public repo is public: it goes to a
         # file only. On a failure, only its error lines are printed.
         run: |
-          if ! bun scripts/deploy-orchestra.ts --config "$RUNNER_TEMP/orchestra-profile.json" --image-tag "$TAG" --skip-entra \
+          if ! bun scripts/deploy-orchestra.ts --config "$RUNNER_TEMP/orchestra-profile.json" --image-tag "$TAG" --skip-entra --build none \
             > "$RUNNER_TEMP/deploy.log" 2>&1; then
             echo "::error::The deploy failed. Its error lines follow; run the deploy locally for the full output."
             awk 'tolower($0) ~ /error|fail/' "$RUNNER_TEMP/deploy.log" | tail -20
