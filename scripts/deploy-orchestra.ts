@@ -36,7 +36,9 @@
  *      temporary file, as sand's ensureSecret); then the PostgreSQL flexible server (the smallest burstable size), the
  *      database "orchestra" and the firewall rule for Azure services, as a small ARM deployment whose password
  *      parameter is a Key Vault reference: the password never comes back to this script.
- * 4. The image, built in the container registry from images/orchestra/Dockerfile.
+ * 4. The image orchestra-control:<tag> from the container registry. The release workflow builds and pushes it first
+ *    (Docker buildx on the GitHub-hosted runner). Known gap: a tag that is not in the registry is still built here with
+ *    az acr build (an ACR Task, billed).
  * 5. The container app, from a spec file (appSpec): the image, the variables of
  *    services/orchestra-control/src/config.ts, the disk for the SQLite file, the probes, the scale (max 1 replica);
  *    with postgres, the password as a Key Vault reference.

@@ -637,7 +637,8 @@ through Agent Plane.
 
 ## 13. Sources
 
-Intent and history (read with `git show <ref>:<path>`):
+Intent and history (read with `git show <ref>:<path>`; these tags are in the private archive of the old repository,
+not in this public repository):
 
 - `orchestra-v1-final:spec/vision.md`, `spec/roadmap.md`, `spec/roles.md`, `spec/tasks.md`
 - `orchestra-v3-final:README.md`, `fleet/README.md`, `spec/openspecs/fleet-factory-vision.md`,

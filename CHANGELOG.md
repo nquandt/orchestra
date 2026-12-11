@@ -2,6 +2,13 @@
 
 Orchestra releases on a tag `v<version>`, the version in the root `package.json` (platform ADR 0008).
 
+## Unreleased
+
+- Docs: the README and `docs/architecture.md` match the public repository: 5.2.x in the compatibility table, a manual
+  release run needs `--ref v<tag>`, the history and V4 are in a private archive, the deploy uses the image the
+  workflow built (known gap: a local deploy of a tag that is not in the registry still runs `az acr build`), and the
+  profile's required fields.
+
 ## 5.2.1
 
 The first release from the public repository nquandt/orchestra. API 1, no change to the service; it needs Sand 0.18.0

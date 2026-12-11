@@ -1,6 +1,6 @@
 # Orchestra
 
-Orchestra is the opinionated project/work layer above sand's primitives (sandboxes, sessions and identity). It owns projects and work items. A person starts work manually; Orchestra does not pick up ready work automatically. This is version 5 (V5). It replaces the .NET V4 (`nquandt/orchestra`, branch `v4`), whose rules for projects, members, and work it ports.
+Orchestra is the opinionated project/work layer above sand's primitives (sandboxes, sessions and identity). It owns projects and work items. A person starts work manually; Orchestra does not pick up ready work automatically. This is version 5 (V5). It replaces the .NET V4, whose rules for projects, members, and work it ports (V4 is in a private archive, not in this repository).
 
 Status: owners and members can create browser project chats with their delegated Sand token and model login. Project work, ordered repository bindings and dispatch are implemented. A person must manually start each dispatch; the current work-item path uses the Orchestra app-only service token on behalf of that person and can retry according to its settings.
 
@@ -217,7 +217,7 @@ The Sand API URL, service token scope, web scope and optional web link are publi
 
 A configured Sand URL and service scope also enable repository checks on add, independently of dispatch pickup. Orchestra calls Sand in app mode with `x-sand-on-behalf-of` set to the owner adding the repository; Sand applies that person's service grant and Git access.
 
-Operators allow the Orchestra service app in Sand's `SAND_SERVICES` (mode `app`) and assign its service principal the Sand API role `Sand.Service`. A person grants Orchestra in sand web under **Settings → Services**, or in the CLI with `sand services grant orchestra`. The app-only service can create/read/interrupt only its own sessions and only while that person's grant is active. The web app separately obtains the person's own Sand API token using `ORCHESTRA_SAND_USER_SCOPE`; the Sand web URL is used when direct session viewing is not configured. Sand must allow the Orchestra web origin for the browser's authenticated cross-origin API and stream requests. See the Sand repository, `docs/service-callers.md` and `docs/control-plane.md`, “Session labels”.
+Operators allow the Orchestra service app in Sand's `SAND_SERVICES` (mode `app`) and assign its service principal the Sand API role `Sand.Service`. A person grants Orchestra in sand web under **Settings → Services**, or in the CLI with `sand services grant orchestra`. The app-only service can create/read/interrupt only its own sessions and only while that person's grant is active. The web app separately obtains the person's own Sand API token using `ORCHESTRA_SAND_USER_SCOPE`; the Sand web URL is used when direct session viewing is not configured. Sand must allow the Orchestra web origin for the browser's authenticated cross-origin API and stream requests. See the Sand repository (nquandt/sand), `docs/service-callers.md` and `docs/control-plane.md`, “Session labels”.
 
 For `scripts/deploy-orchestra.ts`, add an optional `sand` object to the existing profile. `url`, `scope`, and `userScope` are required; `webUrl` is optional and defaults to `url`. Use HTTPS URLs, the app-only resource scope ending in `/.default`, and the delegated user scope on the same Sand API. When enabled the deploy sets `ORCHESTRA_SAND_URL`, `ORCHESTRA_SAND_SCOPE`, `ORCHESTRA_SAND_USER_SCOPE`, `ORCHESTRA_SAND_WEB_URL`, and `ORCHESTRA_SAND_MANAGED_IDENTITY_CLIENT_ID` from the existing `<prefix>-id` identity. No client secret is stored or emitted. `webClientId` defaults to `entraApiClientId`. The service caller is the managed identity `<prefix>-id` (its client ID goes in Sand's `services`); the browser app sends delegated Sand tokens as a person client (its client ID goes in Sand's `personClients`).
 
@@ -290,7 +290,7 @@ Tests: `bun test` (all), or one folder, for example `bun test services/orchestra
 
 ## Deploy
 
-`scripts/deploy-orchestra.ts` follows the Sand way: one script, a profile outside the repository, plain Azure CLI steps (and two small ARM templates, so that no key goes on a command line), no jumpbox and no Bicep. It reuses the `Orchestra` app registration (it never makes one), makes a Container Apps environment, the store and the container app, builds the image in Orchestra's own registry, and adds the SPA redirect address. `--dry-run` prints the plan (with the container app spec) and calls nothing. The release workflow (`.github/workflows/release.yml`) runs it for a tag `v<version>` (README, "Release and deploy").
+`scripts/deploy-orchestra.ts` follows the Sand way: one script, a profile outside the repository, plain Azure CLI steps (and two small ARM templates, so that no key goes on a command line), no jumpbox and no Bicep. It reuses the `Orchestra` app registration (it never makes one), makes a Container Apps environment, the store and the container app, deploys the image `orchestra-control:<tag>` from Orchestra's own registry, and adds the SPA redirect address. The release workflow builds the image on a GitHub-hosted runner (Docker buildx) and pushes it before the deploy, so the deploy builds nothing. Known gap: when a person deploys a tag that is not in the registry, the script still builds it with `az acr build` (an ACR Task, billed); see README, "Release and deploy". `--dry-run` prints the plan (with the container app spec) and calls nothing. The release workflow (`.github/workflows/release.yml`) runs it for a tag `v<version>` (README, "Release and deploy").
 
 The store is the same default as sand's control plane (`scripts/deploy-control.ts`):
 
@@ -301,13 +301,13 @@ Secrets: none on a command line, in a variable, in the output or in the profile.
 
 TODO (private networking): the PostgreSQL option allows all Azure services (firewall rule 0.0.0.0) with TLS and the password, and the storage account takes requests from the internet with an Entra token only. A later slice puts the environment in a virtual network with private endpoints for the server and the storage account.
 
-A profile (all fields; the first five are required):
+A profile (all fields; `subscription`, `resourceGroup`, `entraApiClientId` and `allowedUsers` are required; `registry` defaults to `<prefix><hash>`):
 
 ```json
 {
   "subscription": "<subscription id>",
-  "resourceGroup": "orchestra",
-  "registry": "<container registry name>",
+  "resourceGroup": "rg-orchestra",
+  "registry": "<optional; default: <prefix><hash>, must start with the prefix>",
   "entraApiClientId": "<client ID of the Orchestra app registration>",
   "allowedUsers": ["<Entra object ID>"],
   "location": "eastus2",

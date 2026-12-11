@@ -35,6 +35,7 @@ bun test
 |---|---|---|---|---|
 | 5.0.x | 1 | 0.18.0 or later | 1 | not used |
 | 5.1.x | 1 | 0.18.0 or later | 1 | not used |
+| 5.2.x | 1 | 0.18.0 or later | 1 | not used |
 
 Orchestra calls Sand's public HTTP API only (sessions, session items, prompts, events, repositories) with its managed
 identity and the person's delegated token, and Sand's service relay calls Orchestra's `/sand-relay/mcp`. It does
@@ -56,11 +57,13 @@ Orchestra deploys alone, into `rg-orchestra` (platform ADR 0008): the container 
 `v<version>` (the version in the root `package.json`; add a CHANGELOG entry first): the workflow `release.yml` tests,
 builds the image `orchestra-control:v<version>` on a GitHub-hosted runner (Docker buildx, never `az acr build`), pushes
 it to Orchestra's registry and deploys it with
-`scripts/deploy-orchestra.ts`. A manual run of the workflow (input `tag`) redeploys a tag. The workflow signs in to
-Azure as the Entra app `orchestra-deploy` (federated credential for the environment `poc`; Contributor on
-`rg-orchestra` only). The environment `poc` has the secrets `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`,
-`AZURE_SUBSCRIPTION_ID` and `ORCHESTRA_DEPLOY_PROFILE` (the deploy profile); every setting is a secret, so that the
-public run logs show no Azure ID or name.
+`scripts/deploy-orchestra.ts`. A manual run of the workflow (input `tag`) redeploys a tag; the environment `poc`
+accepts tag refs only, so run it on the tag: `gh workflow run release.yml --ref v<version> -f tag=v<version>`. Every
+job runs on a GitHub-hosted runner. The workflow signs in to Azure with OIDC as the Entra app `orchestra-deploy`
+(federated credential for the environment `poc` of this repository; Contributor on `rg-orchestra` only).
+The environment `poc` has the secrets `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID` and
+`ORCHESTRA_DEPLOY_PROFILE` (the deploy profile); every setting is a secret, so that the public run logs show no Azure
+ID or name.
 
 A person can deploy too (Owner of `rg-orchestra`; also checks the Entra registration and its redirect address):
 
@@ -68,6 +71,12 @@ A person can deploy too (Owner of `rg-orchestra`; also checks the Entra registra
 bun scripts/deploy-orchestra.ts --config <profile.json> --dry-run
 bun scripts/deploy-orchestra.ts --config <profile.json> --image-tag v<version>
 ```
+
+Known gap: a local deploy uses the image `orchestra-control:<tag>` when it is in the registry (the release workflow
+puts it there), but for a tag that is not in the registry (or with no `--image-tag`, the git short SHA) the script
+still builds the image with `az acr build`, an ACR Task whose time is billed. Deploy a released tag, or build and push
+the image first (`docker buildx build --platform linux/amd64 -f images/orchestra/Dockerfile --push -t
+<registry>.azurecr.io/orchestra-control:<tag> .` after `az acr login --name <registry>`).
 
 See `docs/architecture.md`.
 
@@ -92,5 +101,6 @@ setting is optional; without them Orchestra runs and deploys as before.
 
 ## History
 
-The v5 code came from `nquandt/sand` with its history. The v1, v3 and v4 code is on the tags
-`orchestra-v1-final`, `orchestra-v3-final`, `orchestra-v3-trunk-final` and `orchestra-v4-final`, and on `backup/*`.
+The v5 code came from the Sand repository. This public repository starts at its first public commit (5.2.1 is its
+first release); the earlier history, with the v1, v3 and v4 code (the tags `orchestra-v*-final` that
+`docs/design/orchestra-6.md` names), is in a private archive and not in this repository.
