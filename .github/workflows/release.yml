@@ -39,7 +39,8 @@ jobs:
       # secrets cannot be used in a step's if: this flag can.
       HAS_DASHBOARD: ${{ (secrets.PLATFORM_DASHBOARD_URL || vars.PLATFORM_DASHBOARD_URL) != '' }}
     steps:
-      # The Azure IDs are variables, and variables are not masked: mask them before any step prints them.
+      # The Azure IDs are secrets; an older setup may still have them as variables, which are not masked: mask them
+      # before any step prints them.
       - name: Mask the Azure IDs
         env:
           CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID || vars.AZURE_CLIENT_ID }}
