@@ -36,6 +36,7 @@ bun test
 | 5.0.x | 1 | 0.18.0 or later | 1 | not used |
 | 5.1.x | 1 | 0.18.0 or later | 1 | not used |
 | 5.2.x | 1 | 0.18.0 or later | 1 | not used |
+| 5.3.x | 1 | 0.18.0 or later | 1 | not used |
 
 Orchestra calls Sand's public HTTP API only (sessions, session items, prompts, events, repositories) with its managed
 identity and the person's delegated token, and Sand's service relay calls Orchestra's `/sand-relay/mcp`. It does
@@ -44,7 +45,7 @@ so that Sand is awake (`docs/architecture.md`, "Wake pings and reconcile"). `GET
 it needs from Sand:
 
 ```json
-{ "version": "5.2.1", "api": 1, "requires": { "sand": { "version": ">=0.18.0", "api": 1 } } }
+{ "version": "5.3.0", "api": 1, "requires": { "sand": { "version": ">=0.18.0", "api": 1 } } }
 ```
 
 A breaking change of Sand's API follows platform `docs/releases.md` (ADR 0008): Sand's release notes name the break, and
