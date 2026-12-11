@@ -43,7 +43,7 @@ so that Sand is awake (`docs/architecture.md`, "Wake pings and reconcile"). `GET
 it needs from Sand:
 
 ```json
-{ "version": "5.2.0", "api": 1, "requires": { "sand": { "version": ">=0.18.0", "api": 1 } } }
+{ "version": "5.2.1", "api": 1, "requires": { "sand": { "version": ">=0.18.0", "api": 1 } } }
 ```
 
 A breaking change of Sand's API follows platform `docs/releases.md` (ADR 0008): Sand's release notes name the break, and
@@ -54,11 +54,13 @@ Orchestra has an open pull request for it.
 Orchestra deploys alone, into `rg-orchestra` (platform ADR 0008): the container app, the environment, the identity
 `orchestra-id`, the storage account, the log workspace and Orchestra's own container registry. Push a tag
 `v<version>` (the version in the root `package.json`; add a CHANGELOG entry first): the workflow `release.yml` tests,
-builds the image `orchestra-control:v<version>` in Orchestra's registry and deploys it with
+builds the image `orchestra-control:v<version>` on a GitHub-hosted runner (Docker buildx, never `az acr build`), pushes
+it to Orchestra's registry and deploys it with
 `scripts/deploy-orchestra.ts`. A manual run of the workflow (input `tag`) redeploys a tag. The workflow signs in to
 Azure as the Entra app `orchestra-deploy` (federated credential for the environment `poc`; Contributor on
-`rg-orchestra` only). The environment `poc` has the variables `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`,
-`AZURE_SUBSCRIPTION_ID` and the secret `ORCHESTRA_DEPLOY_PROFILE` (the deploy profile).
+`rg-orchestra` only). The environment `poc` has the secrets `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`,
+`AZURE_SUBSCRIPTION_ID` and `ORCHESTRA_DEPLOY_PROFILE` (the deploy profile); every setting is a secret, so that the
+public run logs show no Azure ID or name.
 
 A person can deploy too (Owner of `rg-orchestra`; also checks the Entra registration and its redirect address):
 
@@ -83,8 +85,8 @@ setting is optional; without them Orchestra runs and deploys as before.
 - **Deploy.** `scripts/deploy-orchestra.ts` reads `PLATFORM_STATUS_KEY` and `PLATFORM_DASHBOARD_IDS` from its
   environment. With both, the key is a secret of the container app (never printed; `--dry-run` shows `<secret>`).
   With either missing, nothing changes; a bad value is a warning.
-- **Release.** In the environment `poc`: the secret `PLATFORM_STATUS_KEY` and the variables
-  `PLATFORM_DASHBOARD_IDS`, `PLATFORM_DASHBOARD_URL` and `PLATFORM_DASHBOARD_AUDIENCE`. With `PLATFORM_DASHBOARD_URL`,
+- **Release.** In the environment `poc`: the secrets `PLATFORM_STATUS_KEY`, `PLATFORM_DASHBOARD_IDS`,
+  `PLATFORM_DASHBOARD_URL` and `PLATFORM_DASHBOARD_AUDIENCE`. With `PLATFORM_DASHBOARD_URL`,
   the workflow registers the deploy after it (the version, commit, run, address and links). That step cannot fail
   the release. The deploy app `orchestra-deploy` needs the app role `Platform.Register` on the dashboard's app.
 
