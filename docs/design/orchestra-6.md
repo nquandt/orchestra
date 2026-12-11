@@ -41,37 +41,37 @@ low.
 
 | Idea | Where it is written |
 |---|---|
-| Leave an agent working and close the laptop. | `orchestra-v1-final:spec/vision.md` ("The laptop can be closed. The agent keeps going.") |
-| A person in the loop is a first-class feature: questions and approvals are UI, not a terminal. | `orchestra-v1-final:spec/vision.md` principle 4; `orchestra-v3-final:README.md` ("an agent's question or permission request is a card you answer") |
-| Model a team, not a task queue: roles such as product owner, engineer, reviewer. | `orchestra-v1-final:spec/vision.md` principle 1; `orchestra-v1-final:spec/roles.md` |
-| A work graph: items with dependencies, done in order, some in parallel. | `orchestra-v1-final:spec/tasks.md`; `orchestra-v3-final:spec/research/governance-direction-2026-11-08.md` (work graph W1 to W6); `orchestra-v4-final:docs/blocks/work.md` |
-| Work ends in a pull request, and a person merges. | `orchestra-v1-final:spec/roles.md` (Engineer and Reviewer pair); `orchestra-v3-final:README.md` ("only a person merges to `main`"); `docs/architecture.md` on 5.0.0 ("Agents cannot set work to `done` or `cancelled`") |
-| A software factory: work comes in, agents do it inside written rails, people decide at gates. | `orchestra-v3-final:README.md`; `orchestra-v3-final:spec/openspecs/fleet-factory-vision.md`; `orchestra-v4-final:README.md` |
-| The person writes the goals and the rules. No agent may change them. | `orchestra-v3-final:spec/research/governance-direction-2026-11-08.md` ("A person writes the goals, rules and boundaries") |
+| Leave an agent working and close the laptop. | the v1 notes ("The laptop can be closed. The agent keeps going.") |
+| A person in the loop is a first-class feature: questions and approvals are UI, not a terminal. | the v1 notes principle 4; the v3 notes ("an agent's question or permission request is a card you answer") |
+| Model a team, not a task queue: roles such as product owner, engineer, reviewer. | the v1 notes principle 1; the v1 notes |
+| A work graph: items with dependencies, done in order, some in parallel. | the v1 notes; the v3 notes (work graph W1 to W6); the v4 notes |
+| Work ends in a pull request, and a person merges. | the v1 notes (Engineer and Reviewer pair); the v3 notes ("only a person merges to `main`"); `docs/architecture.md` on 5.0.0 ("Agents cannot set work to `done` or `cancelled`") |
+| A software factory: work comes in, agents do it inside written rails, people decide at gates. | the v3 notes; the v3 notes; the v4 notes |
+| The person writes the goals and the rules. No agent may change them. | the v3 notes ("A person writes the goals, rules and boundaries") |
 | Autonomy is a lever per project: plain project tool, reviewers only, up to end to end. | same file, "What the owner said" |
-| Outputs, not transcripts. | `orchestra-v4-final:docs/invariants.md` OUT-1, OUT-2; `orchestra-v4-final:docs/plan.md` rule 6 |
-| Each state has an owner and an end. | `orchestra-v4-final:docs/invariants.md` ST-1; `orchestra-v4-final:docs/lessons.md` ("State with no end") |
-| No credential in the agent's computer; the platform holds them. | `orchestra-v1-final:spec/vision.md` principle 2; `orchestra-v4-final:docs/invariants.md` SEC-2, TOOL-1 |
-| A UI like Linear or Asana for the work, and like Claude for the talk. | `orchestra-v4-final:docs/ui/direction.md` ("Copilot-style or Claude-style app ... with Linear or Asana style project tools") |
+| Outputs, not transcripts. | the v4 notes OUT-1, OUT-2; the v4 notes rule 6 |
+| Each state has an owner and an end. | the v4 notes ST-1; the v4 notes ("State with no end") |
+| No credential in the agent's computer; the platform holds them. | the v1 notes principle 2; the v4 notes SEC-2, TOOL-1 |
+| A UI like Linear or Asana for the work, and like Claude for the talk. | the v4 notes ("Copilot-style or Claude-style app ... with Linear or Asana style project tools") |
 
 ### 1.3 What each version learned or dropped
 
 | Version | What it was | What it learned or dropped, and why |
 |---|---|---|
-| v1 (`orchestra-v1-final`) | .NET API and processor, Service Bus, SQL, its own agent and harness, the `orca` CLI, a task DAG with roles. | Dropped its own agent: maintained harnesses are better and an unused path rots (`orchestra-v1-final:spec/roadmap.md`, "Why the default moved"; `orchestra-v3-final:spec/openspecs/fleet-replaces-orchestra.md`). Kept: Entra, sandboxes, the task graph idea, the reviewer pair, "Orchestra is three separable products" (agent, work graph, tool). |
-| v2 / v3 "fleet" (`orchestra-v3-final`) | Bun and SQLite. Real harnesses in sandboxes, a router, profiles, projects with lifecycles, knowledge, a merge queue, breakers, a steward, cost records. | It worked (169 merges at about $0.21 each) but grew too big: 157 tables, 283 routes, 124 settings; 69% of sessions were checkers, not builders; weak item text caused most rework; dead sessions kept claims; breakers stopped whole projects; SQLite on a file share broke deploys; "the system builds the system" blocked its own fixes (`orchestra-v4-final:docs/lessons.md`, `orchestra-v4-final:docs/adr/0001-rewrite-v4.md`). The owner picked pi as the one harness (`orchestra-v3-final:spec/research/owner-decisions-2026-11-08.md`). |
+| v1 (`orchestra-v1-final`) | .NET API and processor, Service Bus, SQL, its own agent and harness, the `orca` CLI, a task DAG with roles. | Dropped its own agent: maintained harnesses are better and an unused path rots (the v1 notes, "Why the default moved"; the v3 notes). Kept: Entra, sandboxes, the task graph idea, the reviewer pair, "Orchestra is three separable products" (agent, work graph, tool). |
+| v2 / v3 "fleet" (`orchestra-v3-final`) | Bun and SQLite. Real harnesses in sandboxes, a router, profiles, projects with lifecycles, knowledge, a merge queue, breakers, a steward, cost records. | It worked (169 merges at about $0.21 each) but grew too big: 157 tables, 283 routes, 124 settings; 69% of sessions were checkers, not builders; weak item text caused most rework; dead sessions kept claims; breakers stopped whole projects; SQLite on a file share broke deploys; "the system builds the system" blocked its own fixes (the v4 notes, the v4 notes). The owner picked pi as the one harness (the v3 notes). |
 | v4 (`orchestra-v4-final`) | A design-first .NET rewrite: 17 blocks with contracts, invariants, a tool gateway with approvals, leads and channels, flows. | Good rules (invariants, the tool gateway, outputs, the UI direction). Too much design before a working product; it reached "target B" and stopped. Its blocks became products: the tool gateway is now Switchboard, sandbox and runtime are Sand, agent identity is Agent Plane. |
 | v5 (5.0.0, `main`) | Bun and TypeScript, split out of the Sand repo. A thin project and work layer over Sand: projects, members, work items, manual dispatch, personal leads with delegation, agent tools through Sand's relay. | Keeps the person in charge: manual start only, proposed items never auto-promote, agents cannot close work. Ported v4's rules for projects and work (`docs/architecture.md`, "The rules"). It runs agents as the person (`Sand.Service` + `x-sand-on-behalf-of`), which the platform now wants to move to Agent Plane (platform ADR 0007). |
 
 ### 1.4 What Orchestra 6 keeps from this
 
 1. **Small.** A tool a person would open every day, not a platform of blocks. Build only what a test or a real
-   project needs (`orchestra-v4-final:docs/plan.md` rule 4).
+   project needs (the v4 notes rule 4).
 2. **The person decides.** Start, review and done stay with people until a project turns more on.
 3. **Outputs first.** An item shows its results. A transcript is one click away, in the product that owns it.
 4. **Every state has an end** (a time limit and a clean-up), and every handler is safe to run twice.
 5. **Orchestra does not build Orchestra.** We build it with Claude Code and Sand, and track it in Azure Boards
-   (`orchestra-v4-final:docs/invariants.md` BLD-1; platform ADR 0002).
+   (the v4 notes BLD-1; platform ADR 0002).
 6. **No runtime of its own.** Execution, agents and tools belong to the other products.
 
 ---
@@ -156,7 +156,7 @@ ADR 0006 (proposed) says shared work uses the agent's identity, and a person's o
 | Option | What it means | Cost |
 |---|---|---|
 | **A. Orchestra has no agent chat (recommended).** | The talk with an agent lives in Agent Plane. Orchestra's item page links to the run's conversation (and later shows it read-only). A team that wants a "project lead" makes an agent in the registry and assigns it to the project; people tag it in an Agent Plane thread. Orchestra removes leads, delegations and their tables. | Small. Removes about 1,500 lines (`lead.ts`, `capabilities.ts` for leads, lead routes and UI). A person leaves Orchestra to chat. |
-| B. Orchestra keeps its own lead chat | v5 stays: a personal lead in each project, on the person's inference. | Two chat products. Leads run as the person, against ADR 0006 for shared work. AB#14 (shared leads with a bot owner) would be built twice. |
+| B. Orchestra keeps its own lead chat | v5 stays: a personal lead in each project, on the person's inference. | Two chat products. Leads run as the person, against ADR 0006 for shared work. The platform item on shared leads with a bot owner would be built twice. |
 | C. Orchestra embeds Agent Plane's chat | The item page shows an Agent Plane thread with a composer. | Needs an embed contract from Agent Plane. A good later step of option A. |
 
 **Recommendation: A now, C later if people ask for it.** The item's comments stay in Orchestra (people's notes on
@@ -194,7 +194,7 @@ already plans Orchestra as an upstream (`orchestra__*` tools, switchboard `docs/
 
 **Recommendation:** Orchestra serves MCP to **Switchboard** as an upstream. Switchboard's rules decide which agent
 sees which `orchestra__*` tool. Orchestra checks again on each call: the caller facts (owner `agent:<id>`, actor,
-session, labels; switchboard AB#10) must match a live run of that agent on that item. The Sand relay endpoint and
+session, labels; Switchboard caller facts) must match a live run of that agent on that item. The Sand relay endpoint and
 `agent_capabilities` are removed when this works. Alternative: keep the Sand relay (works today, but Agent Plane
 controls the session's MCP list, and the relay knows only a person).
 
@@ -231,7 +231,7 @@ Orchestra does with an outside tracker.
 |---|---|
 | **A. Orchestra items are the truth; link and import later (recommended).** | Orchestra works alone. A later slice adds a link from an item to `AB#<id>` or a GitHub issue, and an import of a Boards query into `proposed` items. Write-back (state, a comment) goes through Switchboard `ado__*` tools as the person. |
 | B. Azure Boards is the truth | Orchestra is a view plus an agent runner over Boards. Every item change is a call to Azure DevOps. Orchestra cannot work without it. |
-| C. Two-way sync | Both are true. Conflicts, field mapping and loops. v3 planned this and never finished it (`orchestra-v3-final:spec/openspecs/fleet-factory-vision.md`, "Ingestion pipeline"). |
+| C. Two-way sync | Both are true. Conflicts, field mapping and loops. v3 planned this and never finished it (the v3 notes, "Ingestion pipeline"). |
 
 GitHub: an output carries the pull request URL. Orchestra shows its state (open, merged, closed, checks). First
 it reads the state through Switchboard's person API from the browser (`POST /api/me/tools/call`, the person's own
@@ -331,7 +331,7 @@ rows (§10.3).
 
 A run that ends without a report (the conversation's turn ended, no `run_report`) becomes `failed` with
 `no_report`, and the item goes back to `ready` with a card. This is the "typed output or typed failure" rule
-(`orchestra-v4-final:docs/invariants.md` OUT-1).
+(the v4 notes OUT-1).
 
 ---
 
@@ -394,7 +394,7 @@ routes and the repository routes of 5.0.0.
 
 ## 7. UI
 
-Direction: the v4 drafts that the owner accepted (`orchestra-v4-final:docs/ui/direction.md`): a left sidebar, a
+Direction: the v4 drafts that the owner accepted (the v4 notes): a left sidebar, a
 board or list with a detail panel on the right, calm greys and one accent, light and dark, a command palette, and a
 layout that works on a phone. Keep the 5.0.0 app frame (`@orchestra/ui-session`).
 
@@ -520,7 +520,7 @@ timeouts and audit, the needs-you causes (as Inbox cards), and `agent_tool_recei
 Each slice is small, ships alone with a tag, and keeps the POC working. Each has its tests and a done check on the
 POC. "Unit" means `bun test` on SQLite (and Postgres with `ORCHESTRA_TEST_POSTGRES`); "fake" means a small test
 server for the other product, in `test/fakes/`; "boot" means the image starts the same way as in production
-(`orchestra-v4-final:docs/invariants.md` BLD-3). CI runs typecheck, `bun test` and the web build on every pull
+(the v4 notes BLD-3). CI runs typecheck, `bun test` and the web build on every pull
 request, as today.
 
 ### 11.1 5.1.0: clear the ground
@@ -592,7 +592,7 @@ request, as today.
 
 - Pull request state on the item (through Switchboard, the person's access).
 - Accept and return; a return starts the next run with the note; return limit and parking.
-- Remove the `sand-person` executor if 6.3.0 is proven (owner decision 3).
+- Remove the `sand-person` executor if 6.3.0 is proven (decision 3).
 - **Tests:** unit for review rules (only a person; return limit); fake Switchboard for pull request state.
 - **Done:** on the POC an item goes ready → run → review → returned → run → review → done, with two pull request
   states shown and the note in the second brief.
@@ -629,7 +629,7 @@ through Agent Plane.
 | 2 | Source of truth for items: Orchestra, or Azure Boards (§3.6)? | **Orchestra.** A link and import from Boards in 6.7.0, only if a real project needs it. |
 | 3 | Run agents as the person on Sand until Agent Plane can invoke for a service (§3.3)? | **Yes**, as the `sand-person` executor, removed one release after the `agentplane` executor is proven on the POC. |
 | 4 | Ask Agent Plane for a service invoke role (`AgentPlane.Invoke`, actor header, correlation ID) and later a turn-end callback? | **Yes.** A work item in area `Platform\AgentPlane`; it blocks 6.3.0. |
-| 5 | Agent tools through Switchboard (`orchestra__*`) and remove the Sand relay (§3.4)? | **Yes**, in 6.4.0. Needs switchboard AB#10 (caller facts). |
+| 5 | Agent tools through Switchboard (`orchestra__*`) and remove the Sand relay (§3.4)? | **Yes**, in 6.4.0. Needs Switchboard caller facts. |
 | 6 | Approvals: Orchestra shows them and forwards the answer; it does not own them (§3.5)? | **Yes.** |
 | 7 | Break `/v1` work and session routes in 6.0.0, with a Sand CLI pull request, instead of keeping aliases? | **Yes.** The POC has test data only, and the break rule of `docs/releases.md` covers it. |
 
@@ -637,16 +637,9 @@ through Agent Plane.
 
 ## 13. Sources
 
-Intent and history (read with `git show <ref>:<path>`; these tags are in the private archive of the old repository,
-not in this public repository):
+Intent and history: the notes of versions 1 to 4 (vision, roadmap, roles, plan, invariants, lessons, UI direction),
+in the private archive of the old repository, not in this public repository.
 
-- `orchestra-v1-final:spec/vision.md`, `spec/roadmap.md`, `spec/roles.md`, `spec/tasks.md`
-- `orchestra-v3-final:README.md`, `fleet/README.md`, `spec/openspecs/fleet-factory-vision.md`,
-  `spec/openspecs/fleet-replaces-orchestra.md`, `spec/research/owner-decisions-2026-11-08.md`,
-  `spec/research/governance-direction-2026-11-08.md`
-- `orchestra-v4-final:README.md`, `docs/plan.md`, `docs/invariants.md`, `docs/lessons.md`, `docs/building-blocks.md`,
-  `docs/domain.md`, `docs/blocks/work.md`, `docs/adr/0001-rewrite-v4.md`, `docs/adr/0007-tool-gateway.md`,
-  `docs/adr/0016-project-channels.md`, `docs/ui/direction.md`
 - 5.0.0: `README.md`, `CHANGELOG.md`, `docs/architecture.md`
 
 Platform (repository `nquandt/platform`): `README.md`, `roadmap.md`, `docs/adr/0002` to `0008`,
