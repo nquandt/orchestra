@@ -72,11 +72,14 @@ bun scripts/deploy-orchestra.ts --config <profile.json> --dry-run
 bun scripts/deploy-orchestra.ts --config <profile.json> --image-tag v<version>
 ```
 
-Known gap: a local deploy uses the image `orchestra-control:<tag>` when it is in the registry (the release workflow
-puts it there), but for a tag that is not in the registry (or with no `--image-tag`, the git short SHA) the script
-still builds the image with `az acr build`, an ACR Task whose time is billed. Deploy a released tag, or build and push
-the image first (`docker buildx build --platform linux/amd64 -f images/orchestra/Dockerfile --push -t
-<registry>.azurecr.io/orchestra-control:<tag> .` after `az acr login --name <registry>`).
+The deploy uses the image `orchestra-control:<tag>` when it is in the registry (the release workflow puts it there)
+and builds nothing. For a tag that is not in the registry (or with no `--image-tag`, the git short SHA), `--build
+local` (the default) builds the image on your machine and pushes it: `az acr login`, then `docker buildx build
+--platform linux/amd64 --file images/orchestra/Dockerfile --tag <registry>.azurecr.io/orchestra-control:<tag>
+--provenance=false --sbom=false --push .` in the repository root, as the release workflow builds it. Without Docker
+buildx the deploy stops before it changes the container app and names the release workflow (`gh workflow run
+release.yml --ref v<version> -f tag=v<version>`) or Docker. `--build none` never builds (the release workflow uses it:
+its image is pushed before the deploy). The deploy never runs `az acr build` (an ACR Task, whose time is billed).
 
 See `docs/architecture.md`.
 
