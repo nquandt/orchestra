@@ -46,7 +46,9 @@ To run it locally, see `docs/architecture.md`, "Run it locally". To deploy it an
 
 The next release needs Sand 0.32.0 or later: each session that Orchestra makes sends a session policy (S7) with
 `policy.repositories`, and Sand 0.31.0 and older refuse that field. Orchestra also sends `questions: { route: "human" }`
-(Sand 0.33.0); older Sand ignores it.
+(Sand 0.33.0); older Sand ignores it. It reads the event feed with `include=requests` (Sand 0.33.0) to show when an
+agent waits for an answer; Sand 0.32.0 ignores the parameter, and then Orchestra shows no open requests. A dispatch try
+and a delegated child send `limits.timeoutSeconds` (Sand 0.23.0).
 
 Orchestra calls Sand's public HTTP API only (sessions, session items, prompts, events, repositories) with its managed
 identity and the person's delegated token, and Sand's service relay calls Orchestra's `/sand-relay/mcp`. It does

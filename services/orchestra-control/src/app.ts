@@ -151,7 +151,7 @@ export function createApp(options: AppOptions): (request: Request) => Promise<Re
     {
       method: "GET", pattern: /^\/v1\/needs-you$/,
       handler: async (_r, caller) => {
-        const cards = [...await work.needsYou(caller), ...await dispatch.needsYou(caller)];
+        const cards = [...await work.needsYou(caller), ...await dispatch.needsYou(caller), ...await leads.needsYou(caller)];
         cards.sort((a, b) => a.since.localeCompare(b.since) || a.projectId.localeCompare(b.projectId) || a.itemId.localeCompare(b.itemId));
         return json({ items: cards });
       },

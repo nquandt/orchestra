@@ -28,9 +28,18 @@ export class SandApiError extends Error {
 }
 
 export type SandEventType =
-  | "session.created" | "session.stopped" | "session.deleted"
+  | "session.created" | "session.stopped" | "session.deleted" | "session.ended"
   | "prompt.queued" | "prompt.started" | "prompt.done" | "prompt.failed" | "prompt.interrupted" | "prompt.canceled"
-  | "sandbox.lost";
+  | "sandbox.lost"
+  // Sand 0.33.0 or later, with `include=requests`: the agent asks the person (no text, only the id and the kind).
+  | "request.opened" | "request.answered" | "request.canceled" | "request.escalated" | "session.parked";
+
+/** The end codes of a Sand session limit (Sand 0.23.0 or later): on `prompt.interrupted` and `session.ended`. */
+export const SESSION_LIMIT_CODES = ["deadline", "turn_limit"] as const;
+export type SessionLimitCode = typeof SESSION_LIMIT_CODES[number];
+export function sessionLimitCode(code: string | null | undefined): SessionLimitCode | null {
+  return code === "deadline" || code === "turn_limit" ? code : null;
+}
 
 export interface ServiceEvent {
   cursor: number;
@@ -41,6 +50,9 @@ export interface ServiceEvent {
   status?: string;
   promptId?: string;
   errorCode?: string;
+  /** The rows `request.*` only. */
+  requestId?: string;
+  requestKind?: string;
 }
 
 export interface SandEventPage {
@@ -64,6 +76,8 @@ export interface CreateSandSessionInput {
   repos: { repo: string; baseBranch?: string }[];
   /** The S7 policy of the session (Sand 0.32.0 or later). Sand requires it from a service that makes a sandbox. */
   policy: SandSessionPolicy;
+  /** The session limits that Sand enforces (Sand 0.23.0 or later). At a limit Sand ends the session. */
+  limits?: { timeoutSeconds?: number; maxTurns?: number };
 }
 
 /**
@@ -248,6 +262,7 @@ export class HttpSandApi implements SandApi {
       // Sand 0.33.0 routes the questions of a service session to the parent (the service) by default. Orchestra does not
       // answer questions, so the person who started the work answers them in Sand. Older Sand ignores the field.
       questions: { route: "human" },
+      ...(input.limits ? { limits: input.limits } : {}),
     });
     if (!response.session?.id) throw new Error("Sand did not return a session id");
     const snapshot = await this.request<{
@@ -341,7 +356,8 @@ export class HttpSandApi implements SandApi {
   }
 
   async events(after: number, label: string, wait: number): Promise<SandEventPage> {
-    const query = new URLSearchParams({ after: String(after), wait: String(wait) });
+    // `include=requests` gives the request rows (Sand 0.33.0 or later). Sand 0.32.0 ignores the parameter.
+    const query = new URLSearchParams({ after: String(after), wait: String(wait), include: "requests" });
     if (label) query.set("label", label);
     const page = await this.request<SandEventPage>(null, "GET", `/v1/events?${query}`);
     if (!Array.isArray(page.events) || !Number.isSafeInteger(page.cursor) || page.cursor < 0 || typeof page.more !== "boolean") {

@@ -534,6 +534,107 @@ describe("dispatch on Sand (SQLite)", () => {
     expect((await e.dispatch.getForItem(e.owner, e.project.id, item.id))?.result).toBe("cancelled");
   });
 
+  test("request rows show the open requests and a card for the requester, and clear on the answer and the prompt end", async () => {
+    const e = await environment();
+    await e.store.setMember(e.owner, e.project.id, "bob", "member");
+    const bob: Caller = { id: "bob", tenant: "test", login: "bob@test.local" };
+    const item = await e.readyItem("Agent asks");
+    const active = await e.dispatch.start(e.owner, e.project.id, item.id);
+    const request = (type: ServiceEvent["type"], requestId?: string, requestKind?: string): void => {
+      const cursor = (e.sand.feedEvents.at(-1)?.cursor ?? 0) + 1;
+      const { promptId: _promptId, ...event } = dispatchEvent(active, cursor, type);
+      e.sand.feedEvents.push({ ...event, ...(requestId ? { requestId } : {}), ...(requestKind ? { requestKind } : {}) });
+    };
+    request("request.opened", "req-1", "question");
+    await e.dispatch.consumeEventsOnce();
+
+    let detail = await e.dispatch.getForItem(e.owner, e.project.id, item.id);
+    expect(detail).toMatchObject({ state: "active", openRequests: [{ requestId: "req-1", kind: "question", escalated: false, parked: false }] });
+    expect(await e.dispatch.needsYou(e.owner)).toEqual([{
+      kind: "dispatch_question", projectId: e.project.id, itemId: item.id, title: "Agent asks", dispatchId: active.id,
+      sessionId: active.sessionId!, requestKind: "question", since: new Date(START + 1).toISOString(),
+    }]);
+    // Only the person who started the dispatch can answer (question route human): no card for another member.
+    expect(await e.dispatch.needsYou(bob)).toEqual([]);
+    expect((await e.dispatch.getForItem(bob, e.project.id, item.id))?.openRequests).toHaveLength(1);
+
+    request("request.escalated", "req-1");
+    request("session.parked");
+    request("request.opened", "req-1", "question");
+    await e.dispatch.consumeEventsOnce();
+    detail = await e.dispatch.getForItem(e.owner, e.project.id, item.id);
+    expect(detail?.openRequests).toEqual([{ requestId: "req-1", kind: "question", openedAt: new Date(START + 1).toISOString(), escalated: true, parked: true }]);
+
+    request("request.answered", "req-1");
+    await e.dispatch.consumeEventsOnce();
+    expect((await e.dispatch.getForItem(e.owner, e.project.id, item.id))?.openRequests).toEqual([]);
+    expect(await e.dispatch.needsYou(e.owner)).toEqual([]);
+
+    request("request.opened", "req-2", "plan");
+    request("request.opened", "req-3", "permission");
+    request("request.canceled", "req-3");
+    await e.dispatch.consumeEventsOnce();
+    expect((await e.dispatch.getForItem(e.owner, e.project.id, item.id))?.openRequests.map((open) => open.requestId)).toEqual(["req-2"]);
+    expect(await e.dispatch.needsYou(e.owner)).toMatchObject([{ kind: "dispatch_question", requestKind: "plan" }]);
+
+    emitDispatchEvent(e.sand, active, "prompt.done");
+    await e.dispatch.consumeEventsOnce();
+    detail = await e.dispatch.getForItem(e.owner, e.project.id, item.id);
+    expect(detail).toMatchObject({ state: "settled", result: "submitted", openRequests: [] });
+    expect(await e.db.all("SELECT * FROM sand_requests")).toEqual([]);
+    expect(await e.dispatch.needsYou(e.owner)).toEqual([]);
+  });
+
+  test("a request row of a session that is not the current try changes nothing", async () => {
+    const e = await environment();
+    const item = await e.readyItem("Old session asks");
+    const active = await e.dispatch.start(e.owner, e.project.id, item.id);
+    e.sand.feedEvents.push({ ...dispatchEvent({ ...active, sessionId: "sand_other" }, 1, "request.opened"), requestId: "req-1", requestKind: "question" });
+    e.sand.feedEvents.push({ ...dispatchEvent(active, 2, "request.opened"), labels: {}, requestId: "req-2", requestKind: "question" });
+    await e.dispatch.consumeEventsOnce();
+
+    expect((await e.dispatch.getForItem(e.owner, e.project.id, item.id))?.openRequests).toEqual([]);
+    expect(await e.dispatch.needsYou(e.owner)).toEqual([]);
+  });
+
+  test("a Sand session limit holds the dispatch with the reason and gives a card", async () => {
+    const e = await environment();
+    const first = await e.readyItem("Long task");
+    const second = await e.readyItem("Many turns");
+    const deadline = await e.dispatch.start(e.owner, e.project.id, first.id);
+    const turns = await e.dispatch.start(e.owner, e.project.id, second.id);
+    expect(e.sand.createCalls.map((call) => call.limits)).toEqual([{ timeoutSeconds: 43_200 }, { timeoutSeconds: 43_200 }]);
+
+    e.sand.feedEvents.push({ ...dispatchEvent(deadline, 1, "request.opened"), requestId: "req-1", requestKind: "question" });
+    emitDispatchEvent(e.sand, deadline, "prompt.interrupted", "deadline");
+    e.sand.feedEvents.push({ ...dispatchEvent({ ...deadline, promptId: null }, 3, "session.ended", "deadline"), status: "archived" });
+    e.sand.feedEvents.push({ ...dispatchEvent({ ...turns, promptId: null }, 4, "session.ended", "turn_limit"), status: "archived" });
+    await e.dispatch.consumeEventsOnce();
+
+    expect(await e.dispatch.getForItem(e.owner, e.project.id, first.id)).toMatchObject({
+      state: "held", result: "deadline", openRequests: [], runs: [{ endCode: "deadline" }],
+    });
+    expect(await e.dispatch.getForItem(e.owner, e.project.id, second.id)).toMatchObject({
+      state: "held", result: "turn_limit", runs: [{ endCode: "turn_limit" }],
+    });
+    expect((await e.work.get(e.owner, e.project.id, first.id)).state).toBe("ready");
+    // Both cards have the same time; the order then follows the item ids, so check each card by its item.
+    const reasons = new Map((await e.dispatch.needsYou(e.owner)).map((card) => [card.itemId, card.kind === "dispatch_held" ? card.reason : card.kind]));
+    expect(reasons).toEqual(new Map([[first.id, "deadline"], [second.id, "turn_limit"]]));
+  });
+
+  test("a poll that finds a session limit holds the dispatch with the reason", async () => {
+    const e = await environment();
+    const item = await e.readyItem("Polled limit");
+    const active = await e.dispatch.start(e.owner, e.project.id, item.id);
+    e.sand.setOutcome(active.sessionId!, "interrupted", "deadline");
+    e.sand.nextEventsError = new SandApiError(410, "cursor_expired", "expired", 5);
+
+    await e.dispatch.consumeEventsOnce();
+
+    expect(await e.dispatch.getForItem(e.owner, e.project.id, item.id)).toMatchObject({ state: "held", result: "deadline" });
+  });
+
   test("paused stop stays active, but failed stop without a prompt failure is held unknown", async () => {
     const e = await environment();
     const item = await e.readyItem("Stopped Sand session");
@@ -689,6 +790,7 @@ describe("dispatch on Sand (SQLite)", () => {
       labels: { "orchestra.project": "project-1", "orchestra.item": "item-1", "orchestra.dispatch": "dispatch-1" },
       repos: [{ repo: "acme/api", baseBranch: "trunk" }, { repo: "dev.azure.com/acme/Platform/api" }],
       policy: { git: "push-branch", branchPrefix: "orchestra/item-1/", pullRequest: "open", repositories: ["acme/api", "dev.azure.com/acme/Platform/api"] },
+      limits: { timeoutSeconds: 43_200 },
     };
     const created = await api.createSession(input);
     expect(created).toEqual({ sessionId: "session-1", promptId: "prompt-1" });
@@ -700,6 +802,7 @@ describe("dispatch on Sand (SQLite)", () => {
       repos: input.repos,
       policy: input.policy,
       questions: { route: "human" },
+      limits: { timeoutSeconds: 43_200 },
     });
     expect((await api.getSessionState("person-1", created.sessionId)).status).toBe("starting");
     expect((await api.waitPrompt("person-1", created.sessionId, created.promptId)).status).toBe("running");
@@ -739,6 +842,8 @@ describe("dispatch on Sand (SQLite)", () => {
     expect(new URL(requests[5]!.url).searchParams.get("after")).toBe("12");
     expect(new URL(requests[5]!.url).searchParams.get("label")).toBe("orchestra.dispatch=dispatch-1");
     expect(new URL(requests[5]!.url).searchParams.get("wait")).toBe("7");
+    // The request rows (Sand 0.33.0 or later); Sand 0.32.0 ignores the parameter.
+    expect(new URL(requests[5]!.url).searchParams.get("include")).toBe("requests");
     expect(requests[6]?.onBehalfOf).toBeNull();
     expect(new URL(requests[6]!.url).searchParams.has("label")).toBe(false);
     expect(requests[7]?.onBehalfOf).toBeNull();

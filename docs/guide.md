@@ -74,8 +74,10 @@ Optional, for the agent tools (the lead delegates, agents add comments and work 
 6. Open the item and select **Start session**. Orchestra makes a Sand session for you. The session can push only to
    branches that start with `orchestra/<work item id>/`, and only to the repositories of the project. It can open a
    pull request, but it cannot merge it.
-7. Follow the session on the item page (**Session** and **Session timeline**). If the agent asks a question, answer it
-   in Sand.
+7. Follow the session on the item page (**Session** and **Session timeline**). If the agent asks a question, the item
+   page shows **Waiting for your answer**, and **Needs you** on the home page shows a card for the person who started
+   the session. Select **Answer in Sand** and answer it in Sand. (Sand 0.33.0 or later. With an older Sand, look at the
+   session in Sand.)
 8. When the agent is done, the item moves to **In review**. Review the pull request. Then select **Done (on
    production)** when the change is on production, or **Return** to send the item back to **Ready**.
 
@@ -83,6 +85,9 @@ Optional, for the agent tools (the lead delegates, agents add comments and work 
 
 - **Needs you** on the home page lists held sessions and items that wait for a person.
 - **Grant needed**: grant Orchestra in Sand (step 5), then open the item and select **Resume session**.
+- **Time limit reached** or **Turn limit reached**: Sand ended the session at its limit (12 hours for a session of
+  Orchestra). The work is not complete. Make the task smaller, or split it into more items, then select
+  **Resume session**.
 - **Session needs attention**: the item page shows the result. `sand_<code>` is a refusal from Sand, for example
   `sand_not_allowed` (a repository outside the list of the Sand deployment). Fix the cause, then select
   **Resume session**, or **Cancel session**.

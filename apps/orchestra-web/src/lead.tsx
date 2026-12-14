@@ -10,6 +10,7 @@ import { SessionConversation, useSessionStore, type SessionChatApi } from "@orch
 import { relTime } from "@orchestra/ui-session/lib/utils.ts";
 import { describe, type OrchestraApi } from "./api.ts";
 import type { Lead, LeadDelegation, LeadSettingsBody, LeadThread, LeadThreadListQuery, LeadTranscriptItem } from "@orchestra/orchestra-contract";
+import { requestKindText } from "./requests.tsx";
 
 interface LeadPreview {
   status: "needs you" | "running" | "failed" | "ended";
@@ -21,8 +22,14 @@ function threadStatus(thread: LeadThread, session?: SessionSummary): LeadPreview
   if (session?.status === "failed") return "failed";
   if (session && session.attention !== "none") return "needs you";
   if (thread.children.some((child) => child.state === "proposed")) return "needs you";
+  if (waitingForAnswer(thread)) return "needs you";
   if (thread.children.some((child) => child.state === "failed")) return "failed";
   return "running";
+}
+
+/** The lead or one of its running children waits for an answer in Sand (Sand 0.33.0 or later). */
+function waitingForAnswer(thread: LeadThread): boolean {
+  return thread.openRequests.length > 0 || thread.children.some((child) => child.openRequests.length > 0);
 }
 
 function lastLeadLine(items: LeadTranscriptItem[]): string {
@@ -319,6 +326,7 @@ function DelegationCard({
         {child.childSessionId && <a className="inline-flex min-h-10 items-center rounded-md px-2 text-xs underline underline-offset-2" href={`#/projects/${encodeURIComponent(projectId)}/sessions/${encodeURIComponent(child.childSessionId)}`}>Open session</a>}
         {link && <a className="inline-flex min-h-10 items-center rounded-md px-2 text-xs underline underline-offset-2" href={link} target="_blank" rel="noreferrer">Open result link</a>}
       </div>
+      {child.openRequests.length > 0 && <p role="status" className="mt-2 text-xs font-medium">Waiting for your answer: the child asks {requestKindText(child.openRequests[0]!.kind)}. Open the session to answer.</p>}
       {child.resultSummary && <p className="mt-2 line-clamp-2 break-words text-xs text-muted-foreground">{child.resultSummary}</p>}
     </article>
   );
@@ -418,6 +426,7 @@ export function LeadReadOnlyContent({ api, thread, items, loading, error }: {
   return (
     <div className="mx-auto flex w-full max-w-[820px] min-w-0 flex-col gap-4 p-3 sm:px-4">
       <p className="rounded-md border bg-muted/40 p-3 text-sm">Read-only: this lead uses {thread.ownerName}’s inference.</p>
+      {waitingForAnswer(thread) && <p role="status" className="rounded-md border p-3 text-sm">Waiting for an answer from {thread.ownerName} in Sand.</p>}
       <section aria-label="Lead transcript" className="flex min-w-0 flex-col gap-2">
         <h2 className="text-xs font-semibold">Lead transcript</h2>
         {error && <ErrorState>{error}</ErrorState>}
@@ -579,7 +588,7 @@ export function LeadThreadPage({ api, projectId, threadId }: { api: OrchestraApi
 
   const { project, lead, thread } = data;
   const status = threadStatus(thread, mine ? snapshot?.session : undefined);
-  const statusLabel = status === "needs you" ? "Needs you" : status === "ended" ? "Ended" : status === "failed" ? "Failed" : "Running";
+  const statusLabel = status === "needs you" ? (waitingForAnswer(thread) ? (mine ? "Waiting for your answer" : "Waiting for an answer") : "Needs you") : status === "ended" ? "Ended" : status === "failed" ? "Failed" : "Running";
   const pageHeader = (
     <PageHeader title={thread.title} sub={`${project.name} · Lead · ${statusLabel}`} back={back}
       actions={mine
@@ -612,6 +621,7 @@ export function LeadThreadPage({ api, projectId, threadId }: { api: OrchestraApi
     <div className="flex h-full min-h-0 min-w-0 flex-col overflow-hidden">
       {pageHeader}
       {actionError && <ErrorState className="mx-3 my-1 shrink-0">{actionError}</ErrorState>}
+      {thread.openRequests.length > 0 && <p role="status" className="mx-3 my-1 shrink-0 rounded-md border border-amber-500/40 bg-amber-500/10 p-2 text-xs">Waiting for your answer: the lead asks {requestKindText(thread.openRequests[0]!.kind)}. Answer it in the conversation below.</p>}
       <LeadChat api={api} snapshot={snapshot} onResync={resync}
         beforeTranscript={<LeadDelegations thread={thread} projectId={project.id} autoStart={lead?.autoStart ?? true} busyId={busyId} onAction={(id, action) => void runChildAction(id, action)} />} />
     </div>

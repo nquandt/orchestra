@@ -20,6 +20,7 @@ import { tagProjectSession } from "./session-groups.ts";
 import { PROJECT_TABS, WORK_STATE_LABELS, type ProjectTabId } from "./project-tabs.tsx";
 import { LeadProjectPage } from "./lead.tsx";
 import { ProjectLeadsTab } from "./project-leads.tsx";
+import { heldReasonText, requestKindText, WaitingForAnswer } from "./requests.tsx";
 
 function Problem({ message }: { message: string | null }) {
   return message ? <ErrorState>{message}</ErrorState> : null;
@@ -403,12 +404,17 @@ function NeedsYou({ api, projects }: { api: OrchestraApi; projects: Project[] | 
       <ul className="divide-y rounded-md border">
         {cards?.map((card) => {
           const label = card.kind === "sand_grant" ? "Grant needed"
-            : card.kind === "dispatch_held" ? "Session needs attention"
-              : card.kind === "timed_out" ? (card.reason === "pickup" ? "Ready item timed out" : "Review overdue")
-                : "Return limit reached";
+            : card.kind === "dispatch_held" ? (card.reason === "deadline" ? "Time limit reached" : card.reason === "turn_limit" ? "Turn limit reached" : "Session needs attention")
+              : card.kind === "dispatch_question" || card.kind === "lead_question" ? "Waiting for your answer"
+                : card.kind === "timed_out" ? (card.reason === "pickup" ? "Ready item timed out" : "Review overdue")
+                  : "Return limit reached";
           const projectName = projects?.find((project) => project.id === card.projectId)?.name ?? "Project";
-          return <li key={`${card.projectId}:${card.itemId}:${card.kind}`}>
-            <button type="button" className="flex min-h-14 w-full items-center gap-3 px-3 py-2 text-left hover:bg-accent" onClick={() => go({ page: "item", projectId: card.projectId, itemId: card.itemId })}>
+          const question = card.kind === "dispatch_question" || card.kind === "lead_question" ? card : null;
+          const sandLink = question ? api.sandLink(question.sessionId) : null;
+          const hint = card.kind === "dispatch_held" ? heldReasonText(card.reason) : null;
+          const key = card.kind === "lead_question" ? `${card.projectId}:${card.sessionId}:${card.kind}` : `${card.projectId}:${card.itemId}:${card.kind}`;
+          return <li key={key}>
+            <button type="button" className="flex min-h-14 w-full items-center gap-3 px-3 py-2 text-left hover:bg-accent" onClick={() => card.kind === "lead_question" ? go({ page: "lead-thread", projectId: card.projectId, threadId: card.threadId }) : go({ page: "item", projectId: card.projectId, itemId: card.itemId })}>
               <span className="min-w-0 flex-1">
                 <span className="flex min-w-0 items-center gap-2"><Badge tone="warn" className="shrink-0">{label}</Badge><span className="truncate font-medium">{card.title}</span></span>
                 <span className="block truncate text-xs text-muted-foreground">{projectName}</span>
@@ -416,6 +422,11 @@ function NeedsYou({ api, projects }: { api: OrchestraApi; projects: Project[] | 
               <span className="shrink-0 text-xs text-muted-foreground">{relTime(Date.parse(card.since))}</span>
             </button>
             {card.kind === "sand_grant" && <p className="px-3 pb-2 text-xs text-muted-foreground">Grant Orchestra in Sand under Settings → Services, then resume the session.</p>}
+            {hint && <p className="px-3 pb-2 text-xs text-muted-foreground">{hint}</p>}
+            {question && <p className="px-3 pb-2 text-xs text-muted-foreground">
+              The {question.kind === "lead_question" ? (question.delegationId ? "child session" : "lead") : "agent"} asks {requestKindText(question.requestKind)}.{" "}
+              {sandLink ? <a className="underline underline-offset-2" href={sandLink} target="_blank" rel="noreferrer">Answer in Sand</a> : "Answer it in Sand."}
+            </p>}
           </li>;
         })}
       </ul>
@@ -674,6 +685,8 @@ export function ItemPage({ api, projectId, itemId }: { api: OrchestraApi; projec
   const writable = project.value.state === "active" && allows(project.value.role, "write");
   const held = dispatch.value?.state === "held";
   const live = !!dispatch.value && dispatch.value.state !== "settled";
+  const asking = dispatch.value?.state === "active" && dispatch.value.openRequests.length > 0;
+  const heldHint = held ? heldReasonText(dispatch.value?.result ?? null) : null;
 
   return (
     <div className="flex flex-col gap-5">
@@ -698,12 +711,13 @@ export function ItemPage({ api, projectId, itemId }: { api: OrchestraApi; projec
       <section className="flex flex-col gap-3 rounded-md border p-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h2 className="text-sm font-semibold">Session</h2>
-          {dispatch.value && <Badge tone={held ? "warn" : dispatch.value.state === "settled" ? "neutral" : "outline"}>{dispatch.value.state === "requested" ? "Starting" : dispatch.value.state === "active" ? "Running" : dispatch.value.state === "retry_wait" ? "Waiting to retry" : dispatch.value.state === "held" ? "Needs you" : "Ended"}</Badge>}
+          {dispatch.value && <Badge tone={held || asking ? "warn" : dispatch.value.state === "settled" ? "neutral" : "outline"}>{dispatch.value.state === "requested" ? "Starting" : asking ? "Waiting for your answer" : dispatch.value.state === "active" ? "Running" : dispatch.value.state === "retry_wait" ? "Waiting to retry" : dispatch.value.state === "held" ? "Needs you" : "Ended"}</Badge>}
         </div>
         <Problem message={dispatch.error} />
         {dispatch.value && <>
           <p className="text-xs text-muted-foreground">{dispatch.value.result ? `Result: ${dispatch.value.result}` : `${dispatch.value.tries} session attempt${dispatch.value.tries === 1 ? "" : "s"}`} · requested by <span className="font-mono">{dispatch.value.requestedBy}</span></p>
           {dispatch.value.nextAt && <p className="text-xs text-muted-foreground">Retry after {new Date(dispatch.value.nextAt).toLocaleString()}.</p>}
+          {asking && dispatch.value.sessionId && <WaitingForAnswer api={api} sessionId={dispatch.value.sessionId} requests={dispatch.value.openRequests} who="The person who started the session" />}
           <ul className="divide-y rounded border">
             {dispatch.value.runs.map((run) => <li key={run.try} className="flex flex-wrap items-center gap-2 px-2 py-1.5 text-xs">
               <span>Try {run.try}</span><code className="min-w-0 flex-1 truncate">{run.sessionId}</code>
@@ -720,7 +734,7 @@ export function ItemPage({ api, projectId, itemId }: { api: OrchestraApi; projec
           <Button size="sm" className="min-h-10 w-fit" disabled={busy} onClick={() => void run(() => api.startDispatch(projectId, itemId))}>Start session</Button>}
         {writable && dispatch.value && held && <Button size="sm" className="min-h-10 w-fit" disabled={busy} onClick={() => void run(() => api.resumeDispatch(projectId, itemId))}>Resume session</Button>}
         {writable && live && <Button size="sm" variant="danger" className="min-h-10 w-fit" disabled={busy} onClick={() => void run(() => api.cancelDispatch(projectId, itemId))}>Cancel session</Button>}
-        {dispatch.value?.state === "held" && dispatch.value.result === "no_grant" && <p className="text-xs text-danger">Grant Orchestra in Sand under Settings → Services, then resume the session.</p>}
+        {heldHint && <p className="text-xs text-danger">{heldHint}</p>}
       </section>
       <section className="flex flex-col gap-2">
         <h2 className="text-sm font-semibold">Comments</h2>
