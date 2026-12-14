@@ -159,7 +159,7 @@ The schemas are in `packages/orchestra-contract/src/agent-tools.ts`; `inputSchem
 - `ORCHESTRA_SAND_RELAY_CALLER`: the application (client) ID of Sand's managed identity.
 - `ORCHESTRA_SAND_RELAY_TENANT_ID`: the tenant (default `ORCHESTRA_ENTRA_TENANT_ID`; required with the dev sign-in).
 
-Both of the first two or neither. Operator set-up: on the audience app registration (the `Orchestra` API registration works), add an app role `Orchestra.SandRelay` with allowed member type Application, and assign it to Sand's managed identity (an app role assignment on the service principal). Sand's relay is set to request a token for that audience. The person of each call must still be in `ORCHESTRA_ALLOWED_USERS`.
+Both of the first two or neither. The deploy sets them from the profile fields `sand.relayAudience` and `sand.relayCaller` (both or neither; see Deploy). Operator set-up: on the audience app registration (the `Orchestra` API registration works), add an app role `Orchestra.SandRelay` with allowed member type Application, and assign it to Sand's managed identity (an app role assignment on the service principal). Sand's relay is set to request a token for that audience. The person of each call must still be in `ORCHESTRA_ALLOWED_USERS`.
 
 Work comments (`GET /v1/projects/{id}/work/{itemId}/comments`) and project memory entries stay; they appear on the work-item page.
 
@@ -329,7 +329,9 @@ A profile (all fields; `subscription`, `resourceGroup`, `entraApiClientId` and `
     "url": "https://sand.example.test",
     "scope": "api://<Sand API client ID>/.default",
     "userScope": "api://<Sand API client ID>/sand.use",
-    "webUrl": "https://sand.example.test"
+    "webUrl": "https://sand.example.test",
+    "relayAudience": "<optional> api://<client ID of the registration with the app role Orchestra.SandRelay>",
+    "relayCaller": "<optional> <client ID of Sand's managed identity>"
   },
   "syncInterval": "1s",
   "dbSku": "<postgres only> Standard_B1ms",

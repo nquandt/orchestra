@@ -102,7 +102,13 @@ export interface OrchestraSandConnection {
   scope: string;
   userScope: string;
   webUrl?: string;
+  /** The agent tools through Sand's relay: the audience of Sand's relay token (a client ID or api://<client ID>). */
+  relayAudience?: string;
+  /** The application (client) ID of Sand's managed identity, the caller of the relay. */
+  relayCaller?: string;
 }
+
+const GUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 function httpsUrl(value: unknown, field: string): string {
   if (typeof value !== "string") throw new Error(`sand.${field} must be an HTTPS URL`);
@@ -125,7 +131,7 @@ function resourceUri(value: string, field: string): string {
 function parseSand(value: unknown): OrchestraSandConnection {
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("sand must be an object with url, scope, and userScope");
   const raw = value as Record<string, unknown>;
-  for (const key of Object.keys(raw)) if (!["url", "scope", "userScope", "webUrl"].includes(key)) throw new Error(`sand has an unknown field "${key}"`);
+  for (const key of Object.keys(raw)) if (!["url", "scope", "userScope", "webUrl", "relayAudience", "relayCaller"].includes(key)) throw new Error(`sand has an unknown field "${key}"`);
   const url = httpsUrl(raw.url, "url");
   const scope = raw.scope;
   const userScope = raw.userScope;
@@ -136,11 +142,24 @@ function parseSand(value: unknown): OrchestraSandConnection {
   if (split < 0 || !SCOPE_NAME.test(userScope.slice(split + 1)) || resourceUri(userScope.slice(0, split), "userScope") !== api) {
     throw new Error("sand.userScope must name a delegated scope on the same Sand API as sand.scope");
   }
+  if ((raw.relayAudience === undefined) !== (raw.relayCaller === undefined)) {
+    throw new Error("give both sand.relayAudience and sand.relayCaller, or neither");
+  }
+  if (raw.relayAudience !== undefined) {
+    const audience = raw.relayAudience;
+    if (typeof audience !== "string" || !GUID.test(audience.replace(/^api:\/\//, ""))) {
+      throw new Error("sand.relayAudience must be a client ID or api://<client ID>");
+    }
+    if (typeof raw.relayCaller !== "string" || !GUID.test(raw.relayCaller)) {
+      throw new Error("sand.relayCaller must be the client ID of Sand's managed identity");
+    }
+  }
   return {
     url,
     scope,
     userScope,
     ...(raw.webUrl === undefined ? {} : { webUrl: httpsUrl(raw.webUrl, "webUrl") }),
+    ...(raw.relayAudience === undefined ? {} : { relayAudience: raw.relayAudience as string, relayCaller: raw.relayCaller as string }),
   };
 }
 
@@ -431,6 +450,13 @@ export function appSpec(d: OrchestraDeployment, ids: AppIds, status: PlatformSta
       { name: "ORCHESTRA_SAND_WEB_URL", value: d.sand.webUrl ?? d.sand.url },
       { name: "ORCHESTRA_SAND_MANAGED_IDENTITY_CLIENT_ID", value: ids.identityClientId },
     );
+    // The agent tools (POST /sand-relay/mcp); the tenant of the relay token is the tenant of the Orchestra sign-in.
+    if (d.sand.relayAudience && d.sand.relayCaller) {
+      env.push(
+        { name: "ORCHESTRA_SAND_RELAY_AUDIENCE", value: d.sand.relayAudience },
+        { name: "ORCHESTRA_SAND_RELAY_CALLER", value: d.sand.relayCaller },
+      );
+    }
   }
   const secrets: Secret[] = [];
   const sqlite = d.store === "sqlite";
