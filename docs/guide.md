@@ -55,6 +55,8 @@ Optional, for the agent tools (the lead delegates, agents add comments and work 
   answers, or `error` when it does not (with status 503). `version` is the deployed version.
 - `GET <Orchestra URL>/v1/version` gives the version and `requires.sand.version`. Make sure that your Sand version
   agrees.
+- With a replicated store, the container log has the line `handoff: this instance is the writer, epoch <n>`
+  when the store is ready for writes.
 - Open `<Orchestra URL>/app/` and sign in.
 
 ## 5. First person: one-time set-up
