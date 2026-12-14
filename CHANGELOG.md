@@ -23,6 +23,9 @@ Orchestra needs Sand 0.32.0 or later (it was 0.18.0). API 1. `GET /v1/version` g
   `lead_delegation_get`, `thread_rename` and the work tools) when the Sand relay is configured. Before, it said that the
   lead had no tool to delegate, also when the tools were there. Without the relay it still tells the lead to give the
   person the briefs.
+- Web: a person with write access can edit the title, the description and the priority of a work item on its page
+  (`PATCH /v1/projects/{id}/work/{itemId}`, which was there). The description is the brief of a dispatch session.
+  Before, the web app made items with a title only and had no way to add a description.
 - Deploy: the profile fields `sand.relayAudience` and `sand.relayCaller` (both or neither) set
   `ORCHESTRA_SAND_RELAY_AUDIENCE` and `ORCHESTRA_SAND_RELAY_CALLER`, so a deploy can turn on the agent tools
   (`POST /sand-relay/mcp`). Before, the deploy had no way to set them, and a deployed Orchestra had no agent tools.

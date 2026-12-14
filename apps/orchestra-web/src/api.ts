@@ -281,6 +281,8 @@ export class OrchestraApi {
   stopLeadDelegation = (delegationId: string) =>
     this.call<LeadDelegation>("POST", `/v1/lead/delegations/${encodeURIComponent(delegationId)}/stop`, {});
   needsYou = () => this.call<{ items: NeedsYouCard[] }>("GET", "/v1/needs-you").then((r) => r.items);
+  updateWorkItem = (projectId: string, itemId: string, input: { expectedVersion: number; title: string; description: string; priority: number }) =>
+    this.call<WorkItem>("PATCH", `/v1/projects/${encodeURIComponent(projectId)}/work/${encodeURIComponent(itemId)}`, input);
   createWorkItem = (projectId: string, title: string) =>
     this.call<WorkItem>("POST", `/v1/projects/${encodeURIComponent(projectId)}/work`, {
       title, description: "", priority: 0, clientItemId: crypto.randomUUID(), dependencies: [],

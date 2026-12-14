@@ -8,7 +8,7 @@ import { Badge } from "@orchestra/ui-session/components/ui/badge.tsx";
 import { EmptyState, ErrorState, LoadingState } from "@orchestra/ui-session/components/app-state.tsx";
 import { Button } from "@orchestra/ui-session/components/ui/button.tsx";
 import { Transcript } from "@orchestra/ui-session/components/transcript.tsx";
-import { Input, Label, Select } from "@orchestra/ui-session/components/ui/input.tsx";
+import { Input, Label, Select, Textarea } from "@orchestra/ui-session/components/ui/input.tsx";
 import { RepositoryPicker } from "@orchestra/ui-session/components/repository-picker.tsx";
 import { PageHeader, SettingsPageFrame, SettingsSection, SettingsSignOutButton } from "@orchestra/ui-session/components/settings-page.tsx";
 import { relTime } from "@orchestra/ui-session/lib/utils.ts";
@@ -649,6 +649,7 @@ export function ItemPage({ api, projectId, itemId }: { api: OrchestraApi; projec
   const linkedSessions = useLoad(loadSessions);
   const [problem, setProblem] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [editing, setEditing] = useState(false);
   const refresh = () => { item.reload(); project.reload(); dispatch.reload(); comments.reload(); linkedSessions.reload(); };
   const run = async (action: () => Promise<unknown>) => {
     setBusy(true);
@@ -676,7 +677,12 @@ export function ItemPage({ api, projectId, itemId }: { api: OrchestraApi; projec
         actions={<Badge tone={work.state === "done" ? "ok" : work.state === "cancelled" ? "neutral" : "outline"}>{WORK_STATE_LABELS[work.state]}</Badge>}
         back={<a href={`#/projects/${encodeURIComponent(projectId)}`} aria-label="Back to project" className="flex size-10 items-center justify-center rounded-md hover:bg-accent"><ArrowLeft className="size-5" /></a>} />
       <section className="flex flex-col gap-2">
-        <p className="whitespace-pre-wrap text-sm text-muted-foreground">{work.description || "No description."}</p>
+        {editing
+          ? <WorkItemEditor work={work} busy={busy} onCancel={() => setEditing(false)}
+            onSave={(input) => void run(async () => { await api.updateWorkItem(projectId, itemId, { expectedVersion: work.version, ...input }); setEditing(false); })} />
+          : <p className="whitespace-pre-wrap text-sm text-muted-foreground">{work.description || "No description. The description is the brief of a session: add one before you start a session."}</p>}
+        {writable && !editing && work.state !== "done" && work.state !== "cancelled" &&
+          <Button variant="outline" size="sm" className="w-fit" disabled={busy} onClick={() => setEditing(true)}>Edit</Button>}
         <p className="text-xs text-muted-foreground"><span className="font-mono">{work.id}</span> · priority {work.priority} · version {work.version}</p>
         {work.submission && <p className="text-xs text-muted-foreground">Submitted report ref: <code>{work.submission.ref}</code></p>}
         <Problem message={problem} />
@@ -743,6 +749,34 @@ export function ItemPage({ api, projectId, itemId }: { api: OrchestraApi; projec
         </ol>
       </section>
     </div>
+  );
+}
+
+function WorkItemEditor({ work, busy, onSave, onCancel }: {
+  work: WorkItem; busy: boolean; onSave: (input: { title: string; description: string; priority: number }) => void; onCancel: () => void;
+}) {
+  const [title, setTitle] = useState(work.title);
+  const [description, setDescription] = useState(work.description);
+  const [priority, setPriority] = useState(String(work.priority));
+  const priorityValue = Number(priority);
+  const valid = title.trim().length > 0 && Number.isInteger(priorityValue) && priorityValue >= -1000 && priorityValue <= 1000;
+  const submit = (event: FormEvent) => {
+    event.preventDefault();
+    if (valid) onSave({ title: title.trim(), description, priority: priorityValue });
+  };
+  return (
+    <form onSubmit={submit} className="flex flex-col gap-2 rounded-md border p-3">
+      <Label htmlFor="work-title">Title</Label>
+      <Input id="work-title" maxLength={200} value={title} onChange={(event) => setTitle(event.target.value)} />
+      <Label htmlFor="work-description">Description (the brief of a session)</Label>
+      <Textarea id="work-description" rows={8} maxLength={16 * 1024} value={description} onChange={(event) => setDescription(event.target.value)} />
+      <Label htmlFor="work-priority">Priority (-1000 to 1000)</Label>
+      <Input id="work-priority" type="number" min={-1000} max={1000} step={1} className="w-32" value={priority} onChange={(event) => setPriority(event.target.value)} />
+      <div className="flex gap-2">
+        <Button type="submit" size="sm" disabled={busy || !valid}>Save</Button>
+        <Button type="button" size="sm" variant="ghost" disabled={busy} onClick={onCancel}>Cancel</Button>
+      </div>
+    </form>
   );
 }
 
