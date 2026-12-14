@@ -4,6 +4,37 @@ Orchestra releases on a tag `v<version>`, the version in the root `package.json`
 
 ## Unreleased
 
+- Fix: the last sync of the store handoff (docs/architecture.md, "The last sync"; a port of Sand's fix). With
+  Litestream 0.5.18, a writer that gave the role away (a deploy, a request for the role) in its first second after it
+  became the writer lost its writes. Litestream opens the database at its first check, 1 second after its start; a
+  SIGTERM before that check stops it with no sync and the exit code 0, and the service took this as a good last sync.
+  Litestream also exits 0 when Blob Storage is unreachable. Now the last sync is `litestream sync -wait` through the
+  control socket of Litestream (`litestream.sock` next to the database, enabled in the generated `litestream.yml`),
+  and it is good only if Blob Storage has the local position (`replica_txid` >= `txid`); then the service stops
+  Litestream with SIGTERM. Tests: `services/orchestra-control/test/handoff-litestream-sync.test.ts` (a fake
+  `litestream`), and `services/orchestra-control/test/handoff-litestream.test.ts`, which runs `openReplicatedDb` with
+  the real `BlobLock`, `LitestreamReplica` and Litestream 0.5.18 against Azurite in Docker:
+  `bun run scripts/handoff-litestream.ts` (it skips without `ORCHESTRA_TEST_LITESTREAM=1`; CI does not run it).
+- Add: the handover record of the store handoff (docs/architecture.md, "The handover record" and "The escape"; a port
+  of Sand's change). When the writer closes its write gate, its last write is its epoch number in the new table
+  `handoff_position` (one row). After a good last sync it records that number in the metadata `handover` of the lock
+  blob (with the lease ID), then releases the lease. A failed last sync or a crash records nothing. The next writer
+  restores and, if a record exists, becomes the writer only if the restored file has that mark or a higher one; else
+  (an older copy, or no copy in Blob Storage) it logs `BehindHandover ...`, releases the lease, stays a reader (writes
+  get 503) and tries the restore again after 2, 4, 8 ... up to 60 seconds. No record (first start, a store of 5.5.0
+  and earlier): no check, as before. The new variable `ORCHESTRA_DB_ACCEPT_BEHIND=<record>` (config.ts) accepts the
+  older copy for one start and removes the record; a value that is not a positive integer stops the start. Not
+  detected: the writes that a crash or a failed last sync loses after the last good handover. `BlobLock.nextEpoch`
+  keeps the other metadata of the lock blob. New in `@orchestra/handoff` (the same files as Sand's): optional
+  `Lock.handover` and `Lock.recordHandover`, options `handoverMark`, `acceptBehind` and `behindMaxMs`, exports
+  `sqliteHandoverMark` and `BehindHandover`. No change to the lease times, the start order or the restore. Tests:
+  `services/orchestra-control/test/handoff-record.test.ts`, and `sqlite-existing.test.ts` (the first handover of an
+  existing store adds only the table `handoff_position`).
+  Upgrade: no step. Do not set `ORCHESTRA_DB_ACCEPT_BEHIND` in the deploy profile; it is only for a restore that the
+  log reports as behind the handover record. The deploy from 5.5.0 uses the stop of 5.5.0: a writer of 5.5.0 that
+  started less than 1 second before its stop can lose its writes, as before. Rollback to 5.5.0: it ignores the table
+  `handoff_position`, and its first writer removes the metadata `handover` of the lock blob (no check).
+
 - Fix: the store handoff (docs/architecture.md, "The write gate" and "A last sync that fails"; a port of Sand's fix): two
   gaps that could lose acknowledged writes at a handoff of the writer role. (1) The writer stopped `write()` but did
   not wait for a write transaction that was open: a transaction of the store (`SqliteDb.tx`, `BEGIN IMMEDIATE` held
