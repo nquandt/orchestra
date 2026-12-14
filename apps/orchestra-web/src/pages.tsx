@@ -17,7 +17,7 @@ import { go } from "./route.ts";
 import { ProjectMemory } from "./memory.tsx";
 import { StatusBadge } from "@orchestra/ui-session/components/status.tsx";
 import { tagProjectSession } from "./session-groups.ts";
-import { PROJECT_TABS, WORK_STATE_LABELS, type ProjectTabId } from "./project-tabs.tsx";
+import { PROJECT_TABS, WORK_STATE_LABELS, workCauseText, type ProjectTabId } from "./project-tabs.tsx";
 import { LeadProjectPage } from "./lead.tsx";
 import { ProjectLeadsTab } from "./project-leads.tsx";
 import { heldReasonText, requestKindText, WaitingForAnswer } from "./requests.tsx";
@@ -732,6 +732,12 @@ export function ItemPage({ api, projectId, itemId }: { api: OrchestraApi; projec
         </>}
         {writable && !dispatch.value && dispatchKnown && work.state === "ready" && api.dispatchEnabled &&
           <Button size="sm" className="min-h-10 w-fit" disabled={busy} onClick={() => void run(() => api.startDispatch(projectId, itemId))}>Start session</Button>}
+        {writable && !dispatch.value && dispatchKnown && work.state === "ready" && !api.dispatchEnabled &&
+          <p className="text-xs text-muted-foreground">This Orchestra has no Sand connection, so it cannot start a session. The operator sets the Sand connection at the deploy.</p>}
+        {writable && work.state === "proposed" && <>
+          <p className="text-xs text-muted-foreground">A proposed item waits for a person. Promote it to Ready, then start a session.</p>
+          <Button size="sm" variant="outline" className="min-h-10 w-fit" disabled={busy} onClick={() => void run(() => api.promoteWorkItem(projectId, itemId, work.version))}>Promote</Button>
+        </>}
         {writable && dispatch.value && held && <Button size="sm" className="min-h-10 w-fit" disabled={busy} onClick={() => void run(() => api.resumeDispatch(projectId, itemId))}>Resume session</Button>}
         {writable && live && <Button size="sm" variant="danger" className="min-h-10 w-fit" disabled={busy} onClick={() => void run(() => api.cancelDispatch(projectId, itemId))}>Cancel session</Button>}
         {heldHint && <p className="text-xs text-danger">{heldHint}</p>}
@@ -762,7 +768,7 @@ export function ItemPage({ api, projectId, itemId }: { api: OrchestraApi; projec
         <h2 className="text-sm font-semibold">Work history</h2>
         <ol className="divide-y rounded-md border">
           {work.transitions.map((transition, index) => <li key={`${transition.at}:${index}`} className="flex flex-wrap gap-2 px-3 py-2 text-xs">
-            <span>{transition.from ? WORK_STATE_LABELS[transition.from] : "Created"} → {WORK_STATE_LABELS[transition.to]}</span><span className="text-muted-foreground">{transition.cause}</span><span className="ml-auto text-muted-foreground">{relTime(Date.parse(transition.at))}</span>
+            <span>{transition.from ? WORK_STATE_LABELS[transition.from] : "Created"} → {WORK_STATE_LABELS[transition.to]}</span><span className="text-muted-foreground">{workCauseText(transition.cause)}</span><span className="ml-auto text-muted-foreground">{relTime(Date.parse(transition.at))}</span>
           </li>)}
         </ol>
       </section>
