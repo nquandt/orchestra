@@ -29,6 +29,7 @@ import {
   type AvailableProjectRepoList,
   type SessionWorkLink,
   type WorkCommentList,
+  type ProjectMemoryList,
   type Lead,
   type LeadDelegation,
   type LeadDelegationDetail,
@@ -309,6 +310,8 @@ export class OrchestraApi {
     this.call<WorkItem>("POST", `/v1/projects/${encodeURIComponent(projectId)}/work/${encodeURIComponent(itemId)}/review`, { expectedVersion });
   workComments = (projectId: string, itemId: string) =>
     this.call<WorkCommentList>("GET", `/v1/projects/${encodeURIComponent(projectId)}/work/${encodeURIComponent(itemId)}/comments`).then((r) => r.items);
+  projectMemory = (projectId: string, before?: string) =>
+    this.call<ProjectMemoryList>("GET", `/v1/projects/${encodeURIComponent(projectId)}/memory${before ? `?before=${encodeURIComponent(before)}` : ""}`);
   dispatchForItem = (projectId: string, itemId: string) =>
     this.call<DispatchItemResult>("GET", `/v1/projects/${encodeURIComponent(projectId)}/work/${encodeURIComponent(itemId)}/dispatch`);
   dispatches = (projectId: string) =>

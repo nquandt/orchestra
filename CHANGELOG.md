@@ -43,6 +43,11 @@ Orchestra needs Sand 0.32.0 or later (it was 0.18.0). API 1. `GET /v1/version` g
 - Repositories: the list from `GET /v1/repositories` no longer fails when Sand adds a field (Sand 0.32.0 adds
   `outsideList`). Orchestra still passes only `fullName`, `private` and `pushedAt` to the web app.
 
+- Project memory: `GET /v1/projects/{id}/memory` (any project member; newest first; `limit` 1 to 100 and `before`
+  for the older entries, `{ items, next }`) and the agent tool `memory_list` (all kinds; `limit` 1 to 50) read the
+  entries that agents add with `memory_add`. The project page (Overview) shows them under **Project memory**. The lead
+  role prompt (`leadRolePrompt` v4) tells the lead to read the memory with `memory_list` before it plans. Before, no
+  route, tool or page read the memory.
 - Open requests (Sand 0.33.0, E4): the event feed reads the request rows (`include=requests`). Orchestra keeps the open
   requests of each dispatch try, lead session and child session (table `sand_requests`) and closes them at the answer,
   the cancel, the end of the prompt or the end of the session. The dispatch of an item, a lead thread and a delegation

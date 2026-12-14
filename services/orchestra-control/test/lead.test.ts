@@ -340,10 +340,12 @@ describe("project leads", () => {
   test("the role prompt names the agent tools only when the relay is configured", () => {
     const withTools = leadRolePrompt({ projectName: "P", repos: ["acme/api"], tools: true });
     expect(withTools).toContain("lead_delegate");
+    expect(withTools).toContain("memory_list");
     expect(withTools).not.toContain("no Orchestra tools");
     const without = leadRolePrompt({ projectName: "P", repos: [], tools: false });
     expect(without).toContain("no Orchestra tools");
     expect(without).not.toContain("lead_delegate");
+    expect(without).not.toContain("memory_list");
     expect(without).toContain("(none bound)");
   });
 
