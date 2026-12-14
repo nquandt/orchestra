@@ -14,12 +14,12 @@ import { PageHeader, SettingsPageFrame, SettingsSection, SettingsSignOutButton }
 import { relTime } from "@orchestra/ui-session/lib/utils.ts";
 import { ApiFailure, describe, type OrchestraApi } from "./api.ts";
 import { go } from "./route.ts";
+import { ProjectMemory } from "./memory.tsx";
 import { StatusBadge } from "@orchestra/ui-session/components/status.tsx";
 import { tagProjectSession } from "./session-groups.ts";
 import { PROJECT_TABS, WORK_STATE_LABELS, type ProjectTabId } from "./project-tabs.tsx";
 import { LeadProjectPage } from "./lead.tsx";
 import { ProjectLeadsTab } from "./project-leads.tsx";
-import { ProjectMemory } from "./memory.tsx";
 
 function Problem({ message }: { message: string | null }) {
   return message ? <ErrorState>{message}</ErrorState> : null;
