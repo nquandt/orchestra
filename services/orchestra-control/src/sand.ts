@@ -154,20 +154,20 @@ export function workerBranchPrefix(itemId: string): string {
 
 /**
  * The policy of a session that changes code (a dispatch try or a delegated child): push only to branches under
- * `orchestra/<work item id>/`, open pull requests (no merge), and only the repositories of the project.
+ * `orchestra/<work item id>/`, open draft pull requests (no merge), and only the repositories of the project.
  * A project with no repository gets `git: "none"`.
  */
 export function workerPolicy(itemId: string, repos: readonly { repo: string }[]): SandSessionPolicy {
   const repositories = [...new Set(repos.map((repo) => repo.repo))];
   if (repositories.length === 0) return { git: "none", repositories };
-  return { git: "push-branch", branchPrefix: workerBranchPrefix(itemId), pullRequest: "open", repositories };
+  return { git: "push-branch", branchPrefix: workerBranchPrefix(itemId), pullRequest: "draft", repositories };
 }
 
 /** The task text of a worker session, with the Git rules of its policy, so the agent knows where it can push. */
 export function workerPrompt(task: string, policy: SandSessionPolicy): string {
   if (policy.git !== "push-branch") return `${task}\n\nGit: this session has no repository access.`;
   return `${task}\n\nGit: push only to branches that start with "${policy.branchPrefix}" (for example "${policy.branchPrefix}change"). `
-    + "Sand refuses a push to another branch. You can open a pull request; you cannot merge it.";
+    + "Sand refuses a push to another branch. You can open only a draft pull request (`draft: true`); you cannot merge it.";
 }
 
 /** The policy of a lead session: read the repositories of the project, no push and no pull request. */

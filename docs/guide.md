@@ -76,8 +76,8 @@ Optional, for the agent tools (the lead delegates, agents add comments and work 
 4. Open the item and select **Edit**. Write the description: it is the brief of the session. Save.
 5. Select **Promote** on the item page (or on the **Work** board). The item is **Ready**.
 6. Open the item and select **Start session**. Orchestra makes a Sand session for you. The session can push only to
-   branches that start with `orchestra/<work item id>/`, and only to the repositories of the project. It can open a
-   pull request, but it cannot merge it.
+   branches that start with `orchestra/<work item id>/`, and only to the repositories of the project. It can open only a
+   draft pull request, but it cannot merge it.
 7. Follow the session on the item page (**Session** and **Session timeline**). If the agent asks a question, the item
    page shows **Waiting for your answer**, and **Needs you** on the home page shows a card for the person who started
    the session. Select **Answer in Sand** and answer it in Sand. (Sand 0.33.0 or later. With an older Sand, look at the

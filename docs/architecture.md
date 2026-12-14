@@ -220,11 +220,11 @@ Each Sand create call (a dispatch try, a lead thread and a delegated child) send
 
 | Session | `policy` |
 | --- | --- |
-| Dispatch try, delegated child | `git: "push-branch"`, `branchPrefix: "orchestra/<work item id>/"`, `pullRequest: "open"`, `repositories`: the project repositories |
+| Dispatch try, delegated child | `git: "push-branch"`, `branchPrefix: "orchestra/<work item id>/"`, `pullRequest: "draft"`, `repositories`: the project repositories |
 | Lead thread | `git: "read"`, `pullRequest: "none"`, `repositories`: the project repositories |
 | Any session of a project with no repository | `git: "none"`, `repositories: []` |
 
-The prompt of a worker session names its branch prefix. Sand refuses a push outside the prefix, a merge of a pull request, and a repository that is not in the policy. With `route: "human"` a question of the agent goes to the person who started the work, in Sand; Orchestra does not answer questions.
+The prompt of a worker session names its branch prefix and says it can open only a draft pull request (`draft: true`). Sand refuses a push outside the prefix, a non-draft pull request, a merge of a pull request, and a repository that is not in the policy. With `route: "human"` a question of the agent goes to the person who started the work, in Sand; Orchestra does not answer questions.
 
 **Submission branch rule** (`session_branches`). When Sand answers the create call of a dispatch try with `git: "push-branch"`, Orchestra writes the `branchPrefix` and the `repositories` of the policy for that session. The submission of the item (`GET /v1/projects/{id}/work/{itemId}` and the list `GET /v1/projects/{id}/work`) gives `submission.branch: { prefix, repositories }`, or `null` for a session with no repository and for a submission from 5.5.0 and earlier. The item page and the **In review** card show, for each repository, a link to its pull requests: on GitHub the search `is:pr head:<prefix>` (GitHub finds the branches that start with the prefix), on Azure DevOps the pull request list of the repository (no branch filter), on another host no link. The web app shows these links only when the submission has no pull request (see below): Sand 0.35.0 and older do not report the pull request of a session, and Sand does not see a pull request that was not opened through its relay.
 
