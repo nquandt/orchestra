@@ -1,6 +1,6 @@
 // The profile parsing of the Orchestra deploy (scripts/deploy-orchestra.ts). No Azure call.
 import { expect, test } from "bun:test";
-import { appSpec, buildxArgs, checkDeploymentHealth, environmentTemplate, IMAGE_REPOSITORY, imageName, imagePlan, parseDeployment, platformStatusFromEnv, postgresParameters, postgresTemplate, redactSpec, resourceNames, sandEntraCommands } from "../scripts/deploy-orchestra.ts";
+import { appSpec, buildxArgs, checkDeploymentHealth, environmentTemplate, IMAGE_REPOSITORY, imageName, imagePlan, parseDeployment, platformStatusFromEnv, POSTGRES_REMOVED, redactSpec, resourceNames, sandEntraCommands } from "../scripts/deploy-orchestra.ts";
 
 const API = "22222222-2222-2222-2222-222222222222";
 const USER = "33333333-3333-3333-3333-33333333AAAA";
@@ -17,11 +17,14 @@ test("a profile with defaults, and a flag wins over the profile", () => {
   });
   expect(parseDeployment(["--config", "p.json", "--resource-group", "other", "--dry-run"], profile)).toMatchObject({ resourceGroup: "other", dryRun: true });
   const names = resourceNames(d);
-  expect(names).toMatchObject({ vault: "orchestra-kv", postgres: "orchestra-pg", environment: "orchestra-env", replicaContainer: "sqlite" });
+  expect(names).toEqual({
+    identity: "orchestra-id", logs: "orchestra-logs", environment: "orchestra-env", storage: names.storage,
+    replicaContainer: "sqlite", archiveContainer: "archive", replicaPath: "orchestra",
+  });
   expect(names.storage).toMatch(/^orchestrast[0-9a-f]{8}$/);
   expect(resourceNames({ ...d, resourceGroup: "other" }).storage).not.toBe(names.storage);
   expect(resourceNames({ ...d, prefix: "a-very-long-orchestra-prefix-1" }).storage).toHaveLength(24);
-  expect(parseDeployment(["--config", "p.json", "--store", "postgres", "--min-replicas", "1"], profile)).toMatchObject({ store: "postgres", minReplicas: 1 });
+  expect(parseDeployment(["--config", "p.json", "--store", "sqlite", "--min-replicas", "1"], profile)).toMatchObject({ store: "sqlite", minReplicas: 1 });
 });
 
 test("the profile is checked before any Azure call", () => {
@@ -34,7 +37,7 @@ test("the profile is checked before any Azure call", () => {
   expect(bad({ prefix: "Bad_Prefix" })).toThrow("prefix");
   expect(bad({ minReplicas: 9 })).toThrow("minReplicas");
   expect(bad({ minReplicas: 2 })).toThrow("0 or 1");
-  expect(bad({ store: "cosmos" })).toThrow("sqlite or postgres");
+  expect(bad({ store: "cosmos" })).toThrow("store must be sqlite (the only store)");
   expect(bad({ syncInterval: "soon" })).toThrow("syncInterval");
   // The field registry (Azure) is gone: an old profile that still has it is accepted, and it changes nothing.
   expect(parseDeployment(["--config", "p.json"], JSON.stringify({ ...JSON.parse(profile), registry: "orchestraacr" })).resourceGroup).toBe("orchestra-rg");
@@ -155,22 +158,16 @@ test("the platform dashboard: only when both values are set; the key is a secret
   expect(spec.properties.configuration.secrets[0]).toEqual({ name: "platform-status-key", value: key }); // not changed
 });
 
-test("the postgres option: the password only as Key Vault references, never a value", () => {
-  const d = parseDeployment(["--config", "p.json", "--store", "postgres", "--min-replicas", "1"], profile);
-  expect(() => appSpec(d, ids)).toThrow("Key Vault");
-  const spec = appSpec(d, { ...ids, vaultUri: "https://orchestra-kv.vault.azure.net/" });
-  expect(spec.properties.configuration.secrets).toEqual([
-    { name: "db-password", keyVaultUrl: "https://orchestra-kv.vault.azure.net/secrets/db-password", identity: "/id" },
-  ]);
-  expect(envOf(spec)).toContainEqual({ name: "ORCHESTRA_DB_PASSWORD", secretRef: "db-password" });
-  expect(spec.properties.template.volumes).toEqual([]);
-  expect(spec.properties.template.scale.minReplicas).toBe(1);
-  const template = postgresTemplate(d);
-  expect(template.parameters.administratorLoginPassword.type).toBe("securestring");
-  expect(JSON.stringify(template)).toContain("[parameters('administratorLoginPassword')]");
-  expect(postgresParameters("/vault").parameters.administratorLoginPassword).toEqual({
-    reference: { keyVault: { id: "/vault" }, secretName: "db-password" },
-  });
+test("the removed PostgreSQL store: a profile or a flag that still has it stops the deploy", () => {
+  const withProfile = (fields: Record<string, unknown>) => () =>
+    parseDeployment(["--config", "p.json"], JSON.stringify({ ...JSON.parse(profile), ...fields }));
+  expect(withProfile({ store: "postgres" })).toThrow(POSTGRES_REMOVED);
+  expect(withProfile({ dbSku: "Standard_B1ms" })).toThrow(`the profile field dbSku is removed: ${POSTGRES_REMOVED}`);
+  expect(() => parseDeployment(["--config", "p.json", "--store", "postgres", "--min-replicas", "1"], profile)).toThrow(POSTGRES_REMOVED);
+  expect(() => parseDeployment(["--config", "p.json", "--store=postgres"], profile)).toThrow(POSTGRES_REMOVED);
+  expect(() => parseDeployment(["--config", "p.json", "--db-sku", "Standard_B1ms"], profile)).toThrow(`the flag --db-sku is removed: ${POSTGRES_REMOVED}`);
+  expect(() => parseDeployment(["--config", "p.json", "--db-sku=Standard_B1ms"], profile)).toThrow("--db-sku is removed");
+  expect(POSTGRES_REMOVED).toStartWith("PostgreSQL is no longer supported; Orchestra uses SQLite with Litestream.");
 });
 
 test("the workspace key stays in the environment template", () => {

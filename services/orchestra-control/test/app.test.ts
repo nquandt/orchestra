@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { createLocalJWKSet, exportJWK, generateKeyPair, SignJWT } from "jose";
 import { API_VERSION, createApp, REQUIRES, VERSION } from "../src/app.ts";
 import { AuthError, DevAuth, EntraAuth } from "../src/auth.ts";
-import { ConfigError, parseSettings } from "../src/config.ts";
+import { ConfigError, parseSettings, POSTGRES_UNSUPPORTED, POSTGRES_VARIABLES } from "../src/config.ts";
 import { SqliteDb } from "../src/db.ts";
 import { migrate } from "../src/schema.ts";
 import { OrchestraStore } from "../src/store.ts";
@@ -190,31 +190,38 @@ describe("settings", () => {
     expect(() => parseSettings({ ...entra, ORCHESTRA_ALLOWED_USERS: "" })).toThrow(ConfigError);
     expect(() => parseSettings({ ...entra, ORCHESTRA_ALLOWED_USERS: '["nope"]' })).toThrow(ConfigError);
     expect(() => parseSettings({ ...entra, ORCHESTRA_PRODUCTION: "1" })).toThrow("needs a database");
-    const pg = parseSettings({
-      ...entra, ORCHESTRA_PRODUCTION: "1", ORCHESTRA_DB_HOST: "h", ORCHESTRA_DB_USER: "u", ORCHESTRA_DB_PASSWORD: "p", ORCHESTRA_DB_NAME: "d",
-    });
-    expect(pg.db).toEqual({ kind: "postgres", host: "h", port: 5432, user: "u", password: "p", database: "d" });
-    expect(() => parseSettings({ ...entra, ORCHESTRA_DB_HOST: "h" })).toThrow(ConfigError);
     const settings = parseSettings(entra);
-    expect(settings).toMatchObject({ port: 8090, production: false, db: { kind: "sqlite", path: ":memory:" } });
+    expect(settings).toMatchObject({ port: 8090, production: false, db: { path: ":memory:", replica: null } });
     expect(settings.auth.mode === "entra" && settings.auth.webClientId).toBe(entra.ORCHESTRA_ENTRA_CLIENT_ID);
     expect(() => parseSettings({ ...entra, PORT: "x" })).toThrow(ConfigError);
   });
 
-  test("the default store of a deploy: a SQLite file with its copy in Blob Storage", () => {
+  test("a variable of the removed PostgreSQL store stops the start; it is not ignored", () => {
+    for (const name of POSTGRES_VARIABLES) {
+      expect(() => parseSettings({ ...entra, ORCHESTRA_DB: "/data/orchestra.db", [name]: "x" })).toThrow(ConfigError);
+      expect(() => parseSettings({ ...entra, ORCHESTRA_DB: "/data/orchestra.db", [name]: "x" })).toThrow(`${POSTGRES_UNSUPPORTED} Unset ${name};`);
+    }
+    expect(() => parseSettings({
+      ...entra, ORCHESTRA_PRODUCTION: "1", ORCHESTRA_DB_HOST: "h", ORCHESTRA_DB_USER: "u", ORCHESTRA_DB_PASSWORD: "p", ORCHESTRA_DB_NAME: "d",
+    })).toThrow("Unset ORCHESTRA_DB_HOST, ORCHESTRA_DB_USER, ORCHESTRA_DB_PASSWORD, ORCHESTRA_DB_NAME;");
+    // An empty value is not set (as the other variables).
+    expect(parseSettings({ ...entra, ORCHESTRA_DB_HOST: "" }).db).toEqual({ path: ":memory:", replica: null });
+  });
+
+  test("the store of a deploy: a SQLite file with its copy in Blob Storage", () => {
     const deployed = parseSettings({ ...entra, ORCHESTRA_PRODUCTION: "1", ORCHESTRA_DB: "/data/orchestra.db", ORCHESTRA_REPLICA_ACCOUNT: "st1" });
     expect(deployed.db).toEqual({
-      kind: "sqlite", path: "/data/orchestra.db", replica: { account: "st1", container: "sqlite", path: "orchestra" },
+      path: "/data/orchestra.db", replica: { account: "st1", container: "sqlite", path: "orchestra" },
     });
     const tuned = parseSettings({
       ...entra, ORCHESTRA_DB: "/d/o.db", ORCHESTRA_REPLICA_ACCOUNT: "st1", ORCHESTRA_REPLICA_CONTAINER: "c",
       ORCHESTRA_REPLICA_PATH: "p", ORCHESTRA_REPLICA_SYNC_INTERVAL: "10s", ORCHESTRA_REPLICA_ENDPOINT: "http://127.0.0.1:10000/devstoreaccount1",
     });
     expect(tuned.db).toEqual({
-      kind: "sqlite", path: "/d/o.db",
+      path: "/d/o.db",
       replica: { account: "st1", container: "c", path: "p", syncInterval: "10s", endpoint: "http://127.0.0.1:10000/devstoreaccount1" },
     });
     expect(() => parseSettings({ ...entra, ORCHESTRA_REPLICA_ACCOUNT: "st1" })).toThrow("needs ORCHESTRA_DB");
-    expect(parseSettings(entra).db).toEqual({ kind: "sqlite", path: ":memory:", replica: null });
+    expect(parseSettings(entra).db).toEqual({ path: ":memory:", replica: null });
   });
 });

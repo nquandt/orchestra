@@ -1,14 +1,13 @@
 /**
- * A small SQL layer: the same store code runs on SQLite (local and tests) and on PostgreSQL (deploy).
+ * A small SQL layer on SQLite (bun:sqlite), the only store of Orchestra. The PostgreSQL store was removed (CHANGELOG,
+ * "Unreleased"): the platform uses SQLite with Litestream.
  *
- * A copy of the pattern of sand's session store (sand: src/control/sessions/db.ts), not an import: Orchestra code
- * must not import sand's src/ (test/boundary.test.ts). The rules are the same:
- * - Write the SQL with `?` for each parameter. The PostgreSQL engine changes `?` into `$1`, `$2`, ...
- * - Use only SQL that the two engines accept.
- * - Times are ISO 8601 text in UTC. JSON values are TEXT.
+ * A copy of the pattern of sand's store (sand: src/control/store.ts), not an import: Orchestra code must not import
+ * sand's src/ (test/boundary.test.ts). The rules:
+ * - Write the SQL with `?` for each parameter.
+ * - Times are ISO 8601 text in UTC. JSON values are TEXT. A boolean is an INTEGER, 1 or 0.
  */
 import { Database } from "bun:sqlite";
-import { SQL } from "bun";
 
 export type Row = Record<string, unknown>;
 
@@ -19,7 +18,6 @@ export interface Tx {
 }
 
 export interface Db extends Tx {
-  readonly dialect: "sqlite" | "postgres";
   /** Run `work` in one transaction. A throw rolls back all its changes. The writes go one at a time. */
   tx<T>(work: (tx: Tx) => Promise<T>): Promise<T>;
   /** Run a statement with no parameters (the schema). */
@@ -84,7 +82,6 @@ export function openSqliteFile(path: string): Database {
 }
 
 export class SqliteDb implements Db {
-  readonly dialect = "sqlite" as const;
   private readonly lock = new Mutex();
 
   constructor(private readonly source: SqliteSource) {}
@@ -126,64 +123,5 @@ export class SqliteDb implements Db {
 
   async close(): Promise<void> {
     await this.source.close();
-  }
-}
-
-/** Change `?` into `$n`. The SQL of the store has no `?` in a text value. */
-export function numbered(sql: string): string {
-  let n = 0;
-  return sql.replace(/\?/g, () => `$${++n}`);
-}
-
-const pgValue = (value: unknown): unknown => (value === undefined ? null : value);
-
-function pgTx(sql: SQL): Tx {
-  const all = async <T>(text: string, ...params: unknown[]): Promise<T[]> =>
-    (await sql.unsafe(numbered(text), params.map(pgValue) as never[])) as unknown as T[];
-  return {
-    all,
-    async get<T>(text: string, ...params: unknown[]) {
-      return ((await all<T>(text, ...params))[0] ?? null) as T | null;
-    },
-    async run(text: string, ...params: unknown[]) {
-      await all(text, ...params);
-    },
-  };
-}
-
-export class PostgresDb implements Db {
-  readonly dialect = "postgres" as const;
-  private readonly lock = new Mutex();
-  private readonly plain: Tx;
-
-  constructor(private readonly sql: SQL) {
-    this.plain = pgTx(sql);
-  }
-
-  static open(options: string | SQL.Options): PostgresDb {
-    return new PostgresDb(new SQL(options as never));
-  }
-
-  all<T>(text: string, ...params: unknown[]) {
-    return this.plain.all<T>(text, ...params);
-  }
-  get<T>(text: string, ...params: unknown[]) {
-    return this.plain.get<T>(text, ...params);
-  }
-  run(text: string, ...params: unknown[]) {
-    return this.plain.run(text, ...params);
-  }
-
-  /** The mutex makes the writes of one service copy go one at a time, as with SQLite. One copy runs (max replicas 1). */
-  tx<T>(work: (tx: Tx) => Promise<T>): Promise<T> {
-    return this.lock.run(() => this.sql.begin((tx) => work(pgTx(tx as unknown as SQL))) as Promise<T>);
-  }
-
-  async exec(statement: string): Promise<void> {
-    await this.sql.unsafe(statement);
-  }
-
-  async close(): Promise<void> {
-    await this.sql.close();
   }
 }

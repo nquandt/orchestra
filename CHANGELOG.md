@@ -26,6 +26,18 @@ Orchestra releases on a tag `v<version>`, the version in the root `package.json`
   when no pull request is known (an older Sand, or a pull request that the session did not open through the Sand
   relay). `GET /v1/version` keeps `requires.sand` `>=0.32.0`.
 - Docs: `docs/guide.md` wraps the `/healthz` line at 120 characters.
+- Remove: the PostgreSQL store. SQLite with Litestream replication to Blob Storage is the only store (owner decision:
+  the platform uses SQLite only). A deployment with the default store (`store` unset or `sqlite`) is not affected: the
+  SQLite file opens with no change to its tables or rows (`services/orchestra-control/test/sqlite-existing.test.ts`).
+  The service does not start when `ORCHESTRA_DB_HOST`, `ORCHESTRA_DB_PORT`, `ORCHESTRA_DB_USER`, `ORCHESTRA_DB_PASSWORD`
+  or `ORCHESTRA_DB_NAME` is set, with "PostgreSQL is no longer supported; Orchestra uses SQLite with Litestream.", so
+  that a PostgreSQL deployment does not start on an empty SQLite file. `scripts/deploy-orchestra.ts` stops at `--store
+  postgres`, the profile field `store: "postgres"`, `--db-sku` and the profile field `dbSku`: remove them (or set
+  `store` to `sqlite`). There is no migration tool for the data of a PostgreSQL database. The deploy no longer makes the
+  Key Vault, the secret `db-password`, the PostgreSQL flexible server, its database or its firewall rule; it does not
+  delete them either: remove them by hand when no rollback needs them. The tests that ran only with
+  `ORCHESTRA_TEST_POSTGRES` are removed, and the store code has no second SQL dialect (`PostgresDb`, the `?` to `$n`
+  change, `Db.dialect`).
 
 ## 5.5.0
 

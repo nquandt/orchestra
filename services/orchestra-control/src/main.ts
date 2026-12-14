@@ -11,7 +11,7 @@ import { DevAuth, EntraAuth, SandRelayAuth, type Authenticator } from "./auth.ts
 import { ConfigError, parseSettings, type Settings } from "./config.ts";
 import type { Database } from "bun:sqlite";
 import { BlobLock, Handoff, LitestreamReplica } from "@orchestra/handoff";
-import { openSqliteFile, PostgresDb, SqliteDb, type Db } from "./db.ts";
+import { openSqliteFile, SqliteDb, type Db } from "./db.ts";
 import { migrate, migrateSqlite } from "./schema.ts";
 import { OrchestraStore } from "./store.ts";
 import { WorkStore } from "./work.ts";
@@ -26,7 +26,7 @@ import { startPlatformStatus } from "./platform.ts";
 
 export interface OpenedDb {
   db: Db;
-  /** With a replica (a deploy with the default store): the one-writer sequence of @orchestra/handoff. */
+  /** With a replica (a deploy): the one-writer sequence of @orchestra/handoff. */
   handoff?: Handoff<Database>;
 }
 
@@ -35,12 +35,6 @@ export interface OpenedDb {
  * control plane (sand: src/control/serve.ts); else `migrate` runs here.
  */
 export async function openDb(settings: Settings["db"]): Promise<OpenedDb> {
-  if (settings.kind === "postgres") {
-    const { host: hostname, port, user: username, password, database } = settings;
-    const db = PostgresDb.open({ hostname, port, username, password, database, tls: true, max: 5 });
-    await migrate(db);
-    return { db };
-  }
   if (settings.path !== ":memory:") mkdirSync(dirname(settings.path), { recursive: true });
   if (!settings.replica) {
     const db = SqliteDb.open(settings.path);
@@ -164,8 +158,8 @@ if (import.meta.main) {
   }, 1_000);
   const server = Bun.serve({ port: settings.port, fetch: handle });
   if (settings.auth.mode === "dev") console.warn("orchestra-control: DEV SIGN-IN IS ON (ORCHESTRA_DEV_AUTH). For a local test only.");
-  if (settings.db.kind === "sqlite" && settings.db.path === ":memory:") console.warn("orchestra-control: the database is in memory; it is lost at exit");
-  console.log(`orchestra-control ${VERSION} on http://localhost:${server.port} (database: ${handoff ? "sqlite, copy in Blob Storage" : settings.db.kind}, sign-in: ${auth.mode})`);
+  if (settings.db.path === ":memory:") console.warn("orchestra-control: the database is in memory; it is lost at exit");
+  console.log(`orchestra-control ${VERSION} on http://localhost:${server.port} (database: ${handoff ? "sqlite, copy in Blob Storage" : "sqlite"}, sign-in: ${auth.mode})`);
   void waker?.start();
   void reconciler.start();
   void dropStep();

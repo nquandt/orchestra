@@ -6,18 +6,16 @@
  *   bun scripts/deploy-orchestra.ts --config /path/outside/repo/orchestra-personal.json
  *   bun scripts/deploy-orchestra.ts --config <profile> --dry-run      # print the plan, call nothing
  *   bun scripts/deploy-orchestra.ts --config <profile> --image-tag v5.0.0 --skip-entra --build none   # as the release workflow
- *   bun scripts/deploy-orchestra.ts --config <profile> --store postgres --min-replicas 1
  *
  * The profile style of scripts/deploy-control.ts: defaults < profile < flags. A profile has identifiers and paths,
  * never a credential; an unknown field is refused. The profile is outside the repository: the repository has no id of
  * a tenant or an app registration.
  *
- * The store, as sand's control plane (scripts/deploy-control.ts): the defaults give the lowest cost. A SQLite file in
- * the service container that Litestream keeps in Blob Storage, and a service that sleeps when there are no requests
- * (min replicas 0). During a deploy, the old and the new revision run together. A blob lease selects the one writer
- * (@orchestra/handoff): the old revision syncs and releases the lease, then the new revision restores the file and writes.
- * For a tenant that needs a PostgreSQL server, use `--store postgres --min-replicas 1`. That configuration has a cost
- * for each hour.
+ * The store, as sand's control plane (scripts/deploy-control.ts): a SQLite file in the service container that Litestream
+ * keeps in Blob Storage, and a service that sleeps when there are no requests (min replicas 0). During a deploy, the old
+ * and the new revision run together. A blob lease selects the one writer (@orchestra/handoff): the old revision syncs
+ * and releases the lease, then the new revision restores the file and writes. SQLite is the only store: the PostgreSQL
+ * store is removed, and `--store postgres`, `store: "postgres"`, `--db-sku` and `dbSku` stop the deploy (POSTGRES_REMOVED).
  *
  * Orchestra deploys alone (platform ADR 0008): every resource is in its own resource group (rg-orchestra). The image
  * is in the GitHub Container Registry (ghcr.io/nquandt/orchestra-control, public: the app pulls it with no credential).
@@ -28,14 +26,9 @@
  *    checks that the registration exposes the scope (default "user_impersonation") and the identifier api://<client ID>.
  * 2. The base resources: the resource group, a user-assigned identity, a Log Analytics workspace and a Container Apps
  *    environment.
- * 3. The store.
- *    - sqlite (default): a storage account (no shared keys, no public blobs), the container "sqlite", the container
- *      "archive" (the rows of dropped tables, services/orchestra-control/src/archive.ts), and the role
- *      "Storage Blob Data Contributor" of the identity on the account. No secret exists.
- *    - postgres: a Key Vault (Azure RBAC) with the password, which the script generates into the vault (through a
- *      temporary file, as sand's ensureSecret); then the PostgreSQL flexible server (the smallest burstable size), the
- *      database "orchestra" and the firewall rule for Azure services, as a small ARM deployment whose password
- *      parameter is a Key Vault reference: the password never comes back to this script.
+ * 3. The store: a storage account (no shared keys, no public blobs), the container "sqlite", the container "archive"
+ *    (the rows of dropped tables, services/orchestra-control/src/archive.ts), and the role "Storage Blob Data
+ *    Contributor" of the identity on the account. No secret exists.
  * 4. The image ghcr.io/nquandt/orchestra-control:<tag>. The release workflow builds and pushes it first
  *    (Docker buildx on the GitHub-hosted runner) and runs the deploy with --build none. A tag in GHCR is used as it is.
  *    A tag that is not there (or no --image-tag: the git short SHA) is built on this machine with
@@ -43,8 +36,7 @@
  *    `docker login ghcr.io`; without Docker buildx the deploy stops and names the release workflow. --build none never
  *    builds: a missing image is an error.
  * 5. The container app, from a spec file (appSpec): the image, the variables of
- *    services/orchestra-control/src/config.ts, the disk for the SQLite file, the probes, the scale (max 1 replica);
- *    with postgres, the password as a Key Vault reference.
+ *    services/orchestra-control/src/config.ts, the disk for the SQLite file, the probes, the scale (max 1 replica).
  * 6. Entra again: the SPA redirect address https://<app address>/app/ is added to the web client (additive only).
  * 7. A check of GET /healthz.
  *
@@ -76,7 +68,6 @@ const OPTIONS = {
   sand: { type: "string" },
   store: { type: "string", default: "sqlite" },
   "sync-interval": { type: "string", default: "1s" },
-  "db-sku": { type: "string", default: "Standard_B1ms" },
   "min-replicas": { type: "string", default: "0" },
   "image-tag": { type: "string" },
   build: { type: "string", default: "local" },
@@ -89,9 +80,18 @@ const FIELDS = {
   subscription: "subscription", resourceGroup: "resource-group", location: "location",
   prefix: "prefix", appName: "app-name", entraApiClientId: "entra-api-client-id", entraScope: "entra-scope",
   webClientId: "web-client-id", allowedUsers: "allowed-users", sand: "sand", store: "store", syncInterval: "sync-interval",
-  dbSku: "db-sku", minReplicas: "min-replicas",
+  minReplicas: "min-replicas",
   imageTag: "image-tag",
 } as const;
+
+/**
+ * The text of a profile or a flag with the removed PostgreSQL store (`store: "postgres"`, `--store postgres`, `dbSku`,
+ * `--db-sku`). The deploy stops; it does not ignore them.
+ */
+export const POSTGRES_REMOVED =
+  "PostgreSQL is no longer supported; Orchestra uses SQLite with Litestream. Remove the store option (or set it to " +
+  "sqlite) and dbSku (--db-sku). There is no migration tool for the data of a PostgreSQL deployment: read the entry " +
+  '"Remove: the PostgreSQL store" of CHANGELOG.md before a deploy';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const NAME = /^[a-z][a-z0-9-]{1,30}[a-z0-9]$/;
@@ -173,9 +173,8 @@ export interface OrchestraDeployment {
   entraScope: string;
   webClientId: string;
   allowedUsers: string[];
-  store: "sqlite" | "postgres";
+  store: "sqlite";
   syncInterval: string;
-  dbSku: string;
   minReplicas: number;
   imageTag: string | null;
   build: BuildMode;
@@ -270,6 +269,7 @@ export function imagePlan(input: { tag: string; mode: BuildMode; present: boolea
 
 /** Reads the profile (JSON text) and the flags. Throws an Error with a message for the person. No Azure call. */
 export function parseDeployment(argv: string[], profileText?: string): OrchestraDeployment {
+  if (argv.some((arg) => arg === "--db-sku" || arg.startsWith("--db-sku="))) throw new Error(`the flag --db-sku is removed: ${POSTGRES_REMOVED}`);
   const { values: flags } = parseArgs({ args: argv, options: OPTIONS, strict: true, allowPositionals: false });
   const explicit = new Set(argv.filter((a) => a.startsWith("--")).map((a) => a.slice(2).split("=")[0]));
   const merged: Record<string, string | boolean | undefined> = { ...flags };
@@ -279,6 +279,7 @@ export function parseDeployment(argv: string[], profileText?: string): Orchestra
     for (const [key, value] of Object.entries(profile)) {
       // The image is in GHCR now (no registry of Azure): a profile that still has the old field is accepted, and it is ignored.
       if (key === "registry") continue;
+      if (key === "dbSku") throw new Error(`the profile field dbSku is removed: ${POSTGRES_REMOVED}`);
       const flag = (FIELDS as Record<string, string>)[key];
       if (!flag) throw new Error(`the profile has an unknown field "${key}"`);
       if (explicit.has(flag)) continue;
@@ -317,11 +318,12 @@ export function parseDeployment(argv: string[], profileText?: string): Orchestra
   for (const [field, value] of [["prefix", prefix], ["appName", appName]] as const) {
     if (!NAME.test(value)) throw new Error(`${field} must have 3 to 32 lower-case letters, digits or "-"`);
   }
+  const store = need("store");
+  if (store === "postgres") throw new Error(POSTGRES_REMOVED);
+  if (store !== "sqlite") throw new Error("store must be sqlite (the only store)");
   // One replica at most (the blob lease, and the one-writer mutex of the store in db.ts): min 0 (sleep) or 1.
   const minReplicas = Number(need("min-replicas"));
   if (minReplicas !== 0 && minReplicas !== 1) throw new Error("minReplicas must be 0 or 1");
-  const store = need("store");
-  if (store !== "sqlite" && store !== "postgres") throw new Error("store must be sqlite or postgres");
   const syncInterval = need("sync-interval");
   if (!/^\d+(ms|s|m)$/.test(syncInterval)) throw new Error('syncInterval must be a time such as "1s" or "60s"');
   const scope = need("entra-scope");
@@ -342,7 +344,6 @@ export function parseDeployment(argv: string[], profileText?: string): Orchestra
     allowedUsers: [...new Set((users as string[]).map((u) => u.toLowerCase()))],
     store,
     syncInterval,
-    dbSku: need("db-sku"),
     minReplicas,
     imageTag: typeof merged["image-tag"] === "string" && merged["image-tag"] ? merged["image-tag"] : null,
     build,
@@ -353,8 +354,8 @@ export function parseDeployment(argv: string[], profileText?: string): Orchestra
 }
 
 /**
- * The names of the Azure resources. Storage account, Key Vault and PostgreSQL names are global: the storage account
- * name has a short hash of the subscription and the resource group; the others come from the prefix (keep it unique).
+ * The names of the Azure resources. The storage account name is global: it has a short hash of the subscription and the
+ * resource group. The others come from the prefix.
  */
 export function resourceNames(d: Pick<OrchestraDeployment, "prefix" | "subscription" | "resourceGroup">) {
   const unique = createHash("sha256").update(`${d.subscription}/${d.resourceGroup}`.toLowerCase()).digest("hex").slice(0, 8);
@@ -362,17 +363,12 @@ export function resourceNames(d: Pick<OrchestraDeployment, "prefix" | "subscript
     identity: `${d.prefix}-id`,
     logs: `${d.prefix}-logs`,
     environment: `${d.prefix}-env`,
-    /** sqlite: the copy of the file and the lease blob. 3 to 24 lower-case letters and digits. */
+    /** The copy of the SQLite file and the lease blob. 3 to 24 lower-case letters and digits. */
     storage: `${d.prefix.replace(/-/g, "").slice(0, 14)}st${unique}`,
     replicaContainer: "sqlite",
-    /** sqlite: the rows of the tables that a version drops (archive.ts), one blob for each table and version. */
+    /** The rows of the tables that a version drops (archive.ts), one blob for each table and version. */
     archiveContainer: "archive",
     replicaPath: "orchestra",
-    /** postgres only. */
-    vault: `${d.prefix}-kv`.slice(0, 24),
-    postgres: `${d.prefix}-pg`,
-    database: "orchestra",
-    dbUser: "orchestra",
   };
 }
 
@@ -386,12 +382,10 @@ export interface AppIds {
   identityClientId: string;
   tenantId: string;
   image: string;
-  /** postgres: the vault address, "https://<vault>.vault.azure.net/". */
-  vaultUri?: string;
 }
 
 type EnvVar = { name: string; value: string } | { name: string; secretRef: string };
-type Secret = { name: string; keyVaultUrl: string; identity: string } | { name: string; value: string };
+type Secret = { name: string; value: string };
 
 /**
  * The platform dashboard (platform ADR 0009): the status key and the dashboard's endpoint IDs, from the environment
@@ -427,9 +421,8 @@ export function redactSpec<T extends { properties: { configuration: { secrets: S
 }
 
 /**
- * The container app, as the spec of `az containerapp create|update --yaml` (JSON is YAML). With postgres, the
- * password is a Key Vault reference that the identity of the app reads. With the platform status, the spec has one
- * secret value, the status key: it goes to Azure through a temporary file and is never printed (redactSpec).
+ * The container app, as the spec of `az containerapp create|update --yaml` (JSON is YAML). With the platform status,
+ * the spec has one secret value, the status key: it goes to Azure through a temporary file and is never printed (redactSpec).
  */
 export function appSpec(d: OrchestraDeployment, ids: AppIds, status: PlatformStatus | null = null) {
   const n = resourceNames(d);
@@ -459,28 +452,16 @@ export function appSpec(d: OrchestraDeployment, ids: AppIds, status: PlatformSta
     }
   }
   const secrets: Secret[] = [];
-  const sqlite = d.store === "sqlite";
-  if (sqlite) {
-    env.push(
-      { name: "ORCHESTRA_DB", value: `${DATA_PATH}/orchestra.db` },
-      { name: "ORCHESTRA_REPLICA_ACCOUNT", value: n.storage },
-      { name: "ORCHESTRA_REPLICA_CONTAINER", value: n.replicaContainer },
-      { name: "ORCHESTRA_ARCHIVE_CONTAINER", value: n.archiveContainer },
-      { name: "ORCHESTRA_REPLICA_PATH", value: n.replicaPath },
-      { name: "ORCHESTRA_REPLICA_SYNC_INTERVAL", value: d.syncInterval },
-      // The read extension of Litestream reads this value when it loads.
-      { name: "LITESTREAM_REPLICA_URL", value: `abs://${n.storage}@${n.replicaContainer}/${n.replicaPath}` },
-    );
-  } else {
-    if (!ids.vaultUri) throw new Error("the postgres store needs the Key Vault address");
-    secrets.push({ name: "db-password", keyVaultUrl: `${ids.vaultUri}secrets/db-password`, identity: ids.identityId });
-    env.push(
-      { name: "ORCHESTRA_DB_HOST", value: `${n.postgres}.postgres.database.azure.com` },
-      { name: "ORCHESTRA_DB_USER", value: n.dbUser },
-      { name: "ORCHESTRA_DB_NAME", value: n.database },
-      { name: "ORCHESTRA_DB_PASSWORD", secretRef: "db-password" },
-    );
-  }
+  env.push(
+    { name: "ORCHESTRA_DB", value: `${DATA_PATH}/orchestra.db` },
+    { name: "ORCHESTRA_REPLICA_ACCOUNT", value: n.storage },
+    { name: "ORCHESTRA_REPLICA_CONTAINER", value: n.replicaContainer },
+    { name: "ORCHESTRA_ARCHIVE_CONTAINER", value: n.archiveContainer },
+    { name: "ORCHESTRA_REPLICA_PATH", value: n.replicaPath },
+    { name: "ORCHESTRA_REPLICA_SYNC_INTERVAL", value: d.syncInterval },
+    // The read extension of Litestream reads this value when it loads.
+    { name: "LITESTREAM_REPLICA_URL", value: `abs://${n.storage}@${n.replicaContainer}/${n.replicaPath}` },
+  );
   if (status) {
     secrets.push({ name: "platform-status-key", value: status.key });
     env.push(
@@ -505,7 +486,7 @@ export function appSpec(d: OrchestraDeployment, ids: AppIds, status: PlatformSta
             image: ids.image,
             resources: { cpu: 0.25, memory: "0.5Gi" },
             env,
-            volumeMounts: sqlite ? [{ volumeName: "data", mountPath: DATA_PATH }] : [],
+            volumeMounts: [{ volumeName: "data", mountPath: DATA_PATH }],
             probes: [
               // Ready: reads work. A new revision gets traffic before it is the writer, and holds the writes.
               { type: "Startup", httpGet: { path: "/ready", port: 8080 }, periodSeconds: 3, failureThreshold: 40 },
@@ -514,7 +495,7 @@ export function appSpec(d: OrchestraDeployment, ids: AppIds, status: PlatformSta
             ],
           },
         ],
-        volumes: sqlite ? [{ name: "data", storageType: "EmptyDir" }] : [],
+        volumes: [{ name: "data", storageType: "EmptyDir" }],
         // Time for the last sync to Blob Storage and for the release of the lease.
         terminationGracePeriodSeconds: 30,
         // One replica at most. During a deploy two revisions run together: the blob lease selects the writer.
@@ -574,59 +555,6 @@ export function environmentTemplate(d: OrchestraDeployment) {
         },
       },
     ],
-  };
-}
-
-/** The ARM template of the postgres store. Its password parameter is a Key Vault reference (postgresParameters). */
-export function postgresTemplate(d: OrchestraDeployment) {
-  const n = resourceNames(d);
-  const server = `[resourceId('Microsoft.DBforPostgreSQL/flexibleServers', '${n.postgres}')]`;
-  return {
-    $schema: "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
-    contentVersion: "1.0.0.0",
-    parameters: { administratorLoginPassword: { type: "securestring" } },
-    resources: [
-      {
-        type: "Microsoft.DBforPostgreSQL/flexibleServers",
-        apiVersion: "2024-08-01",
-        name: n.postgres,
-        location: d.location,
-        sku: { name: d.dbSku, tier: "Burstable" },
-        properties: {
-          version: "16",
-          administratorLogin: n.dbUser,
-          administratorLoginPassword: "[parameters('administratorLoginPassword')]",
-          storage: { storageSizeGB: 32 },
-          backup: { backupRetentionDays: 7, geoRedundantBackup: "Disabled" },
-          highAvailability: { mode: "Disabled" },
-          network: { publicNetworkAccess: "Enabled" },
-        },
-      },
-      {
-        type: "Microsoft.DBforPostgreSQL/flexibleServers/databases",
-        apiVersion: "2024-08-01",
-        name: `${n.postgres}/${n.database}`,
-        dependsOn: [server],
-      },
-      {
-        // 0.0.0.0 means "services in Azure"; TLS and the password are required too. TODO: private networking
-        // (docs/orchestra.md).
-        type: "Microsoft.DBforPostgreSQL/flexibleServers/firewallRules",
-        apiVersion: "2024-08-01",
-        name: `${n.postgres}/azure-services`,
-        dependsOn: [server],
-        properties: { startIpAddress: "0.0.0.0", endIpAddress: "0.0.0.0" },
-      },
-    ],
-  };
-}
-
-/** The parameters of postgresTemplate: the password is a reference, so Azure Resource Manager reads it from the vault. */
-export function postgresParameters(vaultId: string) {
-  return {
-    $schema: "https://schema.management.azure.com/schemas/2019-04-01/deploymentParameters.json#",
-    contentVersion: "1.0.0.0",
-    parameters: { administratorLoginPassword: { reference: { keyVault: { id: vaultId }, secretName: "db-password" } } },
   };
 }
 
@@ -798,7 +726,6 @@ async function main(): Promise<void> {
 
   if (d.dryRun) console.log("Dry run: the az commands are printed, not run. Reads print too and give a placeholder.");
   console.log(`store: ${d.store}, min replicas: ${d.minReplicas}`);
-  if (d.store === "postgres" && d.minReplicas === 0) console.log("note: sand uses --store postgres with --min-replicas 1; the server has a cost for each hour either way");
 
   step(d.skipEntra ? "Entra: skipped (--skip-entra)" : "Entra: the Orchestra app registration (reuse, never create)");
   const tenantId = await read(["account", "show", ...sub, "--query", "tenantId", "-o", "tsv"], "<tenant>");
@@ -835,66 +762,20 @@ async function main(): Promise<void> {
   );
   const environmentId = await read(["containerapp", "env", "show", ...rg, "--name", n.environment, "--query", "id", "-o", "tsv"], "<environment id>");
 
-  let vaultUri: string | undefined;
-  if (d.store === "sqlite") {
-    step("Store: SQLite with Litestream in Blob Storage (no secret)");
-    if (!(await exists(["storage", "account", "show", ...rg, "--name", n.storage]))) {
-      // Only the identity of the service reads the copy: shared keys and public blobs are off.
-      await az([
-        "storage", "account", "create", ...rg, "--name", n.storage, "--location", d.location, "--sku", "Standard_LRS",
-        "--kind", "StorageV2", "--allow-shared-key-access", "false", "--allow-blob-public-access", "false",
-        "--min-tls-version", "TLS1_2", "--https-only", "true", "-o", "none",
-      ]);
-    }
-    await az(["storage", "container-rm", "create", ...rg, "--storage-account", n.storage, "--name", n.replicaContainer, "-o", "none"], { allowFailure: true });
-    await az(["storage", "container-rm", "create", ...rg, "--storage-account", n.storage, "--name", n.archiveContainer, "-o", "none"], { allowFailure: true });
-    const storageId = await read(["storage", "account", "show", ...rg, "--name", n.storage, "--query", "id", "-o", "tsv"], "<storage id>");
-    // The writer needs "Contributor": Litestream writes the copy, the handoff writes the lease blob.
-    await ensureRole(principalId, "Storage Blob Data Contributor", storageId);
-  } else {
-    step("Store: PostgreSQL, the password generated into Key Vault");
-    if (!(await exists(["keyvault", "show", ...rg, "--name", n.vault]))) {
-      await az(["keyvault", "create", ...rg, "--name", n.vault, "--location", d.location, "--enable-rbac-authorization", "true", "--enabled-for-template-deployment", "true", "-o", "none"]);
-    } else {
-      // The ARM deployment below reads the password with a Key Vault reference.
-      await az(["keyvault", "update", ...rg, "--name", n.vault, "--enabled-for-template-deployment", "true", "-o", "none"]);
-    }
-    const vaultId = await read(["keyvault", "show", ...rg, "--name", n.vault, "--query", "id", "-o", "tsv"], "<vault id>");
-    vaultUri = await read(["keyvault", "show", ...rg, "--name", n.vault, "--query", "properties.vaultUri", "-o", "tsv"], "https://<vault>.vault.azure.net/");
-    const me = await read(["ad", "signed-in-user", "show", "--query", "id", "-o", "tsv"], "<your object id>");
-    // "Key Vault Secrets Officer" for the deployer (to write the password), "Key Vault Secrets User" for the service.
-    await role(me, "User", "Key Vault Secrets Officer", vaultId);
-    await role(principalId, "ServicePrincipal", "Key Vault Secrets User", vaultId);
-    // The password: only if it is not there (as sand's ensureSecret). Generated here, written through a temporary
-    // file, never printed, never an argument. The role of the deployer on a new vault can need some minutes.
-    if (d.dryRun) console.log("  (if the vault has no db-password: a random password goes to it through a temporary file)");
-    else await ensureSecret(n.vault, "db-password");
-    await withFile("pg-template.json", JSON.stringify(postgresTemplate(d)), (template) =>
-      withFile("pg-parameters.json", JSON.stringify(postgresParameters(vaultId)), (parameters) =>
-        az([
-          "deployment", "group", "create", ...rg, "--name", `${d.prefix}-postgres`,
-          "--template-file", template, "--parameters", `@${parameters}`, "-o", "none",
-        ]),
-      ),
-    );
+  step("Store: SQLite with Litestream in Blob Storage (no secret)");
+  if (!(await exists(["storage", "account", "show", ...rg, "--name", n.storage]))) {
+    // Only the identity of the service reads the copy: shared keys and public blobs are off.
+    await az([
+      "storage", "account", "create", ...rg, "--name", n.storage, "--location", d.location, "--sku", "Standard_LRS",
+      "--kind", "StorageV2", "--allow-shared-key-access", "false", "--allow-blob-public-access", "false",
+      "--min-tls-version", "TLS1_2", "--https-only", "true", "-o", "none",
+    ]);
   }
-
-  async function ensureSecret(vault: string, name: string): Promise<void> {
-    const show = ["keyvault", "secret", "show", "--vault-name", vault, "--name", name, "--query", "id", "-o", "tsv"];
-    for (let attempt = 0; attempt < 20; attempt += 1) {
-      if (await az(show, { allowFailure: true })) return;
-      const password = Buffer.from(crypto.getRandomValues(new Uint8Array(24))).toString("hex");
-      const made = await withFile("secret", password, (file) =>
-        az(["keyvault", "secret", "set", "--vault-name", vault, "--name", name, "--file", file, "--query", "id", "-o", "tsv"], { allowFailure: true }),
-      );
-      if (made) {
-        console.log(`  made the secret "${name}"`);
-        return;
-      }
-      await Bun.sleep(15_000);
-    }
-    throw new Error(`cannot write the secret "${name}" to the Key Vault ${vault}`);
-  }
+  await az(["storage", "container-rm", "create", ...rg, "--storage-account", n.storage, "--name", n.replicaContainer, "-o", "none"], { allowFailure: true });
+  await az(["storage", "container-rm", "create", ...rg, "--storage-account", n.storage, "--name", n.archiveContainer, "-o", "none"], { allowFailure: true });
+  const storageId = await read(["storage", "account", "show", ...rg, "--name", n.storage, "--query", "id", "-o", "tsv"], "<storage id>");
+  // The writer needs "Contributor": Litestream writes the copy, the handoff writes the lease blob.
+  await ensureRole(principalId, "Storage Blob Data Contributor", storageId);
 
   step("Service image");
   const tag = d.imageTag ?? (d.dryRun ? "<git short sha>" : (await Bun.$`git rev-parse --short HEAD`.text()).trim());
@@ -921,7 +802,7 @@ async function main(): Promise<void> {
 
   step("Service");
   console.log(status ? "  platform dashboard: status key and dashboard IDs set" : "  platform dashboard: off");
-  const spec = appSpec(d, { environmentId, identityId, identityClientId, tenantId, image, vaultUri }, status);
+  const spec = appSpec(d, { environmentId, identityId, identityClientId, tenantId, image }, status);
   if (d.dryRun) console.log(`  the spec (no secret values):\n${JSON.stringify(redactSpec(spec), null, 2).replace(/^/gm, "    ")}`);
   const verb = (await exists(["containerapp", "show", ...rg, "--name", d.appName])) ? "update" : "create";
   await withFile("app.yaml", JSON.stringify(spec), (file) => az(["containerapp", verb, ...rg, "--name", d.appName, "--yaml", file, "-o", "none"]));

@@ -1,7 +1,7 @@
 /**
- * The tables of orchestra-control. The same DDL for SQLite and PostgreSQL, as in sand (sand: src/control/sessions/schema.ts):
- * a list of idempotent statements that runs at each start. A later version adds statements at the end (a new table
- * rather than an ALTER TABLE where it can); it never edits one that a deploy has run. The one exception is a table that
+ * The tables of orchestra-control, on SQLite (the only store; the PostgreSQL store was removed), as in sand: a list of
+ * idempotent statements that runs at each start. A later version adds statements at the end (a new table rather than an
+ * ALTER TABLE where it can); it never edits one that a deploy has run. The one exception is a table that
  * a version drops: its statements leave this list, and a numbered step exports its rows, then drops it (archive.ts).
  *
  * Orchestra has its own database. It holds no sand data: a sand session is, in later slices, an opaque id here.
@@ -34,7 +34,7 @@ const STATEMENTS = [
   // Settings that were not part of the project record at its creation; missing legacy rows use the documented defaults.
   `CREATE TABLE IF NOT EXISTS project_settings (
     project_id TEXT PRIMARY KEY, work_return_limit INTEGER NOT NULL)`,
-  // Slice 5 work records. Keep these statements additive for existing SQLite and PostgreSQL databases.
+  // Slice 5 work records. Keep these statements additive for existing databases.
   `CREATE TABLE IF NOT EXISTS work_items (
     id TEXT PRIMARY KEY, project_id TEXT NOT NULL, title TEXT NOT NULL, description TEXT NOT NULL,
     state TEXT NOT NULL, priority INTEGER NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
@@ -185,13 +185,11 @@ const STATEMENTS = [
 ];
 
 
+/** SQLite has no ADD COLUMN IF NOT EXISTS: the second run of an ALTER TABLE fails with this error, and it is ignored. */
 function isDuplicateProjectRepoColumn(error: unknown, column: string): boolean {
   if (typeof error !== "object" || error === null) return false;
-  const detail = error as { code?: unknown; message?: unknown };
-  if (detail.code === "42701") return true;
-  const message = typeof detail.message === "string" ? detail.message.toLowerCase() : "";
-  return message.includes(`duplicate column name: ${column}`) ||
-    message.includes(`column "${column}" of relation "project_repos" already exists`);
+  const message = (error as { message?: unknown }).message;
+  return typeof message === "string" && message.toLowerCase().includes(`duplicate column name: ${column}`);
 }
 
 async function apply(db: Db, statement: string): Promise<void> {

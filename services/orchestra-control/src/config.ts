@@ -10,8 +10,8 @@
  *   - ORCHESTRA_ENTRA_SCOPE: the scope that a token must have (default "user_impersonation", the scope of the registration).
  *   - ORCHESTRA_WEB_CLIENT_ID: the client of the web sign-in (default: the API client ID, as a SPA registration).
  *   - ORCHESTRA_ALLOWED_USERS: required non-empty JSON array of admitted Entra object IDs.
- * - Database, by default a SQLite file: ORCHESTRA_DB is its path (default ":memory:", for local tests only).
- *   - ORCHESTRA_REPLICA_ACCOUNT (a deploy with the default store): the storage account that holds the copy of the file.
+ * - Database, a SQLite file (the only store): ORCHESTRA_DB is its path (default ":memory:", for local tests only).
+ *   - ORCHESTRA_REPLICA_ACCOUNT (a deploy): the storage account that holds the copy of the file.
  *     With it, the service uses the handoff library (@orchestra/handoff), as sand's control plane does: Litestream sends the
  *     file to Blob Storage, and a blob lease selects the one writer, also while two revisions run during a deploy.
  *     ORCHESTRA_DB must then be a file on a disk that only this copy of the service has. ORCHESTRA_REPLICA_CONTAINER
@@ -20,9 +20,10 @@
  *     ORCHESTRA_REPLICA_ENDPOINT and LITESTREAM_AZURE_ACCOUNT_KEY: for the Azurite emulator only.
  * - The archive of dropped tables (archive.ts): with a replica, the container ORCHESTRA_ARCHIVE_CONTAINER (default
  *   "archive") of the same storage account; with a local SQLite file and no replica, the folder ORCHESTRA_ARCHIVE_DIR
- *   (default "archive" next to the file). A memory database or PostgreSQL has none (unless ORCHESTRA_ARCHIVE_DIR).
- * - Or a PostgreSQL server (an option): ORCHESTRA_DB_HOST, ORCHESTRA_DB_USER, ORCHESTRA_DB_PASSWORD, ORCHESTRA_DB_NAME
- *   (and ORCHESTRA_DB_PORT, default 5432; TLS required).
+ *   (default "archive" next to the file). A memory database has none (unless ORCHESTRA_ARCHIVE_DIR).
+ * - ORCHESTRA_DB_HOST, ORCHESTRA_DB_PORT, ORCHESTRA_DB_USER, ORCHESTRA_DB_PASSWORD, ORCHESTRA_DB_NAME: removed with the
+ *   PostgreSQL store. The service refuses to start if one of them is set, so that a PostgreSQL deployment does not
+ *   start on an empty SQLite file.
  * - ORCHESTRA_WEB_DIR: the folder of the built web app, served under /app/ (default apps/orchestra-web/dist when it exists).
  * - Agent tools through the Sand relay (`POST /sand-relay/mcp`); off (404) unless both of the first two are set:
  *   - ORCHESTRA_SAND_RELAY_AUDIENCE: the audience of Sand's relay token (the app ID or api:// URI of the registration
@@ -39,9 +40,14 @@ import { dirname, join } from "node:path";
 import type { SandRelaySettings } from "./auth.ts";
 import { wakeSettings, type WakeSettings } from "./wake.ts";
 
-export type DbSettings =
-  | { kind: "sqlite"; path: string; replica: ReplicaSettings | null }
-  | { kind: "postgres"; host: string; port: number; user: string; password: string; database: string };
+export interface DbSettings {
+  path: string;
+  replica: ReplicaSettings | null;
+}
+
+/** The variables of the removed PostgreSQL store. A service with one of them set refuses to start. */
+export const POSTGRES_VARIABLES = ["ORCHESTRA_DB_HOST", "ORCHESTRA_DB_PORT", "ORCHESTRA_DB_USER", "ORCHESTRA_DB_PASSWORD", "ORCHESTRA_DB_NAME"];
+export const POSTGRES_UNSUPPORTED = "PostgreSQL is no longer supported; Orchestra uses SQLite with Litestream.";
 
 /** The copy of the SQLite file in Blob Storage (the options of @orchestra/handoff's AzureReplicaOptions). */
 export interface ReplicaSettings {
@@ -119,27 +125,24 @@ export function parseSettings(env: Record<string, string | undefined>, defaults:
     };
   }
 
-  let db: DbSettings;
-  if (env.ORCHESTRA_DB_HOST) {
-    const { ORCHESTRA_DB_HOST: host, ORCHESTRA_DB_USER: user, ORCHESTRA_DB_PASSWORD: password, ORCHESTRA_DB_NAME: database } = env;
-    if (!user || !password || !database) throw new ConfigError("give ORCHESTRA_DB_USER, ORCHESTRA_DB_PASSWORD and ORCHESTRA_DB_NAME with ORCHESTRA_DB_HOST");
-    db = { kind: "postgres", host, port: Number(env.ORCHESTRA_DB_PORT || 5432), user, password, database };
-  } else {
-    const path = env.ORCHESTRA_DB || ":memory:";
-    if (production && path === ":memory:") throw new ConfigError("a production service needs a database: give ORCHESTRA_DB_HOST or ORCHESTRA_DB");
-    let replica: ReplicaSettings | null = null;
-    if (env.ORCHESTRA_REPLICA_ACCOUNT) {
-      if (path === ":memory:") throw new ConfigError("ORCHESTRA_REPLICA_ACCOUNT needs ORCHESTRA_DB, the path of the local file");
-      replica = {
-        account: env.ORCHESTRA_REPLICA_ACCOUNT,
-        container: env.ORCHESTRA_REPLICA_CONTAINER || "sqlite",
-        path: env.ORCHESTRA_REPLICA_PATH || "orchestra",
-        ...(env.ORCHESTRA_REPLICA_SYNC_INTERVAL ? { syncInterval: env.ORCHESTRA_REPLICA_SYNC_INTERVAL } : {}),
-        ...(env.ORCHESTRA_REPLICA_ENDPOINT ? { endpoint: env.ORCHESTRA_REPLICA_ENDPOINT } : {}),
-      };
-    }
-    db = { kind: "sqlite", path, replica };
+  const postgres = POSTGRES_VARIABLES.filter((name) => env[name]);
+  if (postgres.length > 0) {
+    throw new ConfigError(`${POSTGRES_UNSUPPORTED} Unset ${postgres.join(", ")}; there is no migration tool (CHANGELOG.md, "Remove: the PostgreSQL store").`);
   }
+  const path = env.ORCHESTRA_DB || ":memory:";
+  if (production && path === ":memory:") throw new ConfigError("a production service needs a database: give ORCHESTRA_DB");
+  let replica: ReplicaSettings | null = null;
+  if (env.ORCHESTRA_REPLICA_ACCOUNT) {
+    if (path === ":memory:") throw new ConfigError("ORCHESTRA_REPLICA_ACCOUNT needs ORCHESTRA_DB, the path of the local file");
+    replica = {
+      account: env.ORCHESTRA_REPLICA_ACCOUNT,
+      container: env.ORCHESTRA_REPLICA_CONTAINER || "sqlite",
+      path: env.ORCHESTRA_REPLICA_PATH || "orchestra",
+      ...(env.ORCHESTRA_REPLICA_SYNC_INTERVAL ? { syncInterval: env.ORCHESTRA_REPLICA_SYNC_INTERVAL } : {}),
+      ...(env.ORCHESTRA_REPLICA_ENDPOINT ? { endpoint: env.ORCHESTRA_REPLICA_ENDPOINT } : {}),
+    };
+  }
+  const db: DbSettings = { path, replica };
 
   const port = Number(env.PORT || 8090);
   if (!Number.isInteger(port) || port <= 0 || port > 65535) throw new ConfigError("PORT is not a port number");
@@ -187,14 +190,14 @@ export function parseSettings(env: Record<string, string | undefined>, defaults:
   let archive: ArchiveSettings | null = null;
   const archiveDir = env.ORCHESTRA_ARCHIVE_DIR?.trim();
   if (archiveDir) archive = { kind: "folder", path: archiveDir };
-  else if (db.kind === "sqlite" && db.replica) {
+  else if (db.replica) {
     archive = {
       kind: "blob",
       account: db.replica.account,
       container: env.ORCHESTRA_ARCHIVE_CONTAINER?.trim() || "archive",
       ...(db.replica.endpoint ? { endpoint: db.replica.endpoint } : {}),
     };
-  } else if (db.kind === "sqlite" && db.path !== ":memory:") archive = { kind: "folder", path: join(dirname(db.path), "archive") };
+  } else if (db.path !== ":memory:") archive = { kind: "folder", path: join(dirname(db.path), "archive") };
   const wake = wakeSettings(env);
   if (typeof wake === "string") throw new ConfigError(wake);
   return { port, production, auth, db, webDir: env.ORCHESTRA_WEB_DIR || defaults.webDir || null, sand, relay, archive, wake };

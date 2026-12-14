@@ -3,6 +3,8 @@
 **Status:** proposed, for owner review. This is a plan. Nothing in it is built.
 **Date:** 2026-12-05
 **Base:** Orchestra 5.0.0 (`main`), Sand 0.19.x, Switchboard 0.10.x, Agent Plane 0.5 (0.6 in work).
+**Note (2026-12-14):** the PostgreSQL store is removed and not planned: the platform uses SQLite with Litestream only
+(owner decision). The parts of this plan that name Postgres are marked; the rest of the plan does not change.
 
 Orchestra 6 is a full overhaul of Orchestra. It is a project tool where people and agents work on the same board.
 A person writes and orders the work. A person or an agent takes an item. An agent's work runs on the platform (Agent
@@ -251,7 +253,7 @@ agent (platform `docs/ideas/pr-review-agent.md`). Orchestra never merges.
    │  Switchboard token (pull request state)     Switchboard ──── orchestra__* ───┐
    ▼                                                                             │
  orchestra-control  (Bun, one replica, scale to zero)  ◄──────────────────────────┘
-   ├─ API /v1, /v2 ─ store (SQLite + Litestream, or Postgres)
+   ├─ API /v1, /v2 ─ store (SQLite + Litestream; the Postgres option is removed)
    ├─ MCP for Switchboard (/mcp)
    ├─ executor port ─┬─ agentplane adapter ──► Agent Plane ──► Sand (agent-owned session)
    │                 └─ sand-person adapter ─► Sand (5.0.0 dispatch; removed later)
@@ -289,7 +291,8 @@ agent (platform `docs/ideas/pr-review-agent.md`). Orchestra never merges.
 ## 5. Data model
 
 The store stays the 5.0.0 store: one append-only list of `CREATE ... IF NOT EXISTS` statements, SQLite by default,
-Postgres as an option. Orchestra 6 adds one rule: a table can be dropped by a numbered step that first exports its
+Postgres as an option. (Removed 2026-12-14: SQLite is the only store; the Postgres option is not planned.) Orchestra 6
+adds one rule: a table can be dropped by a numbered step that first exports its
 rows (§10.3).
 
 ### 5.1 Kept from 5.0.0
@@ -518,8 +521,8 @@ timeouts and audit, the needs-you causes (as Inbox cards), and `agent_tool_recei
 ## 11. Build plan
 
 Each slice is small, ships alone with a tag, and keeps the POC working. Each has its tests and a done check on the
-POC. "Unit" means `bun test` on SQLite (and Postgres with `ORCHESTRA_TEST_POSTGRES`); "fake" means a small test
-server for the other product, in `test/fakes/`; "boot" means the image starts the same way as in production
+POC. "Unit" means `bun test` on SQLite (the Postgres run with `ORCHESTRA_TEST_POSTGRES` is removed); "fake" means a
+small test server for the other product, in `test/fakes/`; "boot" means the image starts the same way as in production
 (the v4 notes BLD-3). CI runs typecheck, `bun test` and the web build on every pull
 request, as today.
 
