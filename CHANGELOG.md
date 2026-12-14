@@ -2,6 +2,10 @@
 
 Orchestra releases on a tag `v<version>`, the version in the root `package.json` (platform ADR 0008).
 
+## Unreleased
+
+- Fix (store handoff, docs/architecture.md, "Litestream ended by the stop of the container"): in Container Apps the SIGTERM of a stop also ends the Litestream child, before the write gate and the last sync. The last sync then failed (the old copy kept the lease, no handover record, the next copy waited about 30 seconds), or the writer released the lease with no last sync. Now `@orchestra/handoff` starts `litestream replicate` again (at most 3 times) after an end that the process did not ask for, so the stop completes with its last sync and its record. A port of the Sand fix; `packages/handoff/src/azure.ts` is equal to the Sand file. Tests: `handoff-litestream-sync.test.ts` (4 new), `handoff-litestream.test.ts` (2 new, with real Litestream in Docker).
+
 ## 5.6.0
 
 The PostgreSQL store is removed: SQLite with Litestream is the only store. A deployment with `--store postgres`, the
