@@ -1,0 +1,90 @@
+# Guide: from a deploy to the first dispatched work item
+
+This guide is for an operator who deploys Orchestra and for the first person who uses it. The details are in
+[architecture.md](architecture.md); this guide gives the order of the steps.
+
+## 1. Before you start
+
+You need:
+
+- A Sand deployment, version 0.32.0 or later (README, "Compatibility"), and its Sand API app registration (the
+  application role `Sand.Service` and a delegated scope, for example `sand.use`).
+- An Entra app registration for Orchestra (the `Orchestra` API registration, with a delegated scope, for example
+  `user_impersonation`). The deploy uses it and never makes one.
+- Owner on the resource group of Orchestra, the Azure CLI (signed in), and Bun.
+- The Entra object ID of each person who can sign in (`allowedUsers`).
+
+## 2. Deploy Orchestra
+
+1. Write a profile outside the repository (architecture.md, "Deploy", has all the fields). For the Sand connection,
+   give `sand.url`, `sand.scope` (`api://<Sand API client ID>/.default`) and `sand.userScope`
+   (`api://<Sand API client ID>/sand.use`). Without `sand`, Orchestra runs, but it cannot start sessions.
+2. Do a dry run. It prints the plan and calls nothing:
+
+   ```sh
+   bun scripts/deploy-orchestra.ts --config <profile.json> --dry-run
+   ```
+
+3. Deploy a release tag (the image is in GHCR):
+
+   ```sh
+   bun scripts/deploy-orchestra.ts --config <profile.json> --image-tag v<version>
+   ```
+
+4. The deploy prints Entra commands for Sand (the role `Sand.Service` for the identity `<prefix>-id`, the delegated
+   Sand scope for the Orchestra web app, and admin consent). It does not run them. Run them, or give them to a tenant
+   administrator.
+
+## 3. Connect Sand to Orchestra
+
+In the Sand deploy profile (see the Sand repository, `docs/service-callers.md`):
+
+1. Add the client ID of the managed identity `<prefix>-id` to `services`, with mode `app`.
+2. Add the Orchestra web client ID to `personClients`.
+3. Add the Orchestra web origin to `webOrigins`.
+4. Deploy Sand again.
+
+Optional, for the agent tools (the lead delegates, agents add comments and work items): add the app role
+`Orchestra.SandRelay` to the Orchestra API registration and assign it to Sand's managed identity. Give
+`sand.relayAudience` and `sand.relayCaller` in the Orchestra profile and deploy again. Then add the relay of Orchestra
+(`<Orchestra URL>/sand-relay/mcp`) to the Orchestra entry in Sand's `services` (architecture.md, "Agent tools").
+
+## 4. Check the deploy
+
+- `GET <Orchestra URL>/healthz` answers 200.
+- `GET <Orchestra URL>/v1/version` gives the version and `requires.sand.version`. Make sure that your Sand version
+  agrees.
+- Open `<Orchestra URL>/app/` and sign in.
+
+## 5. First person: one-time set-up
+
+1. Grant Orchestra in Sand: in the Sand web app, open **Settings → Services** and grant Orchestra (or run
+   `sand services grant orchestra`). Without the grant, a session is held with **Grant needed**.
+2. Sign in to Git in Sand (a Git login for GitHub or Azure DevOps). Orchestra uses your Sand Git login to check
+   repositories, and the session uses it to clone and push.
+
+## 6. Make a project and dispatch a work item
+
+1. Open **Projects** and make a project.
+2. In the project, open **Settings**. Add a repository (owner only). Sand checks it with your Git login. A refusal
+   (no Git login, a repository that you cannot reach) shows the reason and adds nothing.
+3. Open **Work** and add a work item. The new item is **Proposed**.
+4. Open the item and select **Edit**. Write the description: it is the brief of the session. Save.
+5. On the **Work** board, select **Promote**. The item is **Ready**.
+6. Open the item and select **Start session**. Orchestra makes a Sand session for you. The session can push only to
+   branches that start with `orchestra/<work item id>/`, and only to the repositories of the project. It can open a
+   pull request, but it cannot merge it.
+7. Follow the session on the item page (**Session** and **Session timeline**). If the agent asks a question, answer it
+   in Sand.
+8. When the agent is done, the item moves to **In review**. Review the pull request. Then select **Done (on
+   production)** when the change is on production, or **Return** to send the item back to **Ready**.
+
+## 7. When a session stops
+
+- **Needs you** on the home page lists held sessions and items that wait for a person.
+- **Grant needed**: grant Orchestra in Sand (step 5), then open the item and select **Resume session**.
+- **Session needs attention**: the item page shows the result. `sand_<code>` is a refusal from Sand, for example
+  `sand_not_allowed` (a repository outside the list of the Sand deployment). Fix the cause, then select
+  **Resume session**, or **Cancel session**.
+- A failure that Sand can retry (for example a lost sandbox) waits and tries again, up to the retry limit in the project
+  **Settings**.

@@ -17,6 +17,7 @@ Status: owners and members can create browser project chats with their delegated
 | `packages/client-core`, `packages/ui-session` | Entra sign-in, the Sand session client and the shared UI (app frame, theme, states, session chat). Copied from Sand. |
 | `images/orchestra/Dockerfile` | The image: the service and the built web app. No Sand code is in it. |
 | `scripts/deploy-orchestra.ts` | The deploy to Azure with a profile, into `rg-orchestra` only; the release workflow runs it for a tag (README, "Release and deploy"). |
+| `docs/guide.md` | The steps from a deploy to the first dispatched work item. |
 | `docs/design/orchestra-6.md` | The design and build plan of Orchestra 6 (5.1.0 is its first phase). |
 
 The `sand` CLI (in the Sand repository) has the Orchestra project-session commands; it calls Orchestra's public API. Orchestra has no CLI of its own.
@@ -99,7 +100,7 @@ When a project has no repository bindings, the shared session builder sends `rep
 
 ### Work-item dispatch sessions
 
-A member must select **Start** for one ready work item; the dispatcher sweep does not pick up ready work. After that manual action, the Orchestra server creates the Sand session with its app-only service token and `x-sand-on-behalf-of` set to the requester. This differs from the delegated-token browser project-chat flow. A failed manually started dispatch can be retried automatically under the configured retry limit. There is no project-level inference account. The work-item path does not currently use the person's delegated Sand token.
+A member must select **Start session** on the page of one ready work item; the dispatcher sweep does not pick up ready work. After that manual action, the Orchestra server creates the Sand session with its app-only service token and `x-sand-on-behalf-of` set to the requester. This differs from the delegated-token browser project-chat flow. A failed manually started dispatch can be retried automatically under the configured retry limit. There is no project-level inference account. The work-item path does not currently use the person's delegated Sand token.
 
 ## Project sessions from the sand CLI
 
@@ -161,7 +162,7 @@ The schemas are in `packages/orchestra-contract/src/agent-tools.ts`; `inputSchem
 
 Both of the first two or neither. The deploy sets them from the profile fields `sand.relayAudience` and `sand.relayCaller` (both or neither; see Deploy). Operator set-up: on the audience app registration (the `Orchestra` API registration works), add an app role `Orchestra.SandRelay` with allowed member type Application, and assign it to Sand's managed identity (an app role assignment on the service principal). Sand's relay is set to request a token for that audience. The person of each call must still be in `ORCHESTRA_ALLOWED_USERS`.
 
-Work comments (`GET /v1/projects/{id}/work/{itemId}/comments`) and project memory entries stay; they appear on the work-item page.
+Work comments (`GET /v1/projects/{id}/work/{itemId}/comments`) appear on the work-item page. Project memory entries (`memory_add`) are stored in `project_memory_entries`; no API route or page reads them yet.
 
 Proposed items never auto-promote. Claims linked to an agent session do not lapse; a person can promote proposed work or release a claim. The sweep lapses unlinked claims and records pickup/review timeouts.
 
@@ -189,7 +190,7 @@ Owners and members can read, create, update, manage dependencies, promote, cance
 | `POST .../{itemId}/dependencies`, `DELETE .../{itemId}/dependencies/{dependsOnId}` | Add or remove a same-project dependency (50 maximum, no cycles) |
 | `POST .../{itemId}/claim`, `/claim/renew`, `/claim/release`, `/submit` | Claim lifecycle; claim calls include session id and claim number |
 | `GET /v1/projects/{id}/queue/next?count=...` | Return ready, unblocked items in queue order |
-| `GET /v1/needs-you` | List parked-by-return-limit, pickup-timeout, and review-timeout cards for the caller's projects |
+| `GET /v1/needs-you` | List the cards of the caller's projects: `return_limit` (parked at the return limit), `timed_out` (pickup or review), `dispatch_held` and `sand_grant` (a held dispatch) |
 | `GET` / `PUT /v1/projects/{id}/settings/work-return-limit` | Read or set the owner-controlled return limit |
 
 The sweep lapses claims and records pickup/review timeouts; proposed items never auto-promote. Every state move has an append-only transition and audit row in the same transaction. The additive `work_sessions` table records links; no session-result status is stored or written back to work.
