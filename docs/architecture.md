@@ -290,7 +290,7 @@ Tests: `bun test` (all), or one folder, for example `bun test services/orchestra
 
 ## Deploy
 
-`scripts/deploy-orchestra.ts` follows the Sand way: one script, a profile outside the repository, plain Azure CLI steps (and two small ARM templates, so that no key goes on a command line), no jumpbox and no Bicep. It reuses the `Orchestra` app registration (it never makes one), makes a Container Apps environment, the store and the container app, deploys the image `orchestra-control:<tag>` from Orchestra's own registry, and adds the SPA redirect address. The release workflow builds the image on a GitHub-hosted runner (Docker buildx) and pushes it before the deploy, so the deploy builds nothing. When a person deploys a tag that is not in the registry, `--build local` (the default) builds it on that machine with `docker buildx build --push` (the Dockerfile, platform and tag of the release workflow) after `az acr login`; without Docker buildx the deploy stops and names the release workflow. `--build none` (the release workflow) never builds. The script never runs `az acr build` (an ACR Task, billed); see README, "Release and deploy". `--dry-run` prints the plan (with the container app spec) and calls nothing. The release workflow (`.github/workflows/release.yml`) runs it for a tag `v<version>` (README, "Release and deploy").
+`scripts/deploy-orchestra.ts` follows the Sand way: one script, a profile outside the repository, plain Azure CLI steps (and two small ARM templates, so that no key goes on a command line), no jumpbox and no Bicep. It reuses the `Orchestra` app registration (it never makes one), makes a Container Apps environment, the store and the container app, deploys the image `ghcr.io/nquandt/orchestra-control:<tag>` (GHCR, public: the app pulls it with no credential), and adds the SPA redirect address. The release workflow builds the image on a GitHub-hosted runner (Docker buildx) and pushes it before the deploy, so the deploy builds nothing. When a person deploys a tag that is not in GHCR, `--build local` (the default) builds it on that machine with `docker buildx build --push` (the Dockerfile, platform and tag of the release workflow) after `docker login ghcr.io`; without Docker buildx the deploy stops and names the release workflow. `--build none` (the release workflow) never builds. The script never runs `az acr build` (an ACR Task, billed); see README, "Release and deploy". `--dry-run` prints the plan (with the container app spec) and calls nothing. The release workflow (`.github/workflows/release.yml`) runs it for a tag `v<version>` (README, "Release and deploy").
 
 The store is the same default as sand's control plane (`scripts/deploy-control.ts`):
 
@@ -301,13 +301,12 @@ Secrets: none on a command line, in a variable, in the output or in the profile.
 
 TODO (private networking): the PostgreSQL option allows all Azure services (firewall rule 0.0.0.0) with TLS and the password, and the storage account takes requests from the internet with an Entra token only. A later slice puts the environment in a virtual network with private endpoints for the server and the storage account.
 
-A profile (all fields; `subscription`, `resourceGroup`, `entraApiClientId` and `allowedUsers` are required; `registry` defaults to `<prefix><hash>`):
+A profile (all fields; `subscription`, `resourceGroup`, `entraApiClientId` and `allowedUsers` are required; there is no Azure registry):
 
 ```json
 {
   "subscription": "<subscription id>",
   "resourceGroup": "rg-orchestra",
-  "registry": "<optional; default: <prefix><hash>, must start with the prefix>",
   "entraApiClientId": "<client ID of the Orchestra app registration>",
   "allowedUsers": ["<Entra object ID>"],
   "location": "eastus2",

@@ -45,7 +45,7 @@ so that Sand is awake (`docs/architecture.md`, "Wake pings and reconcile"). `GET
 it needs from Sand:
 
 ```json
-{ "version": "5.3.0", "api": 1, "requires": { "sand": { "version": ">=0.18.0", "api": 1 } } }
+{ "version": "5.4.0", "api": 1, "requires": { "sand": { "version": ">=0.18.0", "api": 1 } } }
 ```
 
 A breaking change of Sand's API follows platform `docs/releases.md` (ADR 0008): Sand's release notes name the break, and
@@ -54,10 +54,10 @@ Orchestra has an open pull request for it.
 ## Release and deploy
 
 Orchestra deploys alone, into `rg-orchestra` (platform ADR 0008): the container app, the environment, the identity
-`orchestra-id`, the storage account, the log workspace and Orchestra's own container registry. Push a tag
+`orchestra-id`, the storage account and the log workspace. Push a tag
 `v<version>` (the version in the root `package.json`; add a CHANGELOG entry first): the workflow `release.yml` tests,
-builds the image `orchestra-control:v<version>` on a GitHub-hosted runner (Docker buildx, never `az acr build`), pushes
-it to Orchestra's registry and deploys it with
+builds the image `ghcr.io/nquandt/orchestra-control:v<version>` on a GitHub-hosted runner (Docker buildx, never
+`az acr build`), pushes it to the GitHub Container Registry (the workflow token; the package is public) and deploys it with
 `scripts/deploy-orchestra.ts`. A manual run of the workflow (input `tag`) redeploys a tag; the environment `poc`
 accepts tag refs only, so run it on the tag: `gh workflow run release.yml --ref v<version> -f tag=v<version>`. Every
 job runs on a GitHub-hosted runner. The workflow signs in to Azure with OIDC as the Entra app `orchestra-deploy`
@@ -73,10 +73,10 @@ bun scripts/deploy-orchestra.ts --config <profile.json> --dry-run
 bun scripts/deploy-orchestra.ts --config <profile.json> --image-tag v<version>
 ```
 
-The deploy uses the image `orchestra-control:<tag>` when it is in the registry (the release workflow puts it there)
-and builds nothing. For a tag that is not in the registry (or with no `--image-tag`, the git short SHA), `--build
-local` (the default) builds the image on your machine and pushes it: `az acr login`, then `docker buildx build
---platform linux/amd64 --file images/orchestra/Dockerfile --tag <registry>.azurecr.io/orchestra-control:<tag>
+The deploy uses the image `ghcr.io/nquandt/orchestra-control:<tag>` when it is in GHCR (the release workflow puts it
+there) and builds nothing. For a tag that is not in GHCR (or with no `--image-tag`, the git short SHA), `--build
+local` (the default) builds the image on your machine and pushes it: `docker login ghcr.io`, then `docker buildx build
+--platform linux/amd64 --file images/orchestra/Dockerfile --tag ghcr.io/nquandt/orchestra-control:<tag>
 --provenance=false --sbom=false --push .` in the repository root, as the release workflow builds it. Without Docker
 buildx the deploy stops before it changes the container app and names the release workflow (`gh workflow run
 release.yml --ref v<version> -f tag=v<version>`) or Docker. `--build none` never builds (the release workflow uses it:

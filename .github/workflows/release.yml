@@ -1,9 +1,9 @@
 name: release
 
 # A tag v<version> (the version in the root package.json) tests Orchestra, builds the image
-# orchestra-control:v<version> on this GitHub-hosted runner (Docker buildx; never az acr build), pushes it to
-# Orchestra's own registry and deploys it to the POC (platform ADR 0008).
-# A manual run redeploys a tag that exists: the image of the tag is used again when it is in the registry.
+# ghcr.io/nquandt/orchestra-control:v<version> on this GitHub-hosted runner (Docker buildx; never az acr build), pushes
+# it to the GitHub Container Registry and deploys it to the POC (platform ADR 0008, ADR 0016 of the platform).
+# A manual run redeploys a tag that exists: the image of the tag is used again when it is in GHCR.
 #
 # The environment poc has the secrets AZURE_CLIENT_ID (the Entra app orchestra-deploy, Contributor on rg-orchestra
 # only), AZURE_TENANT_ID, AZURE_SUBSCRIPTION_ID and ORCHESTRA_DEPLOY_PROFILE (the deploy profile JSON of
@@ -24,6 +24,8 @@ on:
 permissions:
   contents: read
   id-token: write
+  # Pushes the image to GHCR with the workflow token (no registry secret).
+  packages: write
 
 concurrency:
   group: deploy-poc
@@ -97,33 +99,34 @@ jobs:
           fi
           umask 077
           printf '%s' "$PROFILE" > "$RUNNER_TEMP/orchestra-profile.json"
-          # The registry as the deploy reads it: the profile's field registry, else the default name.
-          registry=$(bun -e '
+          if ! bun -e '
             import { parseDeployment } from "./scripts/deploy-orchestra.ts";
             const path = process.argv[1];
-            console.log(parseDeployment(["--config", path], await Bun.file(path).text()).registry);
-          ' "$RUNNER_TEMP/orchestra-profile.json" 2>/dev/null) || registry=""
-          if [ -z "$registry" ]; then
+            parseDeployment(["--config", path], await Bun.file(path).text());
+          ' "$RUNNER_TEMP/orchestra-profile.json" 2>/dev/null; then
             echo "::error::ORCHESTRA_DEPLOY_PROFILE is not a valid deploy profile (run the deploy locally with --dry-run)."
             exit 1
           fi
-          echo "::add-mask::$registry"
-          echo "REGISTRY=$registry" >> "$GITHUB_ENV"
 
-      # The image is built here, on the GitHub-hosted runner, and pushed to Orchestra's registry: never in the registry
-      # (no az acr build, no ACR Task: Task time is billed). A tag is built once: a redeploy uses the image that is there,
+      # The image is built here, on the GitHub-hosted runner, and pushed to GHCR with the workflow token: never with
+      # az acr build or an ACR Task (Task time is billed). A tag is built once: a redeploy uses the image that is there,
       # and the deploy finds the image and builds nothing (--build none: a missing image fails the deploy).
-      - name: Registry login; is the image there
-        id: image
-        run: |
-          az acr login --name "$REGISTRY"
-          if az acr repository show --name "$REGISTRY" --image "orchestra-control:$TAG" -o none 2>/dev/null; then
-            echo "orchestra-control:$TAG is in the registry: not built again"; echo "build=false" >> "$GITHUB_OUTPUT"
-          else
-            echo "orchestra-control:$TAG: build"; echo "build=true" >> "$GITHUB_OUTPUT"
-          fi
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
-        if: steps.image.outputs.build == 'true'
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Is the image in GHCR
+        id: image
+        env:
+          IMAGE: ghcr.io/nquandt/orchestra-control:${{ env.TAG }}
+        run: |
+          if docker buildx imagetools inspect "$IMAGE" >/dev/null 2>&1; then
+            echo "$IMAGE is in GHCR: not built again"; echo "build=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "$IMAGE: build"; echo "build=true" >> "$GITHUB_OUTPUT"
+          fi
       - name: orchestra-control image
         if: steps.image.outputs.build == 'true'
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
@@ -134,7 +137,7 @@ jobs:
           push: true
           provenance: false
           sbom: false
-          tags: ${{ env.REGISTRY }}.azurecr.io/orchestra-control:${{ env.TAG }}
+          tags: ghcr.io/nquandt/orchestra-control:${{ env.TAG }}
           cache-from: type=gha,scope=orchestra-control
           cache-to: type=gha,mode=max,scope=orchestra-control
 
@@ -190,6 +193,6 @@ jobs:
         run: |
           {
             echo "### orchestra $TAG"
-            echo "- image: \`orchestra-control:$TAG\` in Orchestra's registry (rg-orchestra)"
+            echo "- image: \`ghcr.io/nquandt/orchestra-control:$TAG\` (GHCR)"
             echo "- deployed to the container app orchestra-control (rg-orchestra)"
           } >> "$GITHUB_STEP_SUMMARY"

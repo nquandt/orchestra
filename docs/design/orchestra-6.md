@@ -440,7 +440,7 @@ cannot move an item to `done` or `cancelled`; an agent can only act on the item 
 ### 9.1 Deploy
 
 No change to the 5.0.0 path (platform ADR 0008): `rg-orchestra`, container app `orchestra-control`, its own
-registry, identity `orchestra-id`, a tag `v<version>` runs `release.yml`, a person can run
+identity `orchestra-id`, the image in GHCR, a tag `v<version>` runs `release.yml`, a person can run
 `scripts/deploy-orchestra.ts`. The profile gets `agentplane` and `switchboard` objects (URL and scope). Max one
 replica; SQLite with Litestream by default.
 

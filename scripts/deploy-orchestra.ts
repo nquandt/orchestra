@@ -19,15 +19,15 @@
  * For a tenant that needs a PostgreSQL server, use `--store postgres --min-replicas 1`. That configuration has a cost
  * for each hour.
  *
- * Orchestra deploys alone (platform ADR 0008): every resource is in its own resource group (rg-orchestra), the
- * container registry too. A registry whose name does not start with the prefix is refused, and the registry must be in
- * the resource group. Orchestra uses Sand only through Sand's public API (the profile field "sand").
+ * Orchestra deploys alone (platform ADR 0008): every resource is in its own resource group (rg-orchestra). The image
+ * is in the GitHub Container Registry (ghcr.io/nquandt/orchestra-control, public: the app pulls it with no credential).
+ * Orchestra uses Sand only through Sand's public API (the profile field "sand").
  *
  * Plain Azure CLI steps, each safe to run again.
  * 1. Entra: the EXISTING `Orchestra` app registration (entraApiClientId). The script never makes a registration. It
  *    checks that the registration exposes the scope (default "user_impersonation") and the identifier api://<client ID>.
- * 2. The base resources: the resource group, a user-assigned identity, the container registry (Basic, no admin user;
- *    made when missing) with AcrPull for the identity, a Log Analytics workspace and a Container Apps environment.
+ * 2. The base resources: the resource group, a user-assigned identity, a Log Analytics workspace and a Container Apps
+ *    environment.
  * 3. The store.
  *    - sqlite (default): a storage account (no shared keys, no public blobs), the container "sqlite", the container
  *      "archive" (the rows of dropped tables, services/orchestra-control/src/archive.ts), and the role
@@ -36,12 +36,12 @@
  *      temporary file, as sand's ensureSecret); then the PostgreSQL flexible server (the smallest burstable size), the
  *      database "orchestra" and the firewall rule for Azure services, as a small ARM deployment whose password
  *      parameter is a Key Vault reference: the password never comes back to this script.
- * 4. The image orchestra-control:<tag> from the container registry. The release workflow builds and pushes it first
- *    (Docker buildx on the GitHub-hosted runner) and runs the deploy with --build none. A tag in the registry is used
- *    as it is. A tag that is not there (or no --image-tag: the git short SHA) is built on this machine with
+ * 4. The image ghcr.io/nquandt/orchestra-control:<tag>. The release workflow builds and pushes it first
+ *    (Docker buildx on the GitHub-hosted runner) and runs the deploy with --build none. A tag in GHCR is used as it is.
+ *    A tag that is not there (or no --image-tag: the git short SHA) is built on this machine with
  *    `docker buildx build --push` (linux/amd64, images/orchestra/Dockerfile, as the release workflow) after
- *    `az acr login`; without Docker buildx the deploy stops and names the release workflow. The script never runs
- *    az acr build (an ACR Task: its time is billed). --build none never builds: a missing image is an error.
+ *    `docker login ghcr.io`; without Docker buildx the deploy stops and names the release workflow. --build none never
+ *    builds: a missing image is an error.
  * 5. The container app, from a spec file (appSpec): the image, the variables of
  *    services/orchestra-control/src/config.ts, the disk for the SQLite file, the probes, the scale (max 1 replica);
  *    with postgres, the password as a Key Vault reference.
@@ -67,7 +67,6 @@ const OPTIONS = {
   subscription: { type: "string" },
   "resource-group": { type: "string" },
   location: { type: "string", default: "eastus2" },
-  registry: { type: "string" },
   prefix: { type: "string", default: "orchestra" },
   "app-name": { type: "string", default: "orchestra-control" },
   "entra-api-client-id": { type: "string" },
@@ -87,7 +86,7 @@ const OPTIONS = {
 
 /** The profile fields and their flags. */
 const FIELDS = {
-  subscription: "subscription", resourceGroup: "resource-group", location: "location", registry: "registry",
+  subscription: "subscription", resourceGroup: "resource-group", location: "location",
   prefix: "prefix", appName: "app-name", entraApiClientId: "entra-api-client-id", entraScope: "entra-scope",
   webClientId: "web-client-id", allowedUsers: "allowed-users", sand: "sand", store: "store", syncInterval: "sync-interval",
   dbSku: "db-sku", minReplicas: "min-replicas",
@@ -149,7 +148,6 @@ export interface OrchestraDeployment {
   subscription: string;
   resourceGroup: string;
   location: string;
-  registry: string;
   prefix: string;
   appName: string;
   entraApiClientId: string;
@@ -178,23 +176,38 @@ export const IMAGE_DOCKERFILE = "images/orchestra/Dockerfile";
 /** The platform of the container app, as in .github/workflows/release.yml. */
 export const IMAGE_PLATFORM = "linux/amd64";
 
-/** The full name of the image orchestra-control:<tag> in Orchestra's registry. */
-export function imageName(registry: string, tag: string): string {
-  return `${registry}.azurecr.io/orchestra-control:${tag}`;
+/** The image repository in the GitHub Container Registry (public). The same as the release workflow's tags. */
+export const IMAGE_REPOSITORY = "ghcr.io/nquandt/orchestra-control";
+
+/** The full name of the image orchestra-control:<tag> in GHCR. */
+export function imageName(tag: string): string {
+  return `${IMAGE_REPOSITORY}:${tag}`;
 }
 
-/** The registry sign-in for Docker (it needs the Docker daemon); the arguments of az. */
-export function registryLoginArgs(registry: string, subscription: string): string[] {
-  return ["acr", "login", "--subscription", subscription, "--name", registry];
+/**
+ * True when GHCR has the tag. The image is public, so an anonymous token reads it; a private image answers no token
+ * and counts as missing (the deploy then stops with the message of imagePlan).
+ */
+export async function imageInGhcr(tag: string): Promise<boolean> {
+  const repository = IMAGE_REPOSITORY.slice("ghcr.io/".length);
+  const token = await fetch(`https://ghcr.io/token?scope=repository:${repository}:pull`).then(
+    (response) => (response.ok ? (response.json() as Promise<{ token?: string }>) : null),
+    () => null,
+  );
+  if (!token?.token) return false;
+  return fetch(`https://ghcr.io/v2/${repository}/manifests/${tag}`, {
+    method: "HEAD",
+    headers: { Authorization: `Bearer ${token.token}`, Accept: "application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json, application/vnd.oci.image.index.v1+json" },
+  }).then((response) => response.status === 200, () => false);
 }
 
 /**
  * The local build and push, as the release workflow's build-push-action: the repository root as context, the same
  * Dockerfile, platform and tag, no provenance and no SBOM. The arguments of docker, run in the repository root.
  */
-export function buildxArgs(registry: string, tag: string): string[] {
+export function buildxArgs(tag: string): string[] {
   return [
-    "buildx", "build", "--platform", IMAGE_PLATFORM, "--file", IMAGE_DOCKERFILE, "--tag", imageName(registry, tag),
+    "buildx", "build", "--platform", IMAGE_PLATFORM, "--file", IMAGE_DOCKERFILE, "--tag", imageName(tag),
     "--provenance=false", "--sbom=false", "--push", ".",
   ];
 }
@@ -207,35 +220,33 @@ export function releaseWorkflowCommand(tag: string): string {
 
 export type ImagePlan =
   | { kind: "present" }
-  | { kind: "build"; login: string[]; build: string[] }
+  | { kind: "build"; build: string[] }
   | { kind: "error"; message: string };
 
 /**
- * What the deploy does for the image: use it (in the registry), build it here with Docker buildx and push it, or stop
- * with a message. No path builds in the registry (az acr build).
+ * What the deploy does for the image: use it (in GHCR), build it here with Docker buildx and push it, or stop with a
+ * message. No path runs az acr build (an ACR Task, billed).
  */
-export function imagePlan(input: {
-  registry: string; subscription: string; tag: string; mode: BuildMode; present: boolean; buildx: boolean;
-}): ImagePlan {
+export function imagePlan(input: { tag: string; mode: BuildMode; present: boolean; buildx: boolean }): ImagePlan {
   if (input.present) return { kind: "present" };
-  const name = imageName(input.registry, input.tag);
+  const name = imageName(input.tag);
   const workflow = releaseWorkflowCommand(input.tag);
   if (input.mode === "none") {
     return {
       kind: "error",
-      message: `${name} is not in the registry, and --build none builds nothing. Run the release workflow ` +
-        `(${workflow}), or deploy with --build local to build it here with Docker buildx.`,
+      message: `${name} is not in GHCR (or it is private), and --build none builds nothing. Run the release workflow ` +
+        `(${workflow}), or run docker login ghcr.io and deploy with --build local to build it here with Docker buildx.`,
     };
   }
   if (!input.buildx) {
     return {
       kind: "error",
-      message: `${name} is not in the registry, and Docker buildx is not available here to build it ` +
+      message: `${name} is not in GHCR, and Docker buildx is not available here to build it ` +
         `(docker buildx version failed). Run the release workflow (${workflow}), which builds it on a GitHub-hosted ` +
-        `runner, or install Docker (with buildx) and deploy again. The deploy never builds with az acr build.`,
+        `runner, or install Docker (with buildx), run docker login ghcr.io and deploy again. The deploy never builds with az acr build.`,
     };
   }
-  return { kind: "build", login: registryLoginArgs(input.registry, input.subscription), build: buildxArgs(input.registry, input.tag) };
+  return { kind: "build", build: buildxArgs(input.tag) };
 }
 
 /** Reads the profile (JSON text) and the flags. Throws an Error with a message for the person. No Azure call. */
@@ -247,6 +258,8 @@ export function parseDeployment(argv: string[], profileText?: string): Orchestra
     const profile = JSON.parse(profileText) as Record<string, unknown>;
     if (typeof profile !== "object" || profile === null || Array.isArray(profile)) throw new Error("the profile must be a JSON object");
     for (const [key, value] of Object.entries(profile)) {
+      // The image is in GHCR now (no registry of Azure): a profile that still has the old field is accepted, and it is ignored.
+      if (key === "registry") continue;
       const flag = (FIELDS as Record<string, string>)[key];
       if (!flag) throw new Error(`the profile has an unknown field "${key}"`);
       if (explicit.has(flag)) continue;
@@ -298,19 +311,10 @@ export function parseDeployment(argv: string[], profileText?: string): Orchestra
   if (build !== "local" && build !== "none") throw new Error("--build must be local (build a missing image with Docker buildx) or none");
   const subscription = need("subscription");
   const resourceGroup = need("resource-group");
-  // The registry is Orchestra's own (ADR 0008): its name starts with the prefix. Default: <prefix><hash>.
-  const registry = typeof merged.registry === "string" && merged.registry
-    ? merged.registry
-    : resourceNames({ prefix, subscription, resourceGroup }).registry;
-  const registryPrefix = prefix.replace(/-/g, "");
-  if (!/^[a-z0-9]{5,50}$/.test(registry) || !registry.startsWith(registryPrefix)) {
-    throw new Error(`registry must be Orchestra's own registry: 5 to 50 lower-case letters and digits that start with "${registryPrefix}"`);
-  }
   return {
     subscription,
     resourceGroup,
     location: need("location"),
-    registry,
     prefix,
     appName,
     entraApiClientId: entraApiClientId.toLowerCase(),
@@ -336,8 +340,6 @@ export function parseDeployment(argv: string[], profileText?: string): Orchestra
 export function resourceNames(d: Pick<OrchestraDeployment, "prefix" | "subscription" | "resourceGroup">) {
   const unique = createHash("sha256").update(`${d.subscription}/${d.resourceGroup}`.toLowerCase()).digest("hex").slice(0, 8);
   return {
-    /** The container registry, in the resource group: 5 to 50 lower-case letters and digits. */
-    registry: `${d.prefix.replace(/-/g, "").slice(0, 40)}${unique}`,
     identity: `${d.prefix}-id`,
     logs: `${d.prefix}-logs`,
     environment: `${d.prefix}-env`,
@@ -468,7 +470,6 @@ export function appSpec(d: OrchestraDeployment, ids: AppIds, status: PlatformSta
       configuration: {
         activeRevisionsMode: "Single",
         ingress: { external: true, targetPort: 8080, transport: "auto", allowInsecure: false },
-        registries: [{ server: `${d.registry}.azurecr.io`, identity: ids.identityId }],
         secrets,
       },
       template: {
@@ -801,12 +802,6 @@ async function main(): Promise<void> {
     for (const command of sandEntraCommands(d, principalId)) console.log(`  ${command}`);
     console.log("  A person grants Orchestra in Sand Settings -> Services.");
   }
-  // Orchestra's own registry, in the resource group (`acr show` with the group fails for a registry elsewhere).
-  if (!(await exists(["acr", "show", ...rg, "--name", d.registry]))) {
-    await az(["acr", "create", ...rg, "--name", d.registry, "--location", d.location, "--sku", "Basic", "--admin-enabled", "false", "-o", "none"]);
-  }
-  const registryId = await read(["acr", "show", ...rg, "--name", d.registry, "--query", "id", "-o", "tsv"], "<registry id>");
-  await ensureRole(principalId, "AcrPull", registryId);
   // The workspace and the environment as one small ARM deployment: the shared key of the workspace stays in Azure
   // Resource Manager (listKeys in the template), not on a command line.
   await withFile("env-template.json", JSON.stringify(environmentTemplate(d)), (template) =>
@@ -877,24 +872,23 @@ async function main(): Promise<void> {
 
   step("Service image");
   const tag = d.imageTag ?? (d.dryRun ? "<git short sha>" : (await Bun.$`git rev-parse --short HEAD`.text()).trim());
-  const image = imageName(d.registry, tag);
+  const image = imageName(tag);
   // A tag is built once: a redeploy of a release (the manual run of the release workflow) uses the image that is there.
   // A missing image is built here with Docker buildx (--build local) or is an error (--build none); never az acr build.
-  const present = !d.dryRun && (await az(["acr", "repository", "show", ...sub, "--name", d.registry, "--image", `orchestra-control:${tag}`, "--query", "digest", "-o", "tsv"], { allowFailure: true })) !== "";
+  const present = !d.dryRun && (await imageInGhcr(tag));
   if (d.dryRun) {
-    const plan = imagePlan({ registry: d.registry, subscription: d.subscription, tag, mode: d.build, present: false, buildx: true });
+    const plan = imagePlan({ tag, mode: d.build, present: false, buildx: true });
     if (plan.kind === "build") {
-      console.log(`  if the image is not in the registry (--build local):\n    az ${plan.login.join(" ")}\n    docker ${plan.build.join(" ")}`);
+      console.log(`  if the image is not in GHCR (--build local, after docker login ghcr.io):\n    docker ${plan.build.join(" ")}`);
     } else if (plan.kind === "error") {
-      console.log(`  if the image is not in the registry: ${plan.message}`);
+      console.log(`  if the image is not in GHCR: ${plan.message}`);
     }
   } else {
-    const plan = imagePlan({ registry: d.registry, subscription: d.subscription, tag, mode: d.build, present, buildx: present || d.build === "none" ? false : await hasBuildx() });
+    const plan = imagePlan({ tag, mode: d.build, present, buildx: present || d.build === "none" ? false : await hasBuildx() });
     if (plan.kind === "error") throw new Error(plan.message);
-    if (plan.kind === "present") console.log(`  ${image} is in the registry: no build`);
+    if (plan.kind === "present") console.log(`  ${image} is in GHCR: no build`);
     else {
-      console.log(`  ${image} is not in the registry: built here with Docker buildx and pushed`);
-      await az(plan.login);
+      console.log(`  ${image} is not in GHCR: built here with Docker buildx and pushed`);
       await docker(plan.build);
     }
   }
