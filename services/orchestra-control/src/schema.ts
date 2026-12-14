@@ -161,6 +161,13 @@ const STATEMENTS = [
   // 5.1.0: the wake pings (wake.ts): the last ping to each product, and the last that it answered.
   `CREATE TABLE IF NOT EXISTS wake_state (
     product TEXT PRIMARY KEY, last_ping_at TEXT NOT NULL, last_ok_at TEXT)`,
+  // The open requests of the agents in the Sand sessions of Orchestra (sand-requests.ts), from the request rows of the
+  // Sand event feed. One row for each open request; the answer, the cancel or the end of the session deletes it.
+  // `ref_kind`: dispatch, thread or delegation; `ref_id`: its id.
+  `CREATE TABLE IF NOT EXISTS sand_requests (
+    session_id TEXT NOT NULL, request_id TEXT NOT NULL, kind TEXT NOT NULL, ref_kind TEXT NOT NULL, ref_id TEXT NOT NULL,
+    opened_at TEXT NOT NULL, escalated_at TEXT, parked_at TEXT, PRIMARY KEY (session_id, request_id))`,
+  `CREATE INDEX IF NOT EXISTS sand_requests_ref ON sand_requests (ref_kind, ref_id, opened_at)`,
 ];
 
 

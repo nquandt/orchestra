@@ -40,7 +40,7 @@ describe("agent tools over the Sand relay", () => {
 
       const leadTools = (await e.mcp(session, { jsonrpc: "2.0", id: 6, method: "tools/list" })).body.result.tools;
       expect(leadTools.map((tool: { name: string }) => tool.name)).toEqual([
-        "work_create", "work_update", "work_comment", "work_get", "memory_add", "lead_delegate", "lead_steer", "lead_delegation_get", "thread_rename",
+        "work_create", "work_update", "work_comment", "work_get", "memory_add", "memory_list", "lead_delegate", "lead_steer", "lead_delegation_get", "thread_rename",
       ]);
       const create = leadTools.find((tool: { name: string }) => tool.name === "work_create");
       expect(create.inputSchema).toMatchObject({ type: "object", additionalProperties: false });
@@ -51,13 +51,13 @@ describe("agent tools over the Sand relay", () => {
       const child = e.sand.sessionWith("orchestra.delegation", delegation.id);
       expect(child.labels["orchestra.thread"]).toBe(thread.id);
       const childTools = (await e.mcp(child, { jsonrpc: "2.0", id: 7, method: "tools/list" })).body.result.tools;
-      expect(childTools.map((tool: { name: string }) => tool.name)).toEqual(["work_create", "work_update", "work_comment", "work_get", "memory_add"]);
+      expect(childTools.map((tool: { name: string }) => tool.name)).toEqual(["work_create", "work_update", "work_comment", "work_get", "memory_add", "memory_list"]);
 
       const item = await e.readyItem("dispatch-item-0001");
       await e.dispatch.start(e.owner, e.project.id, item.id);
       const dispatched = e.sand.sessionWith("orchestra.item", item.id);
       const dispatchTools = (await e.mcp(dispatched, { jsonrpc: "2.0", id: 8, method: "tools/list" })).body.result.tools;
-      expect(dispatchTools.map((tool: { name: string }) => tool.name)).toEqual(["work_create", "work_update", "work_comment", "work_get", "memory_add"]);
+      expect(dispatchTools.map((tool: { name: string }) => tool.name)).toEqual(["work_create", "work_update", "work_comment", "work_get", "memory_add", "memory_list"]);
     } finally {
       await e.close();
     }
@@ -101,6 +101,46 @@ describe("agent tools over the Sand relay", () => {
       // The lead may comment on the item of its child.
       ok(await e.tool(session, "work_comment", { clientId: "comment-0003", itemId: delegation.workItemId, text: "Child note." }));
       expect(toolError(await e.tool(session, "lead_delegation_get", { delegationId: "ld_unknown" }))).toBe("not_found");
+    } finally {
+      await e.close();
+    }
+  });
+
+  test("memory_list and GET /v1/projects/{id}/memory page the project memory for members", async () => {
+    const e = await environment();
+    try {
+      const { session } = await e.createThread("mcp-thread-memory");
+      expect(ok(await e.tool(session, "memory_list", {}))).toEqual({ items: [], next: null });
+      for (const n of [1, 2, 3]) {
+        ok(await e.tool(session, "memory_add", { clientId: `memory-list-000${n}`, text: `Note ${n}.` }));
+        e.advance(1000);
+      }
+      const first = ok(await e.tool(session, "memory_list", { limit: 2 }));
+      expect(first.items.map((entry: { text: string }) => entry.text)).toEqual(["Note 3.", "Note 2."]);
+      expect(first.next).toBe(first.items[1].id);
+      const second = ok(await e.tool(session, "memory_list", { limit: 2, before: first.next }));
+      expect(second.items.map((entry: { text: string }) => entry.text)).toEqual(["Note 1."]);
+      expect(second.next).toBeNull();
+      expect(toolError(await e.tool(session, "memory_list", { before: "mem_unknown" }))).toBe("invalid_input");
+      expect(toolError(await e.tool(session, "memory_list", { limit: 51 }))).toBe("invalid_input");
+
+      const path = `/v1/projects/${e.project.id}/memory`;
+      const page = await e.call("GET", `${path}?limit=2`, "alice");
+      expect(page.status).toBe(200);
+      expect(page.body).toEqual(first);
+      expect(page.body.items[0]).toMatchObject({ projectId: e.project.id, author: "alice", sessionId: session.sessionId, text: "Note 3." });
+      expect((await e.call("GET", `${path}?before=${first.next}`, "alice")).body).toEqual(second);
+      expect((await e.call("GET", path, "alice")).body.items).toHaveLength(3);
+      expect((await e.call("GET", `${path}?limit=0`, "alice")).status).toBe(400);
+      expect((await e.call("GET", `${path}?limit=101`, "alice")).status).toBe(400);
+      expect((await e.call("GET", `${path}?before=mem_unknown`, "alice")).status).toBe(400);
+
+      // Not a member: the project is not found. A viewer reads the memory.
+      await e.call("GET", "/v1/me", "bob");
+      expect((await e.call("GET", path, "bob")).status).toBe(404);
+      await e.store.setMember(e.owner, e.project.id, "bob", "viewer");
+      expect((await e.call("GET", path, "bob")).body.items).toHaveLength(3);
+      expect((await e.call("GET", "/v1/projects/no-such-project/memory", "alice")).status).toBe(404);
     } finally {
       await e.close();
     }

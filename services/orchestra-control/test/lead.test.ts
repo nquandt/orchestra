@@ -179,6 +179,71 @@ function childEvent(cursor: number, thread: LeadThread, delegationId: string, se
 }
 
 describe("project leads", () => {
+  test("shows the open requests of the lead and its children, and a session limit fails a child with the reason", async () => {
+    const e = await environment();
+    try {
+      await e.store.setMember(e.owner, e.project.id, "bob", "member");
+      const thread = await e.createThread("asks-thread-0001");
+      const labels = { "orchestra.project": e.project.id, "orchestra.thread": thread.id };
+      const at = (cursor: number) => new Date(START + cursor * 1000).toISOString();
+      e.sand.feedEvents.push(
+        { cursor: 1, sessionId: thread.sessionId!, promptId: "sand-prompt-1", type: "prompt.done", labels, at: at(1) },
+        { cursor: 2, sessionId: thread.sessionId!, type: "request.opened", requestId: "lead-req", requestKind: "choice", labels, at: at(2) },
+      );
+      await e.dispatch.consumeEventsOnce();
+      let view = LeadThread.parse((await e.call("GET", `/v1/lead/threads/${thread.id}`, "alice")).body);
+      expect(view.openRequests).toEqual([{ requestId: "lead-req", kind: "choice", openedAt: at(2), escalated: false, parked: false }]);
+      expect((await e.call("GET", "/v1/needs-you", "alice")).body).toEqual({ items: [{
+        kind: "lead_question", projectId: e.project.id, itemId: thread.workItemId, title: thread.title, threadId: thread.id,
+        delegationId: null, sessionId: thread.sessionId, requestKind: "choice", since: at(2),
+      }] });
+      // Only the owner of the lead can answer (question route human): no card for another member.
+      expect((await e.call("GET", "/v1/needs-you", "bob")).body).toEqual({ items: [] });
+
+      const first = (await e.delegate(thread, "limit-child-0001", "Long child", "Run long.")).view!;
+      const second = (await e.delegate(thread, "turns-child-0001", "Busy child", "Run many turns.")).view!;
+      await e.lead.tick();
+      const firstDetail = LeadDelegationDetail.parse((await e.call("GET", `/v1/lead/delegations/${first.id}`, "alice")).body);
+      const secondDetail = LeadDelegationDetail.parse((await e.call("GET", `/v1/lead/delegations/${second.id}`, "alice")).body);
+      expect([firstDetail.state, secondDetail.state]).toEqual(["running", "running"]);
+      const childCreates = e.sand.createCalls.filter((call) => call.labels["orchestra.delegation"]);
+      expect(childCreates.map((call) => call.limits)).toEqual([{ timeoutSeconds: 43_200 }, { timeoutSeconds: 43_200 }]);
+      expect(e.sand.createCalls.find((call) => !call.labels["orchestra.delegation"])?.limits).toBeUndefined();
+      const firstPrompt = [...e.sand.results.keys()].find((key) => key.startsWith(`${firstDetail.childSessionId}:`))!.split(":")[1]!;
+      e.sand.feedEvents.push({
+        ...childEvent(3, thread, first.id, firstDetail.childSessionId!, "request.opened", firstPrompt), requestId: "child-req", requestKind: "permission",
+      });
+      await e.dispatch.consumeEventsOnce();
+      expect(LeadDelegationDetail.parse((await e.call("GET", `/v1/lead/delegations/${first.id}`, "alice")).body).openRequests)
+        .toMatchObject([{ requestId: "child-req", kind: "permission" }]);
+      expect(((await e.call("GET", "/v1/needs-you", "alice")).body as { items: { delegationId: string | null }[] }).items.map((card) => card.delegationId))
+        .toEqual([null, first.id]);
+
+      const { promptId: _first, ...firstEnd } = childEvent(5, thread, first.id, firstDetail.childSessionId!, "session.ended", firstPrompt);
+      const { promptId: _second, ...secondEnd } = childEvent(6, thread, second.id, secondDetail.childSessionId!, "session.ended", "");
+      e.sand.feedEvents.push(
+        { ...childEvent(4, thread, first.id, firstDetail.childSessionId!, "prompt.interrupted", firstPrompt), errorCode: "deadline" },
+        { ...firstEnd, errorCode: "deadline", status: "archived" },
+        { ...secondEnd, errorCode: "turn_limit", status: "archived" },
+      );
+      await e.dispatch.consumeEventsOnce();
+      const ended = LeadDelegationDetail.parse((await e.call("GET", `/v1/lead/delegations/${first.id}`, "alice")).body);
+      expect(ended).toMatchObject({ state: "failed", resultState: "deadline", rollupState: "skipped", openRequests: [] });
+      expect(ended.resultSummary).toContain("time limit (12 hours)");
+      const turns = LeadDelegationDetail.parse((await e.call("GET", `/v1/lead/delegations/${second.id}`, "alice")).body);
+      expect(turns).toMatchObject({ state: "failed", resultState: "turn_limit" });
+      expect(turns.resultSummary).toContain("turn limit");
+
+      e.sand.feedEvents.push({ cursor: 7, sessionId: thread.sessionId!, promptId: "sand-prompt-9", type: "prompt.done", labels, at: at(7) });
+      await e.dispatch.consumeEventsOnce();
+      view = LeadThread.parse((await e.call("GET", `/v1/lead/threads/${thread.id}`, "alice")).body);
+      expect(view.openRequests).toEqual([]);
+      expect((await e.call("GET", "/v1/needs-you", "alice")).body).toEqual({ items: [] });
+    } finally {
+      await e.close();
+    }
+  });
+
   test("shares lead threads with project members while keeping contributions owner-only", async () => {
     const e = await environment();
     try {
@@ -275,10 +340,12 @@ describe("project leads", () => {
   test("the role prompt names the agent tools only when the relay is configured", () => {
     const withTools = leadRolePrompt({ projectName: "P", repos: ["acme/api"], tools: true });
     expect(withTools).toContain("lead_delegate");
+    expect(withTools).toContain("memory_list");
     expect(withTools).not.toContain("no Orchestra tools");
     const without = leadRolePrompt({ projectName: "P", repos: [], tools: false });
     expect(without).toContain("no Orchestra tools");
     expect(without).not.toContain("lead_delegate");
+    expect(without).not.toContain("memory_list");
     expect(without).toContain("(none bound)");
   });
 
