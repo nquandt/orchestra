@@ -1,11 +1,11 @@
 // The 5.1.0 export-then-drop step (archive.ts): the rows go to the archive first, the count is checked, the step runs
-// once. On SQLite and, with ORCHESTRA_TEST_POSTGRES, on PostgreSQL too.
+// once.
 import { describe, expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { archiveName, DROPPED_TABLES, dropTable, dropUnusedTables, FolderArchive, migrationId, type ArchiveSink } from "../src/archive.ts";
-import { PostgresDb, SqliteDb, type Db } from "../src/db.ts";
+import { SqliteDb, type Db } from "../src/db.ts";
 import { migrate } from "../src/schema.ts";
 
 // The 5.0.0 statements of the three tables (they are no longer in schema.ts).
@@ -55,100 +55,81 @@ class MemoryArchive implements ArchiveSink {
 }
 
 async function exists(db: Db, table: string): Promise<boolean> {
-  return db.dialect === "sqlite"
-    ? (await db.get("SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?", table)) !== null
-    : (await db.get("SELECT table_name FROM information_schema.tables WHERE table_schema = current_schema() AND table_name = ?", table)) !== null;
+  return (await db.get("SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?", table)) !== null;
 }
 
-const engines: [string, (() => Promise<Db>) | null][] = [
-  ["sqlite", async () => SqliteDb.open(":memory:")],
-  [
-    "postgres",
-    process.env.ORCHESTRA_TEST_POSTGRES
-      ? async () => {
-          const db = PostgresDb.open(process.env.ORCHESTRA_TEST_POSTGRES!);
-          for (const table of [...DROPPED_TABLES, "migrations"]) await db.exec(`DROP TABLE IF EXISTS ${table}`);
-          return db;
-        }
-      : null,
-  ],
-];
-
-for (const [engine, open] of engines) {
-  describe.skipIf(!open)(`export then drop (${engine})`, () => {
-    test("exports each table's rows as JSON lines, checks the count, drops the table and records the step", async () => {
-      const db = await open!();
-      await oldStore(db);
-      const archive = new MemoryArchive();
-      const results = await dropUnusedTables(db, archive, { now: () => new Date("2026-12-05T00:00:00.000Z") });
-      expect(results.map((r) => [r.table, r.outcome, r.rows])).toEqual([
-        ["agent_intents", "dropped", 3],
-        ["lead_intents", "dropped", 0],
-        ["lead_item_receipts", "dropped", 1],
-      ]);
-      // One blob for each table and version; the empty table has an empty blob.
-      expect([...archive.blobs.keys()].sort()).toEqual(["5.1.0/agent_intents.jsonl", "5.1.0/lead_intents.jsonl", "5.1.0/lead_item_receipts.jsonl"]);
-      const lines = archive.blobs.get(archiveName("agent_intents"))!.trim().split("\n").map((line) => JSON.parse(line));
-      expect(lines.map((row) => row.client_id).sort()).toEqual(["c1", "c2", "c3"]);
-      expect(lines[0]).toMatchObject({ session_id: "s1", project_id: "p1", operation: "comment" });
-      expect(archive.blobs.get(archiveName("lead_intents"))).toBe("");
-      for (const table of DROPPED_TABLES) expect(await exists(db, table)).toBe(false);
-      const step = await db.get<{ details: string; applied_at: string }>("SELECT details, applied_at FROM migrations WHERE id = ?", migrationId("agent_intents"));
-      expect(JSON.parse(step!.details)).toEqual({ table: "agent_intents", rows: 3, archive: "memory://archive/5.1.0/agent_intents.jsonl" });
-      expect(step!.applied_at).toBe("2026-12-05T00:00:00.000Z");
-      await db.close();
-    });
-
-    test("runs once: a second run, and a later start (migrate again), change nothing", async () => {
-      const db = await open!();
-      await oldStore(db);
-      const archive = new MemoryArchive();
-      await dropUnusedTables(db, archive);
-      expect(archive.puts).toBe(3);
-      await migrate(db);
-      expect((await dropUnusedTables(db, archive)).map((r) => r.outcome)).toEqual(["done", "done", "done"]);
-      expect(archive.puts).toBe(3);
-      // The schema of 5.1.0 does not make the tables again.
-      for (const table of DROPPED_TABLES) expect(await exists(db, table)).toBe(false);
-      await db.close();
-    });
-
-    test("a wrong count keeps the table and records nothing; the next run exports again", async () => {
-      const db = await open!();
-      await oldStore(db);
-      await expect(dropTable(db, new MemoryArchive(true), "agent_intents")).rejects.toThrow("2 lines, not 3 rows; the table is kept");
-      expect(await exists(db, "agent_intents")).toBe(true);
-      expect((await db.get<{ n: number }>("SELECT COUNT(*) AS n FROM agent_intents"))!.n).toBe(3);
-      expect(await db.get("SELECT id FROM migrations WHERE id = ?", migrationId("agent_intents"))).toBeNull();
-      // An archive that fails to write: the same.
-      const failing: ArchiveSink = { where: "x", put: async () => { throw new Error("network"); }, get: async () => null };
-      await expect(dropTable(db, failing, "agent_intents")).rejects.toThrow("network");
-      expect(await exists(db, "agent_intents")).toBe(true);
-      const archive = new MemoryArchive();
-      expect((await dropTable(db, archive, "agent_intents")).outcome).toBe("dropped");
-      expect(await exists(db, "agent_intents")).toBe(false);
-      await db.close();
-    });
-
-    test("no archive: the tables are kept and the step is not recorded; a new store records it with no export", async () => {
-      const db = await open!();
-      await oldStore(db);
-      expect((await dropUnusedTables(db, null)).map((r) => [r.outcome, r.rows])).toEqual([["kept", 3], ["kept", 0], ["kept", 1]]);
-      for (const table of DROPPED_TABLES) expect(await exists(db, table)).toBe(true);
-      expect(await db.get("SELECT id FROM migrations")).toBeNull();
-      await db.close();
-
-      const fresh = await open!();
-      if (fresh.dialect === "postgres") for (const table of [...DROPPED_TABLES, "migrations"]) await fresh.exec(`DROP TABLE IF EXISTS ${table}`);
-      await migrate(fresh);
-      const archive = new MemoryArchive();
-      expect((await dropUnusedTables(fresh, archive)).map((r) => r.outcome)).toEqual(["absent", "absent", "absent"]);
-      expect(archive.puts).toBe(0);
-      expect((await fresh.all("SELECT id FROM migrations")).length).toBe(3);
-      await fresh.close();
-    });
+describe("export then drop", () => {
+  test("exports each table's rows as JSON lines, checks the count, drops the table and records the step", async () => {
+    const db = SqliteDb.open(":memory:");
+    await oldStore(db);
+    const archive = new MemoryArchive();
+    const results = await dropUnusedTables(db, archive, { now: () => new Date("2026-12-05T00:00:00.000Z") });
+    expect(results.map((r) => [r.table, r.outcome, r.rows])).toEqual([
+      ["agent_intents", "dropped", 3],
+      ["lead_intents", "dropped", 0],
+      ["lead_item_receipts", "dropped", 1],
+    ]);
+    // One blob for each table and version; the empty table has an empty blob.
+    expect([...archive.blobs.keys()].sort()).toEqual(["5.1.0/agent_intents.jsonl", "5.1.0/lead_intents.jsonl", "5.1.0/lead_item_receipts.jsonl"]);
+    const lines = archive.blobs.get(archiveName("agent_intents"))!.trim().split("\n").map((line) => JSON.parse(line));
+    expect(lines.map((row) => row.client_id).sort()).toEqual(["c1", "c2", "c3"]);
+    expect(lines[0]).toMatchObject({ session_id: "s1", project_id: "p1", operation: "comment" });
+    expect(archive.blobs.get(archiveName("lead_intents"))).toBe("");
+    for (const table of DROPPED_TABLES) expect(await exists(db, table)).toBe(false);
+    const step = await db.get<{ details: string; applied_at: string }>("SELECT details, applied_at FROM migrations WHERE id = ?", migrationId("agent_intents"));
+    expect(JSON.parse(step!.details)).toEqual({ table: "agent_intents", rows: 3, archive: "memory://archive/5.1.0/agent_intents.jsonl" });
+    expect(step!.applied_at).toBe("2026-12-05T00:00:00.000Z");
+    await db.close();
   });
-}
+
+  test("runs once: a second run, and a later start (migrate again), change nothing", async () => {
+    const db = SqliteDb.open(":memory:");
+    await oldStore(db);
+    const archive = new MemoryArchive();
+    await dropUnusedTables(db, archive);
+    expect(archive.puts).toBe(3);
+    await migrate(db);
+    expect((await dropUnusedTables(db, archive)).map((r) => r.outcome)).toEqual(["done", "done", "done"]);
+    expect(archive.puts).toBe(3);
+    // The schema of 5.1.0 does not make the tables again.
+    for (const table of DROPPED_TABLES) expect(await exists(db, table)).toBe(false);
+    await db.close();
+  });
+
+  test("a wrong count keeps the table and records nothing; the next run exports again", async () => {
+    const db = SqliteDb.open(":memory:");
+    await oldStore(db);
+    await expect(dropTable(db, new MemoryArchive(true), "agent_intents")).rejects.toThrow("2 lines, not 3 rows; the table is kept");
+    expect(await exists(db, "agent_intents")).toBe(true);
+    expect((await db.get<{ n: number }>("SELECT COUNT(*) AS n FROM agent_intents"))!.n).toBe(3);
+    expect(await db.get("SELECT id FROM migrations WHERE id = ?", migrationId("agent_intents"))).toBeNull();
+    // An archive that fails to write: the same.
+    const failing: ArchiveSink = { where: "x", put: async () => { throw new Error("network"); }, get: async () => null };
+    await expect(dropTable(db, failing, "agent_intents")).rejects.toThrow("network");
+    expect(await exists(db, "agent_intents")).toBe(true);
+    const archive = new MemoryArchive();
+    expect((await dropTable(db, archive, "agent_intents")).outcome).toBe("dropped");
+    expect(await exists(db, "agent_intents")).toBe(false);
+    await db.close();
+  });
+
+  test("no archive: the tables are kept and the step is not recorded; a new store records it with no export", async () => {
+    const db = SqliteDb.open(":memory:");
+    await oldStore(db);
+    expect((await dropUnusedTables(db, null)).map((r) => [r.outcome, r.rows])).toEqual([["kept", 3], ["kept", 0], ["kept", 1]]);
+    for (const table of DROPPED_TABLES) expect(await exists(db, table)).toBe(true);
+    expect(await db.get("SELECT id FROM migrations")).toBeNull();
+    await db.close();
+
+    const fresh = SqliteDb.open(":memory:");
+    await migrate(fresh);
+    const archive = new MemoryArchive();
+    expect((await dropUnusedTables(fresh, archive)).map((r) => r.outcome)).toEqual(["absent", "absent", "absent"]);
+    expect(archive.puts).toBe(0);
+    expect((await fresh.all("SELECT id FROM migrations")).length).toBe(3);
+    await fresh.close();
+  });
+});
 
 test("the folder archive writes one file for each table and version", async () => {
   const dir = mkdtempSync(join(tmpdir(), "orchestra-archive-"));

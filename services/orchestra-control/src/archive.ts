@@ -8,7 +8,7 @@
  *    transaction: a failed export, a wrong count or a failed write keeps the table, and the step runs again later.
  *
  * The archive is the storage account of the store's copy (container "archive", blob `<version>/<table>.jsonl`), or a
- * folder for a local SQLite file. With no archive (a memory database, or PostgreSQL with no storage account), the table
+ * folder for a local SQLite file. With no archive (a memory database), the table
  * is kept and the step is not recorded.
  *
  * Rollback: the image of the version before (5.0.0) makes the dropped tables again, empty (its CREATE TABLE IF NOT
@@ -45,11 +45,8 @@ export interface DropResult {
 export const migrationId = (table: string, version = DROP_VERSION) => `${version}:drop:${table}`;
 export const archiveName = (table: string, version = DROP_VERSION) => `${version}/${table}.jsonl`;
 
-async function tableExists(tx: Tx, dialect: Db["dialect"], table: string): Promise<boolean> {
-  const row = dialect === "sqlite"
-    ? await tx.get("SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?", table)
-    : await tx.get("SELECT table_name FROM information_schema.tables WHERE table_schema = current_schema() AND table_name = ?", table);
-  return row !== null;
+async function tableExists(tx: Tx, table: string): Promise<boolean> {
+  return (await tx.get("SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?", table)) !== null;
 }
 
 const countLines = (text: string) => text.split("\n").filter((line) => line.length > 0).length;
@@ -64,7 +61,7 @@ export async function dropTable(db: Db, sink: ArchiveSink | null, table: string,
     if (await tx.get("SELECT id FROM migrations WHERE id = ?", id)) return { table, outcome: "done", rows: 0, name: null };
     const record = (details: Record<string, unknown>) =>
       tx.run("INSERT INTO migrations (id, applied_at, details) VALUES (?, ?, ?)", id, now().toISOString(), JSON.stringify(details));
-    if (!(await tableExists(tx, db.dialect, table))) {
+    if (!(await tableExists(tx, table))) {
       await record({ table, rows: 0, archive: null });
       return { table, outcome: "absent", rows: 0, name: null };
     }

@@ -26,7 +26,7 @@ interface PullRequestRow {
   url: string;
   head: string | null;
   base: string | null;
-  draft: number | string | boolean | null;
+  draft: number | null;
 }
 
 export function isPullRequestEvent(event: ServiceEvent): boolean {
@@ -74,7 +74,7 @@ export async function applyPullRequestEvent(tx: Tx, event: ServiceEvent): Promis
 }
 
 function view(row: PullRequestRow): SessionPullRequest {
-  const draft = row.draft === null ? null : Number(row.draft) === 1 || row.draft === true;
+  const draft = row.draft === null ? null : row.draft === 1;
   return { url: row.url, repository: row.repository, number: Number(row.number), head: row.head, base: row.base, draft };
 }
 

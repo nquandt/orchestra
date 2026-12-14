@@ -8,7 +8,7 @@ Status: owners and members can create browser project chats with their delegated
 
 | Path | What it is |
 | --- | --- |
-| `services/orchestra-control` | The HTTP service (Bun, TypeScript). Its own database: a SQLite file (in a deploy, kept in Blob Storage by Litestream, as sand), or PostgreSQL as an option. |
+| `services/orchestra-control` | The HTTP service (Bun, TypeScript). Its own database: a SQLite file (in a deploy, kept in Blob Storage by Litestream, as sand). SQLite is the only store. |
 | `apps/orchestra-web` | The web app (Vite, React, Tailwind). The service serves the built app under `/app/`. |
 | `packages/orchestra-contract` | `@orchestra/orchestra-contract`: the zod schemas and types used by the service, web app, and project-session builder. |
 | `packages/repo-key` | `@orchestra/repo-key`: repository-key normalization for project bindings (the same rules as Sand's copy). |
@@ -276,9 +276,9 @@ A table is dropped only by a numbered step that first exports its rows (`service
 
 5.1.0 drops `agent_intents`, `lead_intents` and `lead_item_receipts` (unused since the intent channel was removed). The archive:
 
-- A deploy with the default store: the container `archive` of the store's storage account (`<prefix>st<hash>` in `rg-orchestra`), one blob per table and version: `5.1.0/agent_intents.jsonl`, `5.1.0/lead_intents.jsonl`, `5.1.0/lead_item_receipts.jsonl`. The deploy makes the container (`ORCHESTRA_ARCHIVE_CONTAINER`, default `archive`); the service identity writes with its "Storage Blob Data Contributor" role.
+- A deploy: the container `archive` of the store's storage account (`<prefix>st<hash>` in `rg-orchestra`), one blob per table and version: `5.1.0/agent_intents.jsonl`, `5.1.0/lead_intents.jsonl`, `5.1.0/lead_item_receipts.jsonl`. The deploy makes the container (`ORCHESTRA_ARCHIVE_CONTAINER`, default `archive`); the service identity writes with its "Storage Blob Data Contributor" role.
 - A local SQLite file without a replica: the folder `archive/` next to the file, or `ORCHESTRA_ARCHIVE_DIR`.
-- A memory database, or PostgreSQL with no storage account: no archive; the tables are kept and a log line says so.
+- A memory database: no archive; the tables are kept and a log line says so.
 
 The log at start says what was done: `orchestra-control: table <name>: <n> rows exported to <address>, then dropped`.
 
@@ -305,7 +305,7 @@ Or build the web app (`cd apps/orchestra-web && bun run build`): the service the
 
 Without `ORCHESTRA_SAND_URL` the local service has projects, members, repositories (not checked: `verified` is false) and work items. It cannot start a dispatch or a lead thread (`503 unavailable`), and the item page says that there is no Sand connection. With the dev sign-in, the web app makes a project "Orchestra demo" when the person has no project, and shows demo sessions of that project from an in-memory Sand (`apps/orchestra-web/src/dev-sand.ts`) on the **Sessions** tab. The dispatch and lead tests use a fake Sand (`services/orchestra-control/test/relay-fixture.ts`).
 
-Tests: `bun test` (all), or one folder, for example `bun test services/orchestra-control`. `test/boot.test.ts` starts the service as the image does (production settings, Entra sign-in, a SQLite file) and checks the health, the version, the web app, the wake ping and the export step. `services/orchestra-control/test/handoff.test.ts` runs the default deploy store (the handoff with a substitute lease and blob store). The store tests run on SQLite; with `ORCHESTRA_TEST_POSTGRES=postgres://user:password@host:port/database` they run on PostgreSQL too (they drop and make the Orchestra tables in that database, so use a throwaway one).
+Tests: `bun test` (all), or one folder, for example `bun test services/orchestra-control`. `test/boot.test.ts` starts the service as the image does (production settings, Entra sign-in, a SQLite file) and checks the health, the version, the web app, the wake ping and the export step. `services/orchestra-control/test/handoff.test.ts` runs the deploy store (the handoff with a substitute lease and blob store). The store tests run on SQLite. `services/orchestra-control/test/sqlite-existing.test.ts` opens a store that the code before the PostgreSQL removal made (`test/fixtures/store-before-postgres-removal.sql`) and checks that its tables, indexes and rows do not change.
 
 ## The boundary with Sand
 
@@ -315,16 +315,16 @@ Tests: `bun test` (all), or one folder, for example `bun test services/orchestra
 
 ## Deploy
 
-`scripts/deploy-orchestra.ts` follows the Sand way: one script, a profile outside the repository, plain Azure CLI steps (and two small ARM templates, so that no key goes on a command line), no jumpbox and no Bicep. It reuses the `Orchestra` app registration (it never makes one), makes a Container Apps environment, the store and the container app, deploys the image `ghcr.io/nquandt/orchestra-control:<tag>` (GHCR, public: the app pulls it with no credential), and adds the SPA redirect address. The release workflow builds the image on a GitHub-hosted runner (Docker buildx) and pushes it before the deploy, so the deploy builds nothing. When a person deploys a tag that is not in GHCR, `--build local` (the default) builds it on that machine with `docker buildx build --push` (the Dockerfile, platform and tag of the release workflow) after `docker login ghcr.io`; without Docker buildx the deploy stops and names the release workflow. `--build none` (the release workflow) never builds. The script never runs `az acr build` (an ACR Task, billed); see README, "Release and deploy". `--dry-run` prints the plan (with the container app spec) and calls nothing. The release workflow (`.github/workflows/release.yml`) runs it for a tag `v<version>` (README, "Release and deploy").
+`scripts/deploy-orchestra.ts` follows the Sand way: one script, a profile outside the repository, plain Azure CLI steps (and a small ARM template, so that no key goes on a command line), no jumpbox and no Bicep. It reuses the `Orchestra` app registration (it never makes one), makes a Container Apps environment, the store and the container app, deploys the image `ghcr.io/nquandt/orchestra-control:<tag>` (GHCR, public: the app pulls it with no credential), and adds the SPA redirect address. The release workflow builds the image on a GitHub-hosted runner (Docker buildx) and pushes it before the deploy, so the deploy builds nothing. When a person deploys a tag that is not in GHCR, `--build local` (the default) builds it on that machine with `docker buildx build --push` (the Dockerfile, platform and tag of the release workflow) after `docker login ghcr.io`; without Docker buildx the deploy stops and names the release workflow. `--build none` (the release workflow) never builds. The script never runs `az acr build` (an ACR Task, billed); see README, "Release and deploy". `--dry-run` prints the plan (with the container app spec) and calls nothing. The release workflow (`.github/workflows/release.yml`) runs it for a tag `v<version>` (README, "Release and deploy").
 
-The store is the same default as sand's control plane (`scripts/deploy-control.ts`):
+The store is the same as sand's control plane (`scripts/deploy-control.ts`). SQLite is the only store:
 
-- `--store sqlite` (the default) with `--min-replicas 0`: a SQLite file on the container's own disk (EmptyDir), that Litestream keeps in Blob Storage (container `sqlite`; the container `archive` holds the rows of dropped tables), and a service that sleeps when there are no requests. During a deploy, the old and the new revision run together; a blob lease selects the one writer (`@orchestra/handoff`): the old revision syncs and releases the lease, then the new revision restores the file and writes. A write that comes to the new revision before that waits a short time, else gets 503 with `Retry-After`. `GET /ready` (the readiness probe) is the state of the handoff. The storage account has no shared keys and no public blobs; only the service identity ("Storage Blob Data Contributor") reads it. No secret exists. A crash of the writer loses the writes after the last sync (`syncInterval`, default 1s).
-- `--store postgres --min-replicas 1` (an option, a cost for each hour): a PostgreSQL flexible server with password sign-in. The script generates the password into a Key Vault (through a temporary file, as sand's `ensureSecret`); the server gets it through a Key Vault reference in an ARM parameters file, and the container app through a Key Vault secret reference. The password is never printed, never an argument, never in the profile. Microsoft Entra sign-in for PostgreSQL (no password at all) is a possible later step.
+- `--store sqlite` (the default and the only value) with `--min-replicas 0`: a SQLite file on the container's own disk (EmptyDir), that Litestream keeps in Blob Storage (container `sqlite`; the container `archive` holds the rows of dropped tables), and a service that sleeps when there are no requests. During a deploy, the old and the new revision run together; a blob lease selects the one writer (`@orchestra/handoff`): the old revision syncs and releases the lease, then the new revision restores the file and writes. A write that comes to the new revision before that waits a short time, else gets 503 with `Retry-After`. `GET /ready` (the readiness probe) is the state of the handoff. The storage account has no shared keys and no public blobs; only the service identity ("Storage Blob Data Contributor") reads it. No secret exists. A crash of the writer loses the writes after the last sync (`syncInterval`, default 1s).
+- The PostgreSQL store is removed (CHANGELOG.md, "Remove: the PostgreSQL store"). `--store postgres`, the profile field `store: "postgres"`, `--db-sku` and the profile field `dbSku` stop the deploy with "PostgreSQL is no longer supported; Orchestra uses SQLite with Litestream.". The service does not start when `ORCHESTRA_DB_HOST`, `ORCHESTRA_DB_PORT`, `ORCHESTRA_DB_USER`, `ORCHESTRA_DB_PASSWORD` or `ORCHESTRA_DB_NAME` is set, so that a PostgreSQL deployment does not start on an empty SQLite file. There is no migration tool.
 
 Secrets: none on a command line, in a variable, in the output or in the profile. The shared key of the Log Analytics workspace stays in the ARM template of the environment (`listKeys`).
 
-TODO (private networking): the PostgreSQL option allows all Azure services (firewall rule 0.0.0.0) with TLS and the password, and the storage account takes requests from the internet with an Entra token only. A later slice puts the environment in a virtual network with private endpoints for the server and the storage account.
+TODO (private networking): the storage account takes requests from the internet with an Entra token only. A later slice puts the environment in a virtual network with a private endpoint for the storage account.
 
 A profile (all fields; `subscription`, `resourceGroup`, `entraApiClientId` and `allowedUsers` are required; there is no Azure registry):
 
@@ -348,13 +348,12 @@ A profile (all fields; `subscription`, `resourceGroup`, `entraApiClientId` and `
     "relayCaller": "<optional> <client ID of Sand's managed identity>"
   },
   "syncInterval": "1s",
-  "dbSku": "<postgres only> Standard_B1ms",
   "minReplicas": 0,
   "imageTag": "<default: the git short SHA>"
 }
 ```
 
-One replica at most (max replicas 1; `minReplicas` is 0 or 1): the store serializes its writes in one process (the mutex in `db.ts`), which fits the one SQLite writer of the default store.
+One replica at most (max replicas 1; `minReplicas` is 0 or 1): the store serializes its writes in one process (the mutex in `db.ts`), which fits the one SQLite writer.
 
 ## Project leads
 
