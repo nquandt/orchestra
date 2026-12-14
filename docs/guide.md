@@ -80,11 +80,12 @@ Optional, for the agent tools (the lead delegates, agents add comments and work 
    the session. Select **Answer in Sand** and answer it in Sand. (Sand 0.33.0 or later. With an older Sand, look at the
    session in Sand.)
 8. When the agent is done, the item moves to **In review**. The item page and the card on the **Work** board show the
-   Sand session and, for each repository, a **Pull requests** link. On GitHub, the link shows the pull requests from
-   branches that start with `orchestra/<work item id>/`. On Azure DevOps, it shows all the pull requests of the
-   repository: find the branch with that prefix. (Sand does not tell Orchestra the pull request of a session.) Review
-   the pull request. Then select **Done (on production)** when the change is on production, or **Return** to send the
-   item back to **Ready**.
+   Sand session and a link to each pull request that the session opened (Sand: the release after 0.35.0). When Orchestra
+   knows no pull request (an older Sand, or a pull request that the agent did not open through Sand), they show a
+   **Pull requests** link for each repository. On GitHub, this link shows the pull requests from branches that start
+   with `orchestra/<work item id>/`. On Azure DevOps, it shows all the pull requests of the repository: find the branch
+   with that prefix. Review the pull request. Then select **Done (on production)** when the change is on production, or
+   **Return** to send the item back to **Ready**.
 
 ## 7. When a session stops
 

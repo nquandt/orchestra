@@ -91,7 +91,7 @@ export const AGENT_TOOLS = [
   { name: "lead_steer", kinds: LEAD, write: true, args: LeadSteerToolArgs,
     description: "Send a follow-up prompt to a running child of this thread." },
   { name: "lead_delegation_get", kinds: LEAD, write: false, args: LeadDelegationGetToolArgs,
-    description: "Read a delegation of this thread: its state, result summary and brief." },
+    description: "Read a delegation of this thread: its state, result summary, brief and the pull requests that it opened." },
   { name: "thread_rename", kinds: LEAD, write: true, args: ThreadRenameToolArgs,
     description: "Rename this lead thread." },
 ] as const satisfies readonly AgentToolDefinition[];

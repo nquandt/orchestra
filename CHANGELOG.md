@@ -14,6 +14,17 @@ Orchestra releases on a tag `v<version>`, the version in the root `package.json`
   pull requests from branches with that prefix (GitHub: search `head:<prefix>`; Azure DevOps: the pull request list).
   Sand 0.35.0 does not report the pull request or the branch of a session, so Orchestra cannot show the pull request
   itself. A submission from 5.5.0 and earlier has `branch: null` and shows only the session.
+- Work: the pull requests that a Sand session opened (Sand: the release after 0.35.0; Sand 0.32.0 or later stays the
+  need). Orchestra reads the event feed with `include=requests,pull_requests` and keeps each row
+  `pull_request.opened` (table `session_pull_requests`, one row for each session, repository and number). When it
+  polls a dispatch session, it also reads `session.pullRequests` of `GET /v1/sessions/<id>`. It keeps an entry only
+  with an `https:` address. The submission of a work item has `pullRequests: [{ url, repository, number, head, base,
+  draft }]`; the dispatch of an item, a lead thread child, `GET /v1/lead/delegations/{did}` and the lead tool
+  `lead_delegation_get` have `pullRequests`; a **Review overdue** card (`timed_out`, `review`) of `GET /v1/needs-you`
+  has the `submission` of its item. The item page, the **In review** card, the **Review overdue** card of **Needs
+  you** and the child card of a lead thread show a link to each pull request. The links of the branch rule show only
+  when no pull request is known (an older Sand, or a pull request that the session did not open through the Sand
+  relay). `GET /v1/version` keeps `requires.sand` `>=0.32.0`.
 - Docs: `docs/guide.md` wraps the `/healthz` line at 120 characters.
 
 ## 5.5.0

@@ -38,7 +38,7 @@ export function isRequestEvent(event: ServiceEvent): boolean {
 }
 
 /** The Orchestra record of a session, from its labels: the delegation, the thread, or the dispatch. */
-function refOf(event: ServiceEvent): { kind: RequestRefKind; id: string } | null {
+export function refOf(event: ServiceEvent): { kind: RequestRefKind; id: string } | null {
   const labels = event.labels ?? {};
   if (labels["orchestra.delegation"]) return { kind: "delegation", id: labels["orchestra.delegation"] };
   if (labels["orchestra.thread"]) return { kind: "thread", id: labels["orchestra.thread"] };

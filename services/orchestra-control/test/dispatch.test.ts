@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { CreateSandSessionInput, RepositoryCheck, SandApi, SandPromptState, SandSessionState, SandTranscriptItem, ServiceEvent } from "../src/sand.ts";
-import { HttpSandApi, SandApiError } from "../src/sand.ts";
+import { HttpSandApi, safePullRequestUrl, SandApiError } from "../src/sand.ts";
 import { SqliteDb } from "../src/db.ts";
 import { migrate } from "../src/schema.ts";
 import { DispatchStore } from "../src/dispatch.ts";
@@ -361,14 +361,14 @@ describe("dispatch on Sand (SQLite)", () => {
 
     const branch = { prefix: `orchestra/${item.id}/`, repositories: ["acme/first", "dev.azure.com/acme/Platform/api"] };
     const submitted = await e.work.get(e.owner, e.project.id, item.id);
-    expect(submitted.submission).toEqual({ kind: "report", ref: active.sessionId!, submittedAt: new Date(START).toISOString(), branch });
+    expect(submitted.submission).toEqual({ kind: "report", ref: active.sessionId!, submittedAt: new Date(START).toISOString(), branch, pullRequests: [] });
     const listed = (await e.work.list(e.owner, e.project.id)).find((entry) => entry.id === item.id);
     expect(listed?.submission).toEqual(submitted.submission);
 
     // A submission from 5.5.0 and earlier has no branch row: it still reads, with branch null.
     const old = await e.readyItem("Old submission");
     await e.db.exec(`INSERT INTO work_submissions (item_id, output_kind, output_ref, submitted_at) VALUES ('${old.id}', 'report', 'ses_old', '${new Date(START).toISOString()}')`);
-    expect((await e.work.get(e.owner, e.project.id, old.id)).submission).toEqual({ kind: "report", ref: "ses_old", submittedAt: new Date(START).toISOString(), branch: null });
+    expect((await e.work.get(e.owner, e.project.id, old.id)).submission).toEqual({ kind: "report", ref: "ses_old", submittedAt: new Date(START).toISOString(), branch: null, pullRequests: [] });
     expect((await e.work.list(e.owner, e.project.id)).find((entry) => entry.id === old.id)?.submission?.branch).toBeNull();
     await e.db.close();
   });
@@ -623,6 +623,85 @@ describe("dispatch on Sand (SQLite)", () => {
     expect(await e.dispatch.needsYou(e.owner)).toEqual([]);
   });
 
+  test("pull request rows reach the submission, the list, the dispatch and the review card; other rows change nothing", async () => {
+    const e = await environment();
+    await e.store.addProjectRepo(e.owner, e.project.id, { repo: "acme/api" });
+    const item = await e.readyItem("Open a pull request");
+    const active = await e.dispatch.start(e.owner, e.project.id, item.id);
+    const opened = (cursor: number, pullRequest: unknown, labels: Record<string, string> = { "orchestra.dispatch": active.id }): ServiceEvent => ({
+      cursor, sessionId: active.sessionId!, type: "pull_request.opened", labels, at: new Date(START + cursor).toISOString(), pullRequest,
+    });
+    const github = {
+      host: "github.com", repository: "acme/api", number: 7, url: "https://github.com/acme/api/pull/7",
+      head: `orchestra/${item.id}/fix`, base: "main", draft: true, sandboxId: "sbx-1",
+    };
+    e.sand.feedEvents.push(
+      // A field that Orchestra does not know (on the row and in the pull request) is ignored.
+      { ...opened(1, { ...github, reviewers: ["octo"] }), ...{ later: "field" } } as ServiceEvent,
+      // The same pull request again: a null value does not replace a known value.
+      opened(2, { ...github, head: null, base: null, draft: false }),
+      // Not https, a script address, a missing number: Orchestra keeps nothing.
+      opened(3, { ...github, number: 8, url: "http://github.com/acme/api/pull/8" }),
+      opened(4, { ...github, number: 9, url: "javascript:alert(1)" }),
+      opened(5, { ...github, number: undefined }),
+      // A row of a session that is not of Orchestra, and a row type that Orchestra does not know.
+      opened(6, { ...github, number: 10, url: "https://github.com/acme/api/pull/10" }, {}),
+      { ...dispatchEvent(active, 7, "prompt.started"), type: "pull_request.merged" as ServiceEvent["type"] },
+      dispatchEvent(active, 8, "prompt.done"),
+      // A pull request of an Azure DevOps repository, after the end of the prompt (the feed order can differ).
+      opened(9, {
+        host: "dev.azure.com", repository: "dev.azure.com/acme/Platform/api", number: 31,
+        url: "https://dev.azure.com/acme/Platform/_git/api/pullrequest/31", head: null, base: null, draft: null, sandboxId: "sbx-1",
+      }),
+    );
+    await e.dispatch.consumeEventsOnce();
+    await e.dispatch.consumeEventsOnce();
+    expect(e.sand.eventCalls.at(-1)?.after).toBe(9);
+
+    const pullRequests = [
+      { url: github.url, repository: "acme/api", number: 7, head: `orchestra/${item.id}/fix`, base: "main", draft: false },
+      { url: "https://dev.azure.com/acme/Platform/_git/api/pullrequest/31", repository: "dev.azure.com/acme/Platform/api", number: 31, head: null, base: null, draft: null },
+    ];
+    const submitted = await e.work.get(e.owner, e.project.id, item.id);
+    expect(submitted.state).toBe("in_review");
+    expect(submitted.submission?.pullRequests).toEqual(pullRequests);
+    // The branch rule stays in the submission: the web app uses it only when no pull request is known.
+    expect(submitted.submission?.branch).toEqual({ prefix: `orchestra/${item.id}/`, repositories: ["acme/api"] });
+    expect((await e.work.list(e.owner, e.project.id)).find((entry) => entry.id === item.id)?.submission?.pullRequests).toEqual(pullRequests);
+    expect((await e.dispatch.getForItem(e.owner, e.project.id, item.id))?.pullRequests).toEqual(pullRequests);
+
+    // The review is overdue: the Needs you card has the submission with the pull requests.
+    e.advance(24 * 60 * 60_000 + 1);
+    await e.work.sweep();
+    expect((await e.work.needsYou(e.owner)).find((card) => card.kind === "timed_out")).toMatchObject({
+      kind: "timed_out", reason: "review", itemId: item.id, submission: { ref: active.sessionId, pullRequests },
+    });
+    await e.db.close();
+  });
+
+  test("the session snapshot of a poll also gives the pull requests (an older Sand gives none)", async () => {
+    const e = await environment();
+    const item = await e.readyItem("Polled pull request");
+    const active = await e.dispatch.start(e.owner, e.project.id, item.id);
+    e.sand.setOutcome(active.sessionId!, "done");
+    e.sand.outcomes.get(active.sessionId!)!.session.pullRequests = [{
+      host: "github.com", repository: "acme/api", number: 3, url: "https://github.com/acme/api/pull/3", head: "orchestra/x/y", base: "main",
+      draft: null, createdAt: new Date(START).toISOString(),
+    }];
+    expect(await e.dispatch.reconcile()).toBe(true);
+    expect((await e.work.get(e.owner, e.project.id, item.id)).submission?.pullRequests).toEqual([
+      { url: "https://github.com/acme/api/pull/3", repository: "acme/api", number: 3, head: "orchestra/x/y", base: "main", draft: null },
+    ]);
+
+    // Sand 0.35.0 and older: no pullRequests in the snapshot, and no feed row. The submission has none.
+    const older = await e.readyItem("Older Sand");
+    const olderRun = await e.dispatch.start(e.owner, e.project.id, older.id);
+    e.sand.setOutcome(olderRun.sessionId!, "done");
+    expect(await e.dispatch.reconcile()).toBe(true);
+    expect((await e.work.get(e.owner, e.project.id, older.id)).submission).toMatchObject({ ref: olderRun.sessionId, pullRequests: [] });
+    await e.db.close();
+  });
+
   test("a Sand session limit holds the dispatch with the reason and gives a card", async () => {
     const e = await environment();
     const first = await e.readyItem("Long task");
@@ -868,8 +947,9 @@ describe("dispatch on Sand (SQLite)", () => {
     expect(new URL(requests[5]!.url).searchParams.get("after")).toBe("12");
     expect(new URL(requests[5]!.url).searchParams.get("label")).toBe("orchestra.dispatch=dispatch-1");
     expect(new URL(requests[5]!.url).searchParams.get("wait")).toBe("7");
-    // The request rows (Sand 0.33.0 or later); Sand 0.32.0 ignores the parameter.
-    expect(new URL(requests[5]!.url).searchParams.get("include")).toBe("requests");
+    // The request rows (Sand 0.33.0 or later) and the pull request rows (Sand: the release after 0.35.0). An older Sand
+    // ignores a value that it does not know; Sand 0.32.0 ignores the parameter.
+    expect(new URL(requests[5]!.url).searchParams.get("include")).toBe("requests,pull_requests");
     expect(requests[6]?.onBehalfOf).toBeNull();
     expect(new URL(requests[6]!.url).searchParams.has("label")).toBe(false);
     expect(requests[7]?.onBehalfOf).toBeNull();
@@ -911,5 +991,49 @@ describe("dispatch on Sand (SQLite)", () => {
     await e.dispatch.consumeEventsOnce();
     expect((await (await call("POST", `${startPath}/resume`, {})).json() as { state: string }).state).toBe("active");
     expect((await (await call("POST", `${startPath}/cancel`, {})).json() as { result: string }).result).toBe("cancelled");
+  });
+});
+
+describe("the pull requests of a Sand session", () => {
+  test("the session snapshot gives the valid pull requests; an older Sand gives none", async () => {
+    let session: Record<string, unknown> = { status: "running" };
+    const api = new HttpSandApi({
+      baseUrl: "https://sand.example.test",
+      tokenProvider: { getToken: async () => "test-token" },
+      fetch: async () => Response.json({ session }),
+    });
+    // Sand 0.35.0 and older: no `pullRequests`.
+    expect(await api.getSessionState("person-1", "session-1")).toEqual({ status: "running" });
+
+    const valid = {
+      host: "github.com", repository: "acme/api", number: 7, url: "https://github.com/acme/api/pull/7", head: "orchestra/x/fix",
+      base: "main", draft: true, sandboxId: "sbx-1", createdAt: "2026-12-14T10:00:00.000Z", updatedAt: "2026-12-14T10:00:00.000Z",
+      later: "field",
+    };
+    session = {
+      status: "running",
+      pullRequests: [
+        valid,
+        { ...valid, number: 8, url: "http://github.com/acme/api/pull/8" },
+        { ...valid, number: 9, url: "https://user:secret@github.com/acme/api/pull/9" },
+        { ...valid, number: 0 },
+        { ...valid, repository: "" },
+        "not an object",
+      ],
+    };
+    expect(await api.getSessionState("person-1", "session-1")).toEqual({
+      status: "running",
+      pullRequests: [{
+        host: "github.com", repository: "acme/api", number: 7, url: "https://github.com/acme/api/pull/7", head: "orchestra/x/fix",
+        base: "main", draft: true, createdAt: "2026-12-14T10:00:00.000Z",
+      }],
+    });
+  });
+
+  test("only an https address with no user name or password can be a link", () => {
+    expect(safePullRequestUrl("https://github.com/acme/api/pull/7")).toBe("https://github.com/acme/api/pull/7");
+    for (const value of ["http://github.com/acme/api/pull/7", "javascript:alert(1)", "data:text/html,x", "https://a:b@github.com/x", "not a url", 7, null]) {
+      expect(safePullRequestUrl(value)).toBeNull();
+    }
   });
 });

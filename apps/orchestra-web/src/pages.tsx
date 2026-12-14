@@ -428,6 +428,9 @@ function NeedsYou({ api, projects }: { api: OrchestraApi; projects: Project[] | 
               The {question.kind === "lead_question" ? (question.delegationId ? "child session" : "lead") : "agent"} asks {requestKindText(question.requestKind)}.{" "}
               {sandLink ? <a className="underline underline-offset-2" href={sandLink} target="_blank" rel="noreferrer">Answer in Sand</a> : "Answer it in Sand."}
             </p>}
+            {card.kind === "timed_out" && card.submission && <div className="px-3 pb-2">
+              <SubmissionLinks submission={card.submission} sandLink={api.sandLink(card.submission.ref)} compact />
+            </div>}
           </li>;
         })}
       </ul>

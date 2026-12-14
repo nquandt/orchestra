@@ -174,6 +174,14 @@ const STATEMENTS = [
   `CREATE TABLE IF NOT EXISTS session_branches (
     session_id TEXT PRIMARY KEY, item_id TEXT NOT NULL, branch_prefix TEXT NOT NULL, repositories TEXT NOT NULL,
     created_at TEXT NOT NULL)`,
+  // The pull requests that the Sand sessions of Orchestra opened (sand-pull-requests.ts; Sand: the release after
+  // 0.35.0): from the rows `pull_request.opened` of the event feed and from the session snapshot. One row for each
+  // session, repository and number. `url` is always `https:`. `draft`: 1, 0 or NULL (not known). `ref_kind` and
+  // `ref_id`: the dispatch, thread or delegation of the session, from its labels.
+  `CREATE TABLE IF NOT EXISTS session_pull_requests (
+    session_id TEXT NOT NULL, repository TEXT NOT NULL, number INTEGER NOT NULL, host TEXT NOT NULL, url TEXT NOT NULL,
+    head TEXT, base TEXT, draft INTEGER, ref_kind TEXT, ref_id TEXT, opened_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+    PRIMARY KEY (session_id, repository, number))`,
 ];
 
 

@@ -95,7 +95,24 @@ describe("agent tools over the Sand relay", () => {
       expect(delegation).toMatchObject({ threadId: thread.id, title: "Child" });
       await e.lead.tick();
       const detail = ok(await e.tool(session, "lead_delegation_get", { delegationId: delegation.id }));
-      expect(detail).toMatchObject({ id: delegation.id, state: "running", prompt: "Child brief." });
+      expect(detail).toMatchObject({ id: delegation.id, state: "running", prompt: "Child brief.", pullRequests: [] });
+      // The child session opens a pull request (Sand: the release after 0.35.0): the lead reads it with lead_delegation_get.
+      e.sand.feedEvents.push({
+        cursor: (e.sand.feedEvents.at(-1)?.cursor ?? 0) + 1, sessionId: detail.childSessionId, type: "pull_request.opened",
+        labels: { "orchestra.project": e.project.id, "orchestra.thread": thread.id, "orchestra.delegation": delegation.id },
+        at: e.now().toISOString(),
+        pullRequest: {
+          host: "github.com", repository: "acme/api", number: 12, url: "https://github.com/acme/api/pull/12",
+          head: `orchestra/${delegation.workItemId}/child`, base: "main", draft: false, sandboxId: "sbx-child",
+        },
+      });
+      await e.dispatch.consumeEventsOnce();
+      const childPullRequests = [{
+        url: "https://github.com/acme/api/pull/12", repository: "acme/api", number: 12,
+        head: `orchestra/${delegation.workItemId}/child`, base: "main", draft: false,
+      }];
+      expect(ok(await e.tool(session, "lead_delegation_get", { delegationId: delegation.id })).pullRequests).toEqual(childPullRequests);
+      expect((await e.lead.getThread(e.owner, thread.id)).children.find((child) => child.id === delegation.id)?.pullRequests).toEqual(childPullRequests);
       const steered = ok(await e.tool(session, "lead_steer", { clientId: "steer-0001", delegationId: delegation.id, text: "Also add tests." }));
       expect(steered).toMatchObject({ delegationId: delegation.id });
       // The lead may comment on the item of its child.

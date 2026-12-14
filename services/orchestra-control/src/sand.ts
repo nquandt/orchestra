@@ -32,7 +32,9 @@ export type SandEventType =
   | "prompt.queued" | "prompt.started" | "prompt.done" | "prompt.failed" | "prompt.interrupted" | "prompt.canceled"
   | "sandbox.lost"
   // Sand 0.33.0 or later, with `include=requests`: the agent asks the person (no text, only the id and the kind).
-  | "request.opened" | "request.answered" | "request.canceled" | "request.escalated" | "session.parked";
+  | "request.opened" | "request.answered" | "request.canceled" | "request.escalated" | "session.parked"
+  // Sand: the release after 0.35.0, with `include=pull_requests`: the session opened a pull request (with `pullRequest`).
+  | "pull_request.opened";
 
 /** The end codes of a Sand session limit (Sand 0.23.0 or later): on `prompt.interrupted` and `session.ended`. */
 export const SESSION_LIMIT_CODES = ["deadline", "turn_limit"] as const;
@@ -53,6 +55,59 @@ export interface ServiceEvent {
   /** The rows `request.*` only. */
   requestId?: string;
   requestKind?: string;
+  /** The row `pull_request.opened` only. Not checked: read it with `sandPullRequest`. */
+  pullRequest?: unknown;
+}
+
+/**
+ * A pull request that a Sand session opened (Sand docs/git.md, "The pull requests of a session"): from a
+ * `pull_request.opened` row of the feed, or from `pullRequests` of `GET /v1/sessions/<id>`.
+ */
+export interface SandPullRequest {
+  host: string;
+  repository: string;
+  number: number;
+  url: string;
+  head: string | null;
+  base: string | null;
+  draft: boolean | null;
+  /** Only from the session snapshot: when the session opened it. */
+  createdAt?: string;
+}
+
+/** The address of a pull request, or null: only `https:`, with a host, and no user name or password. */
+export function safePullRequestUrl(value: unknown): string | null {
+  if (typeof value !== "string" || value.length > 2048) return null;
+  try {
+    const url = new URL(value);
+    if (url.protocol !== "https:" || !url.hostname || url.username || url.password) return null;
+    return url.href;
+  } catch {
+    return null;
+  }
+}
+
+const shortText = (value: unknown, max: number): string | null => typeof value === "string" && value.length > 0 ? value.slice(0, max) : null;
+
+/**
+ * Read one pull request from Sand, or null when a required field is missing or the address is not `https:`. Sand adds
+ * fields in a minor release, so a field that is not known is ignored.
+ */
+export function sandPullRequest(value: unknown): SandPullRequest | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const entry = value as Record<string, unknown>;
+  const url = safePullRequestUrl(entry.url);
+  const host = shortText(entry.host, 255);
+  const repository = typeof entry.repository === "string" && entry.repository.length > 0 && entry.repository.length <= 512 ? entry.repository : null;
+  const number = entry.number;
+  if (!url || !host || !repository || typeof number !== "number" || !Number.isSafeInteger(number) || number < 1) return null;
+  return {
+    host, repository, number, url,
+    head: shortText(entry.head, 255),
+    base: shortText(entry.base, 255),
+    draft: typeof entry.draft === "boolean" ? entry.draft : null,
+    ...(typeof entry.createdAt === "string" && !Number.isNaN(Date.parse(entry.createdAt)) ? { createdAt: new Date(entry.createdAt).toISOString() } : {}),
+  };
 }
 
 export interface SandEventPage {
@@ -135,6 +190,8 @@ export interface SandTranscriptItem {
 
 export interface SandSessionState {
   status: string;
+  /** The pull requests of the session (Sand: the release after 0.35.0). Absent on Sand 0.35.0 and older. */
+  pullRequests?: SandPullRequest[];
 }
 
 export interface SandPromptState {
@@ -336,10 +393,14 @@ export class HttpSandApi implements SandApi {
   }
 
   getSessionState(personId: string, sessionId: string): Promise<SandSessionState> {
-    return this.request<{ session?: { status?: unknown } }>(personId, "GET", `/v1/sessions/${encodeURIComponent(sessionId)}`)
-      .then((answer: { session?: { status?: unknown } }) => {
+    return this.request<{ session?: { status?: unknown; pullRequests?: unknown } }>(personId, "GET", `/v1/sessions/${encodeURIComponent(sessionId)}`)
+      .then((answer: { session?: { status?: unknown; pullRequests?: unknown } }) => {
         if (typeof answer.session?.status !== "string") throw new Error("Sand returned an invalid session state");
-        return { status: answer.session.status };
+        const raw = answer.session.pullRequests;
+        // An entry that is not valid is left out; the state stays usable.
+        if (!Array.isArray(raw)) return { status: answer.session.status };
+        const pullRequests = raw.map(sandPullRequest).filter((entry): entry is SandPullRequest => entry !== null);
+        return { status: answer.session.status, pullRequests };
       });
   }
 
@@ -356,8 +417,10 @@ export class HttpSandApi implements SandApi {
   }
 
   async events(after: number, label: string, wait: number): Promise<SandEventPage> {
-    // `include=requests` gives the request rows (Sand 0.33.0 or later). Sand 0.32.0 ignores the parameter.
-    const query = new URLSearchParams({ after: String(after), wait: String(wait), include: "requests" });
+    // `include=requests` gives the request rows (Sand 0.33.0 or later); `include=pull_requests` gives the rows
+    // `pull_request.opened` (Sand: the release after 0.35.0). An older Sand ignores a value that it does not know, and
+    // Sand 0.32.0 ignores the parameter.
+    const query = new URLSearchParams({ after: String(after), wait: String(wait), include: "requests,pull_requests" });
     if (label) query.set("label", label);
     const page = await this.request<SandEventPage>(null, "GET", `/v1/events?${query}`);
     if (!Array.isArray(page.events) || !Number.isSafeInteger(page.cursor) || page.cursor < 0 || typeof page.more !== "boolean") {

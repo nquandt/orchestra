@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { SessionPullRequest } from "./dispatch.ts";
 
 export const WORK_STATES = ["proposed", "ready", "in_work", "in_review", "done", "cancelled"] as const;
 export const WorkState = z.enum(WORK_STATES);
@@ -17,21 +18,23 @@ export type PromoteCause = z.infer<typeof PromoteCause>;
 
 /**
  * The branch rule of the session of a submission: the Sand session policy (`push-branch`) that Orchestra sent. The
- * session can push only to branches that start with `prefix`, in `repositories` (repository keys). Sand does not report
- * the branch or the pull request of a session, thus this is the rule, not the branch.
+ * session can push only to branches that start with `prefix`, in `repositories` (repository keys). This is the rule,
+ * not the branch. The web app links to a search by this prefix only when `pullRequests` is empty.
  */
 export const WorkSubmissionBranch = z.object({ prefix: z.string(), repositories: z.array(z.string()) });
 export type WorkSubmissionBranch = z.infer<typeof WorkSubmissionBranch>;
 
 /**
  * The result of a dispatch session. `ref`: the Sand session ID. `branch`: null for a submission from 5.5.0 and earlier,
- * and for a session with no repository.
+ * and for a session with no repository. `pullRequests`: the pull requests that the session opened, oldest first (see
+ * `SessionPullRequest`); empty when Sand does not report them (Sand 0.35.0 and older) or when the session opened none.
  */
 export const WorkSubmission = z.object({
   kind: z.literal("report"),
   ref: z.string(),
   submittedAt: z.string().datetime(),
   branch: WorkSubmissionBranch.nullable().default(null),
+  pullRequests: z.array(SessionPullRequest).default([]),
 });
 export type WorkSubmission = z.infer<typeof WorkSubmission>;
 
@@ -133,7 +136,11 @@ export type WorkReturnLimit = z.infer<typeof WorkReturnLimit>;
 
 export const NeedsYouCard = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("return_limit"), projectId: z.string(), itemId: z.string(), title: z.string(), reason: z.literal("return_limit"), since: z.string().datetime() }),
-  z.object({ kind: z.literal("timed_out"), projectId: z.string(), itemId: z.string(), title: z.string(), reason: z.enum(["pickup", "review"]), since: z.string().datetime() }),
+  // `submission`: for `review`, the submission of the item (its pull requests, or its branch rule), else null.
+  z.object({
+    kind: z.literal("timed_out"), projectId: z.string(), itemId: z.string(), title: z.string(), reason: z.enum(["pickup", "review"]),
+    since: z.string().datetime(), submission: WorkSubmission.nullable().default(null),
+  }),
   z.object({ kind: z.literal("dispatch_held"), projectId: z.string(), itemId: z.string(), title: z.string(), dispatchId: z.string(), reason: z.string(), since: z.string().datetime() }),
   z.object({ kind: z.literal("sand_grant"), projectId: z.string(), itemId: z.string(), title: z.string(), dispatchId: z.string(), since: z.string().datetime() }),
   // The agent of a dispatch waits for an answer in Sand (only for the person who started the dispatch).

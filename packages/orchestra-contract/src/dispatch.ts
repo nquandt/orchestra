@@ -45,7 +45,31 @@ export const OpenSandRequest = z.object({
 });
 export type OpenSandRequest = z.infer<typeof OpenSandRequest>;
 
-export const DispatchDetail = Dispatch.extend({ runs: z.array(DispatchRun), openRequests: z.array(OpenSandRequest) });
+/**
+ * A pull request that a Sand session opened (Sand: the release after 0.35.0). Sand records it from the answer of the Git
+ * host to a create tool call through its relay, never from the text of the agent. Orchestra keeps it from the event
+ * feed (`include=pull_requests`) and from the session snapshot. `url` is always `https:`. `repository`: a repository key
+ * (`owner/name` or `dev.azure.com/<org>/<project>/<repo>`). `head`, `base` and `draft` are null when Sand does not know.
+ */
+export const SessionPullRequest = z.object({
+  url: z.string(),
+  repository: z.string(),
+  number: z.number().int().positive(),
+  head: z.string().nullable(),
+  base: z.string().nullable(),
+  draft: z.boolean().nullable(),
+});
+export type SessionPullRequest = z.infer<typeof SessionPullRequest>;
+
+/**
+ * `pullRequests`: the pull requests of the sessions of all the tries, oldest first. Empty when Sand does not report
+ * them (Sand 0.35.0 and older) or when no session opened one.
+ */
+export const DispatchDetail = Dispatch.extend({
+  runs: z.array(DispatchRun),
+  openRequests: z.array(OpenSandRequest),
+  pullRequests: z.array(SessionPullRequest).default([]),
+});
 export type DispatchDetail = z.infer<typeof DispatchDetail>;
 export const DispatchList = z.object({ items: z.array(Dispatch) });
 export type DispatchList = z.infer<typeof DispatchList>;

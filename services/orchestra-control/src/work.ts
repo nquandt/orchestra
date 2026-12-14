@@ -11,10 +11,12 @@ import {
   type WorkItemDetail,
   type WorkReturnLimit,
   type WorkState,
+  type SessionPullRequest,
   type WorkSubmission,
 } from "@orchestra/orchestra-contract";
 import { allows, sessionWorkItemTitle } from "@orchestra/orchestra-contract";
 import type { Tx, Db } from "./db.ts";
+import { pullRequestsBySession } from "./sand-pull-requests.ts";
 import { looksLikeSecret, OrchestraError, type Caller } from "./store.ts";
 
 type ItemRow = {
@@ -88,17 +90,27 @@ type SubmissionRow = {
   repositories: string | null;
 };
 
-/** The submissions with the branch rule of their session (session_branches, written at dispatch). */
+/**
+ * The submissions with the branch rule of their session (session_branches, written at dispatch). The pull requests of
+ * the session come from session_pull_requests (`submissionViews`).
+ */
 const submissionSelect = `SELECT s.item_id, s.output_kind, s.output_ref, s.submitted_at, b.branch_prefix, b.repositories
   FROM work_submissions s LEFT JOIN session_branches b ON b.session_id = s.output_ref`;
 
-function submissionView(row: SubmissionRow): WorkSubmission {
+function submissionView(row: SubmissionRow, pullRequests: SessionPullRequest[]): WorkSubmission {
   return {
     kind: row.output_kind,
     ref: row.output_ref,
     submittedAt: row.submitted_at,
     branch: row.branch_prefix === null ? null : { prefix: row.branch_prefix, repositories: JSON.parse(row.repositories ?? "[]") as string[] },
+    pullRequests,
   };
+}
+
+/** The submissions by item, each with the pull requests of its session. */
+async function submissionViews(tx: Tx, rows: readonly SubmissionRow[]): Promise<Map<string, WorkSubmission>> {
+  const pullRequests = await pullRequestsBySession(tx, rows.map((row) => row.output_ref));
+  return new Map(rows.map((row) => [row.item_id, submissionView(row, pullRequests.get(row.output_ref) ?? [])]));
 }
 
 function validText(title: string, description: string): void {
@@ -362,7 +374,7 @@ export class WorkStore {
         ...itemView(row),
         dependencies: dependencies.map((dependency) => dependency.depends_on_id),
         claim,
-        submission: submission ? submissionView(submission) : null,
+        submission: submission ? (await submissionViews(tx, [submission])).get(submission.item_id) ?? null : null,
         transitions: transitions.map((transition) => ({
           from: transition.from_state as WorkState | null,
           to: transition.to_state as WorkState,
@@ -380,9 +392,9 @@ export class WorkStore {
       const rows = state
         ? await tx.all<ItemRow>(`${itemSelect} WHERE w.project_id = ? AND w.state = ? ORDER BY w.created_at, w.id`, projectId, state)
         : await tx.all<ItemRow>(`${itemSelect} WHERE w.project_id = ? ORDER BY w.created_at, w.id`, projectId);
-      const submissions = new Map((await tx.all<SubmissionRow>(
+      const submissions = await submissionViews(tx, await tx.all<SubmissionRow>(
         `${submissionSelect} JOIN work_items w ON w.id = s.item_id WHERE w.project_id = ?`, projectId,
-      )).map((row) => [row.item_id, submissionView(row)]));
+      ));
       return rows.map((row) => ({ ...itemView(row), submission: submissions.get(row.id) ?? null }));
     });
   }
@@ -703,8 +715,14 @@ export class WorkStore {
          JOIN projects p ON p.id = w.project_id
          WHERE p.tenant_id = ? AND m.user_id = ? ORDER BY t.since, w.project_id, w.id`, caller.tenant, caller.id,
       );
+      // A review card has the submission of its item: the person opens the pull request from the card.
+      const reviewItems = timedOut.filter((row) => row.reason === "review").map((row) => row.item_id);
+      const submissions = reviewItems.length === 0 ? new Map<string, WorkSubmission>() : await submissionViews(tx, await tx.all<SubmissionRow>(
+        `${submissionSelect} WHERE s.item_id IN (${reviewItems.map(() => "?").join(", ")})`, ...reviewItems,
+      ));
       for (const row of timedOut) cards.push({
         kind: "timed_out", projectId: row.project_id, itemId: row.item_id, title: row.title, reason: row.reason, since: row.since,
+        submission: row.reason === "review" ? submissions.get(row.item_id) ?? null : null,
       });
       return cards.sort((a, b) => a.since.localeCompare(b.since) || a.projectId.localeCompare(b.projectId) || a.itemId.localeCompare(b.itemId));
     });
