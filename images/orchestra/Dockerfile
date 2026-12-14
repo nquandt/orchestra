@@ -15,7 +15,7 @@ RUN base=https://github.com/benbjohnson/litestream/releases/download/v${LITESTRE
 
 # The web app (apps/orchestra-web), served by the service under /app/.
 # One lockfile for the repository: copy the root package.json, bun.lock and each workspace package.json first.
-FROM oven/bun:1.3-slim AS web
+FROM oven/bun:1.4-slim AS web
 WORKDIR /repo
 COPY package.json bun.lock ./
 COPY packages/client-core/package.json ./packages/client-core/package.json
@@ -36,7 +36,7 @@ COPY packages/orchestra-contract/src ./packages/orchestra-contract/src
 WORKDIR /repo/apps/orchestra-web
 RUN bun run build
 
-FROM oven/bun:1.3-slim
+FROM oven/bun:1.4-slim
 # Litestream needs the certificates of the public authorities for Blob Storage.
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates && rm -rf /var/lib/apt/lists/*
 COPY --from=litestream /opt/litestream /opt/litestream
