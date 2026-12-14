@@ -56,7 +56,8 @@ Optional, for the agent tools (the lead delegates, agents add comments and work 
 - `GET <Orchestra URL>/v1/version` gives the version and `requires.sand.version`. Make sure that your Sand version
   agrees.
 - With a replicated store, the container log has the line `handoff: this instance is the writer, epoch <n>`
-  when the store is ready for writes.
+  when the store is ready for writes. At a stop of the container, the log of the old copy ends with
+  `handoff: released the lease`.
 - Open `<Orchestra URL>/app/` and sign in.
 
 ## 5. First person: one-time set-up
