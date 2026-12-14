@@ -2,7 +2,7 @@
 import { createLocalJWKSet, exportJWK, generateKeyPair, SignJWT, type JWTPayload } from "jose";
 import { DevAuth, SAND_RELAY_ROLE, SandRelayAuth } from "../src/auth.ts";
 import { createApp } from "../src/app.ts";
-import { SqliteDb } from "../src/db.ts";
+import { openTestDb } from "./test-db.ts";
 import { DispatchStore } from "../src/dispatch.ts";
 import { LeadStore } from "../src/lead.ts";
 import { migrate } from "../src/schema.ts";
@@ -102,7 +102,7 @@ export interface McpReply {
 export async function environment(options: { relay?: boolean } = {}) {
   let clock = START;
   const now = () => new Date(clock);
-  const db = SqliteDb.open(":memory:");
+  const db = openTestDb();
   await migrate(db);
   const store = new OrchestraStore(db, { now });
   const work = new WorkStore(db, { now });

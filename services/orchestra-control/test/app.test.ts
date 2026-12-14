@@ -7,12 +7,12 @@ import { createLocalJWKSet, exportJWK, generateKeyPair, SignJWT } from "jose";
 import { API_VERSION, createApp, REQUIRES, VERSION } from "../src/app.ts";
 import { AuthError, DevAuth, EntraAuth } from "../src/auth.ts";
 import { ConfigError, parseSettings, POSTGRES_UNSUPPORTED, POSTGRES_VARIABLES } from "../src/config.ts";
-import { SqliteDb } from "../src/db.ts";
+import { openTestDb } from "./test-db.ts";
 import { migrate } from "../src/schema.ts";
 import { OrchestraStore } from "../src/store.ts";
 
 async function app(webDir: string | null = null) {
-  const db = SqliteDb.open(":memory:");
+  const db = openTestDb();
   await migrate(db);
   const store = new OrchestraStore(db);
   const handle = createApp({ store, auth: new DevAuth(), webConfig: { mode: "dev" }, webDir });
@@ -129,7 +129,7 @@ describe("orchestra-control HTTP", () => {
 });
 
 async function fetchText(webDir: string, path: string) {
-  const db = SqliteDb.open(":memory:");
+  const db = openTestDb();
   await migrate(db);
   const handle = createApp({ store: new OrchestraStore(db), auth: new DevAuth(), webConfig: { mode: "dev" }, webDir });
   const response = await handle(new Request(`http://localhost${path}`));
