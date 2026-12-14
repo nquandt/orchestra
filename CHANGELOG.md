@@ -2,8 +2,44 @@
 
 Orchestra releases on a tag `v<version>`, the version in the root `package.json` (platform ADR 0008).
 
-## Unreleased
+## 5.6.0
 
+The PostgreSQL store is removed: SQLite with Litestream is the only store. A deployment with `--store postgres`, the
+profile field `store: "postgres"` or `dbSku`, or the variables `ORCHESTRA_DB_HOST`, `ORCHESTRA_DB_PORT`,
+`ORCHESTRA_DB_USER`, `ORCHESTRA_DB_PASSWORD` or `ORCHESTRA_DB_NAME` does not deploy or start, and there is no migration
+tool for its data. Also: fixes of the store handoff (a write gate, the last sync through the control socket of
+Litestream, the handover record, `ORCHESTRA_DB_ACCEPT_BEHIND`, 503 for a write after the gate), the cause
+`person_promoted`, and links to the pull requests of a Sand session. Orchestra needs Sand 0.32.0 or later, as 5.5.0.
+The pull request record needs Sand 0.36.0; it is optional. API 1. `GET /v1/version` gives `requires.sand.version`
+`>=0.32.0`.
+
+Upgrade from 5.5.0:
+
+- A deployment with the PostgreSQL store: do not deploy 5.6.0. Read the entry "Remove: the PostgreSQL store" below
+  first. A deployment with the default store (`store` unset or `sqlite`): no step.
+- At this deploy, the writer of 5.5.0 gives the writer role to 5.6.0 with the stop of 5.5.0, one last time: no write
+  gate, the old last sync and no handover record. A writer of 5.5.0 that started less than 1 second before its stop
+  can lose its writes, as before. From the next deploy, the writer of 5.6.0 uses the write gate, the new last sync and
+  the handover record.
+- The handoff result (the last sync through the control socket and the handover record) was verified with Litestream
+  0.5.18 on Azurite only, not on Azure Blob Storage. After the deploy, look in the log for `BehindHandover` and for a
+  failed last sync.
+- Do not set `ORCHESTRA_DB_ACCEPT_BEHIND` in the deploy profile.
+
+Changes:
+
+- Remove: the PostgreSQL store. SQLite with Litestream replication to Blob Storage is the only store (owner decision:
+  the platform uses SQLite only). A deployment with the default store (`store` unset or `sqlite`) is not affected: the
+  SQLite file opens with no change to its tables or rows (`services/orchestra-control/test/sqlite-existing.test.ts`).
+  The service does not start when `ORCHESTRA_DB_HOST`, `ORCHESTRA_DB_PORT`, `ORCHESTRA_DB_USER`, `ORCHESTRA_DB_PASSWORD`
+  or `ORCHESTRA_DB_NAME` is set, with "PostgreSQL is no longer supported; Orchestra uses SQLite with Litestream.", so
+  that a PostgreSQL deployment does not start on an empty SQLite file. `scripts/deploy-orchestra.ts` stops at `--store
+  postgres`, the profile field `store: "postgres"`, `--db-sku` and the profile field `dbSku`: remove them (or set
+  `store` to `sqlite`). There is no migration tool for the data of a PostgreSQL database. The deploy no longer makes the
+  Key Vault, the secret `db-password`, the PostgreSQL flexible server, its database or its firewall rule; it does not
+  delete them either: remove them by hand when no rollback needs them. The tests that ran only with
+  `ORCHESTRA_TEST_POSTGRES` are removed, and the store code has no second SQL dialect (`PostgresDb`, the `?` to `$n`
+  change, `Db.dialect`).
 - Fix: the last sync of the store handoff (docs/architecture.md, "The last sync"; a port of Sand's fix). With
   Litestream 0.5.18, a writer that gave the role away (a deploy, a request for the role) in its first second after it
   became the writer lost its writes. Litestream opens the database at its first check, 1 second after its start; a
@@ -34,7 +70,6 @@ Orchestra releases on a tag `v<version>`, the version in the root `package.json`
   log reports as behind the handover record. The deploy from 5.5.0 uses the stop of 5.5.0: a writer of 5.5.0 that
   started less than 1 second before its stop can lose its writes, as before. Rollback to 5.5.0: it ignores the table
   `handoff_position`, and its first writer removes the metadata `handover` of the lock blob (no check).
-
 - Fix: the store handoff (docs/architecture.md, "The write gate" and "A last sync that fails"; a port of Sand's fix): two
   gaps that could lose acknowledged writes at a handoff of the writer role. (1) The writer stopped `write()` but did
   not wait for a write transaction that was open: a transaction of the store (`SqliteDb.tx`, `BEGIN IMMEDIATE` held
@@ -59,7 +94,7 @@ Orchestra releases on a tag `v<version>`, the version in the root `package.json`
   pull requests from branches with that prefix (GitHub: search `head:<prefix>`; Azure DevOps: the pull request list).
   Sand 0.35.0 does not report the pull request or the branch of a session, so Orchestra cannot show the pull request
   itself. A submission from 5.5.0 and earlier has `branch: null` and shows only the session.
-- Work: the pull requests that a Sand session opened (Sand: the release after 0.35.0; Sand 0.32.0 or later stays the
+- Work: the pull requests that a Sand session opened (Sand 0.36.0; Sand 0.32.0 or later stays the
   need). Orchestra reads the event feed with `include=requests,pull_requests` and keeps each row
   `pull_request.opened` (table `session_pull_requests`, one row for each session, repository and number). When it
   polls a dispatch session, it also reads `session.pullRequests` of `GET /v1/sessions/<id>`. It keeps an entry only
@@ -71,19 +106,6 @@ Orchestra releases on a tag `v<version>`, the version in the root `package.json`
   when no pull request is known (an older Sand, or a pull request that the session did not open through the Sand
   relay). `GET /v1/version` keeps `requires.sand` `>=0.32.0`.
 - Docs: `docs/guide.md` wraps the `/healthz` line at 120 characters.
-- Remove: the PostgreSQL store. SQLite with Litestream replication to Blob Storage is the only store (owner decision:
-  the platform uses SQLite only). A deployment with the default store (`store` unset or `sqlite`) is not affected: the
-  SQLite file opens with no change to its tables or rows (`services/orchestra-control/test/sqlite-existing.test.ts`).
-  The service does not start when `ORCHESTRA_DB_HOST`, `ORCHESTRA_DB_PORT`, `ORCHESTRA_DB_USER`, `ORCHESTRA_DB_PASSWORD`
-  or `ORCHESTRA_DB_NAME` is set, with "PostgreSQL is no longer supported; Orchestra uses SQLite with Litestream.", so
-  that a PostgreSQL deployment does not start on an empty SQLite file. `scripts/deploy-orchestra.ts` stops at `--store
-  postgres`, the profile field `store: "postgres"`, `--db-sku` and the profile field `dbSku`: remove them (or set
-  `store` to `sqlite`). There is no migration tool for the data of a PostgreSQL database. The deploy no longer makes the
-  Key Vault, the secret `db-password`, the PostgreSQL flexible server, its database or its firewall rule; it does not
-  delete them either: remove them by hand when no rollback needs them. The tests that ran only with
-  `ORCHESTRA_TEST_POSTGRES` are removed, and the store code has no second SQL dialect (`PostgresDb`, the `?` to `$n`
-  change, `Db.dialect`).
-
 ## 5.5.0
 
 Sessions send a Sand session policy and route questions to the person, Orchestra shows open requests and session

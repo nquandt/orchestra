@@ -43,13 +43,14 @@ To run it locally, see `docs/architecture.md`, "Run it locally". To deploy it an
 | 5.3.x | 1 | 0.18.0 or later | 1 | not used |
 | 5.4.x | 1 | 0.18.0 or later | 1 | not used |
 | 5.5.x | 1 | 0.32.0 or later | 1 | not used |
+| 5.6.x | 1 | 0.32.0 or later | 1 | not used |
 
-Orchestra 5.5.0 needs Sand 0.32.0 or later: each session that Orchestra makes sends a session policy (S7) with
+Orchestra 5.5.0 and 5.6.0 need Sand 0.32.0 or later: each session that Orchestra makes sends a session policy (S7) with
 `policy.repositories`, and Sand 0.31.0 and older refuse that field. Orchestra also sends `questions: { route: "human" }`
 (Sand 0.33.0); older Sand ignores it. It reads the event feed with `include=requests` (Sand 0.33.0) to show when an
 agent waits for an answer; Sand 0.32.0 ignores the parameter, and then Orchestra shows no open requests. A dispatch try
 and a delegated child send `limits.timeoutSeconds` (Sand 0.23.0).
-Unreleased: Orchestra reads `include=pull_requests` and `session.pullRequests` (Sand: the release after 0.35.0) to show the pull requests of a session; an older Sand gives none, and then Orchestra shows the branch search links.
+From 5.6.0, Orchestra reads `include=pull_requests` and `session.pullRequests` (Sand 0.36.0) to show the pull requests of a session; an older Sand gives none, and then Orchestra shows the branch search links.
 
 Orchestra calls Sand's public HTTP API only (sessions, session items, prompts, events, repositories) with its managed
 identity and the person's delegated token, and Sand's service relay calls Orchestra's `/sand-relay/mcp`. It does
@@ -58,7 +59,7 @@ so that Sand is awake (`docs/architecture.md`, "Wake pings and reconcile"). `GET
 it needs from Sand:
 
 ```json
-{ "version": "5.5.0", "api": 1, "requires": { "sand": { "version": ">=0.32.0", "api": 1 } } }
+{ "version": "5.6.0", "api": 1, "requires": { "sand": { "version": ">=0.32.0", "api": 1 } } }
 ```
 
 A breaking change of Sand's API follows platform `docs/releases.md` (ADR 0008): Sand's release notes name the break, and
