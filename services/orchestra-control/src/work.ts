@@ -484,7 +484,7 @@ export class WorkStore {
       if (Number(row.version) !== input.expectedVersion) throw new OrchestraError("version_conflict", "the work item version changed");
       if (await this.dependencyIsOpen(tx, itemId)) throw new OrchestraError("dependency_open", "the item has an open dependency");
       const claimUntil = new Date(this.now().getTime() + CLAIM_LIMIT_MS).toISOString();
-      const claimed = await this.transition(tx, caller.id, row, "in_work", "claimed", { claimHolder: input.sessionId, claimUntil });
+      await this.transition(tx, caller.id, row, "in_work", "claimed", { claimHolder: input.sessionId, claimUntil });
       await tx.run("UPDATE work_items SET claim_number = ?, last_claim_holder = ? WHERE id = ?", Number(row.claim_number) + 1, input.sessionId, itemId);
       await this.audit(tx, caller.id, "work_item.claimed", row.project_id, itemId, { sessionId: input.sessionId, claimNumber: String(Number(row.claim_number) + 1) });
       const item = itemView((await tx.get<ItemRow>(`${itemSelect} WHERE w.id = ?`, itemId))!);

@@ -31,6 +31,8 @@ Orchestra needs Sand 0.32.0 or later (it was 0.18.0). API 1. `GET /v1/version` g
   (`POST /sand-relay/mcp`). Before, the deploy had no way to set them, and a deployed Orchestra had no agent tools.
 - Docs: `docs/guide.md`, the steps from a deploy to the first dispatched work item. `docs/architecture.md` no longer
   says that project memory shows on the work-item page (no route reads it), and lists all the needs-you cards.
+- Checks: the root `tsconfig.json` has `noUnusedLocals` (the web app had it), so `bun run typecheck` in CI also finds
+  unused code. One unused variable in `WorkStore.claim` is removed.
 - Dependencies (patch and minor): vite 8.4.2, @vitejs/plugin-react 6.3.1, lucide-react 1.91.0, jose 6.3.1,
   @pierre/diffs 1.7.3, @tanstack/react-virtual 3.14.34, dompurify 3.5.1, marked 18.4.1, remend 1.5.2,
   tailwind-merge 3.7.3. TypeScript stays on 5.9 (7.0 is a major release).
