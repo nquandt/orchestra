@@ -2,6 +2,20 @@
 
 Orchestra releases on a tag `v<version>`, the version in the root `package.json` (platform ADR 0008).
 
+## 5.4.0
+
+Orchestra's image is in the GitHub Container Registry, not Azure Container Registry (platform ADR 0016). API 1, no
+change to the service; it needs Sand 0.18.0 or later, as 5.3.0.
+
+- Release: the workflow builds `ghcr.io/nquandt/orchestra-control:v<version>` (Docker buildx, linux/amd64, provenance and
+  SBOM off) and pushes it with the workflow token (`packages: write`, `docker/login-action` to `ghcr.io`). The image is
+  public: the container app pulls it with no credential, and the app has no registry entry or AcrPull role.
+- Deploy: `scripts/deploy-orchestra.ts` no longer makes an Azure container registry, assigns AcrPull or runs `az acr`
+  (login, show, repository). A missing image is built with `docker buildx build --push` after `docker login ghcr.io`.
+  The profile field `registry` is ignored (an old profile still parses); the owner can remove it from the secret
+  `ORCHESTRA_DEPLOY_PROFILE`. The Azure registry `orchestra<hash>` in `rg-orchestra` is no longer used and can be deleted.
+- Docs: the README and `docs/architecture.md` describe GHCR.
+
 ## 5.3.0
 
 The deploy never runs `az acr build`: a missing image is built locally with Docker buildx, or the release
