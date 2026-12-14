@@ -13,7 +13,7 @@ import {
 } from "@orchestra/orchestra-contract";
 import { leadRolePrompt } from "@orchestra/orchestra-contract/lead-prompt.ts";
 import type { Db, Tx } from "./db.ts";
-import { leadPolicy, workerPolicy, workerPrompt, type SandApi, type SandTranscriptItem, type ServiceEvent } from "./sand.ts";
+import { leadPolicy, SandApiError, workerPolicy, workerPrompt, type SandApi, type SandTranscriptItem, type ServiceEvent } from "./sand.ts";
 import { looksLikeSecret, OrchestraError, type Caller, type OrchestraStore } from "./store.ts";
 import { WorkStore } from "./work.ts";
 import { bindCapabilitySession, issueCapability, renewLeadCapability, revokeRef, revokeThread } from "./capabilities.ts";
@@ -99,6 +99,8 @@ function toolSummary(item: SandTranscriptItem): string {
 export interface LeadOptions {
   backend: string;
   harness: string;
+  /** The Orchestra agent tools reach the sessions (the Sand relay is configured). The role prompt names them. */
+  agentTools?: boolean;
   now?: () => Date;
 }
 
@@ -625,7 +627,7 @@ export class LeadStore {
       const created = await this.sand.createSession({
         personId: caller.id, clientRequestId, projectId: thread.project_id, itemId: thread.work_item_id, dispatchId: thread.id,
         labels: { "orchestra.project": thread.project_id, "orchestra.work": thread.work_item_id, "orchestra.thread": thread.id, "orchestra.lead": lead.id },
-        title: thread.title, prompt: `${leadRolePrompt({ projectName: project.name, repos: repos.map((repo) => repo.repo) })}\n\nCurrent thread: ${thread.title}\n\nInitial request:\n${thread.initial_prompt}`,
+        title: thread.title, prompt: `${leadRolePrompt({ projectName: project.name, repos: repos.map((repo) => repo.repo), tools: this.options.agentTools === true })}\n\nCurrent thread: ${thread.title}\n\nInitial request:\n${thread.initial_prompt}`,
         ...(thread.model ?? lead.model ? { model: thread.model ?? lead.model! } : {}), backend: this.options.backend, harness: this.options.harness, repos,
         policy: leadPolicy(repos),
       });
@@ -646,7 +648,18 @@ export class LeadStore {
         await this.db.tx((tx) => revokeRef(tx, "lead", thread.id, "thread_not_started", this.time()));
         await this.sand.stopSession(caller.id, created.sessionId, `orchestra-archive-${thread.id}-${digest(created.sessionId).slice(0, 12)}`);
       }
-    } catch {
+    } catch (error) {
+      if (error instanceof SandApiError && error.permanent) {
+        // The same create call cannot work: archive the thread (no session was made) and give the reason to the person.
+        await this.db.tx(async (tx) => {
+          const archived = await tx.get<{ id: string }>(
+            "UPDATE lead_threads SET state = 'archived', next_attempt_at = NULL, last_activity_at = ? WHERE id = ? AND state = 'starting' AND session_id IS NULL RETURNING id",
+            this.time(), threadId,
+          );
+          if (archived) await revokeRef(tx, "lead", threadId, error.holdReason, this.time());
+        });
+        throw new OrchestraError("invalid_state", sandRefusal(error));
+      }
       await this.db.run("UPDATE lead_threads SET next_attempt_at = ? WHERE id = ? AND state = 'starting'", new Date(this.now().getTime() + 5_000).toISOString(), threadId).catch(() => {});
       throw new OrchestraError("unavailable", "Sand could not start the lead thread");
     } finally {
@@ -746,7 +759,19 @@ export class LeadStore {
           type, at: this.time(), labels: { "orchestra.delegation": delegation.id },
         }, delegation.id);
       }
-    } catch {
+    } catch (error) {
+      if (error instanceof SandApiError && error.permanent) {
+        // The same create call cannot work: the delegation fails with the reason (the lead reads it with lead_delegation_get).
+        await this.db.tx(async (tx) => {
+          const failed = await tx.get<{ id: string }>(
+            `UPDATE lead_delegations SET state = 'failed', result_state = ?, result_summary = ?, rollup_state = 'skipped', ended_at = ?,
+             next_attempt_at = NULL WHERE id = ? AND state = 'approved' AND child_session_id IS NULL RETURNING id`,
+            error.holdReason, sandRefusal(error), this.time(), delegationId,
+          );
+          if (failed) await revokeRef(tx, "child", delegationId, error.holdReason, this.time());
+        });
+        return;
+      }
       await this.db.run("UPDATE lead_delegations SET next_attempt_at = ? WHERE id = ? AND state = 'approved'", new Date(this.now().getTime() + 5_000).toISOString(), delegationId).catch(() => {});
     } finally {
       this.startingDelegations.delete(delegationId);
@@ -853,4 +878,10 @@ export class LeadStore {
       return false;
     }
   }
+}
+
+/** The text of a permanent Sand refusal for a person or a lead: the Sand code, and what to do for a missing grant. */
+function sandRefusal(error: SandApiError): string {
+  if (error.noGrant) return "Sand refused the session: Orchestra has no grant. Grant Orchestra in Sand under Settings → Services, then try again.";
+  return `Sand refused the session (${error.holdReason}): ${safeText(error.message).slice(0, 300)}`;
 }

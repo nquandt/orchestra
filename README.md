@@ -27,7 +27,11 @@ The plan for Orchestra 6 is `docs/design/orchestra-6.md`.
 bun install
 bun run typecheck
 bun test
+cd apps/orchestra-web && bun run build
 ```
+
+To run it locally, see `docs/architecture.md`, "Run it locally". To deploy it and dispatch a first work item, see
+[docs/guide.md](docs/guide.md).
 
 ## Compatibility
 

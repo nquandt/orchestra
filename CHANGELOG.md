@@ -19,6 +19,27 @@ Orchestra needs Sand 0.32.0 or later (it was 0.18.0). API 1. `GET /v1/version` g
   `403 not_allowed` for a repository outside the list of the deployment or `400 policy_required`) holds the dispatch
   with the result `sand_<code>`, and the dispatch shows on "Needs you". Before, the dispatch tried again at each tick
   and ended as `start_failed` with no reason.
+- Leads: a permanent refusal of the Sand create call (a 4xx other than 408 and 429) archives a new thread and
+  answers `409 invalid_state` with the Sand code (`sand_<code>`), and makes a delegation `failed` with
+  `resultState: "sand_<code>"` and the Sand message in `resultSummary`. Before, Orchestra tried the create again every
+  5 seconds for ever, and the person saw only `503 unavailable`.
+- Leads: the role prompt (`leadRolePrompt` v3) names the agent tools (`lead_delegate`, `lead_steer`,
+  `lead_delegation_get`, `thread_rename` and the work tools) when the Sand relay is configured. Before, it said that the
+  lead had no tool to delegate, also when the tools were there. Without the relay it still tells the lead to give the
+  person the briefs.
+- Web: a person with write access can edit the title, the description and the priority of a work item on its page
+  (`PATCH /v1/projects/{id}/work/{itemId}`, which was there). The description is the brief of a dispatch session.
+  Before, the web app made items with a title only and had no way to add a description.
+- Deploy: the profile fields `sand.relayAudience` and `sand.relayCaller` (both or neither) set
+  `ORCHESTRA_SAND_RELAY_AUDIENCE` and `ORCHESTRA_SAND_RELAY_CALLER`, so a deploy can turn on the agent tools
+  (`POST /sand-relay/mcp`). Before, the deploy had no way to set them, and a deployed Orchestra had no agent tools.
+- Docs: `docs/guide.md`, the steps from a deploy to the first dispatched work item. `docs/architecture.md` no longer
+  says that project memory shows on the work-item page (no route reads it), and lists all the needs-you cards.
+- Checks: the root `tsconfig.json` has `noUnusedLocals` (the web app had it), so `bun run typecheck` in CI also finds
+  unused code. One unused variable in `WorkStore.claim` is removed.
+- Dependencies (patch and minor): vite 8.4.2, @vitejs/plugin-react 6.3.1, lucide-react 1.91.0, jose 6.3.1,
+  @pierre/diffs 1.7.3, @tanstack/react-virtual 3.14.34, dompurify 3.5.1, marked 18.4.1, remend 1.5.2,
+  tailwind-merge 3.7.3. TypeScript stays on 5.9 (7.0 is a major release).
 - Repositories: the list from `GET /v1/repositories` no longer fails when Sand adds a field (Sand 0.32.0 adds
   `outsideList`). Orchestra still passes only `fullName`, `private` and `pushedAt` to the web app.
 

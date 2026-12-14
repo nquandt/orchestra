@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { leadRolePrompt } from "@orchestra/orchestra-contract/lead-prompt.ts";
 import {
   Lead,
   LeadDelegationDetail,
@@ -22,6 +23,7 @@ import type {
   SandTranscriptItem,
   ServiceEvent,
 } from "../src/sand.ts";
+import { SandApiError } from "../src/sand.ts";
 import { OrchestraError, type Caller, OrchestraStore } from "../src/store.ts";
 import { WorkStore } from "../src/work.ts";
 import { createApp } from "../src/app.ts";
@@ -41,8 +43,15 @@ class FakeSand implements SandApi {
   private readonly creates = new Map<string, { sessionId: string; promptId: string }>();
   private readonly sentPrompts = new Map<string, string>();
 
+  nextCreateError: unknown = null;
+
   async createSession(input: CreateSandSessionInput): Promise<{ sessionId: string; promptId: string }> {
     this.createCalls.push(structuredClone(input));
+    if (this.nextCreateError !== null) {
+      const error = this.nextCreateError;
+      this.nextCreateError = null;
+      throw error;
+    }
     const existing = this.creates.get(input.clientRequestId);
     if (existing) return existing;
     const number = this.creates.size + 1;
@@ -258,6 +267,47 @@ describe("project leads", () => {
       const childTranscript = await e.call("GET", `/v1/lead/delegations/${childId}/transcript?after=0`, "bob");
       expect(LeadTranscript.parse(childTranscript.body).items).toMatchObject([{ kind: "assistant", text: "Child update" }]);
       expect((await e.call("POST", `/v1/lead/delegations/${childId}/stop`, "bob")).status).toBe(403);
+    } finally {
+      await e.close();
+    }
+  });
+
+  test("the role prompt names the agent tools only when the relay is configured", () => {
+    const withTools = leadRolePrompt({ projectName: "P", repos: ["acme/api"], tools: true });
+    expect(withTools).toContain("lead_delegate");
+    expect(withTools).not.toContain("no Orchestra tools");
+    const without = leadRolePrompt({ projectName: "P", repos: [], tools: false });
+    expect(without).toContain("no Orchestra tools");
+    expect(without).not.toContain("lead_delegate");
+    expect(without).toContain("(none bound)");
+  });
+
+  test("a permanent Sand refusal archives a new thread and fails a delegation, with the reason; no retry", async () => {
+    const e = await environment();
+    try {
+      e.sand.nextCreateError = new SandApiError(403, "not_allowed", "acme/secret is not in the list of the deployment");
+      const refused = await e.call("POST", `/v1/projects/${e.project.id}/lead/threads`, "alice", {
+        clientThreadId: "refused-thread-0001", title: "Refused", prompt: "Plan.",
+      });
+      expect(refused.status).toBe(409);
+      expect(JSON.stringify(refused.body)).toContain("sand_not_allowed");
+      const threads = (await e.call("GET", `/v1/projects/${e.project.id}/lead/threads`, "alice")).body as { items: LeadThread[] };
+      expect(threads.items.map((thread) => thread.state)).toEqual(["archived"]);
+      const calls = e.sand.createCalls.length;
+      await e.lead.tick();
+      expect(e.sand.createCalls).toHaveLength(calls);
+
+      const thread = await e.createThread("refusal-thread-0002");
+      const delegation = await e.lead.delegate(e.owner, thread.id, "refused-delegate-01", { title: "Refused child", prompt: "Try." });
+      e.sand.nextCreateError = new SandApiError(400, "policy_required", "a service must send a policy");
+      await e.lead.tick();
+      const failed = LeadDelegationDetail.parse((await e.call("GET", `/v1/lead/delegations/${delegation.id}`, "alice")).body);
+      expect(failed).toMatchObject({ state: "failed", resultState: "sand_policy_required" });
+      expect(failed.resultSummary).toContain("a service must send a policy");
+      const after = e.sand.createCalls.length;
+      e.advance(60_000);
+      await e.lead.tick();
+      expect(e.sand.createCalls).toHaveLength(after);
     } finally {
       await e.close();
     }

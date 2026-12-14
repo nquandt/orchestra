@@ -17,6 +17,7 @@ Status: owners and members can create browser project chats with their delegated
 | `packages/client-core`, `packages/ui-session` | Entra sign-in, the Sand session client and the shared UI (app frame, theme, states, session chat). Copied from Sand. |
 | `images/orchestra/Dockerfile` | The image: the service and the built web app. No Sand code is in it. |
 | `scripts/deploy-orchestra.ts` | The deploy to Azure with a profile, into `rg-orchestra` only; the release workflow runs it for a tag (README, "Release and deploy"). |
+| `docs/guide.md` | The steps from a deploy to the first dispatched work item. |
 | `docs/design/orchestra-6.md` | The design and build plan of Orchestra 6 (5.1.0 is its first phase). |
 
 The `sand` CLI (in the Sand repository) has the Orchestra project-session commands; it calls Orchestra's public API. Orchestra has no CLI of its own.
@@ -99,7 +100,7 @@ When a project has no repository bindings, the shared session builder sends `rep
 
 ### Work-item dispatch sessions
 
-A member must select **Start** for one ready work item; the dispatcher sweep does not pick up ready work. After that manual action, the Orchestra server creates the Sand session with its app-only service token and `x-sand-on-behalf-of` set to the requester. This differs from the delegated-token browser project-chat flow. A failed manually started dispatch can be retried automatically under the configured retry limit. There is no project-level inference account. The work-item path does not currently use the person's delegated Sand token.
+A member must select **Start session** on the page of one ready work item; the dispatcher sweep does not pick up ready work. After that manual action, the Orchestra server creates the Sand session with its app-only service token and `x-sand-on-behalf-of` set to the requester. This differs from the delegated-token browser project-chat flow. A failed manually started dispatch can be retried automatically under the configured retry limit. There is no project-level inference account. The work-item path does not currently use the person's delegated Sand token.
 
 ## Project sessions from the sand CLI
 
@@ -159,9 +160,9 @@ The schemas are in `packages/orchestra-contract/src/agent-tools.ts`; `inputSchem
 - `ORCHESTRA_SAND_RELAY_CALLER`: the application (client) ID of Sand's managed identity.
 - `ORCHESTRA_SAND_RELAY_TENANT_ID`: the tenant (default `ORCHESTRA_ENTRA_TENANT_ID`; required with the dev sign-in).
 
-Both of the first two or neither. Operator set-up: on the audience app registration (the `Orchestra` API registration works), add an app role `Orchestra.SandRelay` with allowed member type Application, and assign it to Sand's managed identity (an app role assignment on the service principal). Sand's relay is set to request a token for that audience. The person of each call must still be in `ORCHESTRA_ALLOWED_USERS`.
+Both of the first two or neither. The deploy sets them from the profile fields `sand.relayAudience` and `sand.relayCaller` (both or neither; see Deploy). Operator set-up: on the audience app registration (the `Orchestra` API registration works), add an app role `Orchestra.SandRelay` with allowed member type Application, and assign it to Sand's managed identity (an app role assignment on the service principal). Sand's relay is set to request a token for that audience. The person of each call must still be in `ORCHESTRA_ALLOWED_USERS`.
 
-Work comments (`GET /v1/projects/{id}/work/{itemId}/comments`) and project memory entries stay; they appear on the work-item page.
+Work comments (`GET /v1/projects/{id}/work/{itemId}/comments`) appear on the work-item page. Project memory entries (`memory_add`) are stored in `project_memory_entries`; no API route or page reads them yet.
 
 Proposed items never auto-promote. Claims linked to an agent session do not lapse; a person can promote proposed work or release a claim. The sweep lapses unlinked claims and records pickup/review timeouts.
 
@@ -189,7 +190,7 @@ Owners and members can read, create, update, manage dependencies, promote, cance
 | `POST .../{itemId}/dependencies`, `DELETE .../{itemId}/dependencies/{dependsOnId}` | Add or remove a same-project dependency (50 maximum, no cycles) |
 | `POST .../{itemId}/claim`, `/claim/renew`, `/claim/release`, `/submit` | Claim lifecycle; claim calls include session id and claim number |
 | `GET /v1/projects/{id}/queue/next?count=...` | Return ready, unblocked items in queue order |
-| `GET /v1/needs-you` | List parked-by-return-limit, pickup-timeout, and review-timeout cards for the caller's projects |
+| `GET /v1/needs-you` | List the cards of the caller's projects: `return_limit` (parked at the return limit), `timed_out` (pickup or review), `dispatch_held` and `sand_grant` (a held dispatch) |
 | `GET` / `PUT /v1/projects/{id}/settings/work-return-limit` | Read or set the owner-controlled return limit |
 
 The sweep lapses claims and records pickup/review timeouts; proposed items never auto-promote. Every state move has an append-only transition and audit row in the same transaction. The additive `work_sessions` table records links; no session-result status is stored or written back to work.
@@ -329,7 +330,9 @@ A profile (all fields; `subscription`, `resourceGroup`, `entraApiClientId` and `
     "url": "https://sand.example.test",
     "scope": "api://<Sand API client ID>/.default",
     "userScope": "api://<Sand API client ID>/sand.use",
-    "webUrl": "https://sand.example.test"
+    "webUrl": "https://sand.example.test",
+    "relayAudience": "<optional> api://<client ID of the registration with the app role Orchestra.SandRelay>",
+    "relayCaller": "<optional> <client ID of Sand's managed identity>"
   },
   "syncInterval": "1s",
   "dbSku": "<postgres only> Standard_B1ms",
@@ -353,11 +356,11 @@ The Orchestra web **Leads** tab has an **All / Mine** filter. The owner opens th
 
 Lead and child sessions are created by orchestra-control with its existing app-only Sand identity and `x-sand-on-behalf-of` set to the thread owner. Sand's delegated token remains person-scoped: it cannot read another person's sessions. Orchestra's service reads only sessions it created, on behalf of the recorded owner, and returns a sanitized transcript to project members. The transcript includes redacted user/assistant text and tool names with short summaries; known secret-like values and environment assignments are redacted, while tool outputs and command arguments are omitted. The owner's Sand service grant must remain active. No token, provider login, or service credential enters a session or prompt.
 
-The role prompt asks the lead to plan, write concise briefs, delegate, inspect results, and report; it explicitly forbids code pushes. When the Sand relay is configured, the lead has the tools `lead_delegate`, `lead_steer`, `lead_delegation_get` and `thread_rename` (see Agent tools); `LeadStore.delegate`, `steer`, and `renameThread` keep the validation and deterministic ids. A delegation from the tool follows the lead settings: it starts when auto start is on and there is capacity, else it stays `proposed`. The role prompt still says the lead has no tool; it changes when the relay is on in the deployments. Agents cannot set work to `done` or `cancelled`; a person owns those transitions.
+The role prompt asks the lead to plan, write concise briefs, delegate, inspect results, and report; it explicitly forbids code pushes. When the Sand relay is configured, the lead has the tools `lead_delegate`, `lead_steer`, `lead_delegation_get` and `thread_rename` (see Agent tools); `LeadStore.delegate`, `steer`, and `renameThread` keep the validation and deterministic ids. A delegation from the tool follows the lead settings: it starts when auto start is on and there is capacity, else it stays `proposed`. The role prompt names these tools only when the relay is configured; without the relay it tells the lead to give the person the briefs. Agents cannot set work to `done` or `cancelled`; a person owns those transitions. When Sand refuses the create call of a lead or a child with a 4xx other than 408 and 429 (for example no grant, `not_allowed` or `policy_required`), Orchestra does not try again: a new thread is archived and the request answers `409 invalid_state` with `sand_<code>`, and a delegation becomes `failed` with `resultState` `sand_<code>`. Other errors are tried again after 5 seconds.
 
 When auto start is off, or live capacity is full, a new delegation stays `proposed`; only the thread owner can approve or reject it. A new child work item is promoted to ready and claimed by its own Sand session. No work-item state moves automatically when a child turn ends. `POST /v1/lead/delegations/{id}/stop` interrupts a child; `POST /v1/lead/threads/{id}/archive` interrupts the lead and its live children. `GET /v1/lead/delegations/{id}` includes the brief; thread/list views omit briefs.
 
 The existing global Sand event-feed consumer routes `orchestra.thread` and `orchestra.delegation` labels. Event receipts make replay idempotent; delegation result state and the shared cursor commit in one transaction. If the event cursor expires, Orchestra polls child prompts before advancing it. For `report=reply`, completed first-prompt replies are limited to 2,000 characters, held for 30 seconds for batching, then sent to the lead with an explicit untrusted-data marker and a stable Sand prompt request id. `report=none` does not roll up. `report=notify` stores the result for the person's delegation view but does not send a separate push notification.
 
-No new environment variables, Azure resources, or runtime dependencies are introduced. Leads use the existing `ORCHESTRA_SAND_URL`, service scope/identity, Sand `Sand.Service` role, and per-person Orchestra grant described under [Dispatch](#dispatch-slice-7). Startup applies additive `leads`, `lead_threads`, `lead_delegations`, and receipt tables. The shared `leadRolePrompt` v2 includes bound repository context, instructs the lead not to push, and requires stand-alone child briefs.
+No new environment variables, Azure resources, or runtime dependencies are introduced. Leads use the existing `ORCHESTRA_SAND_URL`, service scope/identity, Sand `Sand.Service` role, and per-person Orchestra grant described under [Dispatch](#dispatch-slice-7). Startup applies additive `leads`, `lead_threads`, `lead_delegations`, and receipt tables. The shared `leadRolePrompt` v3 includes bound repository context, names the agent tools when the relay is configured, instructs the lead not to push, and requires stand-alone child briefs.
 

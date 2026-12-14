@@ -253,3 +253,27 @@ test("Sand auth uses the secondary token only when silent acquisition returns nu
   expect(await auth.sandToken()).toBe("fallback-sand-token");
   expect(calls).toEqual(["silent:api://sand/sand.use", "fallback"]);
 });
+
+test("a work item edit sends PATCH with the version, title, description and priority", async () => {
+  const originalFetch = globalThis.fetch;
+  const requests: { url: string; method: string; body: string | undefined }[] = [];
+  const auth: Auth = {
+    mode: "dev", signedIn: true, sandApiUrl: null, sandWebUrl: null, sandSessionConfigured: false,
+    token: async () => "dev:test", silentSandToken: async () => null, sandToken: async () => null,
+    connectSand: async () => {}, start: async () => {}, signOut: () => {},
+  };
+  globalThis.fetch = async (input, init) => {
+    requests.push({ url: String(input), method: init?.method ?? "GET", body: typeof init?.body === "string" ? init.body : undefined });
+    return Response.json({ id: "wi_1", version: 3 });
+  };
+  try {
+    const api = new OrchestraApi(auth, () => {});
+    await api.updateWorkItem("prj_1", "wi_1", { expectedVersion: 2, title: "Fix the parser", description: "Keep the cursor.", priority: 5 });
+    expect(requests).toHaveLength(1);
+    expect(requests[0]!.method).toBe("PATCH");
+    expect(new URL(requests[0]!.url, "http://localhost").pathname).toBe("/v1/projects/prj_1/work/wi_1");
+    expect(JSON.parse(requests[0]!.body!)).toEqual({ expectedVersion: 2, title: "Fix the parser", description: "Keep the cursor.", priority: 5 });
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});

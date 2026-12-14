@@ -80,6 +80,24 @@ test("Sand profile URLs, scopes, and object shape are validated before Azure use
   expect(bad({ ...sand, scope: "sand.use" })).toThrow(/\.default/);
   expect(bad({ ...sand, userScope: "api://bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb/sand.use" })).toThrow(/same Sand API/);
   expect(bad({ ...sand, clientSecret: "never" })).toThrow('unknown field "clientSecret"');
+  expect(bad({ ...sand, relayAudience: `api://${SAND_API}` })).toThrow(/both/);
+  expect(bad({ ...sand, relayCaller: SAND_API })).toThrow(/both/);
+  expect(bad({ ...sand, relayAudience: "orchestra", relayCaller: SAND_API })).toThrow(/relayAudience/);
+  expect(bad({ ...sand, relayAudience: SAND_API, relayCaller: "sand-identity" })).toThrow(/relayCaller/);
+});
+
+test("the Sand relay settings turn on the agent tools; without them the relay env is not set", () => {
+  const RELAY_AUDIENCE = `api://${ORCHESTRA_WEB}`;
+  const SAND_IDENTITY = "dddddddd-dddd-dddd-dddd-dddddddddddd";
+  const withRelay = parseDeployment(["--config", "p.json"], JSON.stringify({
+    ...JSON.parse(profile), sand: { ...sand, relayAudience: RELAY_AUDIENCE, relayCaller: SAND_IDENTITY },
+  }));
+  expect(envOf(appSpec(withRelay, ids))).toEqual(expect.arrayContaining([
+    { name: "ORCHESTRA_SAND_RELAY_AUDIENCE", value: RELAY_AUDIENCE },
+    { name: "ORCHESTRA_SAND_RELAY_CALLER", value: SAND_IDENTITY },
+  ]));
+  const without = parseDeployment(["--config", "p.json"], JSON.stringify({ ...JSON.parse(profile), sand }));
+  expect(envOf(appSpec(without, ids)).some((item) => item.name.startsWith("ORCHESTRA_SAND_RELAY_"))).toBe(false);
 });
 
 const ids = {
