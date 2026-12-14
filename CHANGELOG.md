@@ -2,6 +2,10 @@
 
 Orchestra releases on a tag `v<version>`, the version in the root `package.json` (platform ADR 0008).
 
+## Unreleased
+
+- Worker sessions can open draft pull requests only; a person marks them ready after review.
+
 ## 5.6.1
 
 A Sand of 0.36.1 or later is necessary for the pull request links of a session whose agent calls the pull request tool through the meta-tool `call_tool` of the gateway (the usual case): Sand 0.36.0 does not record such a pull request. `requires.sand` does not change (`>=0.32.0`); with an older Sand the work item shows the branch search link.

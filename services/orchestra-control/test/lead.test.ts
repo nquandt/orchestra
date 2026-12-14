@@ -394,9 +394,10 @@ describe("project leads", () => {
       const detail = LeadDelegationDetail.parse((await e.call("GET", `/v1/lead/delegations/${delegation.id}`, "alice")).body);
       const childCreate = e.sand.createCalls.find((input) => input.labels["orchestra.delegation"] === delegation.id)!;
       expect(childCreate.policy).toEqual({
-        git: "push-branch", branchPrefix: `orchestra/${detail.workItemId}/`, pullRequest: "open", repositories: ["acme/api", "acme/web"],
+        git: "push-branch", branchPrefix: `orchestra/${detail.workItemId}/`, pullRequest: "draft", repositories: ["acme/api", "acme/web"],
       });
       expect(childCreate.prompt).toContain(`push only to branches that start with "orchestra/${detail.workItemId}/"`);
+      expect(childCreate.prompt).toContain("You can open only a draft pull request (`draft: true`); you cannot merge it.");
       // Orchestra promotes the item of the thread and of the child for the lead: the cause stays lead_promoted.
       for (const itemId of [thread.workItemId, detail.workItemId]) {
         const item = await e.work.get(e.owner, e.project.id, itemId);

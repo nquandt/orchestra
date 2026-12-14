@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { CreateSandSessionInput, RepositoryCheck, SandApi, SandPromptState, SandSessionState, SandTranscriptItem, ServiceEvent } from "../src/sand.ts";
-import { HttpSandApi, safePullRequestUrl, SandApiError } from "../src/sand.ts";
+import { HttpSandApi, safePullRequestUrl, SandApiError, workerPolicy } from "../src/sand.ts";
 import { SqliteDb } from "../src/db.ts";
 import { migrate } from "../src/schema.ts";
 import { DispatchStore } from "../src/dispatch.ts";
@@ -196,6 +196,10 @@ function emitDispatchEvent(
 }
 
 describe("dispatch on Sand (SQLite)", () => {
+  test("worker policy allows only draft pull requests", () => {
+    expect(workerPolicy("item-1", [{ repo: "acme/api" }]).pullRequest).toBe("draft");
+  });
+
   test("project repositories reach Sand sessions in project order", async () => {
     const e = await environment();
     await e.store.addProjectRepo(e.owner, e.project.id, { repo: "https://github.com/acme/first.git", baseBranch: "trunk" });
@@ -210,10 +214,11 @@ describe("dispatch on Sand (SQLite)", () => {
     ]);
     // S7: the policy names the same repositories and lets the session push only under its own prefix.
     expect(e.sand.createCalls[0]?.policy).toEqual({
-      git: "push-branch", branchPrefix: `orchestra/${item.id}/`, pullRequest: "open",
+      git: "push-branch", branchPrefix: `orchestra/${item.id}/`, pullRequest: "draft",
       repositories: ["acme/first", "dev.azure.com/acme/Platform/api"],
     });
     expect(e.sand.createCalls[0]?.prompt).toContain(`push only to branches that start with "orchestra/${item.id}/"`);
+    expect(e.sand.createCalls[0]?.prompt).toContain("You can open only a draft pull request (`draft: true`); you cannot merge it.");
     await e.db.close();
   });
 
@@ -894,7 +899,7 @@ describe("dispatch on Sand (SQLite)", () => {
       title: "Task", prompt: "Task\n\nDetails", backend: "azure", harness: "omp",
       labels: { "orchestra.project": "project-1", "orchestra.item": "item-1", "orchestra.dispatch": "dispatch-1" },
       repos: [{ repo: "acme/api", baseBranch: "trunk" }, { repo: "dev.azure.com/acme/Platform/api" }],
-      policy: { git: "push-branch", branchPrefix: "orchestra/item-1/", pullRequest: "open", repositories: ["acme/api", "dev.azure.com/acme/Platform/api"] },
+      policy: { git: "push-branch", branchPrefix: "orchestra/item-1/", pullRequest: "draft", repositories: ["acme/api", "dev.azure.com/acme/Platform/api"] },
       limits: { timeoutSeconds: 43_200 },
     };
     const created = await api.createSession(input);
