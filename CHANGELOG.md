@@ -2,10 +2,11 @@
 
 Orchestra releases on a tag `v<version>`, the version in the root `package.json` (platform ADR 0008).
 
-## Unreleased
+## 5.5.0
 
-Orchestra needs Sand 0.32.0 or later (it was 0.18.0). API 1. `GET /v1/version` gives `requires.sand.version`
-`>=0.32.0`.
+Sessions send a Sand session policy and route questions to the person, Orchestra shows open requests and session
+limits, agents and people read the project memory, and a deploy can turn on the agent tools. Orchestra needs Sand
+0.32.0 or later (it was 0.18.0). API 1. `GET /v1/version` gives `requires.sand.version` `>=0.32.0`.
 
 - Sand S7 (platform ADR 0015, decision 4): each session that Orchestra makes sends `policy`. A dispatch try and a
   delegated child get `git: "push-branch"`, `branchPrefix: "orchestra/<work item id>/"`, `pullRequest: "open"` and the
@@ -42,7 +43,6 @@ Orchestra needs Sand 0.32.0 or later (it was 0.18.0). API 1. `GET /v1/version` g
   tailwind-merge 3.7.3. TypeScript stays on 5.9 (7.0 is a major release).
 - Repositories: the list from `GET /v1/repositories` no longer fails when Sand adds a field (Sand 0.32.0 adds
   `outsideList`). Orchestra still passes only `fullName`, `private` and `pushedAt` to the web app.
-
 - Web (found in a local walk through the guide): the item page has **Promote** for a proposed item, so the steps of the
   guide do not go back to the board. The item page says when Orchestra has no Sand connection and cannot start a
   session; before, **Start session** was not there and nothing said why. The work history shows the cause of each move
@@ -58,10 +58,11 @@ Orchestra needs Sand 0.32.0 or later (it was 0.18.0). API 1. `GET /v1/version` g
 - Open requests (Sand 0.33.0, E4): the event feed reads the request rows (`include=requests`). Orchestra keeps the open
   requests of each dispatch try, lead session and child session (table `sand_requests`) and closes them at the answer,
   the cancel, the end of the prompt or the end of the session. The dispatch of an item, a lead thread and a delegation
-  give `openRequests`. The item page and the lead thread page show **Waiting for your answer**, with a link to the
-  session in Sand. New needs-you cards `dispatch_question` and `lead_question`, only for the person who can answer.
-  Sand 0.32.0 ignores `include=requests`: then there are no open requests, and the minimum stays Sand 0.32.0.
-  Session limits (Sand 0.23.0, S5): a dispatch try and a delegated child send `limits: { timeoutSeconds: 43200 }`
+  give `openRequests`. The item page shows **Waiting for your answer**, with a link to the session in Sand. The lead
+  thread page shows it above the conversation, where the person answers. New needs-you cards `dispatch_question` and
+  `lead_question`, only for the person who can answer. Sand 0.32.0 ignores `include=requests`: then there are no
+  open requests, and the minimum stays Sand 0.32.0.
+- Session limits (Sand 0.23.0, S5): a dispatch try and a delegated child send `limits: { timeoutSeconds: 43200 }`
   (12 hours, the lifetime of their agent tools). When Sand ends a session at a limit (`deadline` or `turn_limit`), the
   dispatch is held with that result and shows on "Needs you" (**Time limit reached** or **Turn limit reached**), and a
   delegation becomes `failed` with `resultState` `deadline` or `turn_limit`. Before, Orchestra settled such a
