@@ -1,0 +1,29 @@
+version: 2
+updates:
+  - package-ecosystem: bun
+    directories:
+      - "/"
+      - "/packages/entra"
+      - "/packages/handoff"
+      - "/packages/orchestra-contract"
+      - "/packages/ui-session"
+      - "/services/orchestra-control"
+      - "/apps/orchestra-web"
+    schedule:
+      interval: weekly
+    groups:
+      azure:
+        patterns:
+          - "@azure/*"
+    ignore:
+      - dependency-name: typescript
+        update-types:
+          - "version-update:semver-major"
+  - package-ecosystem: docker
+    directory: "/images/orchestra"
+    schedule:
+      interval: monthly
+  - package-ecosystem: github-actions
+    directory: "/"
+    schedule:
+      interval: monthly
