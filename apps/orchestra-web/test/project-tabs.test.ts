@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { PROJECT_TABS, WORK_STATE_LABELS } from "../src/project-tabs.tsx";
+import { PROJECT_TABS, WORK_STATE_LABELS, workCauseText } from "../src/project-tabs.tsx";
 
 test("project tabs expose the page plug-in points in product order", () => {
   expect(PROJECT_TABS.map(({ id, label }) => [id, label])).toEqual([
@@ -21,4 +21,11 @@ test("work item states use product names without changing their API keys", () =>
     done: "Done",
     cancelled: "Cancelled",
   });
+});
+
+test("work item causes show in words; an unknown cause shows with spaces", () => {
+  expect(workCauseText("lead_promoted")).toBe("promoted by a person");
+  expect(workCauseText("claimed")).toBe("claimed by a session");
+  expect(workCauseText("review_failed")).toBe("returned after review");
+  expect(workCauseText("some_new_cause")).toBe("some new cause");
 });

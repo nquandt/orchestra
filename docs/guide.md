@@ -70,7 +70,7 @@ Optional, for the agent tools (the lead delegates, agents add comments and work 
    (no Git login, a repository that you cannot reach) shows the reason and adds nothing.
 3. Open **Work** and add a work item. The new item is **Proposed**.
 4. Open the item and select **Edit**. Write the description: it is the brief of the session. Save.
-5. On the **Work** board, select **Promote**. The item is **Ready**.
+5. Select **Promote** on the item page (or on the **Work** board). The item is **Ready**.
 6. Open the item and select **Start session**. Orchestra makes a Sand session for you. The session can push only to
    branches that start with `orchestra/<work item id>/`, and only to the repositories of the project. It can open a
    pull request, but it cannot merge it.
@@ -88,3 +88,20 @@ Optional, for the agent tools (the lead delegates, agents add comments and work 
   **Resume session**, or **Cancel session**.
 - A failure that Sand can retry (for example a lost sandbox) waits and tries again, up to the retry limit in the project
   **Settings**.
+
+## 8. Plan work with a lead
+
+A lead is an agent that plans the work of a project with you and gives tasks to child sessions. Each person has one
+lead in each project.
+
+1. In the project, open **Lead**. Write a goal (and a title if you want one) and select **Start**. Orchestra makes a
+   lead thread: a Sand session for the lead and a work item for the thread. The thread page opens.
+2. Talk to the lead in the conversation on the thread page. Only you can write in your thread; other members of the
+   project can read it.
+3. With the agent tools (step 3, optional), the lead gives a task to a child session (**Children**). If **Automatically
+   start children** in **Your lead settings** is off, or if the limits are full, the child waits: select **Approve** or
+   **Reject**. Select **Stop** to stop a running child. Each child has its own work item and pushes its own branch.
+   Without the agent tools, the lead gives you the briefs, and you add them as work items.
+4. Select **Stop thread** when the work of the thread is complete. This stops the lead and its children.
+
+The **Leads** tab lists the lead threads of all the members of the project.

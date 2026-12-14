@@ -34,3 +34,21 @@ export const WORK_STATE_LABELS: Record<WorkState, string> = {
   done: "Done",
   cancelled: "Cancelled",
 };
+
+/** The cause of a work item move, in words. The API keeps its keys; an unknown cause shows with spaces. */
+const WORK_CAUSE_TEXT: Record<string, string> = {
+  created: "created",
+  session_created: "created by a session",
+  lead_promoted: "promoted by a person",
+  claimed: "claimed by a session",
+  claim_released: "session released it",
+  claim_lapsed: "claim expired",
+  submitted: "session submitted it",
+  person_reviewed_session: "moved to review by a person",
+  completed: "marked done",
+  return_limit: "parked at the return limit",
+  review_failed: "returned after review",
+  person_cancelled: "cancelled by a person",
+};
+
+export const workCauseText = (cause: string): string => WORK_CAUSE_TEXT[cause] ?? cause.replace(/_/g, " ");

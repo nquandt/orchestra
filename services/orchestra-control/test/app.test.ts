@@ -4,7 +4,7 @@ import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createLocalJWKSet, exportJWK, generateKeyPair, SignJWT } from "jose";
-import { createApp } from "../src/app.ts";
+import { API_VERSION, createApp, REQUIRES, VERSION } from "../src/app.ts";
 import { AuthError, DevAuth, EntraAuth } from "../src/auth.ts";
 import { ConfigError, parseSettings } from "../src/config.ts";
 import { SqliteDb } from "../src/db.ts";
@@ -42,6 +42,19 @@ describe("orchestra-control HTTP", () => {
       status: 200,
       body: { version, api: 1, requires: { sand: { version: ">=0.32.0", api: 1 } } },
     });
+  });
+
+  test("the newest row of the README Compatibility table agrees with GET /v1/version", async () => {
+    const readme = await Bun.file(new URL("../../../README.md", import.meta.url)).text();
+    const table = readme.split("## Compatibility")[1]!.split("\n\n")[1]!;
+    const rows = table.split("\n").filter((line) => line.startsWith("| ") && !line.startsWith("| Orchestra |"));
+    const [orchestra, api, sand, sandApi] = rows.at(-1)!.split("|").slice(1, 5).map((cell) => cell.trim());
+    // Before a release the newest row is "next (Unreleased)"; the release names it with its minor version.
+    const [major, minor] = VERSION.split(".");
+    expect(["next (Unreleased)", `${major}.${minor}.x`]).toContain(orchestra!);
+    expect(api).toBe(String(API_VERSION));
+    expect(sand).toBe(`${REQUIRES.sand.version.replace(/^>=/, "")} or later`);
+    expect(sandApi).toBe(String(REQUIRES.sand.api));
   });
 
   test("config is open; the API needs a bearer token", async () => {

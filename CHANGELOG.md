@@ -43,6 +43,14 @@ Orchestra needs Sand 0.32.0 or later (it was 0.18.0). API 1. `GET /v1/version` g
 - Repositories: the list from `GET /v1/repositories` no longer fails when Sand adds a field (Sand 0.32.0 adds
   `outsideList`). Orchestra still passes only `fullName`, `private` and `pushedAt` to the web app.
 
+- Web (found in a local walk through the guide): the item page has **Promote** for a proposed item, so the steps of the
+  guide do not go back to the board. The item page says when Orchestra has no Sand connection and cannot start a
+  session; before, **Start session** was not there and nothing said why. The work history shows the cause of each move
+  in words (for example "promoted by a person"), not the API key (`lead_promoted`).
+- Docs: `docs/guide.md` has a section on lead threads (step 8) and says that **Promote** is also on the item page.
+  `docs/architecture.md`, "Run it locally", says what works without Sand. A test checks that the newest row of the
+  README Compatibility table agrees with `GET /v1/version`.
+
 ## 5.4.0
 
 Orchestra's image is in the GitHub Container Registry, not Azure Container Registry (platform ADR 0016). API 1, no

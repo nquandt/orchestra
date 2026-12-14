@@ -292,6 +292,8 @@ Sign in with any user id (for example `alice`). To add a second person by sign-i
 
 Or build the web app (`cd apps/orchestra-web && bun run build`): the service then serves it at `http://localhost:8090/app/`.
 
+Without `ORCHESTRA_SAND_URL` the local service has projects, members, repositories (not checked: `verified` is false) and work items. It cannot start a dispatch or a lead thread (`503 unavailable`), and the item page says that there is no Sand connection. With the dev sign-in, the web app makes a project "Orchestra demo" when the person has no project, and shows demo sessions of that project from an in-memory Sand (`apps/orchestra-web/src/dev-sand.ts`) on the **Sessions** tab. The dispatch and lead tests use a fake Sand (`services/orchestra-control/test/relay-fixture.ts`).
+
 Tests: `bun test` (all), or one folder, for example `bun test services/orchestra-control`. `test/boot.test.ts` starts the service as the image does (production settings, Entra sign-in, a SQLite file) and checks the health, the version, the web app, the wake ping and the export step. `services/orchestra-control/test/handoff.test.ts` runs the default deploy store (the handoff with a substitute lease and blob store). The store tests run on SQLite; with `ORCHESTRA_TEST_POSTGRES=postgres://user:password@host:port/database` they run on PostgreSQL too (they drop and make the Orchestra tables in that database, so use a throwaway one).
 
 ## The boundary with Sand
