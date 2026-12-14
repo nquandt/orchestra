@@ -139,7 +139,7 @@ export function createRelayHandler(options: RelayOptions): (request: Request) =>
         if (args.status === "proposed") return item;
         if ("item" in created) return created;
         if (item.state === "proposed") {
-          const ready = await work.promote(caller, item.id, item.version);
+          const ready = await work.promote(caller, item.id, item.version, "session_promoted");
           return work.claim(caller, item.id, { sessionId, expectedVersion: ready.version });
         }
         if (item.state === "ready") return work.claim(caller, item.id, { sessionId, expectedVersion: item.version });

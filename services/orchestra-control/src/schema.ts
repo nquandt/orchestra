@@ -168,6 +168,12 @@ const STATEMENTS = [
     session_id TEXT NOT NULL, request_id TEXT NOT NULL, kind TEXT NOT NULL, ref_kind TEXT NOT NULL, ref_id TEXT NOT NULL,
     opened_at TEXT NOT NULL, escalated_at TEXT, parked_at TEXT, PRIMARY KEY (session_id, request_id))`,
   `CREATE INDEX IF NOT EXISTS sand_requests_ref ON sand_requests (ref_kind, ref_id, opened_at)`,
+  // The branch rule of a dispatch session: the `branchPrefix` and the `repositories` of the Sand session policy
+  // (`push-branch`) that Orchestra sent at create. `repositories` is a JSON array of repository keys. Sand 0.35.0 does
+  // not report the branch or the pull request of a session, so the submission shows this rule (work.ts).
+  `CREATE TABLE IF NOT EXISTS session_branches (
+    session_id TEXT PRIMARY KEY, item_id TEXT NOT NULL, branch_prefix TEXT NOT NULL, repositories TEXT NOT NULL,
+    created_at TEXT NOT NULL)`,
 ];
 
 

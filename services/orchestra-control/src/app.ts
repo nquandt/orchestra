@@ -298,7 +298,7 @@ export function createApp(options: AppOptions): (request: Request) => Promise<Re
     },
     {
       method: "POST", pattern: new RegExp(`^/v1/projects/${P}/work/${P}/promote$`),
-      handler: async (request, caller, [id, itemId]) => (await work.inProject(id!, itemId!), json(await work.promote(caller, itemId!, (await body(request, WorkVersionBody)).expectedVersion))),
+      handler: async (request, caller, [id, itemId]) => (await work.inProject(id!, itemId!), json(await work.promote(caller, itemId!, (await body(request, WorkVersionBody)).expectedVersion, "person_promoted"))),
     },
     {
       method: "POST", pattern: new RegExp(`^/v1/projects/${P}/work/${P}/cancel$`),

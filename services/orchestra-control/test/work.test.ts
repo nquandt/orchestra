@@ -50,7 +50,7 @@ async function errorCode(result: Promise<unknown>): Promise<string | null> {
 }
 
 async function makeReview(work: WorkStore, caller: Caller, item: WorkItem, sessionId = "runner") {
-  item = await work.promote(caller, item.id, item.version);
+  item = await work.promote(caller, item.id, item.version, "person_promoted");
   const claim = await work.claim(caller, item.id, { sessionId, expectedVersion: item.version });
   return work.submit(caller, item.id, { sessionId, claimNumber: claim.claimNumber });
 }
@@ -63,7 +63,7 @@ describe("work items on SQLite (V4 WRK conformance port)", () => {
       let item = await e.create({ title: "return rounds" });
       expect(item.state).toBe("proposed");
       expect(await errorCode(e.work.claim(e.owner, item.id, { sessionId: "runner", expectedVersion: item.version }))).toBe("invalid_transition");
-      item = await e.work.promote(e.owner, item.id, item.version);
+      item = await e.work.promote(e.owner, item.id, item.version, "person_promoted");
       let claim = await e.work.claim(e.owner, item.id, { sessionId: "runner", expectedVersion: item.version });
       expect(claim.claimNumber).toBe(1);
       item = await e.work.release(e.owner, item.id, { sessionId: "runner", claimNumber: claim.claimNumber });
@@ -83,7 +83,7 @@ describe("work items on SQLite (V4 WRK conformance port)", () => {
       e.advance(11 * 60_000);
       await e.work.sweep();
       expect((await e.work.get(e.owner, e.projectId, item.id)).state).toBe("proposed");
-      item = await e.work.promote(e.owner, item.id, item.version);
+      item = await e.work.promote(e.owner, item.id, item.version, "person_promoted");
       expect(item).toMatchObject({ state: "ready", returns: 0, parkedReason: null });
       claim = await e.work.claim(e.owner, item.id, { sessionId: "runner", expectedVersion: item.version });
       item = await e.work.submit(e.owner, item.id, { sessionId: "runner", claimNumber: claim.claimNumber });
@@ -92,7 +92,7 @@ describe("work items on SQLite (V4 WRK conformance port)", () => {
       expect((await e.store.auditOf(e.projectId)).some((row) => row.action === "work_item.moved" && row.target === item.id)).toBe(true);
       expect(await errorCode(e.work.update(e.owner, item.id, { expectedVersion: item.version, title: "done update", description: "", priority: 0 }))).toBe("invalid_state");
       expect(await errorCode(e.work.claim(e.owner, item.id, { sessionId: "runner", expectedVersion: item.version }))).toBe("invalid_transition");
-      expect(await errorCode(e.work.promote(e.owner, item.id, item.version))).toBe("invalid_transition");
+      expect(await errorCode(e.work.promote(e.owner, item.id, item.version, "person_promoted"))).toBe("invalid_transition");
       expect(await errorCode(e.work.cancel(e.owner, item.id, item.version, "again"))).toBe("invalid_transition");
 
       const cancelled = await e.create({ title: "cancel me" });
@@ -100,10 +100,10 @@ describe("work items on SQLite (V4 WRK conformance port)", () => {
       expect(final.state).toBe("cancelled");
       expect(await errorCode(e.work.update(e.owner, final.id, { expectedVersion: final.version, title: "no", description: "", priority: 0 }))).toBe("invalid_state");
       expect(await errorCode(e.work.claim(e.owner, final.id, { sessionId: "runner", expectedVersion: final.version }))).toBe("invalid_transition");
-      expect(await errorCode(e.work.promote(e.owner, final.id, final.version))).toBe("invalid_transition");
+      expect(await errorCode(e.work.promote(e.owner, final.id, final.version, "person_promoted"))).toBe("invalid_transition");
       expect(await errorCode(e.work.cancel(e.owner, final.id, final.version, "again"))).toBe("invalid_transition");
       const inWork = await e.create({ title: "cancel during work" });
-      const ready = await e.work.promote(e.owner, inWork.id, inWork.version);
+      const ready = await e.work.promote(e.owner, inWork.id, inWork.version, "person_promoted");
       const activeClaim = await e.work.claim(e.owner, inWork.id, { sessionId: "runner", expectedVersion: ready.version });
       expect((await e.work.cancel(e.owner, inWork.id, activeClaim.item.version, "stop")).state).toBe("cancelled");
       const inReview = await makeReview(e.work, e.owner, await e.create({ title: "cancel during review" }));
@@ -124,7 +124,7 @@ describe("work items on SQLite (V4 WRK conformance port)", () => {
       const blocked = await e.create({ title: "blocked", priority: 0 });
       const blocker = await e.create({ title: "blocker", priority: 4 });
       await e.work.addDependency(e.owner, blocked.id, blocker.id);
-      for (const item of [first, second, third, blocked, blocker]) await e.work.promote(e.owner, item.id, item.version);
+      for (const item of [first, second, third, blocked, blocker]) await e.work.promote(e.owner, item.id, item.version, "person_promoted");
       expect((await e.work.next(e.owner, e.projectId, 10)).map((item) => item.title)).toEqual(["second", "third", "first", "blocker"]);
       const secondReady = await e.work.get(e.owner, e.projectId, second.id);
       await e.work.claim(e.owner, second.id, { sessionId: "queue-worker", expectedVersion: secondReady.version });
@@ -155,7 +155,7 @@ describe("work items on SQLite (V4 WRK conformance port)", () => {
       const waiting = await e.create({ title: "still blocked" });
       await e.work.addDependency(e.owner, waiting.id, cancelledDependency.id);
       await e.work.cancel(e.owner, cancelledDependency.id, cancelledDependency.version, "cancelled dependency");
-      const readyWaiting = await e.work.promote(e.owner, waiting.id, waiting.version);
+      const readyWaiting = await e.work.promote(e.owner, waiting.id, waiting.version, "person_promoted");
       expect((await e.work.next(e.owner, e.projectId, 100)).some((candidate) => candidate.id === waiting.id)).toBe(false);
       expect(await errorCode(e.work.claim(e.owner, waiting.id, { sessionId: "runner", expectedVersion: readyWaiting.version }))).toBe("dependency_open");
       const withoutDependency = await e.work.removeDependency(e.owner, waiting.id, cancelledDependency.id);
@@ -173,7 +173,7 @@ describe("work items on SQLite (V4 WRK conformance port)", () => {
     const e = await environment();
     try {
       let item = await e.create({ title: "claim flow" });
-      item = await e.work.promote(e.owner, item.id, item.version);
+      item = await e.work.promote(e.owner, item.id, item.version, "person_promoted");
       const racing = await Promise.allSettled([
         e.work.claim(e.owner, item.id, { sessionId: "runner-a", expectedVersion: item.version }),
         e.work.claim(e.owner, item.id, { sessionId: "runner-b", expectedVersion: item.version }),
@@ -220,7 +220,7 @@ describe("work items on SQLite (V4 WRK conformance port)", () => {
       const stillProposed = await e.work.get(e.owner, e.projectId, proposed.id);
       expect(stillProposed).toMatchObject({ state: "proposed", cause: "created" });
 
-      let entry = await e.work.promote(e.owner, proposed.id, stillProposed.version);
+      let entry = await e.work.promote(e.owner, proposed.id, stillProposed.version, "person_promoted");
       e.advance(24 * 60 * 60_000);
       expect(await e.work.sweep()).toBe(1);
       expect(await e.work.sweep()).toBe(0);
@@ -252,7 +252,7 @@ describe("work items on SQLite (V4 WRK conformance port)", () => {
       }
 
       let item = await e.create({ title: "default return limit" });
-      item = await e.work.promote(e.owner, item.id, item.version);
+      item = await e.work.promote(e.owner, item.id, item.version, "person_promoted");
       for (let returnNumber = 1; returnNumber <= 3; returnNumber++) {
         const claim = await e.work.claim(e.owner, item.id, { sessionId: "runner", expectedVersion: item.version });
         expect(claim.claimNumber).toBe(returnNumber);
@@ -265,7 +265,7 @@ describe("work items on SQLite (V4 WRK conformance port)", () => {
       }
       expect(item).toMatchObject({ parkedReason: "return_limit", cause: "return_limit", returns: 3 });
       expect((await e.work.next(e.owner, e.projectId, 100)).some((candidate) => candidate.id === item.id)).toBe(false);
-      item = await e.work.promote(e.owner, item.id, item.version);
+      item = await e.work.promote(e.owner, item.id, item.version, "person_promoted");
       expect(item).toMatchObject({ state: "ready", returns: 0, parkedReason: null });
     } finally {
       await e.close();
@@ -314,7 +314,12 @@ describe("work routes and needs-you", () => {
       const memberItem = WorkItemSchema.parse((await call("POST", `/v1/projects/${projectId}/work`, "charlie", {
         title: "member item", description: "", priority: 1, clientItemId: "member-item", dependencies: [],
       })).body);
-      expect((await call("POST", `/v1/projects/${projectId}/work/${memberItem.id}/promote`, "charlie", { expectedVersion: memberItem.version })).status).toBe(200);
+      const promotedByPerson = await call("POST", `/v1/projects/${projectId}/work/${memberItem.id}/promote`, "charlie", { expectedVersion: memberItem.version });
+      expect(promotedByPerson.status).toBe(200);
+      // A promote by a person has the cause person_promoted, not lead_promoted.
+      expect(WorkItemSchema.parse(promotedByPerson.body)).toMatchObject({ state: "ready", cause: "person_promoted" });
+      const promotedDetail = (await call("GET", `/v1/projects/${projectId}/work/${memberItem.id}`, "charlie")).body as { transitions: { to: string; cause: string; actor: string }[] };
+      expect(promotedDetail.transitions.at(-1)).toMatchObject({ to: "ready", cause: "person_promoted", actor: "charlie" });
       const itemResponse = await call("POST", `/v1/projects/${projectId}/work`, "alice", {
         title: "route item", description: "", priority: 0, clientItemId: "route-item", dependencies: [],
       });
@@ -357,7 +362,7 @@ describe("work routes and needs-you", () => {
       const parked = await work.create({ id: "alice", tenant: "dev", login: "alice@dev.local" }, project.id, {
         title: "parked", description: "", priority: 0, clientItemId: "parked", dependencies: [],
       });
-      let parkedItem = await work.promote({ id: "alice", tenant: "dev", login: "alice@dev.local" }, parked.id, parked.version);
+      let parkedItem = await work.promote({ id: "alice", tenant: "dev", login: "alice@dev.local" }, parked.id, parked.version, "person_promoted");
       const parkedClaim = await work.claim({ id: "alice", tenant: "dev", login: "alice@dev.local" }, parked.id, { sessionId: "runner", expectedVersion: parkedItem.version });
       parkedItem = await work.submit({ id: "alice", tenant: "dev", login: "alice@dev.local" }, parked.id, { sessionId: "runner", claimNumber: parkedClaim.claimNumber });
       parkedItem = await work.returnItem({ id: "alice", tenant: "dev", login: "alice@dev.local" }, parked.id, { expectedVersion: parkedItem.version, reason: "review_failed" });
@@ -366,7 +371,7 @@ describe("work routes and needs-you", () => {
       const pickup = await work.create({ id: "alice", tenant: "dev", login: "alice@dev.local" }, project.id, {
         title: "pickup timed out", description: "", priority: 0, clientItemId: "pickup", dependencies: [],
       });
-      await work.promote({ id: "alice", tenant: "dev", login: "alice@dev.local" }, pickup.id, pickup.version);
+      await work.promote({ id: "alice", tenant: "dev", login: "alice@dev.local" }, pickup.id, pickup.version, "person_promoted");
       const review = await work.create({ id: "alice", tenant: "dev", login: "alice@dev.local" }, project.id, {
         title: "review timed out", description: "", priority: 0, clientItemId: "review", dependencies: [],
       });

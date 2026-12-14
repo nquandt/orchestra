@@ -35,11 +35,16 @@ export const WORK_STATE_LABELS: Record<WorkState, string> = {
   cancelled: "Cancelled",
 };
 
-/** The cause of a work item move, in words. The API keeps its keys; an unknown cause shows with spaces. */
+/**
+ * The cause of a work item move, in words. The API keeps its keys; an unknown cause shows with spaces.
+ * `lead_promoted`: in 5.5.0 and earlier, each promote had this cause, also a promote by a person. Thus the words fit both.
+ */
 const WORK_CAUSE_TEXT: Record<string, string> = {
   created: "created",
   session_created: "created by a session",
-  lead_promoted: "promoted by a person",
+  person_promoted: "promoted by a person",
+  lead_promoted: "promoted for a lead or by a person",
+  session_promoted: "promoted by a session",
   claimed: "claimed by a session",
   claim_released: "session released it",
   claim_lapsed: "claim expired",

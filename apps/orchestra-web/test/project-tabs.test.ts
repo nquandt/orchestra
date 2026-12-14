@@ -24,7 +24,10 @@ test("work item states use product names without changing their API keys", () =>
 });
 
 test("work item causes show in words; an unknown cause shows with spaces", () => {
-  expect(workCauseText("lead_promoted")).toBe("promoted by a person");
+  expect(workCauseText("person_promoted")).toBe("promoted by a person");
+  // Old rows have lead_promoted also for a promote by a person.
+  expect(workCauseText("lead_promoted")).toBe("promoted for a lead or by a person");
+  expect(workCauseText("session_promoted")).toBe("promoted by a session");
   expect(workCauseText("claimed")).toBe("claimed by a session");
   expect(workCauseText("review_failed")).toBe("returned after review");
   expect(workCauseText("some_new_cause")).toBe("some new cause");

@@ -4,6 +4,37 @@ export const WORK_STATES = ["proposed", "ready", "in_work", "in_review", "done",
 export const WorkState = z.enum(WORK_STATES);
 export type WorkState = z.infer<typeof WorkState>;
 
+/**
+ * The cause of a promote (`proposed` to `ready`):
+ * - `person_promoted`: a person promoted the item (the web app or `POST .../promote`).
+ * - `lead_promoted`: Orchestra promoted the item for a project lead (the item of a lead thread, or a delegated child).
+ * - `session_promoted`: a worker session promoted the item with the agent tool `work_create`.
+ * Rows from 5.5.0 and earlier have `lead_promoted` for each promote, also for a person.
+ */
+export const PROMOTE_CAUSES = ["person_promoted", "lead_promoted", "session_promoted"] as const;
+export const PromoteCause = z.enum(PROMOTE_CAUSES);
+export type PromoteCause = z.infer<typeof PromoteCause>;
+
+/**
+ * The branch rule of the session of a submission: the Sand session policy (`push-branch`) that Orchestra sent. The
+ * session can push only to branches that start with `prefix`, in `repositories` (repository keys). Sand does not report
+ * the branch or the pull request of a session, thus this is the rule, not the branch.
+ */
+export const WorkSubmissionBranch = z.object({ prefix: z.string(), repositories: z.array(z.string()) });
+export type WorkSubmissionBranch = z.infer<typeof WorkSubmissionBranch>;
+
+/**
+ * The result of a dispatch session. `ref`: the Sand session ID. `branch`: null for a submission from 5.5.0 and earlier,
+ * and for a session with no repository.
+ */
+export const WorkSubmission = z.object({
+  kind: z.literal("report"),
+  ref: z.string(),
+  submittedAt: z.string().datetime(),
+  branch: WorkSubmissionBranch.nullable().default(null),
+});
+export type WorkSubmission = z.infer<typeof WorkSubmission>;
+
 export const WorkItem = z.object({
   id: z.string(),
   projectId: z.string(),
@@ -22,6 +53,8 @@ export const WorkItem = z.object({
   cause: z.string(),
   clientItemId: z.string(),
   dependencyCount: z.number().int().nonnegative(),
+  /** Only in the list of a project: the last submission of the item, or null. */
+  submission: WorkSubmission.nullable().optional(),
 });
 export type WorkItem = z.infer<typeof WorkItem>;
 
@@ -37,8 +70,6 @@ export type WorkTransition = z.infer<typeof WorkTransition>;
 export const WorkClaim = z.object({ holder: z.string(), number: z.number().int().positive(), until: z.string().datetime() });
 export type WorkClaim = z.infer<typeof WorkClaim>;
 
-export const WorkSubmission = z.object({ kind: z.literal("report"), ref: z.string(), submittedAt: z.string().datetime() });
-export type WorkSubmission = z.infer<typeof WorkSubmission>;
 export const WorkItemDetail = WorkItem.extend({
   dependencies: z.array(z.string()),
   claim: WorkClaim.nullable(),

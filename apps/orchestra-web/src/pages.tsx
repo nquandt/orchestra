@@ -21,6 +21,7 @@ import { PROJECT_TABS, WORK_STATE_LABELS, workCauseText, type ProjectTabId } fro
 import { LeadProjectPage } from "./lead.tsx";
 import { ProjectLeadsTab } from "./project-leads.tsx";
 import { heldReasonText, requestKindText, WaitingForAnswer } from "./requests.tsx";
+import { SubmissionLinks } from "./submission.tsx";
 
 function Problem({ message }: { message: string | null }) {
   return message ? <ErrorState>{message}</ErrorState> : null;
@@ -497,6 +498,7 @@ function WorkBoard({ api, project }: { api: OrchestraApi; project: Project }) {
                   <Badge tone="outline">priority {item.priority}</Badge>
                   <Badge tone="outline">{item.dependencyCount} dependencies</Badge>
                 </div>
+                {state === "in_review" && item.submission && <SubmissionLinks submission={item.submission} sandLink={api.sandLink(item.submission.ref)} compact />}
                 {writable && <div className="flex flex-wrap gap-1">
                   {state === "proposed" && <Button size="sm" variant="outline" disabled={busy} onClick={() => void run(() => api.promoteWorkItem(project.id, item.id, item.version))}>Promote</Button>}
                   {state !== "done" && state !== "cancelled" && <Button size="sm" variant="ghost" disabled={busy} onClick={() => void run(() => api.cancelWorkItem(project.id, item.id, item.version))}>Cancel</Button>}
@@ -701,7 +703,7 @@ export function ItemPage({ api, projectId, itemId }: { api: OrchestraApi; projec
         {writable && !editing && work.state !== "done" && work.state !== "cancelled" &&
           <Button variant="outline" size="sm" className="w-fit" disabled={busy} onClick={() => setEditing(true)}>Edit</Button>}
         <p className="text-xs text-muted-foreground"><span className="font-mono">{work.id}</span> · priority {work.priority} · version {work.version}</p>
-        {work.submission && <p className="text-xs text-muted-foreground">Submitted report ref: <code>{work.submission.ref}</code></p>}
+        {work.submission && <SubmissionLinks submission={work.submission} sandLink={api.sandLink(work.submission.ref)} />}
         <Problem message={problem} />
         {writable && work.state !== "done" && work.state !== "cancelled" && <Button variant="ghost" size="sm" className="w-fit" disabled={busy} onClick={() => void run(() => api.cancelWorkItem(projectId, itemId, work.version))}>Cancel work item</Button>}
         {writable && linkedSessions.value && linkedSessions.value.length > 0 && (work.state === "ready" || work.state === "in_work") && work.claimHolder === null &&
