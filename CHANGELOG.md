@@ -23,6 +23,9 @@ Orchestra needs Sand 0.32.0 or later (it was 0.18.0). API 1. `GET /v1/version` g
   `lead_delegation_get`, `thread_rename` and the work tools) when the Sand relay is configured. Before, it said that the
   lead had no tool to delegate, also when the tools were there. Without the relay it still tells the lead to give the
   person the briefs.
+- Dependencies (patch and minor): vite 8.4.2, @vitejs/plugin-react 6.3.1, lucide-react 1.91.0, jose 6.3.1,
+  @pierre/diffs 1.7.3, @tanstack/react-virtual 3.14.34, dompurify 3.5.1, marked 18.4.1, remend 1.5.2,
+  tailwind-merge 3.7.3. TypeScript stays on 5.9 (7.0 is a major release).
 - Repositories: the list from `GET /v1/repositories` no longer fails when Sand adds a field (Sand 0.32.0 adds
   `outsideList`). Orchestra still passes only `fullName`, `private` and `pushedAt` to the web app.
 
