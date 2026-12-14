@@ -11,6 +11,7 @@ import { relTime } from "@orchestra/ui-session/lib/utils.ts";
 import { describe, type OrchestraApi } from "./api.ts";
 import type { Lead, LeadDelegation, LeadSettingsBody, LeadThread, LeadThreadListQuery, LeadTranscriptItem } from "@orchestra/orchestra-contract";
 import { requestKindText } from "./requests.tsx";
+import { PullRequestList } from "./submission.tsx";
 
 interface LeadPreview {
   status: "needs you" | "running" | "failed" | "ended";
@@ -328,6 +329,7 @@ function DelegationCard({
       </div>
       {child.openRequests.length > 0 && <p role="status" className="mt-2 text-xs font-medium">Waiting for your answer: the child asks {requestKindText(child.openRequests[0]!.kind)}. Open the session to answer.</p>}
       {child.resultSummary && <p className="mt-2 line-clamp-2 break-words text-xs text-muted-foreground">{child.resultSummary}</p>}
+      {(child.pullRequests ?? []).length > 0 && <div className="mt-2 text-xs text-muted-foreground"><PullRequestList pullRequests={child.pullRequests} /></div>}
     </article>
   );
   return terminal

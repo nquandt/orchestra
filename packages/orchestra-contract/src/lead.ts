@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { OpenSandRequest } from "./dispatch.ts";
+import { OpenSandRequest, SessionPullRequest } from "./dispatch.ts";
 
 const Id = z.string().trim().min(1).max(128);
 const Prompt = z.string().trim().min(1).max(16 * 1024);
@@ -51,6 +51,8 @@ export const LeadDelegation = z.object({
   endedAt: z.string().datetime().nullable(),
   /** The open requests of the child session (a running delegation only). */
   openRequests: z.array(OpenSandRequest),
+  /** The pull requests that the child session opened, oldest first (Sand: the release after 0.35.0; else empty). */
+  pullRequests: z.array(SessionPullRequest).default([]),
 });
 export type LeadDelegation = z.infer<typeof LeadDelegation>;
 

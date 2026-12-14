@@ -12,11 +12,13 @@ import {
   type LeadSettingsBody,
   type NeedsYouCard,
   type OpenSandRequest,
+  type SessionPullRequest,
 } from "@orchestra/orchestra-contract";
 import { leadRolePrompt } from "@orchestra/orchestra-contract/lead-prompt.ts";
 import type { Db, Tx } from "./db.ts";
 import { leadPolicy, SandApiError, sessionLimitCode, workerPolicy, workerPrompt, type SandApi, type SandTranscriptItem, type ServiceEvent } from "./sand.ts";
 import { openRequests } from "./sand-requests.ts";
+import { pullRequestsOf } from "./sand-pull-requests.ts";
 import { looksLikeSecret, OrchestraError, type Caller, type OrchestraStore } from "./store.ts";
 import { WorkStore } from "./work.ts";
 import { bindCapabilitySession, issueCapability, renewLeadCapability, revokeRef, revokeThread, WORKER_TIMEOUT_SECONDS } from "./capabilities.ts";
@@ -84,12 +86,12 @@ const leadView = (row: LeadRow): LeadView => ({
   model: row.model, autoStart: Number(row.auto_start) === 1, maxLivePerThread: Number(row.max_live_per_thread),
   maxLive: Number(row.max_live), dailyLimit: Number(row.daily_limit), version: Number(row.version),
 });
-const delegationView = (row: DelegationRow, requests: OpenSandRequest[] = []): LeadDelegationView => ({
+const delegationView = (row: DelegationRow, requests: OpenSandRequest[] = [], pullRequests: SessionPullRequest[] = []): LeadDelegationView => ({
   id: row.id, threadId: row.thread_id, title: row.title, workItemId: row.work_item_id, model: row.model,
   reportMode: row.report_mode as LeadDelegationView["reportMode"], state: row.state as LeadDelegationView["state"],
   childSessionId: row.child_session_id, resultState: row.result_state, resultSummary: row.result_summary,
   rollupState: row.rollup_state as LeadDelegationView["rollupState"], createdAt: row.created_at,
-  startedAt: row.started_at, endedAt: row.ended_at, openRequests: requests,
+  startedAt: row.started_at, endedAt: row.ended_at, openRequests: requests, pullRequests,
 });
 const SECRET_TEXT = /(?:(?:^|[^A-Za-z0-9])(?:api[_-]?key|access[_-]?key(?:[_-]?id)?|private[_-]?key|credential|secret|token|password)\s*[:=]\s*\S+|\b(?:sk-[A-Za-z0-9]{16,}|AKIA[0-9A-Z]{16}|gh[pousr]_[A-Za-z0-9]{20,}|xox[abprs]-[A-Za-z0-9-]{10,})\b|\bBearer\s+[A-Za-z0-9._~+/-]{16,}|eyJ[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{10,}|-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----)/gi;
 const ENV_ASSIGNMENT = /^\s*(?:export\s+)?[A-Z_][A-Z0-9_]{2,}\s*=.*$/gm;
@@ -221,7 +223,9 @@ export class LeadStore {
   private async threadView(tx: Tx, row: ThreadRow): Promise<LeadThreadView> {
     const children = await tx.all<DelegationRow>("SELECT * FROM lead_delegations WHERE thread_id = ? ORDER BY created_at, id", row.id);
     const views: LeadDelegationView[] = [];
-    for (const child of children) views.push(delegationView(child, await this.delegationRequests(tx, child)));
+    for (const child of children) {
+      views.push(delegationView(child, await this.delegationRequests(tx, child), await this.delegationPullRequests(tx, child)));
+    }
     return {
       id: row.id, leadId: row.lead_id, projectId: row.project_id,
       ownerUserId: row.owner_user_id!, ownerName: row.owner_name ?? row.owner_user_id!,
@@ -230,6 +234,11 @@ export class LeadStore {
       createdAt: row.created_at, lastActivityAt: row.last_activity_at, children: views,
       openRequests: row.state === "open" ? await openRequests(tx, "thread", row.id, row.session_id) : [],
     };
+  }
+
+  /** The pull requests that the child session opened (Sand: the release after 0.35.0), from the event feed. */
+  private delegationPullRequests(tx: Tx, row: DelegationRow): Promise<SessionPullRequest[]> {
+    return row.child_session_id ? pullRequestsOf(tx, [row.child_session_id]) : Promise.resolve([]);
   }
 
   private delegationRequests(tx: Tx, row: DelegationRow): Promise<OpenSandRequest[]> {
@@ -371,7 +380,10 @@ export class LeadStore {
       const row = await tx.get<DelegationRow>("SELECT * FROM lead_delegations WHERE id = ?", delegationId);
       if (!row) throw new OrchestraError("not_found", "no such delegation");
       await this.leadForThread(tx, caller, row.thread_id, false);
-      return { ...delegationView(row, await this.delegationRequests(tx, row)), prompt: safeText(row.prompt) };
+      return {
+        ...delegationView(row, await this.delegationRequests(tx, row), await this.delegationPullRequests(tx, row)),
+        prompt: safeText(row.prompt),
+      };
     });
   }
   private async transcriptFor(owner: Caller, sessionId: string, after: number): Promise<LeadTranscript> {

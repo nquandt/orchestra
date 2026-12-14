@@ -13,6 +13,7 @@ import { WorkStore } from "./work.ts";
 import { type SandApi, type SandPromptState, type SandSessionPolicy, type SandSessionState, type ServiceEvent, SandApiError, sessionLimitCode, workerPolicy, workerPrompt } from "./sand.ts";
 import { bindCapabilitySession, issueCapability, revokeForSandEvent, revokeRef, WORKER_TIMEOUT_SECONDS } from "./capabilities.ts";
 import { applyRequestEvent, clearRequestsForEvent, isRequestEvent, openRequests } from "./sand-requests.ts";
+import { applyPullRequestEvent, isPullRequestEvent, pullRequestsOf, savePullRequests } from "./sand-pull-requests.ts";
 
 type DispatchRow = {
   id: string;
@@ -479,7 +480,8 @@ export class DispatchStore {
     const item = await tx.get<{ title: string }>("SELECT title FROM work_items WHERE id = ?", row.item_id);
     const runs = await tx.all<RunRow>("SELECT * FROM dispatch_runs WHERE dispatch_id = ? ORDER BY try_number", row.id);
     const requests = row.state === "active" ? await openRequests(tx, "dispatch", row.id, row.session_id) : [];
-    return { ...dispatchView(row, item?.title ?? ""), runs: runs.map(runView), openRequests: requests };
+    const pullRequests = await pullRequestsOf(tx, runs.map((run) => run.session_id));
+    return { ...dispatchView(row, item?.title ?? ""), runs: runs.map(runView), openRequests: requests, pullRequests };
   }
 
   async getSettings(caller: Caller, projectId: string): Promise<DispatchSettings> {
@@ -750,6 +752,11 @@ export class DispatchStore {
       }
       return false;
     }
+    // The snapshot also gives the pull requests of the session (Sand: the release after 0.35.0), with later changes.
+    if (session.pullRequests && session.pullRequests.length > 0) {
+      const pullRequests = session.pullRequests;
+      await this.db.tx((tx) => savePullRequests(tx, row.session_id!, { kind: "dispatch", id: row.id }, pullRequests, this.time()));
+    }
     if (prompt.status === "running" && prompt.sessionStatus !== "failed" && session.status !== "failed" && session.status !== "archived") return true;
     if (prompt.status === "done") {
       await this.submitAndSettleActive(row);
@@ -851,6 +858,14 @@ export class DispatchStore {
     if (isRequestEvent(event)) {
       await this.db.tx(async (tx) => {
         await applyRequestEvent(tx, event);
+        await this.advanceEventCursorIn(tx, event.cursor);
+      });
+      return;
+    }
+    // A pull request of a session (Sand: the release after 0.35.0) of a dispatch, a lead thread or a delegated child.
+    if (isPullRequestEvent(event)) {
+      await this.db.tx(async (tx) => {
+        await applyPullRequestEvent(tx, event);
         await this.advanceEventCursorIn(tx, event.cursor);
       });
       return;
