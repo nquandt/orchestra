@@ -54,7 +54,7 @@ export const VERSION: string = rootPackage.version;
 /** The API version of Orchestra. It changes only with a breaking change of the HTTP API (README, "Compatibility"). */
 export const API_VERSION = 1;
 /** What this version needs from the other products (README, "Compatibility"). Orchestra does not call Agent Plane. */
-export const REQUIRES = { sand: { version: ">=0.18.0", api: 1 } } as const;
+export const REQUIRES = { sand: { version: ">=0.32.0", api: 1 } } as const;
 
 export interface AppOptions {
   store: OrchestraStore;

@@ -37,6 +37,12 @@ bun test
 | 5.1.x | 1 | 0.18.0 or later | 1 | not used |
 | 5.2.x | 1 | 0.18.0 or later | 1 | not used |
 | 5.3.x | 1 | 0.18.0 or later | 1 | not used |
+| 5.4.x | 1 | 0.18.0 or later | 1 | not used |
+| next (Unreleased) | 1 | 0.32.0 or later | 1 | not used |
+
+The next release needs Sand 0.32.0 or later: each session that Orchestra makes sends a session policy (S7) with
+`policy.repositories`, and Sand 0.31.0 and older refuse that field. Orchestra also sends `questions: { route: "human" }`
+(Sand 0.33.0); older Sand ignores it.
 
 Orchestra calls Sand's public HTTP API only (sessions, session items, prompts, events, repositories) with its managed
 identity and the person's delegated token, and Sand's service relay calls Orchestra's `/sand-relay/mcp`. It does
@@ -45,7 +51,7 @@ so that Sand is awake (`docs/architecture.md`, "Wake pings and reconcile"). `GET
 it needs from Sand:
 
 ```json
-{ "version": "5.4.0", "api": 1, "requires": { "sand": { "version": ">=0.18.0", "api": 1 } } }
+{ "version": "5.4.0", "api": 1, "requires": { "sand": { "version": ">=0.32.0", "api": 1 } } }
 ```
 
 A breaking change of Sand's API follows platform `docs/releases.md` (ADR 0008): Sand's release notes name the break, and

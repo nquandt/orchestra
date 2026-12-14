@@ -2,6 +2,26 @@
 
 Orchestra releases on a tag `v<version>`, the version in the root `package.json` (platform ADR 0008).
 
+## Unreleased
+
+Orchestra needs Sand 0.32.0 or later (it was 0.18.0). API 1. `GET /v1/version` gives `requires.sand.version`
+`>=0.32.0`.
+
+- Sand S7 (platform ADR 0015, decision 4): each session that Orchestra makes sends `policy`. A dispatch try and a
+  delegated child get `git: "push-branch"`, `branchPrefix: "orchestra/<work item id>/"`, `pullRequest: "open"` and the
+  repositories of the project. A lead gets `git: "read"` and `pullRequest: "none"`. A project with no repository gets
+  `git: "none"` and no repository. The prompt of a worker session names its branch prefix. Sand 0.33.0 accepts a
+  create with no policy only for a time (`x-sand-deprecation: policy-required-next-minor`); a later Sand refuses it.
+- Questions (Sand 0.33.0, E6): each session sends `questions: { route: "human" }`. Before, a question of the agent went
+  to Orchestra (the default for a service), which does not answer questions, so the session waited for ever. Now the
+  person who started the work answers it in Sand. Older Sand ignores the field.
+- Dispatch: a permanent refusal of the Sand create call (a 4xx other than 408 and 429, for example
+  `403 not_allowed` for a repository outside the list of the deployment or `400 policy_required`) holds the dispatch
+  with the result `sand_<code>`, and the dispatch shows on "Needs you". Before, the dispatch tried again at each tick
+  and ended as `start_failed` with no reason.
+- Repositories: the list from `GET /v1/repositories` no longer fails when Sand adds a field (Sand 0.32.0 adds
+  `outsideList`). Orchestra still passes only `fullName`, `private` and `pushedAt` to the web app.
+
 ## 5.4.0
 
 Orchestra's image is in the GitHub Container Registry, not Azure Container Registry (platform ADR 0016). API 1, no

@@ -208,6 +208,22 @@ describe("dispatch on Sand (SQLite)", () => {
       { repo: "acme/first", baseBranch: "trunk" },
       { repo: "dev.azure.com/acme/Platform/api" },
     ]);
+    // S7: the policy names the same repositories and lets the session push only under its own prefix.
+    expect(e.sand.createCalls[0]?.policy).toEqual({
+      git: "push-branch", branchPrefix: `orchestra/${item.id}/`, pullRequest: "open",
+      repositories: ["acme/first", "dev.azure.com/acme/Platform/api"],
+    });
+    expect(e.sand.createCalls[0]?.prompt).toContain(`push only to branches that start with "orchestra/${item.id}/"`);
+    await e.db.close();
+  });
+
+  test("a project with no repository sends a policy with no Git access", async () => {
+    const e = await environment();
+    const item = await e.readyItem("Work with no repository");
+    await e.dispatch.start(e.owner, e.project.id, item.id);
+    expect(e.sand.createCalls[0]?.repos).toEqual([]);
+    expect(e.sand.createCalls[0]?.policy).toEqual({ git: "none", repositories: [] });
+    expect(e.sand.createCalls[0]?.prompt).toContain("no repository access");
     await e.db.close();
   });
 
@@ -224,13 +240,13 @@ describe("dispatch on Sand (SQLite)", () => {
       clientRequestId: dispatch.id,
       personId: e.owner.id,
       title: item.title,
-      prompt: `${item.title}\n\n${item.description}`,
       labels: {
         "orchestra.project": e.project.id,
         "orchestra.item": item.id,
         "orchestra.dispatch": dispatch.id,
       },
     });
+    expect(e.sand.createCalls[0]?.prompt.startsWith(`${item.title}\n\n${item.description}\n\nGit: `)).toBe(true);
     expect((await e.dispatch.getForItem(e.owner, e.project.id, item.id))?.id).toBe(dispatch.id);
     expect(await e.dispatch.list(e.owner, e.project.id)).toHaveLength(1);
     expect(await errorCode(e.dispatch.start(e.owner, e.project.id, item.id))).not.toBeNull();
@@ -434,6 +450,23 @@ describe("dispatch on Sand (SQLite)", () => {
     expect(held.state).toBe("held");
     expect(held.result).toBe("no_grant");
     expect(await e.dispatch.needsYou(e.owner)).toMatchObject([{ kind: "sand_grant", itemId: item.id, dispatchId: held.id }]);
+  });
+
+  test("a permanent Sand refusal holds the dispatch with the Sand code; a busy Sand does not", async () => {
+    const e = await environment();
+    const refused = await e.readyItem("Repository outside the list");
+    e.sand.nextCreateError = new SandApiError(403, "not_allowed", "acme/secret is not in the list of the deployment");
+    const held = await e.dispatch.start(e.owner, e.project.id, refused.id);
+    expect(held.state).toBe("held");
+    expect(held.result).toBe("sand_not_allowed");
+    expect(await e.dispatch.needsYou(e.owner)).toMatchObject([{ kind: "dispatch_held", itemId: refused.id, reason: "sand_not_allowed" }]);
+
+    const busy = await e.readyItem("Sand is busy");
+    e.sand.nextCreateError = new SandApiError(429, "rate_limited", "too many requests");
+    const waiting = await e.dispatch.start(e.owner, e.project.id, busy.id);
+    expect(waiting.state).toBe("requested");
+    expect(waiting.result).toBeNull();
+    await e.db.close();
   });
 
   test("network errors leave requested or active dispatch state unchanged", async () => {
@@ -655,6 +688,7 @@ describe("dispatch on Sand (SQLite)", () => {
       title: "Task", prompt: "Task\n\nDetails", backend: "azure", harness: "omp",
       labels: { "orchestra.project": "project-1", "orchestra.item": "item-1", "orchestra.dispatch": "dispatch-1" },
       repos: [{ repo: "acme/api", baseBranch: "trunk" }, { repo: "dev.azure.com/acme/Platform/api" }],
+      policy: { git: "push-branch", branchPrefix: "orchestra/item-1/", pullRequest: "open", repositories: ["acme/api", "dev.azure.com/acme/Platform/api"] },
     };
     const created = await api.createSession(input);
     expect(created).toEqual({ sessionId: "session-1", promptId: "prompt-1" });
@@ -664,6 +698,8 @@ describe("dispatch on Sand (SQLite)", () => {
       sandbox: { new: { name: "orch-dispatch-1-t1" } },
       labels: input.labels,
       repos: input.repos,
+      policy: input.policy,
+      questions: { route: "human" },
     });
     expect((await api.getSessionState("person-1", created.sessionId)).status).toBe("starting");
     expect((await api.waitPrompt("person-1", created.sessionId, created.promptId)).status).toBe("running");
