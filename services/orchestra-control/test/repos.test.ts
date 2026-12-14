@@ -209,7 +209,7 @@ describe("project repository bindings", () => {
     }
   });
 
-  test("Sand repository list validates the complete response and uses caller identity", async () => {
+  test("Sand repository list validates the known fields, ignores new fields and uses caller identity", async () => {
     let captured: RequestInit | undefined;
     let response: unknown = { host: "github.com", login: "ok", repositories: [{ fullName: "acme/api", private: false, pushedAt: null }] };
     const api = new HttpSandApi({
@@ -225,10 +225,17 @@ describe("project repository bindings", () => {
     expect(new Headers(captured?.headers).get("x-sand-on-behalf-of")).toBe("alice");
     for (const malformed of [null, {}, { host: "", login: "ok", repositories: [] },
       { host: "github.com", login: "ok", repositories: [{ fullName: "x/y", private: "false", pushedAt: null }] },
-      { host: "github.com", login: "ok", repositories: [{ fullName: "x/y", private: false, pushedAt: "not-a-date" }] },
-      { host: "github.com", login: "ok", repositories: [], credential: "leak" }]) {
+      { host: "github.com", login: "ok", repositories: [{ fullName: "x/y", private: false, pushedAt: "not-a-date" }] }]) {
       response = malformed;
       await expect(api.listRepositories("alice")).rejects.toThrow("invalid repository list");
     }
+    // A newer Sand adds fields (0.32.0: `outsideList`). They are ignored, and only the known fields go to the caller.
+    response = {
+      host: "github.com", login: "ok", list: { read: ["acme/*"] },
+      repositories: [{ fullName: "acme/api", private: true, pushedAt: "2026-12-01T00:00:00Z", outsideList: true, extra: "x" }],
+    };
+    expect(await api.listRepositories("alice")).toEqual({
+      host: "github.com", login: "ok", repositories: [{ fullName: "acme/api", private: true, pushedAt: "2026-12-01T00:00:00Z" }],
+    });
   });
 });

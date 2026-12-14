@@ -13,7 +13,7 @@ import {
 } from "@orchestra/orchestra-contract";
 import { leadRolePrompt } from "@orchestra/orchestra-contract/lead-prompt.ts";
 import type { Db, Tx } from "./db.ts";
-import type { SandApi, SandTranscriptItem, ServiceEvent } from "./sand.ts";
+import { leadPolicy, workerPolicy, workerPrompt, type SandApi, type SandTranscriptItem, type ServiceEvent } from "./sand.ts";
 import { looksLikeSecret, OrchestraError, type Caller, type OrchestraStore } from "./store.ts";
 import { WorkStore } from "./work.ts";
 import { bindCapabilitySession, issueCapability, renewLeadCapability, revokeRef, revokeThread } from "./capabilities.ts";
@@ -627,6 +627,7 @@ export class LeadStore {
         labels: { "orchestra.project": thread.project_id, "orchestra.work": thread.work_item_id, "orchestra.thread": thread.id, "orchestra.lead": lead.id },
         title: thread.title, prompt: `${leadRolePrompt({ projectName: project.name, repos: repos.map((repo) => repo.repo) })}\n\nCurrent thread: ${thread.title}\n\nInitial request:\n${thread.initial_prompt}`,
         ...(thread.model ?? lead.model ? { model: thread.model ?? lead.model! } : {}), backend: this.options.backend, harness: this.options.harness, repos,
+        policy: leadPolicy(repos),
       });
       await bindCapabilitySession(this.db, capability, created.sessionId, this.time());
       await this.claimReadyItem(caller, thread.project_id, thread.work_item_id, created.sessionId);
@@ -686,6 +687,7 @@ export class LeadStore {
       const repos = (await this.store.listProjectRepos(caller, thread.project_id)).map((repo) => ({
         repo: repo.repo, ...(repo.baseBranch ? { baseBranch: repo.baseBranch } : {}),
       }));
+      const childPolicy = workerPolicy(delegation.work_item_id, repos);
       const clientRequestId = `orchestra-delegation-${delegation.id}`;
       const capability = { kind: "child" as const, refId: delegation.id, attempt: clientRequestId };
       if (!delegation.child_session_id) {
@@ -699,8 +701,9 @@ export class LeadStore {
           personId: caller.id, clientRequestId, projectId: thread.project_id, itemId: delegation.work_item_id, dispatchId: delegation.id,
           labels: { "orchestra.project": thread.project_id, "orchestra.work": delegation.work_item_id, "orchestra.thread": thread.id, "orchestra.delegation": delegation.id },
           title: delegation.title,
-          prompt: `You are a delegated worker for project "${project.name}". Complete only this task. You cannot create or manage child delegations.\n\nBrief:\n${delegation.prompt}`,
+          prompt: workerPrompt(`You are a delegated worker for project "${project.name}". Complete only this task. You cannot create or manage child delegations.\n\nBrief:\n${delegation.prompt}`, childPolicy),
           ...(delegation.model ?? lead.model ? { model: delegation.model ?? lead.model! } : {}), backend: this.options.backend, harness: this.options.harness, repos,
+          policy: childPolicy,
         });
       if (!delegation.child_session_id) {
         const reserved = await this.db.tx((tx) => tx.get<{ child_session_id: string; child_prompt_id: string }>(

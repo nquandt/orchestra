@@ -10,7 +10,7 @@ import { allows } from "@orchestra/orchestra-contract";
 import type { Db, Tx } from "./db.ts";
 import { OrchestraError, type Caller, type OrchestraStore } from "./store.ts";
 import { WorkStore } from "./work.ts";
-import { type SandApi, type SandPromptState, type SandSessionState, type ServiceEvent, SandApiError } from "./sand.ts";
+import { type SandApi, type SandPromptState, type SandSessionState, type ServiceEvent, SandApiError, workerPolicy, workerPrompt } from "./sand.ts";
 import { bindCapabilitySession, issueCapability, revokeForSandEvent, revokeRef } from "./capabilities.ts";
 
 type DispatchRow = {
@@ -586,6 +586,7 @@ export class DispatchStore {
           "SELECT repo_key, base_branch FROM project_repos WHERE project_id = ? ORDER BY position, added_at, repo_key",
           row.project_id,
         );
+        const policy = workerPolicy(row.item_id, repos.map((repo) => ({ repo: repo.repo_key })));
         let session: { sessionId: string; promptId: string };
         const capability = { kind: "dispatch" as const, refId: row.id, attempt: clientRequestId };
         const issue = { ...capability, projectId: row.project_id, personId: row.requested_by, itemId: row.item_id };
@@ -599,13 +600,16 @@ export class DispatchStore {
             dispatchId: row.id,
             labels: { "orchestra.project": row.project_id, "orchestra.item": row.item_id, "orchestra.dispatch": row.id },
             title: item.title,
-            prompt: item.description.trim() ? `${item.title}\n\n${item.description}` : item.title,
+            prompt: workerPrompt(item.description.trim() ? `${item.title}\n\n${item.description}` : item.title, policy),
             backend: this.options.backend,
             harness: this.options.harness,
             repos: repos.map((repo) => ({ repo: repo.repo_key, ...(repo.base_branch === null ? {} : { baseBranch: repo.base_branch }) })),
+            policy,
           });
         } catch (error) {
           if (error instanceof SandApiError && error.noGrant) await this.hold(row, "no_grant");
+          // A permanent refusal does not change on the next tick: hold with the reason, so a person sees it.
+          else if (error instanceof SandApiError && error.permanent) await this.hold(row, error.holdReason);
           return;
         }
         if (!await this.saveSession(row.id, Number(row.version), tryNumber, session.sessionId, session.promptId)) {

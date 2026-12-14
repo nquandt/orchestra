@@ -40,7 +40,7 @@ describe("orchestra-control HTTP", () => {
     const { version } = JSON.parse(await Bun.file(new URL("../../../package.json", import.meta.url)).text()) as { version: string };
     expect(await call("GET", "/v1/version")).toMatchObject({
       status: 200,
-      body: { version, api: 1, requires: { sand: { version: ">=0.18.0", api: 1 } } },
+      body: { version, api: 1, requires: { sand: { version: ">=0.32.0", api: 1 } } },
     });
   });
 

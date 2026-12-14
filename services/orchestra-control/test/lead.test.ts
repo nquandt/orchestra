@@ -263,6 +263,28 @@ describe("project leads", () => {
     }
   });
 
+  test("sends a read policy for the lead and a push-branch policy for each child (S7)", async () => {
+    const e = await environment();
+    try {
+      await e.store.addProjectRepo(e.owner, e.project.id, { repo: "https://github.com/acme/api.git", baseBranch: "trunk" });
+      await e.store.addProjectRepo(e.owner, e.project.id, { repo: "acme/web" });
+      const thread = await e.createThread("policy-thread-0001");
+      const leadCreate = e.sand.createCalls.find((input) => input.labels["orchestra.thread"] === thread.id && input.labels["orchestra.lead"])!;
+      expect(leadCreate.policy).toEqual({ git: "read", pullRequest: "none", repositories: ["acme/api", "acme/web"] });
+
+      const delegation = await e.lead.delegate(e.owner, thread.id, "policy-delegate-01", { title: "Fix it", prompt: "Fix the parser." });
+      await e.lead.tick();
+      const detail = LeadDelegationDetail.parse((await e.call("GET", `/v1/lead/delegations/${delegation.id}`, "alice")).body);
+      const childCreate = e.sand.createCalls.find((input) => input.labels["orchestra.delegation"] === delegation.id)!;
+      expect(childCreate.policy).toEqual({
+        git: "push-branch", branchPrefix: `orchestra/${detail.workItemId}/`, pullRequest: "open", repositories: ["acme/api", "acme/web"],
+      });
+      expect(childCreate.prompt).toContain(`push only to branches that start with "orchestra/${detail.workItemId}/"`);
+    } finally {
+      await e.close();
+    }
+  });
+
   test("validates delegate, steer and rename calls with deterministic ids from client ids", async () => {
     const e = await environment();
     try {

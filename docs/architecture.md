@@ -207,7 +207,18 @@ The states are `requested` (waiting for Sand to start and work to be claimed), `
 | `session_timeout`, `turn_timeout`, `finish_timeout`, `sandbox_lost`, `boot_timeout`, `start_timeout` | Release the claim; `retry_wait` with exponential backoff while automatic retries remain. Otherwise hold. |
 | `harness_error`, `bad_env`, `protocol_mismatch`, or any unknown failure code | Release the claim; `held`. |
 | Sand refuses create because the person has not granted Orchestra | `held` with `no_grant`, plus a `sand_grant` needs-you card. |
+| Sand refuses create with another 4xx (not 408 or 429), for example `403 not_allowed` or `400 policy_required` | `held` with `sand_<code>`, plus a `dispatch_held` needs-you card. |
 | Network failure | No dispatch settlement; a later sweep retries the same request. |
+
+Each Sand create call (a dispatch try, a lead thread and a delegated child) sends a session policy (Sand S7, Sand 0.32.0 or later) and `questions: { route: "human" }`:
+
+| Session | `policy` |
+| --- | --- |
+| Dispatch try, delegated child | `git: "push-branch"`, `branchPrefix: "orchestra/<work item id>/"`, `pullRequest: "open"`, `repositories`: the project repositories |
+| Lead thread | `git: "read"`, `pullRequest: "none"`, `repositories`: the project repositories |
+| Any session of a project with no repository | `git: "none"`, `repositories: []` |
+
+The prompt of a worker session names its branch prefix. Sand refuses a push outside the prefix, a merge of a pull request, and a repository that is not in the policy. With `route: "human"` a question of the agent goes to the person who started the work, in Sand; Orchestra does not answer questions.
 
 Project routes: `GET /v1/projects/{id}/dispatches`, `GET /v1/projects/{id}/work/{item}/dispatch`, `POST .../dispatch`, `POST .../dispatch/resume`, `POST .../dispatch/cancel`, and `GET` / `PUT /v1/projects/{id}/settings/dispatch`. The settings `PUT` is owner-only and uses `expectedVersion`. Held dispatches appear in `GET /v1/needs-you`.
 

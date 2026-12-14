@@ -11,6 +11,20 @@ export class SandApiError extends Error {
     this.name = "SandApiError";
     this.noGrant = code === "no_grant" || (status === 403 && /grant|consent|did not let the service/i.test(message));
   }
+
+  /**
+   * A refusal that the same request cannot change: a 4xx other than 408 (timeout) and 429 (too many requests).
+   * For example `400 policy_required`, `403 not_allowed` (a repository outside the list of the deployment) or
+   * `409 login_required`. A person must act before a new try can work.
+   */
+  get permanent(): boolean {
+    return this.status >= 400 && this.status < 500 && this.status !== 408 && this.status !== 429;
+  }
+
+  /** The dispatch result of a permanent refusal: `sand_<code>`, for example `sand_not_allowed`. */
+  get holdReason(): string {
+    return /^[a-z][a-z0-9_]{0,40}$/.test(this.code) && this.code !== "sand_error" ? `sand_${this.code}` : `sand_${this.status}`;
+  }
 }
 
 export type SandEventType =
@@ -48,6 +62,50 @@ export interface CreateSandSessionInput {
   backend: string;
   harness: string;
   repos: { repo: string; baseBranch?: string }[];
+  /** The S7 policy of the session (Sand 0.32.0 or later). Sand requires it from a service that makes a sandbox. */
+  policy: SandSessionPolicy;
+}
+
+/**
+ * The policy of a session (Sand `docs/git.md`, "The policy of a session"): what Git can do, and the repositories that
+ * the Git proxy lets the session reach. `push-branch` needs `branchPrefix`. `none` with repositories is refused.
+ */
+export interface SandSessionPolicy {
+  git: "none" | "read" | "push-branch";
+  branchPrefix?: string;
+  pullRequest?: "none" | "draft" | "open";
+  repositories: string[];
+}
+
+/** The branch prefix of a worker session: `orchestra/<work item id>/`. The part has no ".", so Sand's rules on ".lock" and ".." cannot apply. */
+export function workerBranchPrefix(itemId: string): string {
+  const part = itemId.replace(/[^A-Za-z0-9_-]/g, "-").replace(/^-+/, "").slice(0, 50) || "item";
+  return `orchestra/${part}/`;
+}
+
+/**
+ * The policy of a session that changes code (a dispatch try or a delegated child): push only to branches under
+ * `orchestra/<work item id>/`, open pull requests (no merge), and only the repositories of the project.
+ * A project with no repository gets `git: "none"`.
+ */
+export function workerPolicy(itemId: string, repos: readonly { repo: string }[]): SandSessionPolicy {
+  const repositories = [...new Set(repos.map((repo) => repo.repo))];
+  if (repositories.length === 0) return { git: "none", repositories };
+  return { git: "push-branch", branchPrefix: workerBranchPrefix(itemId), pullRequest: "open", repositories };
+}
+
+/** The task text of a worker session, with the Git rules of its policy, so the agent knows where it can push. */
+export function workerPrompt(task: string, policy: SandSessionPolicy): string {
+  if (policy.git !== "push-branch") return `${task}\n\nGit: this session has no repository access.`;
+  return `${task}\n\nGit: push only to branches that start with "${policy.branchPrefix}" (for example "${policy.branchPrefix}change"). `
+    + "Sand refuses a push to another branch. You can open a pull request; you cannot merge it.";
+}
+
+/** The policy of a lead session: read the repositories of the project, no push and no pull request. */
+export function leadPolicy(repos: readonly { repo: string }[]): SandSessionPolicy {
+  const repositories = [...new Set(repos.map((repo) => repo.repo))];
+  if (repositories.length === 0) return { git: "none", repositories };
+  return { git: "read", pullRequest: "none", repositories };
 }
 
 export interface SandTranscriptItem {
@@ -186,6 +244,10 @@ export class HttpSandApi implements SandApi {
       sandbox: { new: { name: `orch-${dispatchPart}-t${attemptPart}`.slice(0, 40) } },
       labels: input.labels,
       repos: input.repos,
+      policy: input.policy,
+      // Sand 0.33.0 routes the questions of a service session to the parent (the service) by default. Orchestra does not
+      // answer questions, so the person who started the work answers them in Sand. Older Sand ignores the field.
+      questions: { route: "human" },
     });
     if (!response.session?.id) throw new Error("Sand did not return a session id");
     const snapshot = await this.request<{
@@ -310,8 +372,8 @@ export class HttpSandApi implements SandApi {
     const answer: unknown = await this.request(onBehalfOf, "GET", "/v1/repositories");
     if (!answer || typeof answer !== "object" || Array.isArray(answer)) throw new Error("Sand returned an invalid repository list");
     const value = answer as Record<string, unknown>;
-    if (!Object.keys(value).every((key) => ["host", "login", "repositories"].includes(key)) ||
-      !Object.hasOwn(value, "host") || !Object.hasOwn(value, "login") || !Object.hasOwn(value, "repositories") ||
+    // Sand adds fields in a minor release (0.32.0: `outsideList` on an entry), so a field that is not known is ignored.
+    if (!Object.hasOwn(value, "host") || !Object.hasOwn(value, "login") || !Object.hasOwn(value, "repositories") ||
       !(value.host === null || (typeof value.host === "string" && value.host.length > 0)) ||
       !(value.login === "ok" || value.login === "missing") || !Array.isArray(value.repositories)) {
       throw new Error("Sand returned an invalid repository list");
@@ -320,8 +382,7 @@ export class HttpSandApi implements SandApi {
     for (const repository of value.repositories) {
       if (!repository || typeof repository !== "object" || Array.isArray(repository)) throw new Error("Sand returned an invalid repository list");
       const item = repository as Record<string, unknown>;
-      if (!Object.keys(item).every((key) => ["fullName", "private", "pushedAt"].includes(key)) ||
-        !Object.hasOwn(item, "fullName") || !Object.hasOwn(item, "private") || !Object.hasOwn(item, "pushedAt") ||
+      if (!Object.hasOwn(item, "fullName") || !Object.hasOwn(item, "private") || !Object.hasOwn(item, "pushedAt") ||
         typeof item.fullName !== "string" || !item.fullName || typeof item.private !== "boolean" ||
         !(item.pushedAt === null || (typeof item.pushedAt === "string" && !Number.isNaN(Date.parse(item.pushedAt))))) {
         throw new Error("Sand returned an invalid repository list");
