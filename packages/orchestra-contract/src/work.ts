@@ -141,7 +141,10 @@ export const NeedsYouCard = z.discriminatedUnion("kind", [
     kind: z.literal("timed_out"), projectId: z.string(), itemId: z.string(), title: z.string(), reason: z.enum(["pickup", "review"]),
     since: z.string().datetime(), submission: WorkSubmission.nullable().default(null),
   }),
-  z.object({ kind: z.literal("dispatch_held"), projectId: z.string(), itemId: z.string(), title: z.string(), dispatchId: z.string(), reason: z.string(), since: z.string().datetime() }),
+  z.object({
+    kind: z.literal("dispatch_held"), projectId: z.string(), itemId: z.string(), title: z.string(), dispatchId: z.string(), reason: z.string(), since: z.string().datetime(),
+    version: z.number().int().positive(), pullRequests: z.array(SessionPullRequest).default([]), canSubmitForReview: z.boolean(),
+  }),
   z.object({ kind: z.literal("sand_grant"), projectId: z.string(), itemId: z.string(), title: z.string(), dispatchId: z.string(), since: z.string().datetime() }),
   // The agent of a dispatch waits for an answer in Sand (only for the person who started the dispatch).
   z.object({

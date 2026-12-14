@@ -324,6 +324,8 @@ export class OrchestraApi {
     this.call<DispatchDetail>("POST", `/v1/projects/${encodeURIComponent(projectId)}/work/${encodeURIComponent(itemId)}/dispatch`, {});
   resumeDispatch = (projectId: string, itemId: string) =>
     this.call<DispatchDetail>("POST", `/v1/projects/${encodeURIComponent(projectId)}/work/${encodeURIComponent(itemId)}/dispatch/resume`, {});
+  submitHeldDispatch = (projectId: string, itemId: string, expectedVersion: number) =>
+    this.call<WorkItem>("POST", `/v1/projects/${encodeURIComponent(projectId)}/work/${encodeURIComponent(itemId)}/dispatch/submit`, { expectedVersion });
   cancelDispatch = (projectId: string, itemId: string) =>
     this.call<DispatchDetail>("POST", `/v1/projects/${encodeURIComponent(projectId)}/work/${encodeURIComponent(itemId)}/dispatch/cancel`, {});
   leadThread = (threadId: string) => this.call<LeadThread>("GET", `/v1/lead/threads/${encodeURIComponent(threadId)}`);

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState, useSyncExternalStore, type FormEvent } from "react";
 import { ArrowLeft, LogIn, Trash2 } from "lucide-react";
-import { allows, ROLES, WORK_STATES, type AvailableProjectRepoList, type DispatchSettingsBody, type Me, type Member, type Project, type Role, type WorkItem, type WorkItemDetail } from "@orchestra/orchestra-contract";
+import { allows, ROLES, WORK_STATES, type AvailableProjectRepoList, type DispatchSettingsBody, type Me, type Member, type NeedsYouCard, type Project, type Role, type WorkItem, type WorkItemDetail } from "@orchestra/orchestra-contract";
 import { SessionStore } from "@orchestra/client-core/store.ts";
 import type { SessionSnapshot, SessionSummary, StreamEvent } from "@orchestra/client-core/types.ts";
 import type { SessionWorkLink } from "@orchestra/orchestra-contract";
@@ -21,7 +21,7 @@ import { PROJECT_TABS, WORK_STATE_LABELS, workCauseText, type ProjectTabId } fro
 import { LeadProjectPage } from "./lead.tsx";
 import { ProjectLeadsTab } from "./project-leads.tsx";
 import { heldReasonText, requestKindText, WaitingForAnswer } from "./requests.tsx";
-import { SubmissionLinks } from "./submission.tsx";
+import { PullRequestList, SubmissionLinks } from "./submission.tsx";
 
 function Problem({ message }: { message: string | null }) {
   return message ? <ErrorState>{message}</ErrorState> : null;
@@ -396,7 +396,21 @@ function ProjectRepositories({ api, projectId, editable }: { api: OrchestraApi; 
 
 function NeedsYou({ api, projects }: { api: OrchestraApi; projects: Project[] | null }) {
   const load = useCallback(() => api.needsYou(), [api]);
-  const { value: cards, error } = useLoad(load);
+  const { value: cards, error, reload } = useLoad(load);
+  const [submitting, setSubmitting] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const submitHeld = async (card: Extract<NeedsYouCard, { kind: "dispatch_held" }>) => {
+    setSubmitting(true);
+    setActionError(null);
+    try {
+      await api.submitHeldDispatch(card.projectId, card.itemId, card.version);
+      reload();
+    } catch (e) {
+      setActionError(describe(e));
+    } finally {
+      setSubmitting(false);
+    }
+  };
   return (
     <section className="flex flex-col gap-2">
       <h2 className="text-sm font-semibold">Needs you</h2>
@@ -424,6 +438,11 @@ function NeedsYou({ api, projects }: { api: OrchestraApi; projects: Project[] | 
             </button>
             {card.kind === "sand_grant" && <p className="px-3 pb-2 text-xs text-muted-foreground">Grant Orchestra in Sand under Settings → Services, then resume the session.</p>}
             {hint && <p className="px-3 pb-2 text-xs text-muted-foreground">{hint}</p>}
+            {card.kind === "dispatch_held" && card.canSubmitForReview && <div className="flex flex-col items-start gap-2 px-3 pb-3 text-xs">
+              <PullRequestList pullRequests={card.pullRequests} />
+              <Button type="button" size="sm" disabled={submitting} onClick={() => void submitHeld(card)}>Submit for review</Button>
+              <Problem message={actionError} />
+            </div>}
             {question && <p className="px-3 pb-2 text-xs text-muted-foreground">
               The {question.kind === "lead_question" ? (question.delegationId ? "child session" : "lead") : "agent"} asks {requestKindText(question.requestKind)}.{" "}
               {sandLink ? <a className="underline underline-offset-2" href={sandLink} target="_blank" rel="noreferrer">Answer in Sand</a> : "Answer it in Sand."}

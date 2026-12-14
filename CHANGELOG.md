@@ -5,6 +5,7 @@ Orchestra releases on a tag `v<version>`, the version in the root `package.json`
 ## Unreleased
 
 - Worker sessions can open draft pull requests only; a person marks them ready after review.
+- A project member can submit a held dispatch for review when its current Sand session has a recorded pull request.
 
 ## 5.6.1
 

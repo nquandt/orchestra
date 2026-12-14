@@ -5,6 +5,7 @@ import {
   type DispatchSettings,
   type DispatchSettingsBody,
   type NeedsYouCard,
+  type WorkItem,
 } from "@orchestra/orchestra-contract";
 import { allows } from "@orchestra/orchestra-contract";
 import type { Db, Tx } from "./db.ts";
@@ -13,7 +14,7 @@ import { WorkStore } from "./work.ts";
 import { type SandApi, type SandPromptState, type SandSessionPolicy, type SandSessionState, type ServiceEvent, SandApiError, sessionLimitCode, workerPolicy, workerPrompt } from "./sand.ts";
 import { bindCapabilitySession, issueCapability, revokeForSandEvent, revokeRef, WORKER_TIMEOUT_SECONDS } from "./capabilities.ts";
 import { applyRequestEvent, clearRequestsForEvent, isRequestEvent, openRequests } from "./sand-requests.ts";
-import { applyPullRequestEvent, isPullRequestEvent, pullRequestsOf, savePullRequests } from "./sand-pull-requests.ts";
+import { applyPullRequestEvent, isPullRequestEvent, pullRequestsBySession, pullRequestsOf, savePullRequests } from "./sand-pull-requests.ts";
 
 type DispatchRow = {
   id: string;
@@ -441,6 +442,18 @@ export class DispatchStore {
     return this.getById(caller, projectId, before.id);
   }
 
+  async submitHeldForReview(caller: Caller, projectId: string, itemId: string, expectedVersion: number): Promise<WorkItem> {
+    return this.work.submitHeldDispatch(caller, projectId, itemId, expectedVersion, async (tx, dispatchId, sessionId) => {
+      const current = await this.getRow(tx, dispatchId);
+      if (current.state !== "held" || current.session_id !== sessionId) {
+        throw new OrchestraError("invalid_transition", "the held dispatch changed before submission");
+      }
+      await this.move(tx, current, {
+        state: "settled", cause: "submitted", result: "submitted", nextAt: null, claimNumber: null,
+      }, caller.id);
+    });
+  }
+
   async getForItem(caller: Caller, projectId: string, itemId: string): Promise<DispatchDetail | null> {
     return this.db.tx(async (tx) => {
       await this.projectAccess(tx, caller, projectId, "read");
@@ -519,16 +532,27 @@ export class DispatchStore {
     return this.db.tx(async (tx) => {
       const held = await tx.all<{
         project_id: string; item_id: string; title: string; id: string; result: string | null; updated_at: string;
+        version: number; work_state: string; role: string; session_id: string | null;
       }>(
-        `SELECT d.project_id, d.item_id, w.title, d.id, d.result, d.updated_at
+        `SELECT d.project_id, d.item_id, w.title, d.id, d.result, d.updated_at, w.version, w.state AS work_state,
+                m.role, d.session_id
          FROM dispatches d JOIN work_items w ON w.id = d.item_id
          JOIN project_members m ON m.project_id = d.project_id JOIN projects p ON p.id = d.project_id
          WHERE p.tenant_id = ? AND m.user_id = ? AND d.state = 'held'
          ORDER BY d.updated_at, d.project_id, d.item_id`, caller.tenant, caller.id,
       );
-      const cards: NeedsYouCard[] = held.map((row) => row.result === "no_grant"
-        ? { kind: "sand_grant", projectId: row.project_id, itemId: row.item_id, title: row.title, dispatchId: row.id, since: row.updated_at }
-        : { kind: "dispatch_held", projectId: row.project_id, itemId: row.item_id, title: row.title, dispatchId: row.id, reason: row.result ?? "unknown", since: row.updated_at });
+      const bySession = await pullRequestsBySession(tx, held.flatMap((row) => row.session_id ? [row.session_id] : []));
+      const cards: NeedsYouCard[] = held.map((row): NeedsYouCard => {
+        if (row.result === "no_grant") {
+          return { kind: "sand_grant", projectId: row.project_id, itemId: row.item_id, title: row.title, dispatchId: row.id, since: row.updated_at };
+        }
+        const pullRequests = row.session_id ? bySession.get(row.session_id) ?? [] : [];
+        return {
+          kind: "dispatch_held", projectId: row.project_id, itemId: row.item_id, title: row.title, dispatchId: row.id,
+          reason: row.result ?? "unknown", since: row.updated_at, version: Number(row.version), pullRequests,
+          canSubmitForReview: row.role !== "viewer" && row.work_state === "ready" && pullRequests.length > 0,
+        };
+      });
       // The agent waits for an answer: only the person who started the dispatch can answer in Sand (question route human).
       const asking = await tx.all<{
         project_id: string; item_id: string; title: string; id: string; session_id: string; kind: string; opened_at: string;
