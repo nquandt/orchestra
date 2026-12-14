@@ -99,6 +99,8 @@ function toolSummary(item: SandTranscriptItem): string {
 export interface LeadOptions {
   backend: string;
   harness: string;
+  /** The Orchestra agent tools reach the sessions (the Sand relay is configured). The role prompt names them. */
+  agentTools?: boolean;
   now?: () => Date;
 }
 
@@ -625,7 +627,7 @@ export class LeadStore {
       const created = await this.sand.createSession({
         personId: caller.id, clientRequestId, projectId: thread.project_id, itemId: thread.work_item_id, dispatchId: thread.id,
         labels: { "orchestra.project": thread.project_id, "orchestra.work": thread.work_item_id, "orchestra.thread": thread.id, "orchestra.lead": lead.id },
-        title: thread.title, prompt: `${leadRolePrompt({ projectName: project.name, repos: repos.map((repo) => repo.repo) })}\n\nCurrent thread: ${thread.title}\n\nInitial request:\n${thread.initial_prompt}`,
+        title: thread.title, prompt: `${leadRolePrompt({ projectName: project.name, repos: repos.map((repo) => repo.repo), tools: this.options.agentTools === true })}\n\nCurrent thread: ${thread.title}\n\nInitial request:\n${thread.initial_prompt}`,
         ...(thread.model ?? lead.model ? { model: thread.model ?? lead.model! } : {}), backend: this.options.backend, harness: this.options.harness, repos,
         policy: leadPolicy(repos),
       });

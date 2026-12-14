@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { leadRolePrompt } from "@orchestra/orchestra-contract/lead-prompt.ts";
 import {
   Lead,
   LeadDelegationDetail,
@@ -261,6 +262,16 @@ describe("project leads", () => {
     } finally {
       await e.close();
     }
+  });
+
+  test("the role prompt names the agent tools only when the relay is configured", () => {
+    const withTools = leadRolePrompt({ projectName: "P", repos: ["acme/api"], tools: true });
+    expect(withTools).toContain("lead_delegate");
+    expect(withTools).not.toContain("no Orchestra tools");
+    const without = leadRolePrompt({ projectName: "P", repos: [], tools: false });
+    expect(without).toContain("no Orchestra tools");
+    expect(without).not.toContain("lead_delegate");
+    expect(without).toContain("(none bound)");
   });
 
   test("sends a read policy for the lead and a push-branch policy for each child (S7)", async () => {

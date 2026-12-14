@@ -115,7 +115,7 @@ if (import.meta.main) {
         ),
       })
     : null;
-  const leads = new LeadStore(store, work, sandApi, { backend: settings.sand.backend, harness: settings.sand.harness });
+  const leads = new LeadStore(store, work, sandApi, { backend: settings.sand.backend, harness: settings.sand.harness, agentTools: settings.relay !== null });
   const dispatch = new DispatchStore(store, work, sandApi, { backend: settings.sand.backend, harness: settings.sand.harness }, leads);
   const stopEventConsumer = dispatch.startEventConsumer();
   const webConfig = settings.auth.mode === "dev"

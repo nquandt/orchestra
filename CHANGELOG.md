@@ -19,6 +19,10 @@ Orchestra needs Sand 0.32.0 or later (it was 0.18.0). API 1. `GET /v1/version` g
   `403 not_allowed` for a repository outside the list of the deployment or `400 policy_required`) holds the dispatch
   with the result `sand_<code>`, and the dispatch shows on "Needs you". Before, the dispatch tried again at each tick
   and ended as `start_failed` with no reason.
+- Leads: the role prompt (`leadRolePrompt` v3) names the agent tools (`lead_delegate`, `lead_steer`,
+  `lead_delegation_get`, `thread_rename` and the work tools) when the Sand relay is configured. Before, it said that the
+  lead had no tool to delegate, also when the tools were there. Without the relay it still tells the lead to give the
+  person the briefs.
 - Repositories: the list from `GET /v1/repositories` no longer fails when Sand adds a field (Sand 0.32.0 adds
   `outsideList`). Orchestra still passes only `fullName`, `private` and `pushedAt` to the web app.
 
