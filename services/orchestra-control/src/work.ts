@@ -3,6 +3,7 @@ import {
   type ClaimWorkItemBody,
   type CreateWorkItemBody,
   type NeedsYouCard,
+  type PromoteCause,
   type ReturnWorkItemBody,
   type UpdateWorkItemBody,
   type WorkClaimed,
@@ -10,6 +11,7 @@ import {
   type WorkItemDetail,
   type WorkReturnLimit,
   type WorkState,
+  type WorkSubmission,
 } from "@orchestra/orchestra-contract";
 import { allows, sessionWorkItemTitle } from "@orchestra/orchestra-contract";
 import type { Tx, Db } from "./db.ts";
@@ -74,6 +76,28 @@ function itemView(row: ItemRow): WorkItem {
     cause: row.cause,
     clientItemId: row.client_item_id,
     dependencyCount: Number(row.dependency_count ?? 0),
+  };
+}
+
+type SubmissionRow = {
+  item_id: string;
+  output_kind: "report";
+  output_ref: string;
+  submitted_at: string;
+  branch_prefix: string | null;
+  repositories: string | null;
+};
+
+/** The submissions with the branch rule of their session (session_branches, written at dispatch). */
+const submissionSelect = `SELECT s.item_id, s.output_kind, s.output_ref, s.submitted_at, b.branch_prefix, b.repositories
+  FROM work_submissions s LEFT JOIN session_branches b ON b.session_id = s.output_ref`;
+
+function submissionView(row: SubmissionRow): WorkSubmission {
+  return {
+    kind: row.output_kind,
+    ref: row.output_ref,
+    submittedAt: row.submitted_at,
+    branch: row.branch_prefix === null ? null : { prefix: row.branch_prefix, repositories: JSON.parse(row.repositories ?? "[]") as string[] },
   };
 }
 
@@ -329,7 +353,7 @@ export class WorkStore {
       const [dependencies, transitions, submission] = await Promise.all([
         tx.all<{ depends_on_id: string }>("SELECT depends_on_id FROM work_deps WHERE item_id = ? ORDER BY depends_on_id", itemId),
         tx.all<TransitionRow>(`SELECT "from" AS from_state, "to" AS to_state, cause, actor, at FROM work_transitions WHERE item_id = ? ORDER BY at, id`, itemId),
-        tx.get<{ output_kind: "report"; output_ref: string; submitted_at: string }>("SELECT output_kind, output_ref, submitted_at FROM work_submissions WHERE item_id = ?", itemId),
+        tx.get<SubmissionRow>(`${submissionSelect} WHERE s.item_id = ?`, itemId),
       ]);
       const claim = row.state === "in_work" && row.claim_holder && row.claim_until
         ? { holder: row.claim_holder, number: Number(row.claim_number), until: row.claim_until }
@@ -338,7 +362,7 @@ export class WorkStore {
         ...itemView(row),
         dependencies: dependencies.map((dependency) => dependency.depends_on_id),
         claim,
-        submission: submission ? { kind: submission.output_kind, ref: submission.output_ref, submittedAt: submission.submitted_at } : null,
+        submission: submission ? submissionView(submission) : null,
         transitions: transitions.map((transition) => ({
           from: transition.from_state as WorkState | null,
           to: transition.to_state as WorkState,
@@ -356,7 +380,10 @@ export class WorkStore {
       const rows = state
         ? await tx.all<ItemRow>(`${itemSelect} WHERE w.project_id = ? AND w.state = ? ORDER BY w.created_at, w.id`, projectId, state)
         : await tx.all<ItemRow>(`${itemSelect} WHERE w.project_id = ? ORDER BY w.created_at, w.id`, projectId);
-      return rows.map(itemView);
+      const submissions = new Map((await tx.all<SubmissionRow>(
+        `${submissionSelect} JOIN work_items w ON w.id = s.item_id WHERE w.project_id = ?`, projectId,
+      )).map((row) => [row.item_id, submissionView(row)]));
+      return rows.map((row) => ({ ...itemView(row), submission: submissions.get(row.id) ?? null }));
     });
   }
 
@@ -377,12 +404,13 @@ export class WorkStore {
     });
   }
 
-  async promote(caller: Caller, itemId: string, expectedVersion: number): Promise<WorkItem> {
+  /** Moves a proposed item to ready. `cause` says who promoted it (see `PROMOTE_CAUSES` in the contract). */
+  async promote(caller: Caller, itemId: string, expectedVersion: number, cause: PromoteCause): Promise<WorkItem> {
     return this.db.tx(async (tx) => {
       const row = await this.itemAccess(tx, caller, itemId, "write");
       if (Number(row.version) !== expectedVersion) throw new OrchestraError("version_conflict", "the work item version changed");
       if (row.state !== "proposed") throw new OrchestraError("invalid_transition", "only a proposed item can be promoted");
-      const promoted = await this.transition(tx, caller.id, row, "ready", "lead_promoted", { returns: 0, parkedReason: null });
+      const promoted = await this.transition(tx, caller.id, row, "ready", cause, { returns: 0, parkedReason: null });
       await tx.run("INSERT INTO work_dispatch_requesters (item_id, user_id, updated_at) VALUES (?, ?, ?) ON CONFLICT (item_id) DO UPDATE SET user_id = excluded.user_id, updated_at = excluded.updated_at", row.id, caller.id, this.time());
       return itemView(promoted);
     });

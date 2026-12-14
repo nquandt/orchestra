@@ -10,7 +10,7 @@ import { allows } from "@orchestra/orchestra-contract";
 import type { Db, Tx } from "./db.ts";
 import { OrchestraError, type Caller, type OrchestraStore } from "./store.ts";
 import { WorkStore } from "./work.ts";
-import { type SandApi, type SandPromptState, type SandSessionState, type ServiceEvent, SandApiError, sessionLimitCode, workerPolicy, workerPrompt } from "./sand.ts";
+import { type SandApi, type SandPromptState, type SandSessionPolicy, type SandSessionState, type ServiceEvent, SandApiError, sessionLimitCode, workerPolicy, workerPrompt } from "./sand.ts";
 import { bindCapabilitySession, issueCapability, revokeForSandEvent, revokeRef, WORKER_TIMEOUT_SECONDS } from "./capabilities.ts";
 import { applyRequestEvent, clearRequestsForEvent, isRequestEvent, openRequests } from "./sand-requests.ts";
 
@@ -295,7 +295,9 @@ export class DispatchStore {
     }
   }
 
-  private async saveSession(dispatchId: string, expectedVersion: number, tryNumber: number, sessionId: string, promptId: string): Promise<boolean> {
+  private async saveSession(
+    dispatchId: string, expectedVersion: number, tryNumber: number, sessionId: string, promptId: string, policy: SandSessionPolicy,
+  ): Promise<boolean> {
     return this.db.tx(async (tx) => {
       const row = await this.getRow(tx, dispatchId);
       if (row.state !== "requested" || Number(row.version) !== expectedVersion) {
@@ -325,6 +327,14 @@ export class DispatchStore {
          WHERE id = ? AND version = ?`,
         tryNumber, sessionId, promptId, at, dispatchId, expectedVersion,
       );
+      if (policy.git === "push-branch" && policy.branchPrefix) {
+        // The branch rule of the session, for the submission (Sand does not report the branch or the pull request).
+        await tx.run(
+          `INSERT INTO session_branches (session_id, item_id, branch_prefix, repositories, created_at) VALUES (?, ?, ?, ?, ?)
+           ON CONFLICT (session_id) DO NOTHING`,
+          sessionId, row.item_id, policy.branchPrefix, JSON.stringify(policy.repositories), at,
+        );
+      }
       await this.audit(tx, row.requested_by, "dispatch.session_started", row.project_id, row.id, { sessionId, try: String(tryNumber) });
       return true;
     });
@@ -636,7 +646,7 @@ export class DispatchStore {
           else if (error instanceof SandApiError && error.permanent) await this.hold(row, error.holdReason);
           return;
         }
-        if (!await this.saveSession(row.id, Number(row.version), tryNumber, session.sessionId, session.promptId)) {
+        if (!await this.saveSession(row.id, Number(row.version), tryNumber, session.sessionId, session.promptId, policy)) {
           await this.db.tx((tx) => revokeRef(tx, "dispatch", capability.refId, "dispatch_not_started", this.time()));
           try {
             await this.sand.stopSession(row.requested_by, session.sessionId, `orchestra-stop-${row.id}`);

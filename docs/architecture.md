@@ -195,6 +195,8 @@ Owners and members can read, create, update, manage dependencies, promote, cance
 | `GET /v1/needs-you` | List the cards of the caller's projects: `return_limit` (parked at the return limit), `timed_out` (pickup or review), `dispatch_held` and `sand_grant` (a held dispatch), `dispatch_question` (the agent of a dispatch that the caller started waits for an answer in Sand), and `lead_question` (the caller's lead or one of its running children waits for an answer in Sand) |
 | `GET` / `PUT /v1/projects/{id}/settings/work-return-limit` | Read or set the owner-controlled return limit |
 
+The cause of a promote tells who promoted the item: `person_promoted` (a person, with the web app or `POST .../promote`), `lead_promoted` (Orchestra, for the item of a lead thread or of a delegated child), or `session_promoted` (a worker session, with the agent tool `work_create`). In 5.5.0 and earlier, each promote had the cause `lead_promoted`, also a promote by a person; thus the web app shows `lead_promoted` as "promoted for a lead or by a person".
+
 The sweep lapses claims and records pickup/review timeouts; proposed items never auto-promote. Every state move has an append-only transition and audit row in the same transaction. The additive `work_sessions` table records links; no session-result status is stored or written back to work.
 
 ## Dispatch (slice 7)
@@ -205,7 +207,7 @@ The states are `requested` (waiting for Sand to start and work to be claimed), `
 
 | Sand result | Work and dispatch result |
 | --- | --- |
-| Prompt completes (`done`) | Submit the item for review (`in_review`); settled `submitted`, with the Sand session ID as the report reference. |
+| Prompt completes (`done`) | Submit the item for review (`in_review`); settled `submitted`, with the Sand session ID as the report reference and the branch rule of the session (see below). |
 | Person interrupts or cancels | Release the claim; settled `cancelled`. |
 | The session reaches its Sand limit: `prompt.interrupted` or `session.ended` with `deadline` or `turn_limit` | Release the claim (the item is ready again); `held` with `deadline` or `turn_limit`, plus a `dispatch_held` needs-you card. No automatic retry: a new try reaches the same limit. |
 | `session_timeout`, `turn_timeout`, `finish_timeout`, `sandbox_lost`, `boot_timeout`, `start_timeout` | Release the claim; `retry_wait` with exponential backoff while automatic retries remain. Otherwise hold. |
@@ -223,6 +225,8 @@ Each Sand create call (a dispatch try, a lead thread and a delegated child) send
 | Any session of a project with no repository | `git: "none"`, `repositories: []` |
 
 The prompt of a worker session names its branch prefix. Sand refuses a push outside the prefix, a merge of a pull request, and a repository that is not in the policy. With `route: "human"` a question of the agent goes to the person who started the work, in Sand; Orchestra does not answer questions.
+
+**Submission branch rule** (`session_branches`). When Sand answers the create call of a dispatch try with `git: "push-branch"`, Orchestra writes the `branchPrefix` and the `repositories` of the policy for that session. The submission of the item (`GET /v1/projects/{id}/work/{itemId}` and the list `GET /v1/projects/{id}/work`) gives `submission.branch: { prefix, repositories }`, or `null` for a session with no repository and for a submission from 5.5.0 and earlier. The item page and the **In review** card show, for each repository, a link to its pull requests: on GitHub the search `is:pr head:<prefix>` (GitHub finds the branches that start with the prefix), on Azure DevOps the pull request list of the repository (no branch filter), on another host no link. Sand 0.35.0 does not report the branch or the pull request of a session (no field in the session, its result, an event or the audit record of a push), so Orchestra shows the rule, not the pull request.
 
 **Open requests** (`sand_requests`, `src/sand-requests.ts`). The feed rows `request.opened`, `request.answered`, `request.canceled`, `request.escalated` and `session.parked` (Sand 0.33.0 or later) give the id and the kind (`permission`, `question`, `choice` or `plan`) of each request of an agent, never its text. Orchestra keeps one row for each open request of a dispatch try, a lead session or a child session. The answer or the cancel deletes the row. The end of a prompt (Sand cancels the open requests at the end of a turn) and the end of the session (`session.ended`, `session.deleted`, a failed `session.stopped`, `sandbox.lost`) delete all the rows of the session. `GET /v1/projects/{id}/work/{item}/dispatch` gives `openRequests` for an active dispatch; `GET /v1/lead/threads/{tid}` gives `openRequests` for an open thread and for each running child; `GET /v1/lead/delegations/{did}` gives them for a running child. Each open request has `requestId`, `kind`, `openedAt`, `escalated` and `parked`. The item page shows **Waiting for your answer** with a link to the session in the Sand web app (`ORCHESTRA_SAND_WEB_URL`). Only the person who started the session can answer (route `human`), so only that person gets the needs-you card. A Sand older than 0.33.0 ignores `include=requests` and gives no request rows: then Orchestra shows no open requests, and the rest of the feed works as before.
 

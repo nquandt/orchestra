@@ -63,7 +63,7 @@ describe("project session work links", () => {
       expect(reviewed.state).toBe("in_review");
       expect(await errorCode(env.work.reviewLinkedSession(alice, first.id, first.version))).toBe("version_conflict");
       const proposed = await env.work.create(alice, env.project.id, { title: "chosen ready item", description: "", priority: 0, clientItemId: "chosen-ready", dependencies: [] });
-      const ready = await env.work.promote(alice, proposed.id, proposed.version);
+      const ready = await env.work.promote(alice, proposed.id, proposed.version, "person_promoted");
       const linkedReady = await env.sessions.link(alice, env.project.id, {
         sessionId: "sand-session-ready", sandboxName: "worker-ready", workItemId: ready.id, clientItemId: "chosen-ready",
       });

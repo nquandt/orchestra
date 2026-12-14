@@ -51,7 +51,8 @@ Optional, for the agent tools (the lead delegates, agents add comments and work 
 
 ## 4. Check the deploy
 
-- `GET <Orchestra URL>/healthz` answers 200. Its body is `{ ok, db, version }`; `db` is `ok` when the database answers, or `error` when it does not (with status 503), and `version` is the deployed version.
+- `GET <Orchestra URL>/healthz` answers 200. Its body is `{ ok, db, version }`. `db` is `ok` when the database
+  answers, or `error` when it does not (with status 503). `version` is the deployed version.
 - `GET <Orchestra URL>/v1/version` gives the version and `requires.sand.version`. Make sure that your Sand version
   agrees.
 - Open `<Orchestra URL>/app/` and sign in.
@@ -78,8 +79,12 @@ Optional, for the agent tools (the lead delegates, agents add comments and work 
    page shows **Waiting for your answer**, and **Needs you** on the home page shows a card for the person who started
    the session. Select **Answer in Sand** and answer it in Sand. (Sand 0.33.0 or later. With an older Sand, look at the
    session in Sand.)
-8. When the agent is done, the item moves to **In review**. Review the pull request. Then select **Done (on
-   production)** when the change is on production, or **Return** to send the item back to **Ready**.
+8. When the agent is done, the item moves to **In review**. The item page and the card on the **Work** board show the
+   Sand session and, for each repository, a **Pull requests** link. On GitHub, the link shows the pull requests from
+   branches that start with `orchestra/<work item id>/`. On Azure DevOps, it shows all the pull requests of the
+   repository: find the branch with that prefix. (Sand does not tell Orchestra the pull request of a session.) Review
+   the pull request. Then select **Done (on production)** when the change is on production, or **Return** to send the
+   item back to **Ready**.
 
 ## 7. When a session stops
 

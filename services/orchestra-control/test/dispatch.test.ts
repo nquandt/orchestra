@@ -132,7 +132,7 @@ async function environment() {
       clientItemId: crypto.randomUUID(),
       dependencies: [],
     });
-    return work.promote(owner, item.id, item.version);
+    return work.promote(owner, item.id, item.version, "person_promoted");
   };
   const settings = (overrides: Partial<Omit<DispatchSettingsBody, "expectedVersion">> = {}, expectedVersion = 0): DispatchSettingsBody => ({
     pickup: "manual",
@@ -344,7 +344,33 @@ describe("dispatch on Sand (SQLite)", () => {
     expect(settled?.result).toBe("submitted");
     const submitted = await e.work.get(e.owner, e.project.id, item.id);
     expect(submitted.state).toBe("in_review");
-    expect(submitted.submission).toMatchObject({ kind: "report", ref: active.sessionId });
+    // A project with no repository: the session has no branch rule.
+    expect(submitted.submission).toMatchObject({ kind: "report", ref: active.sessionId, branch: null });
+  });
+
+  test("a submission has the branch rule of its session, in the item and in the list", async () => {
+    const e = await environment();
+    await e.store.addProjectRepo(e.owner, e.project.id, { repo: "https://github.com/acme/first.git" });
+    await e.store.addProjectRepo(e.owner, e.project.id, { repo: "https://dev.azure.com/acme/Platform/_git/api" });
+    const item = await e.readyItem("Open a pull request");
+    const active = await e.dispatch.start(e.owner, e.project.id, item.id);
+    // A repository added after the start is not in the policy of the session, thus not in the submission.
+    await e.store.addProjectRepo(e.owner, e.project.id, { repo: "acme/later" });
+    emitDispatchEvent(e.sand, active, "prompt.done");
+    await e.dispatch.consumeEventsOnce();
+
+    const branch = { prefix: `orchestra/${item.id}/`, repositories: ["acme/first", "dev.azure.com/acme/Platform/api"] };
+    const submitted = await e.work.get(e.owner, e.project.id, item.id);
+    expect(submitted.submission).toEqual({ kind: "report", ref: active.sessionId!, submittedAt: new Date(START).toISOString(), branch });
+    const listed = (await e.work.list(e.owner, e.project.id)).find((entry) => entry.id === item.id);
+    expect(listed?.submission).toEqual(submitted.submission);
+
+    // A submission from 5.5.0 and earlier has no branch row: it still reads, with branch null.
+    const old = await e.readyItem("Old submission");
+    await e.db.exec(`INSERT INTO work_submissions (item_id, output_kind, output_ref, submitted_at) VALUES ('${old.id}', 'report', 'ses_old', '${new Date(START).toISOString()}')`);
+    expect((await e.work.get(e.owner, e.project.id, old.id)).submission).toEqual({ kind: "report", ref: "ses_old", submittedAt: new Date(START).toISOString(), branch: null });
+    expect((await e.work.list(e.owner, e.project.id)).find((entry) => entry.id === old.id)?.submission?.branch).toBeNull();
+    await e.db.close();
   });
 
   test("failure codes follow the V4 retry and hold table", async () => {

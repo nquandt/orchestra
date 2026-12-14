@@ -2,6 +2,20 @@
 
 Orchestra releases on a tag `v<version>`, the version in the root `package.json` (platform ADR 0008).
 
+## Unreleased
+
+- Work: a promote by a person has the cause `person_promoted`. Before, each promote had the cause `lead_promoted`,
+  also a promote by a person. `lead_promoted` is now only for Orchestra's promote of the item of a lead thread or of a
+  delegated child, and `session_promoted` is for a promote by a worker session (`work_create`). The contract has
+  `PROMOTE_CAUSES`. The web app shows the old `lead_promoted` rows as "promoted for a lead or by a person".
+- Work: the submission of a dispatch has `branch: { prefix, repositories }`, the branch rule of the Sand session
+  policy (table `session_branches`, written when Sand answers the create call). The list of work items also gives the
+  submission. The item page and the **In review** card show the Sand session and, for each repository, a link to the
+  pull requests from branches with that prefix (GitHub: search `head:<prefix>`; Azure DevOps: the pull request list).
+  Sand 0.35.0 does not report the pull request or the branch of a session, so Orchestra cannot show the pull request
+  itself. A submission from 5.5.0 and earlier has `branch: null` and shows only the session.
+- Docs: `docs/guide.md` wraps the `/healthz` line at 120 characters.
+
 ## 5.5.0
 
 Sessions send a Sand session policy and route questions to the person, Orchestra shows open requests and session

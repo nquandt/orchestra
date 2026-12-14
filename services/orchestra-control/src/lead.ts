@@ -296,7 +296,7 @@ export class LeadStore {
     let item = await this.work.create(caller, projectId, {
       title, description: "", priority: 0, clientItemId, dependencies: [],
     });
-    if (item.state === "proposed") item = await this.work.promote(caller, item.id, item.version);
+    if (item.state === "proposed") item = await this.work.promote(caller, item.id, item.version, "lead_promoted");
     if (item.state !== "ready") throw new OrchestraError("conflict", "the thread work item is no longer ready");
     return item.id;
   }
@@ -758,7 +758,7 @@ export class LeadStore {
       });
       if (thread.state !== "open" || lead.owner_kind !== "person") return;
       const item = await this.work.get(caller, thread.project_id, delegation.work_item_id);
-      if (item.state === "proposed") await this.work.promote(caller, item.id, item.version);
+      if (item.state === "proposed") await this.work.promote(caller, item.id, item.version, "lead_promoted");
       else if (item.state !== "ready" && item.state !== "in_work") throw new OrchestraError("invalid_state", "the child work item is no longer available");
       const project = await this.db.get<{ name: string }>("SELECT name FROM projects WHERE id = ?", thread.project_id);
       if (!project) throw new OrchestraError("not_found", "no such project");

@@ -166,7 +166,7 @@ export async function environment(options: { relay?: boolean } = {}) {
   };
   const readyItem = async (clientItemId: string) => {
     const item = await work.create(owner, project.id, { title: `Item ${clientItemId}`, description: "", priority: 0, clientItemId, dependencies: [] });
-    return work.promote(owner, item.id, item.version);
+    return work.promote(owner, item.id, item.version, "person_promoted");
   };
 
   return {

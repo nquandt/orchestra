@@ -259,7 +259,7 @@ describe("project leads", () => {
       const ready = await e.work.create(e.owner, e.project.id, {
         title: "Chosen lead work", description: "", priority: 0, clientItemId: "chosen-lead-work", dependencies: [],
       });
-      const promoted = await e.work.promote(e.owner, ready.id, ready.version);
+      const promoted = await e.work.promote(e.owner, ready.id, ready.version, "person_promoted");
       const thread = await e.call("POST", `/v1/projects/${e.project.id}/lead/threads`, "bob", {
         clientThreadId: "bob-thread-0001", title: "Bob's private thread", workItemId: promoted.id, prompt: "Plan from Bob's account.",
       });
@@ -397,6 +397,11 @@ describe("project leads", () => {
         git: "push-branch", branchPrefix: `orchestra/${detail.workItemId}/`, pullRequest: "open", repositories: ["acme/api", "acme/web"],
       });
       expect(childCreate.prompt).toContain(`push only to branches that start with "orchestra/${detail.workItemId}/"`);
+      // Orchestra promotes the item of the thread and of the child for the lead: the cause stays lead_promoted.
+      for (const itemId of [thread.workItemId, detail.workItemId]) {
+        const item = await e.work.get(e.owner, e.project.id, itemId);
+        expect(item.transitions.find((transition) => transition.to === "ready")).toMatchObject({ from: "proposed", cause: "lead_promoted" });
+      }
     } finally {
       await e.close();
     }
