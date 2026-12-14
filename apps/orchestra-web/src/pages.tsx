@@ -19,6 +19,7 @@ import { tagProjectSession } from "./session-groups.ts";
 import { PROJECT_TABS, WORK_STATE_LABELS, type ProjectTabId } from "./project-tabs.tsx";
 import { LeadProjectPage } from "./lead.tsx";
 import { ProjectLeadsTab } from "./project-leads.tsx";
+import { ProjectMemory } from "./memory.tsx";
 
 function Problem({ message }: { message: string | null }) {
   return message ? <ErrorState>{message}</ErrorState> : null;
@@ -199,6 +200,7 @@ export function ProjectPage({ api, id, tab = "overview", me }: { api: OrchestraA
   const open = p.state === "active";
   const content = {
     overview: (
+      <div className="flex flex-col gap-6">
       <section className="flex flex-col gap-3 rounded-md border p-4">
         <div className="flex flex-wrap items-center gap-2">
           <Badge tone={open ? "ok" : "neutral"}>{p.state}</Badge>
@@ -209,6 +211,8 @@ export function ProjectPage({ api, id, tab = "overview", me }: { api: OrchestraA
         </p>
         {open && allows(p.role, "write") && <a href={`#/projects/${encodeURIComponent(id)}/sessions/new`} className="flex min-h-11 w-fit items-center rounded-md bg-primary px-3 text-sm font-medium text-primary-foreground">Start session</a>}
       </section>
+      <ProjectMemory api={api} projectId={id} />
+      </div>
     ),
     lead: <LeadProjectPage api={api} project={p} />,
     work: <WorkBoard api={api} project={p} />,

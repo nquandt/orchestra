@@ -52,6 +52,7 @@ All bodies are JSON and are checked with the schemas of `@orchestra/orchestra-co
 | `GET /v1/projects/{id}/members` | viewer | the members |
 | `PUT /v1/projects/{id}/members/{user}` | owner | `{ role }`: add a member or change a role. `{user}` is a user id (an Entra object ID) or the sign-in name of a person who has signed in to Orchestra once |
 | `DELETE /v1/projects/{id}/members/{user}` | owner | remove a member (204) |
+| `GET /v1/projects/{id}/memory?limit=...&before=...` | viewer | The project memory, newest first: `{ items, next }`. `limit` is 1 to 100 (default 50); give `next` as `before` for the older entries; `next` is null at the end. Each entry has `id`, `projectId`, `author`, `sessionId`, `text` and `createdAt`. An unknown `before` is 400 `invalid_input`. The project page (Overview) shows the entries. |
 | `GET /v1/projects/{id}/repos` | viewer | The project's repository bindings in dispatch order. Every member may read. |
 | `GET /v1/projects/{id}/repos/available` | owner | List the caller's Git-host repositories from Sand without persisting the list; each has `key`, `private`, `pushedAt`, and whether it is already bound. Requires a configured Sand connection (503 `unavailable`). |
 | `POST /v1/projects/{id}/repos` | owner | `{ repo, baseBranch? }`: normalize and add a repository; 201. |
@@ -149,6 +150,7 @@ An agent in a sandbox that Orchestra started calls Orchestra tools over MCP. The
 | `work_comment` | all | yes |
 | `work_get` | all | no |
 | `memory_add` | all | yes |
+| `memory_list` (`limit` 1 to 50, default 20; `before`) | all | no |
 | `lead_delegate`, `lead_steer`, `thread_rename` | lead | yes |
 | `lead_delegation_get` | lead | no |
 
@@ -162,7 +164,7 @@ The schemas are in `packages/orchestra-contract/src/agent-tools.ts`; `inputSchem
 
 Both of the first two or neither. The deploy sets them from the profile fields `sand.relayAudience` and `sand.relayCaller` (both or neither; see Deploy). Operator set-up: on the audience app registration (the `Orchestra` API registration works), add an app role `Orchestra.SandRelay` with allowed member type Application, and assign it to Sand's managed identity (an app role assignment on the service principal). Sand's relay is set to request a token for that audience. The person of each call must still be in `ORCHESTRA_ALLOWED_USERS`.
 
-Work comments (`GET /v1/projects/{id}/work/{itemId}/comments`) appear on the work-item page. Project memory entries (`memory_add`) are stored in `project_memory_entries`; no API route or page reads them yet.
+Work comments (`GET /v1/projects/{id}/work/{itemId}/comments`) appear on the work-item page. Project memory entries (`memory_add`) are stored in `project_memory_entries`. `GET /v1/projects/{id}/memory` and the tool `memory_list` read them, newest first; the project page shows them under **Project memory**. The lead role prompt tells the lead to read the memory with `memory_list` before it plans.
 
 Proposed items never auto-promote. Claims linked to an agent session do not lapse; a person can promote proposed work or release a claim. The sweep lapses unlinked claims and records pickup/review timeouts.
 
@@ -362,5 +364,5 @@ When auto start is off, or live capacity is full, a new delegation stays `propos
 
 The existing global Sand event-feed consumer routes `orchestra.thread` and `orchestra.delegation` labels. Event receipts make replay idempotent; delegation result state and the shared cursor commit in one transaction. If the event cursor expires, Orchestra polls child prompts before advancing it. For `report=reply`, completed first-prompt replies are limited to 2,000 characters, held for 30 seconds for batching, then sent to the lead with an explicit untrusted-data marker and a stable Sand prompt request id. `report=none` does not roll up. `report=notify` stores the result for the person's delegation view but does not send a separate push notification.
 
-No new environment variables, Azure resources, or runtime dependencies are introduced. Leads use the existing `ORCHESTRA_SAND_URL`, service scope/identity, Sand `Sand.Service` role, and per-person Orchestra grant described under [Dispatch](#dispatch-slice-7). Startup applies additive `leads`, `lead_threads`, `lead_delegations`, and receipt tables. The shared `leadRolePrompt` v3 includes bound repository context, names the agent tools when the relay is configured, instructs the lead not to push, and requires stand-alone child briefs.
+No new environment variables, Azure resources, or runtime dependencies are introduced. Leads use the existing `ORCHESTRA_SAND_URL`, service scope/identity, Sand `Sand.Service` role, and per-person Orchestra grant described under [Dispatch](#dispatch-slice-7). Startup applies additive `leads`, `lead_threads`, `lead_delegations`, and receipt tables. The shared `leadRolePrompt` v4 includes bound repository context, names the agent tools when the relay is configured (with `memory_list` for the project memory), instructs the lead not to push, and requires stand-alone child briefs.
 

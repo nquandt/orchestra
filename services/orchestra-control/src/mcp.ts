@@ -171,6 +171,8 @@ export function createRelayHandler(options: RelayOptions): (request: Request) =>
         return work.get(caller, projectId, args.itemId);
       case "memory_add":
         return memory.add(caller, projectId, sessionId, args.clientId, args.text);
+      case "memory_list":
+        return memory.list(caller, projectId, { limit: args.limit, before: args.before });
       case "lead_delegate": {
         const threadId = await leadThread(capability);
         const { clientId, ...input } = args;

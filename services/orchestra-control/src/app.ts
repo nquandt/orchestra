@@ -33,7 +33,8 @@ import {
   LeadTranscriptQuery,
   LeadThreadCreateBody,
 } from "@orchestra/orchestra-contract";
-import { CreateSessionWorkItemBody, LinkProjectSessionBody } from "@orchestra/orchestra-contract";
+import { CreateSessionWorkItemBody, LinkProjectSessionBody, ProjectMemoryQuery } from "@orchestra/orchestra-contract";
+import { AgentMemoryStore } from "./agent-memory.ts";
 import { isObjectId } from "@orchestra/entra";
 import { UnavailableError } from "@orchestra/handoff/handoff.ts";
 import type { z } from "zod";
@@ -134,6 +135,7 @@ export function createApp(options: AppOptions): (request: Request) => Promise<Re
   const work = options.work ?? new WorkStore(store.db);
   const dispatch = options.dispatch ?? new DispatchStore(store, work, null, { backend: "azure", harness: "omp" });
   const sessionWork = new SessionWorkStore(store.db, work);
+  const memory = new AgentMemoryStore(store.db);
   const sand = options.sand ?? null;
   const leads = options.lead ?? new LeadStore(store, work, null, { backend: "azure", harness: "omp" });
   const P = "([^/]+)";
@@ -261,6 +263,14 @@ export function createApp(options: AppOptions): (request: Request) => Promise<Re
     {
       method: "POST", pattern: new RegExp(`^/v1/lead/delegations/${P}/(approve|reject|stop)$`),
       handler: async (_r, caller, [id, action]) => json(action === "approve" ? await leads.approve(caller, id!) : action === "reject" ? await leads.reject(caller, id!) : await leads.stop(caller, id!)),
+    },
+    {
+      method: "GET", pattern: new RegExp(`^/v1/projects/${P}/memory$`),
+      handler: async (request, caller, [id]) => {
+        const query = ProjectMemoryQuery.safeParse(Object.fromEntries(new URL(request.url).searchParams));
+        if (!query.success) throw new HttpError(400, "invalid_input", "limit must be 1 to 100, and before an entry id");
+        return json(await memory.list(caller, id!, query.data));
+      },
     },
     {
       method: "GET", pattern: new RegExp(`^/v1/projects/${P}/work/${P}/comments$`),
