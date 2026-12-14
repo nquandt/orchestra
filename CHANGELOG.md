@@ -2,7 +2,9 @@
 
 Orchestra releases on a tag `v<version>`, the version in the root `package.json` (platform ADR 0008).
 
-## Unreleased
+## 5.6.1
+
+A Sand of 0.36.1 or later is necessary for the pull request links of a session whose agent calls the pull request tool through the meta-tool `call_tool` of the gateway (the usual case): Sand 0.36.0 does not record such a pull request. `requires.sand` does not change (`>=0.32.0`); with an older Sand the work item shows the branch search link.
 
 - Fix (store handoff, docs/architecture.md, "Litestream ended by the stop of the container"): in Container Apps the SIGTERM of a stop also ends the Litestream child, before the write gate and the last sync. The last sync then failed (the old copy kept the lease, no handover record, the next copy waited about 30 seconds), or the writer released the lease with no last sync. Now `@orchestra/handoff` starts `litestream replicate` again (at most 3 times) after an end that the process did not ask for, so the stop completes with its last sync and its record. A port of the Sand fix; `packages/handoff/src/azure.ts` is equal to the Sand file. Tests: `handoff-litestream-sync.test.ts` (4 new), `handoff-litestream.test.ts` (2 new, with real Litestream in Docker).
 
