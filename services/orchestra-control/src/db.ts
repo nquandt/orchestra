@@ -8,6 +8,7 @@
  * - Times are ISO 8601 text in UTC. JSON values are TEXT. A boolean is an INTEGER, 1 or 0.
  */
 import { Database } from "bun:sqlite";
+import { UnavailableError } from "@orchestra/handoff/handoff.ts";
 
 export type Row = Record<string, unknown>;
 
@@ -81,6 +82,24 @@ export function openSqliteFile(path: string): Database {
   return db;
 }
 
+/**
+ * The write gate of the handoff (@orchestra/handoff, closeSqliteGate) sets `PRAGMA query_only` on the writer before its
+ * last sync. A write that starts after that time gets SQLITE_READONLY from SQLite. It is the same case as a write on a
+ * copy that is not the writer, thus the caller gets UnavailableError (HTTP 503 with Retry-After, app.ts), not a 500.
+ */
+function notWriter(error: unknown): unknown {
+  return (error as { code?: unknown } | null)?.code === "SQLITE_READONLY" ? new UnavailableError("this instance is not the writer now") : error;
+}
+
+/** Run `work`; change a SQLITE_READONLY error to UnavailableError (notWriter). */
+async function writerOnly<T>(work: () => Promise<T>): Promise<T> {
+  try {
+    return await work();
+  } catch (error) {
+    throw notWriter(error);
+  }
+}
+
 export class SqliteDb implements Db {
   private readonly lock = new Mutex();
 
@@ -93,10 +112,10 @@ export class SqliteDb implements Db {
   }
 
   async all<T>(sql: string, ...params: unknown[]) {
-    return sqliteTx(this.source.read()).all<T>(sql, ...params);
+    return writerOnly(() => sqliteTx(this.source.read()).all<T>(sql, ...params));
   }
   async get<T>(sql: string, ...params: unknown[]) {
-    return sqliteTx(this.source.read()).get<T>(sql, ...params);
+    return writerOnly(() => sqliteTx(this.source.read()).get<T>(sql, ...params));
   }
   run(sql: string, ...params: unknown[]) {
     return this.tx((tx) => tx.run(sql, ...params));
@@ -105,7 +124,12 @@ export class SqliteDb implements Db {
   tx<T>(work: (tx: Tx) => Promise<T>): Promise<T> {
     return this.lock.run(async () => {
       const db = await this.source.write();
-      db.exec("BEGIN IMMEDIATE");
+      // After the write gate of the handoff, BEGIN IMMEDIATE fails at once with SQLITE_READONLY (notWriter).
+      try {
+        db.exec("BEGIN IMMEDIATE");
+      } catch (error) {
+        throw notWriter(error);
+      }
       try {
         const result = await work(sqliteTx(db));
         db.exec("COMMIT");
@@ -118,7 +142,7 @@ export class SqliteDb implements Db {
   }
 
   async exec(statement: string): Promise<void> {
-    await this.lock.run(async () => (await this.source.write()).exec(statement));
+    await this.lock.run(() => writerOnly(async () => (await this.source.write()).exec(statement)));
   }
 
   async close(): Promise<void> {

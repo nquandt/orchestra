@@ -10,7 +10,7 @@ import { createApp, VERSION } from "./app.ts";
 import { DevAuth, EntraAuth, SandRelayAuth, type Authenticator } from "./auth.ts";
 import { ConfigError, parseSettings, type Settings } from "./config.ts";
 import type { Database } from "bun:sqlite";
-import { BlobLock, Handoff, LitestreamReplica } from "@orchestra/handoff";
+import { BlobLock, Handoff, LitestreamReplica, type HandoffOptions } from "@orchestra/handoff";
 import { openSqliteFile, SqliteDb, type Db } from "./db.ts";
 import { migrate, migrateSqlite } from "./schema.ts";
 import { OrchestraStore } from "./store.ts";
@@ -41,15 +41,27 @@ export async function openDb(settings: Settings["db"]): Promise<OpenedDb> {
     await migrate(db);
     return { db };
   }
+  return openReplicatedDb(settings.path, { lock: new BlobLock(settings.replica), replica: new LitestreamReplica(settings.replica) });
+}
+
+/**
+ * The store of a deploy: SQLite with the handoff (@orchestra/handoff). The writer gets the bun:sqlite `Database` of
+ * openSqliteFile, thus the default write gate of the handoff (closeSqliteGate: wait for the open transaction, then
+ * `PRAGMA query_only`) applies to it. `parts` gives the lease and the replica (a test gives substitutes) and other
+ * options of the handoff.
+ */
+export async function openReplicatedDb(
+  path: string,
+  parts: Pick<HandoffOptions<Database>, "lock" | "replica"> & Partial<Omit<HandoffOptions<Database>, "path" | "openWriter">>,
+): Promise<Required<OpenedDb>> {
   const handoff = new Handoff<Database>({
-    lock: new BlobLock(settings.replica),
-    replica: new LitestreamReplica(settings.replica),
-    path: settings.path,
+    ...parts,
+    path,
     // Only the writer runs this, so only one process makes or changes the tables.
-    openWriter: (path) => {
-      const file = openSqliteFile(path);
-      migrateSqlite(file);
-      return file;
+    openWriter: (file) => {
+      const db = openSqliteFile(file);
+      migrateSqlite(db);
+      return db;
     },
   });
   await handoff.start();
@@ -169,7 +181,9 @@ if (import.meta.main) {
     clearInterval(sweepTimer);
     clearInterval(leadTimer);
     waker?.stop();
-    // The sequence of a handoff (as sand): refuse writes, do the last sync, release the lease; reads go on until the end.
+    // The sequence of a handoff (as sand): refuse writes, close the write gate, do the last sync, release the lease (not
+    // after a failed last sync: the lease then ends after its time). release() does not throw for that, thus the stop
+    // goes on: drain the requests, close. Reads go on until the end; a write gets 503.
     await stopEventConsumer();
     await platformStatus.close();
     await handoff?.release();
