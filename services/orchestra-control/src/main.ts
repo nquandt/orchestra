@@ -41,7 +41,20 @@ export async function openDb(settings: Settings["db"]): Promise<OpenedDb> {
     await migrate(db);
     return { db };
   }
-  return openReplicatedDb(settings.path, { lock: new BlobLock(settings.replica), replica: new LitestreamReplica(settings.replica) });
+  const { acceptBehind, ...replica } = settings.replica;
+  if (acceptBehind !== undefined) {
+    console.warn(`orchestra-control: ORCHESTRA_DB_ACCEPT_BEHIND=${acceptBehind}: a restored copy behind the handover record ${acceptBehind} is accepted; remove the variable after this start`);
+  }
+  return openReplicatedDb(settings.path, {
+    lock: new BlobLock(replica),
+    replica: new LitestreamReplica(replica),
+    ...(acceptBehind !== undefined ? { acceptBehind } : {}),
+  });
+}
+
+/** A log line of the handoff with the escape variable of Orchestra (ORCHESTRA_DB_ACCEPT_BEHIND) in place of sand's. */
+export function orchestraEscape(message: string): string {
+  return message.replace("(Sand: SAND_DB_ACCEPT_BEHIND=", "(Orchestra: ORCHESTRA_DB_ACCEPT_BEHIND=");
 }
 
 /**
@@ -54,8 +67,11 @@ export async function openReplicatedDb(
   path: string,
   parts: Pick<HandoffOptions<Database>, "lock" | "replica"> & Partial<Omit<HandoffOptions<Database>, "path" | "openWriter">>,
 ): Promise<Required<OpenedDb>> {
+  const log = parts.log ?? ((message: string) => console.log(`handoff: ${message}`));
   const handoff = new Handoff<Database>({
     ...parts,
+    // The library is a copy of sand's: its BehindHandover line names sand's variable. Name the variable of Orchestra.
+    log: (message) => log(orchestraEscape(message)),
     path,
     // Only the writer runs this, so only one process makes or changes the tables.
     openWriter: (file) => {

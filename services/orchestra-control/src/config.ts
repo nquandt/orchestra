@@ -18,6 +18,10 @@
  *     (default "sqlite"), ORCHESTRA_REPLICA_PATH (default "orchestra"), ORCHESTRA_REPLICA_SYNC_INTERVAL (Litestream's
  *     default when not set), and LITESTREAM_REPLICA_URL "abs://<account>@<container>/<path>" for the readers.
  *     ORCHESTRA_REPLICA_ENDPOINT and LITESTREAM_AZURE_ACCOUNT_KEY: for the Azurite emulator only.
+ *     ORCHESTRA_DB_ACCEPT_BEHIND: the operator escape for one start. A copy does not become the writer when the restored
+ *     file is behind the handover record; the log gives the number. This variable with that number accepts the older
+ *     copy one time (docs/architecture.md, "The handover record"). Remove it after the start. A value that is not a
+ *     positive integer stops the start.
  * - The archive of dropped tables (archive.ts): with a replica, the container ORCHESTRA_ARCHIVE_CONTAINER (default
  *   "archive") of the same storage account; with a local SQLite file and no replica, the folder ORCHESTRA_ARCHIVE_DIR
  *   (default "archive" next to the file). A memory database has none (unless ORCHESTRA_ARCHIVE_DIR).
@@ -56,6 +60,8 @@ export interface ReplicaSettings {
   path: string;
   syncInterval?: string;
   endpoint?: string;
+  /** ORCHESTRA_DB_ACCEPT_BEHIND: the handover record to accept for one start (the option `acceptBehind` of the handoff). */
+  acceptBehind?: number;
 }
 
 /** Where the export-then-drop step writes the rows (archive.ts). */
@@ -141,6 +147,14 @@ export function parseSettings(env: Record<string, string | undefined>, defaults:
       ...(env.ORCHESTRA_REPLICA_SYNC_INTERVAL ? { syncInterval: env.ORCHESTRA_REPLICA_SYNC_INTERVAL } : {}),
       ...(env.ORCHESTRA_REPLICA_ENDPOINT ? { endpoint: env.ORCHESTRA_REPLICA_ENDPOINT } : {}),
     };
+    const behind = env.ORCHESTRA_DB_ACCEPT_BEHIND;
+    if (behind !== undefined && behind !== "") {
+      const epoch = Number(behind);
+      if (!/^[0-9]+$/.test(behind) || !Number.isSafeInteger(epoch) || epoch < 1) {
+        throw new ConfigError(`ORCHESTRA_DB_ACCEPT_BEHIND must be the number of the handover record in the log, not "${behind}"`);
+      }
+      replica.acceptBehind = epoch;
+    }
   }
   const db: DbSettings = { path, replica };
 
