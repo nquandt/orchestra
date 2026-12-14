@@ -51,7 +51,7 @@ Optional, for the agent tools (the lead delegates, agents add comments and work 
 
 ## 4. Check the deploy
 
-- `GET <Orchestra URL>/healthz` answers 200.
+- `GET <Orchestra URL>/healthz` answers 200. Its body is `{ ok, db, version }`; `db` is `ok` when the database answers, or `error` when it does not (with status 503), and `version` is the deployed version.
 - `GET <Orchestra URL>/v1/version` gives the version and `requires.sand.version`. Make sure that your Sand version
   agrees.
 - Open `<Orchestra URL>/app/` and sign in.
