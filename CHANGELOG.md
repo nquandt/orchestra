@@ -4,6 +4,20 @@ Orchestra releases on a tag `v<version>`, the version in the root `package.json`
 
 ## Unreleased
 
+- Fix: the store handoff (docs/architecture.md, "The write gate" and "A last sync that fails"; a port of Sand's fix): two
+  gaps that could lose acknowledged writes at a handoff of the writer role. (1) The writer stopped `write()` but did
+  not wait for a write transaction that was open: a transaction of the store (`SqliteDb.tx`, `BEGIN IMMEDIATE` held
+  across `await`) could commit after the last sync of Litestream, and the next writer did not get it. Now the writer
+  closes a write gate before the last sync (at SIGTERM and when a different copy asks for the role): it waits until no
+  transaction is open, then sets `PRAGMA query_only = ON`, thus each later write fails at once and reads continue. A
+  write that starts after the gate gets 503 with `Retry-After` (`SqliteDb` changes `SQLITE_READONLY` to
+  `UnavailableError`), not 500. (2) When the last sync failed, the writer released the lease anyway, and the next
+  writer restored at once from an incomplete copy. Now it does not release the lease; the lease ends after its time
+  with no renewals, as after a crash, and the log says so. `Handoff.release()` no longer throws after a failed last
+  sync, thus the stop of the service continues (drain, close). The lease, renewal and retire times of the handoff use
+  a monotonic clock (`performance.now()`), as Sand's copy. New option `closeGate` and export `closeSqliteGate` of
+  `@orchestra/handoff`; new `openReplicatedDb` in `main.ts`. No change to the lease times, the start order or the
+  restore. Tests: `services/orchestra-control/test/handoff-fence.test.ts`, `services/orchestra-control/test/handoff.test.ts`.
 - Work: a promote by a person has the cause `person_promoted`. Before, each promote had the cause `lead_promoted`,
   also a promote by a person. `lead_promoted` is now only for Orchestra's promote of the item of a lead thread or of a
   delegated child, and `session_promoted` is for a promote by a worker session (`work_create`). The contract has
