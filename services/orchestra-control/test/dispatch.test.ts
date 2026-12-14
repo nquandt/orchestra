@@ -352,6 +352,51 @@ describe("dispatch on Sand (SQLite)", () => {
     // A project with no repository: the session has no branch rule.
     expect(submitted.submission).toMatchObject({ kind: "report", ref: active.sessionId, branch: null });
   });
+  test("a held dispatch with a pull request can be submitted by a member", async () => {
+    const e = await environment();
+    await e.store.setMember(e.owner, e.project.id, "bob", "member");
+    const member: Caller = { id: "bob", tenant: "test", login: "bob@test.local" };
+    const item = await e.readyItem("Submit held work");
+    const active = await e.dispatch.start(e.owner, e.project.id, item.id);
+    emitDispatchEvent(e.sand, active, "prompt.failed", "unexpected_failure");
+    await e.dispatch.consumeEventsOnce();
+
+    const held = await e.dispatch.getForItem(e.owner, e.project.id, item.id);
+    expect(held).toMatchObject({ state: "held", result: "unknown", runs: [{ endCode: "unknown" }] });
+    let current = await e.work.get(e.owner, e.project.id, item.id);
+    expect(await errorCode(e.dispatch.submitHeldForReview(member, e.project.id, item.id, current.version))).toBe("invalid_transition");
+
+    const pullRequest = {
+      host: "github.com", repository: "acme/api", number: 12, url: "https://github.com/acme/api/pull/12",
+      head: `orchestra/${item.id}/fix`, base: "main", draft: true, sandboxId: "sbx-1",
+    };
+    e.sand.feedEvents.push({
+      cursor: 2, sessionId: active.sessionId!, type: "pull_request.opened", labels: { "orchestra.dispatch": active.id },
+      at: new Date(START + 2).toISOString(), pullRequest,
+    });
+    await e.dispatch.consumeEventsOnce();
+    const card = (await e.dispatch.needsYou(member)).find((candidate) => candidate.kind === "dispatch_held");
+    expect(card).toMatchObject({ kind: "dispatch_held", canSubmitForReview: true, pullRequests: [{ number: 12 }] });
+
+    const app = createApp({
+      store: e.store, work: e.work, dispatch: e.dispatch,
+      auth: { mode: "dev", authenticate: async () => member }, webConfig: { mode: "dev" },
+    });
+    const response = await app(new Request(`http://orchestra.test/v1/projects/${e.project.id}/work/${item.id}/dispatch/submit`, {
+      method: "POST", headers: { authorization: "Bearer test", "content-type": "application/json" },
+      body: JSON.stringify({ expectedVersion: current.version }),
+    }));
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ id: item.id, state: "in_review" });
+
+    current = await e.work.get(e.owner, e.project.id, item.id);
+    expect(current.submission).toMatchObject({ ref: active.sessionId, pullRequests: [{ number: 12, url: pullRequest.url }] });
+    expect(await e.dispatch.getForItem(e.owner, e.project.id, item.id)).toMatchObject({
+      state: "settled", result: "submitted", runs: [{ endCode: "unknown" }],
+    });
+    expect((await e.dispatch.needsYou(e.owner)).some((candidate) => candidate.kind === "dispatch_held")).toBe(false);
+    await e.db.close();
+  });
 
   test("a submission has the branch rule of its session, in the item and in the list", async () => {
     const e = await environment();

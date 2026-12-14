@@ -358,6 +358,40 @@ export class WorkStore {
     });
   }
 
+  /** Submit a held dispatch session with a recorded pull request; settle its dispatch in the same transaction. */
+  async submitHeldDispatch(
+    caller: Caller,
+    projectId: string,
+    itemId: string,
+    expectedVersion: number,
+    settle: (tx: Tx, dispatchId: string, sessionId: string) => Promise<void>,
+  ): Promise<WorkItem> {
+    return this.db.tx(async (tx) => {
+      const row = await this.itemAccess(tx, caller, itemId, "write");
+      if (row.project_id !== projectId) throw new OrchestraError("not_found", "no such work item");
+      if (Number(row.version) !== expectedVersion) throw new OrchestraError("version_conflict", "the work item version changed");
+      if (row.state !== "ready" || row.claim_holder !== null) {
+        throw new OrchestraError("invalid_transition", "only a ready, unclaimed item can be submitted from a held dispatch");
+      }
+      const dispatch = await tx.get<{ id: string; session_id: string }>(
+        `SELECT d.id, d.session_id FROM dispatches d
+         WHERE d.project_id = ? AND d.item_id = ? AND d.state = 'held' AND d.session_id IS NOT NULL
+           AND EXISTS (SELECT 1 FROM session_pull_requests p WHERE p.session_id = d.session_id)
+         ORDER BY d.updated_at DESC, d.id DESC LIMIT 1`,
+        projectId, itemId,
+      );
+      if (!dispatch) throw new OrchestraError("invalid_transition", "the held dispatch session has no recorded pull request");
+      const submitted = await this.transition(tx, caller.id, row, "in_review", "submitted");
+      await tx.run(
+        `INSERT INTO work_submissions (item_id, output_kind, output_ref, submitted_at) VALUES (?, 'report', ?, ?)
+         ON CONFLICT (item_id) DO UPDATE SET output_kind = excluded.output_kind, output_ref = excluded.output_ref, submitted_at = excluded.submitted_at`,
+        itemId, dispatch.session_id, this.time(),
+      );
+      await settle(tx, dispatch.id, dispatch.session_id);
+      return itemView(submitted);
+    });
+  }
+
   async get(caller: Caller, projectId: string, itemId: string): Promise<WorkItemDetail> {
     return this.db.tx(async (tx) => {
       const row = await this.itemAccess(tx, caller, itemId, "read");

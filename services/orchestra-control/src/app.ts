@@ -173,6 +173,13 @@ export function createApp(options: AppOptions): (request: Request) => Promise<Re
       handler: async (_r, caller, [id, itemId]) => json(await dispatch.start(caller, id!, itemId!), 201),
     },
     {
+      method: "POST", pattern: new RegExp(`^/v1/projects/${P}/work/${P}/dispatch/submit$`),
+      handler: async (request, caller, [id, itemId]) => {
+        const input = await body(request, WorkVersionBody);
+        return json(await dispatch.submitHeldForReview(caller, id!, itemId!, input.expectedVersion));
+      },
+    },
+    {
       method: "POST", pattern: new RegExp(`^/v1/projects/${P}/work/${P}/dispatch/resume$`),
       handler: async (_r, caller, [id, itemId]) => json(await dispatch.resume(caller, id!, itemId!)),
     },
