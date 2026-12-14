@@ -10,8 +10,9 @@ import { allows } from "@orchestra/orchestra-contract";
 import type { Db, Tx } from "./db.ts";
 import { OrchestraError, type Caller, type OrchestraStore } from "./store.ts";
 import { WorkStore } from "./work.ts";
-import { type SandApi, type SandPromptState, type SandSessionState, type ServiceEvent, SandApiError, workerPolicy, workerPrompt } from "./sand.ts";
-import { bindCapabilitySession, issueCapability, revokeForSandEvent, revokeRef } from "./capabilities.ts";
+import { type SandApi, type SandPromptState, type SandSessionState, type ServiceEvent, SandApiError, sessionLimitCode, workerPolicy, workerPrompt } from "./sand.ts";
+import { bindCapabilitySession, issueCapability, revokeForSandEvent, revokeRef, WORKER_TIMEOUT_SECONDS } from "./capabilities.ts";
+import { applyRequestEvent, clearRequestsForEvent, isRequestEvent, openRequests } from "./sand-requests.ts";
 
 type DispatchRow = {
   id: string;
@@ -467,7 +468,8 @@ export class DispatchStore {
   private async detail(tx: Tx, row: DispatchRow): Promise<DispatchDetail> {
     const item = await tx.get<{ title: string }>("SELECT title FROM work_items WHERE id = ?", row.item_id);
     const runs = await tx.all<RunRow>("SELECT * FROM dispatch_runs WHERE dispatch_id = ? ORDER BY try_number", row.id);
-    return { ...dispatchView(row, item?.title ?? ""), runs: runs.map(runView) };
+    const requests = row.state === "active" ? await openRequests(tx, "dispatch", row.id, row.session_id) : [];
+    return { ...dispatchView(row, item?.title ?? ""), runs: runs.map(runView), openRequests: requests };
   }
 
   async getSettings(caller: Caller, projectId: string): Promise<DispatchSettings> {
@@ -512,9 +514,30 @@ export class DispatchStore {
          WHERE p.tenant_id = ? AND m.user_id = ? AND d.state = 'held'
          ORDER BY d.updated_at, d.project_id, d.item_id`, caller.tenant, caller.id,
       );
-      return held.map((row) => row.result === "no_grant"
+      const cards: NeedsYouCard[] = held.map((row) => row.result === "no_grant"
         ? { kind: "sand_grant", projectId: row.project_id, itemId: row.item_id, title: row.title, dispatchId: row.id, since: row.updated_at }
         : { kind: "dispatch_held", projectId: row.project_id, itemId: row.item_id, title: row.title, dispatchId: row.id, reason: row.result ?? "unknown", since: row.updated_at });
+      // The agent waits for an answer: only the person who started the dispatch can answer in Sand (question route human).
+      const asking = await tx.all<{
+        project_id: string; item_id: string; title: string; id: string; session_id: string; kind: string; opened_at: string;
+      }>(
+        `SELECT d.project_id, d.item_id, w.title, d.id, d.session_id, r.kind, r.opened_at
+         FROM sand_requests r JOIN dispatches d ON r.ref_kind = 'dispatch' AND d.id = r.ref_id AND d.session_id = r.session_id
+         JOIN work_items w ON w.id = d.item_id
+         JOIN project_members m ON m.project_id = d.project_id AND m.user_id = d.requested_by JOIN projects p ON p.id = d.project_id
+         WHERE p.tenant_id = ? AND d.requested_by = ? AND d.state = 'active'
+         ORDER BY r.opened_at, r.request_id`, caller.tenant, caller.id,
+      );
+      const seen = new Set<string>();
+      for (const row of asking) {
+        if (seen.has(row.id)) continue;
+        seen.add(row.id);
+        cards.push({
+          kind: "dispatch_question", projectId: row.project_id, itemId: row.item_id, title: row.title, dispatchId: row.id,
+          sessionId: row.session_id, requestKind: row.kind, since: row.opened_at,
+        });
+      }
+      return cards;
     });
   }
 
@@ -605,6 +628,7 @@ export class DispatchStore {
             harness: this.options.harness,
             repos: repos.map((repo) => ({ repo: repo.repo_key, ...(repo.base_branch === null ? {} : { baseBranch: repo.base_branch }) })),
             policy,
+            limits: { timeoutSeconds: WORKER_TIMEOUT_SECONDS },
           });
         } catch (error) {
           if (error instanceof SandApiError && error.noGrant) await this.hold(row, "no_grant");
@@ -721,6 +745,12 @@ export class DispatchStore {
       await this.submitAndSettleActive(row);
       return true;
     }
+    // A Sand session limit ended the try: hold it with the reason (no retry: a new try would reach the same limit).
+    const limit = sessionLimitCode(prompt.error?.trim());
+    if (limit && (prompt.status === "interrupted" || prompt.status === "cancelled" || prompt.status === "failed")) {
+      await this.releaseAndMoveActive(row, { state: "held", cause: limit, result: limit, nextAt: null, claimNumber: null }, limit);
+      return true;
+    }
     const code = failureCode(prompt.error);
     if (prompt.status === "cancelled" || prompt.status === "interrupted" || prompt.sessionStatus === "archived" || code === "cancelled") {
       await this.releaseAndMoveActive(row, { state: "settled", cause: "cancelled", result: "cancelled", nextAt: null, claimNumber: null }, "cancelled");
@@ -802,8 +832,19 @@ export class DispatchStore {
 
   private async consumeEvent(event: ServiceEvent): Promise<void> {
     if (event.cursor <= await this.getEventCursor()) return;
-    // A stopped, deleted or lost Sand session ends the agent tool capability pinned to it (idempotent on replay).
-    await this.db.tx((tx) => revokeForSandEvent(tx, event, this.time()));
+    // A stopped, deleted or lost Sand session ends the agent tool capability pinned to it (idempotent on replay). The end
+    // of a prompt or of a session closes the open requests of the session.
+    await this.db.tx(async (tx) => {
+      await revokeForSandEvent(tx, event, this.time());
+      await clearRequestsForEvent(tx, event);
+    });
+    if (isRequestEvent(event)) {
+      await this.db.tx(async (tx) => {
+        await applyRequestEvent(tx, event);
+        await this.advanceEventCursorIn(tx, event.cursor);
+      });
+      return;
+    }
     if ((event.labels?.["orchestra.thread"] || event.labels?.["orchestra.delegation"]) && this.leadEvents && await this.leadEvents.consume(event)) return;
     const dispatchId = typeof event.labels?.["orchestra.dispatch"] === "string" ? event.labels["orchestra.dispatch"] : "";
     if (!dispatchId) {
@@ -833,11 +874,24 @@ export class DispatchStore {
         await this.handleStoppedEvent(row, event);
         break;
       case "prompt.interrupted":
-      case "prompt.canceled":
+      case "prompt.canceled": {
+        // A Sand session limit interrupts the prompt with the code `deadline` or `turn_limit`: hold with the reason.
+        const limit = sessionLimitCode(event.errorCode);
+        if (limit) {
+          await this.releaseForEvent(row, event, { state: "held", cause: limit, result: limit, nextAt: null, claimNumber: null }, limit);
+          break;
+        }
         await this.releaseForEvent(row, event, {
           state: "settled", cause: "cancelled", result: "cancelled", nextAt: null, claimNumber: null,
         }, "cancelled");
         break;
+      }
+      case "session.ended": {
+        // Sand ended the session at a limit (`errorCode`: the reason). Normally `prompt.interrupted` came first.
+        const limit = sessionLimitCode(event.errorCode) ?? "session_ended";
+        await this.releaseForEvent(row, event, { state: "held", cause: limit, result: limit, nextAt: null, claimNumber: null }, limit);
+        break;
+      }
       case "prompt.failed": {
         const code = failureCode(event.errorCode ?? null);
         if (code === "cancelled") {

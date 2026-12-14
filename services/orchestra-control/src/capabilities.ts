@@ -16,6 +16,12 @@ import type { Db, Tx } from "./db.ts";
 
 export const LEAD_TTL_MS = 24 * 60 * 60_000;
 export const FIXED_TTL_MS = 12 * 60 * 60_000;
+/**
+ * The Sand time limit of a dispatch try or a child session (Sand `limits.timeoutSeconds`): the lifetime of its agent
+ * tool capability (12 hours), after which the agent tools stop anyway. A lead session has no limit (its capability
+ * renews). No turn limit: no Orchestra setting fits it.
+ */
+export const WORKER_TIMEOUT_SECONDS = FIXED_TTL_MS / 1000;
 
 export interface CapabilityRow {
   id: string;
