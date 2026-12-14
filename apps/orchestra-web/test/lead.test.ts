@@ -45,7 +45,9 @@ const thread: LeadThread = {
     createdAt: "2026-11-29T10:00:00.000Z",
     startedAt: null,
     endedAt: null,
+    openRequests: [],
   }],
+  openRequests: [],
 };
 
 test("Lead list renders thread summaries and keeps its composer fixed below one scroll area", () => {

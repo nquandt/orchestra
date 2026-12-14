@@ -31,7 +31,21 @@ export const Dispatch = z.object({
 });
 export type Dispatch = z.infer<typeof Dispatch>;
 
-export const DispatchDetail = Dispatch.extend({ runs: z.array(DispatchRun) });
+/**
+ * An open request of the agent in a Sand session (Sand 0.33.0 or later): a question, a choice, a plan or a permission
+ * that waits for the person. Orchestra knows the id and the kind from the Sand event feed, never the text: the person
+ * answers in Sand. `escalated`: Sand gave the request to the person. `parked`: the owner parked the session while it waits.
+ */
+export const OpenSandRequest = z.object({
+  requestId: z.string(),
+  kind: z.string(),
+  openedAt: z.string().datetime(),
+  escalated: z.boolean(),
+  parked: z.boolean(),
+});
+export type OpenSandRequest = z.infer<typeof OpenSandRequest>;
+
+export const DispatchDetail = Dispatch.extend({ runs: z.array(DispatchRun), openRequests: z.array(OpenSandRequest) });
 export type DispatchDetail = z.infer<typeof DispatchDetail>;
 export const DispatchList = z.object({ items: z.array(Dispatch) });
 export type DispatchList = z.infer<typeof DispatchList>;

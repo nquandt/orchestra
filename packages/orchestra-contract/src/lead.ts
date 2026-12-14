@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { OpenSandRequest } from "./dispatch.ts";
 
 const Id = z.string().trim().min(1).max(128);
 const Prompt = z.string().trim().min(1).max(16 * 1024);
@@ -48,6 +49,8 @@ export const LeadDelegation = z.object({
   createdAt: z.string().datetime(),
   startedAt: z.string().datetime().nullable(),
   endedAt: z.string().datetime().nullable(),
+  /** The open requests of the child session (a running delegation only). */
+  openRequests: z.array(OpenSandRequest),
 });
 export type LeadDelegation = z.infer<typeof LeadDelegation>;
 
@@ -65,6 +68,8 @@ export const LeadThread = z.object({
   createdAt: z.string().datetime(),
   lastActivityAt: z.string().datetime(),
   children: z.array(LeadDelegation),
+  /** The open requests of the lead session (an open thread only). */
+  openRequests: z.array(OpenSandRequest),
 });
 export type LeadThread = z.infer<typeof LeadThread>;
 

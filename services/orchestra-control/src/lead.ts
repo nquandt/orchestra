@@ -10,13 +10,16 @@ import {
   type LeadThread as LeadThreadView,
   type LeadThreadCreateBody,
   type LeadSettingsBody,
+  type NeedsYouCard,
+  type OpenSandRequest,
 } from "@orchestra/orchestra-contract";
 import { leadRolePrompt } from "@orchestra/orchestra-contract/lead-prompt.ts";
 import type { Db, Tx } from "./db.ts";
-import { leadPolicy, SandApiError, workerPolicy, workerPrompt, type SandApi, type SandTranscriptItem, type ServiceEvent } from "./sand.ts";
+import { leadPolicy, SandApiError, sessionLimitCode, workerPolicy, workerPrompt, type SandApi, type SandTranscriptItem, type ServiceEvent } from "./sand.ts";
+import { openRequests } from "./sand-requests.ts";
 import { looksLikeSecret, OrchestraError, type Caller, type OrchestraStore } from "./store.ts";
 import { WorkStore } from "./work.ts";
-import { bindCapabilitySession, issueCapability, renewLeadCapability, revokeRef, revokeThread } from "./capabilities.ts";
+import { bindCapabilitySession, issueCapability, renewLeadCapability, revokeRef, revokeThread, WORKER_TIMEOUT_SECONDS } from "./capabilities.ts";
 import {
   LEAD_TRANSCRIPT_PAGE_SIZE,
   type LeadTranscriptItem,
@@ -30,6 +33,20 @@ const TERMINAL_PROMPTS: Record<string, true> = {
   "prompt.done": true, "prompt.failed": true, "prompt.interrupted": true, "prompt.canceled": true,
 };
 const ITEM_LIMIT = 200;
+/** The result summary of a child that a Sand session limit ended: the lead reads it with `lead_delegation_get`. */
+const LIMIT_SUMMARY = {
+  deadline: `Sand ended the child session at its time limit (${WORKER_TIMEOUT_SECONDS / 3600} hours). The task is not complete: delegate a smaller task, or ask the person.`,
+  turn_limit: "Sand ended the child session at its turn limit. The task is not complete: delegate a smaller task, or ask the person.",
+} as const;
+
+/** The end of a child prompt or session: the delegation state, the result state, and the summary of a session limit. */
+function childOutcome(type: string, errorCode: string | null | undefined): { state: "ended" | "failed" | "cancelled"; resultState: string; limitSummary: string | null } {
+  const limit = type === "prompt.done" ? null : sessionLimitCode(errorCode?.trim());
+  if (limit) return { state: "failed", resultState: limit, limitSummary: LIMIT_SUMMARY[limit] };
+  if (type === "prompt.done") return { state: "ended", resultState: type, limitSummary: null };
+  if (type === "prompt.failed" || type === "session.ended") return { state: "failed", resultState: type, limitSummary: null };
+  return { state: "cancelled", resultState: type, limitSummary: null };
+}
 
 interface LeadRow {
   id: string; project_id: string; owner_kind: string; owner_user_id: string; model: string | null;
@@ -67,12 +84,12 @@ const leadView = (row: LeadRow): LeadView => ({
   model: row.model, autoStart: Number(row.auto_start) === 1, maxLivePerThread: Number(row.max_live_per_thread),
   maxLive: Number(row.max_live), dailyLimit: Number(row.daily_limit), version: Number(row.version),
 });
-const delegationView = (row: DelegationRow): LeadDelegationView => ({
+const delegationView = (row: DelegationRow, requests: OpenSandRequest[] = []): LeadDelegationView => ({
   id: row.id, threadId: row.thread_id, title: row.title, workItemId: row.work_item_id, model: row.model,
   reportMode: row.report_mode as LeadDelegationView["reportMode"], state: row.state as LeadDelegationView["state"],
   childSessionId: row.child_session_id, resultState: row.result_state, resultSummary: row.result_summary,
   rollupState: row.rollup_state as LeadDelegationView["rollupState"], createdAt: row.created_at,
-  startedAt: row.started_at, endedAt: row.ended_at,
+  startedAt: row.started_at, endedAt: row.ended_at, openRequests: requests,
 });
 const SECRET_TEXT = /(?:(?:^|[^A-Za-z0-9])(?:api[_-]?key|access[_-]?key(?:[_-]?id)?|private[_-]?key|credential|secret|token|password)\s*[:=]\s*\S+|\b(?:sk-[A-Za-z0-9]{16,}|AKIA[0-9A-Z]{16}|gh[pousr]_[A-Za-z0-9]{20,}|xox[abprs]-[A-Za-z0-9-]{10,})\b|\bBearer\s+[A-Za-z0-9._~+/-]{16,}|eyJ[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{10,}|-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----)/gi;
 const ENV_ASSIGNMENT = /^\s*(?:export\s+)?[A-Z_][A-Z0-9_]{2,}\s*=.*$/gm;
@@ -203,13 +220,56 @@ export class LeadStore {
 
   private async threadView(tx: Tx, row: ThreadRow): Promise<LeadThreadView> {
     const children = await tx.all<DelegationRow>("SELECT * FROM lead_delegations WHERE thread_id = ? ORDER BY created_at, id", row.id);
+    const views: LeadDelegationView[] = [];
+    for (const child of children) views.push(delegationView(child, await this.delegationRequests(tx, child)));
     return {
       id: row.id, leadId: row.lead_id, projectId: row.project_id,
       ownerUserId: row.owner_user_id!, ownerName: row.owner_name ?? row.owner_user_id!,
       title: row.title, sessionId: row.session_id, sandboxName: row.sandbox_name,
       workItemId: row.work_item_id, state: row.state as LeadThreadView["state"],
-      createdAt: row.created_at, lastActivityAt: row.last_activity_at, children: children.map(delegationView),
+      createdAt: row.created_at, lastActivityAt: row.last_activity_at, children: views,
+      openRequests: row.state === "open" ? await openRequests(tx, "thread", row.id, row.session_id) : [],
     };
+  }
+
+  private delegationRequests(tx: Tx, row: DelegationRow): Promise<OpenSandRequest[]> {
+    return row.state === "running" ? openRequests(tx, "delegation", row.id, row.child_session_id) : Promise.resolve([]);
+  }
+
+  /**
+   * The Needs you cards of the lead owner: the lead or one of its running children waits for an answer in Sand. One card
+   * for each session (its oldest open request). Only the owner can answer (the question route of the sessions is human).
+   */
+  async needsYou(caller: Caller): Promise<NeedsYouCard[]> {
+    return this.db.tx(async (tx) => {
+      type Row = { project_id: string; item_id: string; title: string; thread_id: string; delegation_id: string | null; session_id: string; kind: string; opened_at: string };
+      const owner = `JOIN leads l ON l.id = t.lead_id JOIN projects p ON p.id = t.project_id
+        JOIN project_members m ON m.project_id = t.project_id AND m.user_id = l.owner_user_id
+        WHERE p.tenant_id = ? AND l.owner_kind = 'person' AND l.owner_user_id = ?`;
+      const threads = await tx.all<Row>(
+        `SELECT t.project_id, t.work_item_id AS item_id, t.title, t.id AS thread_id, NULL AS delegation_id, r.session_id, r.kind, r.opened_at
+         FROM sand_requests r JOIN lead_threads t ON r.ref_kind = 'thread' AND t.id = r.ref_id AND t.session_id = r.session_id AND t.state = 'open'
+         ${owner} ORDER BY r.opened_at, r.request_id`, caller.tenant, caller.id,
+      );
+      const children = await tx.all<Row>(
+        `SELECT t.project_id, d.work_item_id AS item_id, d.title, t.id AS thread_id, d.id AS delegation_id, r.session_id, r.kind, r.opened_at
+         FROM sand_requests r JOIN lead_delegations d ON r.ref_kind = 'delegation' AND d.id = r.ref_id AND d.child_session_id = r.session_id
+           AND d.state = 'running'
+         JOIN lead_threads t ON t.id = d.thread_id
+         ${owner} ORDER BY r.opened_at, r.request_id`, caller.tenant, caller.id,
+      );
+      const seen = new Set<string>();
+      const cards: NeedsYouCard[] = [];
+      for (const row of [...threads, ...children]) {
+        if (seen.has(row.session_id)) continue;
+        seen.add(row.session_id);
+        cards.push({
+          kind: "lead_question", projectId: row.project_id, itemId: row.item_id, title: row.title, threadId: row.thread_id,
+          delegationId: row.delegation_id, sessionId: row.session_id, requestKind: row.kind, since: row.opened_at,
+        });
+      }
+      return cards;
+    });
   }
 
   async listThreads(caller: Caller, projectId: string, owner: "all" | "me" = "all"): Promise<LeadThreadView[]> {
@@ -311,7 +371,7 @@ export class LeadStore {
       const row = await tx.get<DelegationRow>("SELECT * FROM lead_delegations WHERE id = ?", delegationId);
       if (!row) throw new OrchestraError("not_found", "no such delegation");
       await this.leadForThread(tx, caller, row.thread_id, false);
-      return { ...delegationView(row), prompt: safeText(row.prompt) };
+      return { ...delegationView(row, await this.delegationRequests(tx, row)), prompt: safeText(row.prompt) };
     });
   }
   private async transcriptFor(owner: Caller, sessionId: string, after: number): Promise<LeadTranscript> {
@@ -570,12 +630,17 @@ export class LeadStore {
 
   private async consumeChildEvent(event: ServiceEvent, delegationId: string): Promise<void> {
     const row = await this.db.get<DelegationRow>("SELECT * FROM lead_delegations WHERE id = ?", delegationId);
-    if (!row || row.child_session_id !== event.sessionId || row.child_prompt_id !== event.promptId || !Object.hasOwn(TERMINAL_PROMPTS, event.type)) {
+    // `session.ended`: Sand ended the child session at a limit (the prompt end with the same code normally came first).
+    const sessionEnd = event.type === "session.ended";
+    const matches = (current: DelegationRow | null | undefined) => !!current && current.child_session_id === event.sessionId &&
+      (sessionEnd || (current.child_prompt_id === event.promptId && Object.hasOwn(TERMINAL_PROMPTS, event.type)));
+    if (!row || !matches(row)) {
       await this.db.tx((tx) => this.advanceEvent(tx, event));
       return;
     }
-    const state = event.type === "prompt.done" ? "ended" : event.type === "prompt.failed" ? "failed" : "cancelled";
-    let summary = "";
+    const outcome = childOutcome(event.type, event.errorCode);
+    const state = outcome.state;
+    let summary = outcome.limitSummary ?? "";
     if (event.type === "prompt.done" && this.sand) {
       const items = await this.sand.sessionItems((await this.ownerForThread(row.thread_id)).id, event.sessionId);
       const reply = items.filter((item) => item.kind === "assistant_message" && typeof item.text === "string" && item.promptId === row.child_prompt_id).at(-1)?.text ?? "";
@@ -583,12 +648,12 @@ export class LeadStore {
     }
     await this.db.tx(async (tx) => {
       const current = await tx.get<DelegationRow>("SELECT * FROM lead_delegations WHERE id = ?", row.id);
-      if (current?.state === "running" && current.child_session_id === event.sessionId && current.child_prompt_id === event.promptId) {
+      if (current?.state === "running" && matches(current)) {
         const rollupState = current.report_mode === "reply" && state === "ended" ? "pending" : "skipped";
         await tx.run(
           `UPDATE lead_delegations SET state = ?, result_state = ?, result_summary = ?, rollup_state = ?,
            rollup_due_at = ?, ended_at = ?, next_attempt_at = NULL WHERE id = ?`,
-          state, event.type, summary, rollupState, rollupState === "pending" ? new Date(this.now().getTime() + 30_000).toISOString() : null,
+          state, outcome.resultState, summary, rollupState, rollupState === "pending" ? new Date(this.now().getTime() + 30_000).toISOString() : null,
           this.time(), row.id,
         );
         await revokeRef(tx, "child", row.id, `delegation_${state}`, this.time());
@@ -717,6 +782,7 @@ export class LeadStore {
           prompt: workerPrompt(`You are a delegated worker for project "${project.name}". Complete only this task. You cannot create or manage child delegations.\n\nBrief:\n${delegation.prompt}`, childPolicy),
           ...(delegation.model ?? lead.model ? { model: delegation.model ?? lead.model! } : {}), backend: this.options.backend, harness: this.options.harness, repos,
           policy: childPolicy,
+          limits: { timeoutSeconds: WORKER_TIMEOUT_SECONDS },
         });
       if (!delegation.child_session_id) {
         const reserved = await this.db.tx((tx) => tx.get<{ child_session_id: string; child_prompt_id: string }>(
@@ -756,7 +822,7 @@ export class LeadStore {
         const type: ServiceEvent["type"] = prompt.status === "done" ? "prompt.done" : prompt.status === "failed" ? "prompt.failed" : prompt.status === "interrupted" ? "prompt.interrupted" : "prompt.canceled";
         await this.consumeChildEvent({
           cursor: await this.eventCursor(), sessionId: created.sessionId, promptId: created.promptId,
-          type, at: this.time(), labels: { "orchestra.delegation": delegation.id },
+          type, at: this.time(), labels: { "orchestra.delegation": delegation.id }, ...(prompt.error ? { errorCode: prompt.error } : {}),
         }, delegation.id);
       }
     } catch (error) {
@@ -840,7 +906,9 @@ export class LeadStore {
         const caller = await this.ownerForThread(row.thread_id);
         const state = await this.sand.waitPrompt(caller.id, row.child_session_id!, row.child_prompt_id!);
         if (state.status === "running") continue;
-        let summary = "";
+        const type = state.status === "done" ? "prompt.done" : state.status === "failed" ? "prompt.failed" : state.status === "interrupted" ? "prompt.interrupted" : "prompt.canceled";
+        const outcome = childOutcome(type, state.error);
+        let summary = outcome.limitSummary ?? "";
         if (state.status === "done") {
           const items = await this.sand.sessionItems(caller.id, row.child_session_id!);
           const reply = items.filter((item) => item.kind === "assistant_message" && typeof item.text === "string" && item.promptId === row.child_prompt_id).at(-1)?.text ?? "";
@@ -848,8 +916,8 @@ export class LeadStore {
         }
         completed.push({
           row,
-          state: state.status === "done" ? "ended" : state.status === "failed" ? "failed" : "cancelled",
-          resultState: state.status === "done" ? "prompt.done" : state.status === "failed" ? "prompt.failed" : state.status === "interrupted" ? "prompt.interrupted" : "prompt.canceled",
+          state: outcome.state,
+          resultState: outcome.resultState,
           summary,
         });
       }
