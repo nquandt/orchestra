@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
-import { createElement } from "react";
+import { createElement, type ReactElement } from "react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { LeadThread, Project } from "@orchestra/orchestra-contract";
 import type { OrchestraApi } from "../src/api.ts";
@@ -17,6 +18,10 @@ else Reflect.deleteProperty(globalThis, "document");
 const { defaultNewChatProjectId, DelegationPeek, DelegationSteps, LeadProjectPage, LeadReadOnlyContent } = leadUi;
 const { OrchestraLeadThreadEntry } = sessionListUi;
 
+/** The pages read the query cache: render them inside a client (a server render does not fetch). */
+function inClient(element: ReactElement): ReactElement {
+  return createElement(QueryClientProvider, { client: new QueryClient() }, element);
+}
 
 
 const thread: LeadThread = {
@@ -68,10 +73,10 @@ test("New chat defaults to Workspace unless the route names a writable project",
 
 
 test("project Chats keeps the composer and points to the single chat list", () => {
-  const html = renderToStaticMarkup(createElement(LeadProjectPage, {
+  const html = renderToStaticMarkup(inClient(createElement(LeadProjectPage, {
     api: {} as unknown as OrchestraApi,
     project,
-  }));
+  })));
   expect(html).toContain("Your chats are in the left list.");
   expect(html).toContain("Thread title (optional)");
   expect(html).toContain("Give the lead a goal");
@@ -99,7 +104,7 @@ test("each child is one step with a state word, and Approve shows only when auto
 });
 
 test("the child peek puts the controls before the summary and links only a safe result", () => {
-  const html = renderToStaticMarkup(createElement(DelegationPeek, {
+  const html = renderToStaticMarkup(inClient(createElement(DelegationPeek, {
     api: {} as unknown as OrchestraApi,
     child: thread.children[0]!,
     projectId: "project-1",
@@ -108,13 +113,13 @@ test("the child peek puts the controls before the summary and links only a safe 
     busy: false,
     onAction: () => {},
     onClose: () => {},
-  }));
+  })));
   expect(html.indexOf("Approve")).toBeGreaterThanOrEqual(0);
   expect(html.indexOf("Approve")).toBeLessThan(html.indexOf("Long results"));
   expect(html).toContain("Open result link");
   expect(html).toContain("https://github.com/acme/demo/pull/12");
   expect(html).toContain("The child session has not started.");
-  const readOnly = renderToStaticMarkup(createElement(DelegationPeek, {
+  const readOnly = renderToStaticMarkup(inClient(createElement(DelegationPeek, {
     api: {} as unknown as OrchestraApi,
     child: { ...thread.children[0]!, state: "running", childSessionId: "child-1" },
     projectId: "project-1",
@@ -123,7 +128,7 @@ test("the child peek puts the controls before the summary and links only a safe 
     busy: false,
     onAction: () => {},
     onClose: () => {},
-  }));
+  })));
   expect(readOnly).not.toContain("Stop");
   expect(readOnly).not.toContain("Open session");
 });

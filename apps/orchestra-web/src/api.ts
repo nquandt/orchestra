@@ -153,6 +153,30 @@ export class EntraAuth implements Auth {
   }
 }
 
+/**
+ * Whose query cache this is (query-client.ts), known without a request: the dev user, or the object ID of the Entra
+ * account in the token's claims. Null: no sign-in, or a token that names no one; the cache then stays in memory.
+ */
+export async function cachePerson(auth: Auth): Promise<string | null> {
+  const token = await auth.token().catch(() => null);
+  if (!token) return null;
+  if (auth.mode === "dev") return token.startsWith(DEV_TOKEN_PREFIX) ? `dev:${token.slice(DEV_TOKEN_PREFIX.length)}` : null;
+  return personFromJwt(token);
+}
+
+/** The `oid` (else `sub`) claim of a JWT, as `entra:<id>`. The claims are read only, not checked: the server checks. */
+export function personFromJwt(token: string): string | null {
+  const payload = token.split(".")[1];
+  if (!payload) return null;
+  try {
+    const claims = JSON.parse(atob(payload.replace(/-/g, "+").replace(/_/g, "/"))) as { oid?: unknown; sub?: unknown };
+    const id = typeof claims.oid === "string" ? claims.oid : typeof claims.sub === "string" ? claims.sub : null;
+    return id ? `entra:${id}` : null;
+  } catch {
+    return null;
+  }
+}
+
 /** Reads the service config and completes the Entra redirect for the resource that initiated it. */
 export async function loadAuth(): Promise<Auth> {
   const answer = await fetch("/v1/config");

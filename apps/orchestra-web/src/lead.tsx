@@ -1,13 +1,17 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { allows, type Project } from "@orchestra/orchestra-contract";
 import { ArrowLeft, MoreHorizontal, X } from "lucide-react";
-import type { ModelChoice, SessionSnapshot } from "@orchestra/client-core/types.ts";
-import { EmptyState, ErrorState, LoadingState } from "@orchestra/ui-session/components/app-state.tsx";
+import type { SessionSnapshot } from "@orchestra/client-core/types.ts";
+import { EmptyState, ErrorState } from "@orchestra/ui-session/components/app-state.tsx";
 import { Button } from "@orchestra/ui-session/components/ui/button.tsx";
 import { ModelSelect } from "@orchestra/ui-session/components/model-select.tsx";
 import { PageHeader } from "@orchestra/ui-session/components/settings-page.tsx";
 import { SessionConversation, useSessionStore, type SessionChatApi } from "@orchestra/ui-session/components/session-chat.tsx";
 import { describe, type OrchestraApi } from "./api.ts";
+import { DelayedPending } from "./pending.tsx";
+import { keys } from "./query-keys.ts";
+import { delegationTranscriptQuery, leadSettingsQuery, liveChatApi, meQuery, modelsQuery, projectQuery, sandStatusQuery, sessionsQuery, threadQuery, threadTranscriptQuery, useCreateThread, useDelegationAction, useLiveSnapshot, useRenameThread, useSaveLeadSettings, useThreadVisibility } from "./queries.ts";
 import type { Lead, LeadDelegation, LeadSettingsBody, LeadThread, LeadTranscriptItem } from "@orchestra/orchestra-contract";
 import { leadThreadTitleFromGoal } from "./session-list-model.ts";
 import type { RegistryChat, RegistryCurrentChat } from "./shortcut-registry.ts";
@@ -42,9 +46,10 @@ function LeadComposer({ api, project, currentUserId, focusComposerRequest, onCom
   focusComposerRequest?: number | null;
   onComposerFocusHandled?: (request: number) => void;
 }) {
+  const createLeadThread = useCreateThread(api);
   const [title, setTitle] = useState("");
   const [prompt, setPrompt] = useState("");
-  const [creating, setCreating] = useState(false);
+  const creating = createLeadThread.isPending;
   const [createError, setCreateError] = useState<string | null>(null);
   const promptRef = useRef<HTMLTextAreaElement>(null);
   const writable = project.state === "active" && allows(project.role, "write") && currentUserId !== null;
@@ -58,19 +63,17 @@ function LeadComposer({ api, project, currentUserId, focusComposerRequest, onCom
   const createThread = async (event: FormEvent) => {
     event.preventDefault();
     if (!prompt.trim() || creating || !writable) return;
-    setCreating(true);
     setCreateError(null);
     try {
-      const thread = await api.createLeadThread(project.id, {
+      // The new chat goes into the sidebar list and the chat cache before its page opens.
+      const thread = await createLeadThread.mutateAsync({ projectId: project.id, input: {
         clientThreadId: crypto.randomUUID(),
         title: title.trim() || leadThreadTitleFromGoal(prompt),
         prompt: prompt.trim(),
-      });
+      } });
       location.hash = `#/projects/${encodeURIComponent(project.id)}/lead/${encodeURIComponent(thread.id)}`;
     } catch (failure) {
       setCreateError(describe(failure));
-    } finally {
-      setCreating(false);
     }
   };
 
@@ -129,7 +132,7 @@ export function LeadNewChatPage({ api, projects, projectsError, personId, prefer
           {writableProjects.map((project) => <option key={project.id} value={project.id}>{project.kind === "workspace" ? "Workspace" : project.name}</option>)}
         </select>
       </label>
-      {!projects && !projectsError && <LoadingState label="Loading projects…" />}
+      {!projects && !projectsError && <DelayedPending label="Loading projects…" />}
       {projects && writableProjects.length === 0 && <p className="text-sm text-muted-foreground">You need write access to an active project to start a chat.</p>}
       {projects && writableProjects.length > 1 && !selectedProject && <p className="text-sm text-muted-foreground">Choose a project for this chat.</p>}
       {selectedProject && <LeadComposer key={selectedProject.id} api={api} project={selectedProject} currentUserId={personId}
@@ -144,52 +147,27 @@ export function LeadProjectPage({ api, project, focusComposerRequest = null, onC
   focusComposerRequest?: number | null;
   onComposerFocusHandled?: (request: number) => void;
 }) {
-  const [lead, setLead] = useState<Lead | null>(null);
-  const [currentUserId, setCurrentUserId] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [models, setModels] = useState<ModelChoice[]>([]);
-  const [modelError, setModelError] = useState<string | null>(null);
-  const [settingsBusy, setSettingsBusy] = useState(false);
-  const [settingsError, setSettingsError] = useState<string | null>(null);
+  const meResult = useQuery(meQuery(api));
+  const leadResult = useQuery({ ...leadSettingsQuery(api, project.id), enabled: meResult.data !== undefined });
+  const modelsResult = useQuery(modelsQuery(api, "omp"));
+  const saveLeadSettings = useSaveLeadSettings(api, project.id);
+  const currentUserId = meResult.data?.id ?? null;
+  const lead = leadResult.data ?? null;
+  const error = meResult.error && !meResult.data ? describe(meResult.error) : null;
+  const models = modelsResult.data?.models ?? [];
+  const modelError = modelsResult.error && !modelsResult.data ? describe(modelsResult.error) : null;
+  const settingsBusy = saveLeadSettings.isPending;
+  const [saveError, setSaveError] = useState<string | null>(null);
+  const settingsError = saveError ?? (leadResult.error && !leadResult.data ? describe(leadResult.error) : null);
   const writable = project.state === "active" && allows(project.role, "write") && currentUserId !== null;
-
-  const reload = useCallback(async () => {
-    try {
-      const me = await api.me();
-      setCurrentUserId(me.id);
-      setError(null);
-      try {
-        setLead(await api.lead(project.id));
-        setSettingsError(null);
-      } catch (failure) {
-        setLead(null);
-        setSettingsError(describe(failure));
-      }
-    } catch (failure) {
-      setError(describe(failure));
-    }
-  }, [api, project.id]);
-
-  useEffect(() => { void reload(); }, [reload]);
-  useEffect(() => {
-    let live = true;
-    void Promise.resolve().then(() => api.sandModels("omp")).then((result) => { if (live) { setModels(result.models); setModelError(null); } }, (failure) => {
-      if (live) setModelError(describe(failure));
-    });
-    return () => { live = false; };
-  }, [api]);
 
   const saveSettings = async (patch: Pick<LeadSettingsBody, "autoStart" | "model">) => {
     if (!lead || settingsBusy) return;
-    setSettingsBusy(true);
     try {
-      const updated = await api.saveLeadSettings(project.id, { ...patch, expectedVersion: lead.version });
-      setLead(updated);
-      setSettingsError(null);
+      await saveLeadSettings.mutateAsync({ ...patch, expectedVersion: lead.version });
+      setSaveError(null);
     } catch (failure) {
-      setSettingsError(describe(failure));
-    } finally {
-      setSettingsBusy(false);
+      setSaveError(describe(failure));
     }
   };
 
@@ -203,7 +181,7 @@ export function LeadProjectPage({ api, project, focusComposerRequest = null, onC
         <details className="relative self-start">
           <summary className="min-h-9 cursor-pointer rounded-md border px-3 py-2 text-xs">Your lead settings</summary>
           <div className="absolute left-0 z-10 mt-1 flex w-[min(22rem,calc(100vw-2rem))] flex-col gap-3 rounded-md border bg-background p-3 shadow-lg">
-            {!lead && !settingsError && <LoadingState label="Loading settings…" />}
+            {!lead && !settingsError && <DelayedPending label="Loading settings…" />}
             {settingsError && <ErrorState>{settingsError}</ErrorState>}
             {modelError && <ErrorState>{modelError}</ErrorState>}
             {lead && lead.ownerUserId === currentUserId && (
@@ -316,24 +294,11 @@ export function DelegationPeek({ api, child, projectId, canAct, autoStart, busy,
   onAction: (id: string, action: DelegationAction) => void;
   onClose: () => void;
 }) {
-  const [items, setItems] = useState<LeadTranscriptItem[]>([]);
-  const [cursor, setCursor] = useState<number | null>(null);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const load = useCallback(async (after?: number) => {
-    setLoading(true);
-    try {
-      const page = await api.delegationTranscript(child.id, after);
-      setItems((current) => after === undefined ? page.items : [...current, ...page.items.filter((item) => !current.some((saved) => saved.id === item.id))]);
-      setCursor(page.nextAfter);
-      setError(null);
-    } catch (failure) {
-      setError(describe(failure));
-    } finally {
-      setLoading(false);
-    }
-  }, [api, child.id]);
-  useEffect(() => { if (child.childSessionId) void load(); }, [child.childSessionId, load]);
+  // The child's transcript in the cache: a second peek shows it at once; "Load newer" reads only the newer items.
+  const transcript = useQuery({ ...delegationTranscriptQuery(api, child.id), enabled: Boolean(child.childSessionId) });
+  const items = transcript.data?.items ?? [];
+  const loading = transcript.isFetching;
+  const error = transcript.error ? describe(transcript.error) : null;
   const link = safeResultUrl(child.resultSummary);
   const state = delegationStepState(child);
   return (
@@ -361,9 +326,9 @@ export function DelegationPeek({ api, child, projectId, canAct, autoStart, busy,
         <section aria-label="Child session transcript" className="flex min-w-0 flex-col gap-2">
           <h3 className="text-[11px] font-semibold">Transcript</h3>
           {error && <ErrorState>{error}</ErrorState>}
-          {loading && items.length === 0 && <LoadingState label="Loading the child transcript…" />}
+          {loading && !transcript.data && <DelayedPending label="Loading the child transcript…" />}
           {child.childSessionId ? <LeadReadOnlyTranscript items={items} speaker="Child" /> : <p className="text-xs text-muted-foreground">The child session has not started.</p>}
-          {child.childSessionId && <Button className="min-h-10 self-start" disabled={loading} onClick={() => void load(cursor ?? undefined)}>Load newer messages</Button>}
+          {child.childSessionId && <Button className="min-h-10 self-start" disabled={loading} onClick={() => void transcript.refetch()}>Load newer messages</Button>}
         </section>
       </div>
     </aside>
@@ -388,7 +353,7 @@ export function LeadReadOnlyContent({ thread, items, loading, error, selectedChi
           {waitingForAnswer(thread) && <p role="status" className="rounded-md border p-3 text-sm">Waiting for an answer from {thread.ownerName} in Sand.</p>}
           <section aria-label="Lead transcript" className="flex min-w-0 flex-col gap-2">
             {error && <ErrorState>{error}</ErrorState>}
-            {loading && items.length === 0 && <LoadingState label="Loading transcript…" />}
+            {loading && items.length === 0 && <DelayedPending label="Loading transcript…" />}
             <LeadReadOnlyTranscript items={items} />
           </section>
         </div>
@@ -478,127 +443,85 @@ interface ThreadData {
   currentUserId: string;
 }
 
-export function LeadThreadPage({ api, projectId, threadId, onChatViewChange, onArchiveChat, onChatsChanged }: {
+/** Whether a sessions list read at `listedAt` may still lack a session that a page opened at `openedAt` needs. */
+function listMayBeOld(listedAt: number, openedAt: number): boolean {
+  return listedAt < openedAt;
+}
+
+export function LeadThreadPage({ api, projectId, threadId, onChatViewChange, onArchiveChat }: {
   api: OrchestraApi;
   projectId: string;
   threadId: string;
   onChatViewChange?: (chat: RegistryCurrentChat | null, handle: ChatViewHandle | null) => void;
   onArchiveChat?: (chat: RegistryChat) => void;
-  onChatsChanged?: () => void;
 }) {
-  const [data, setData] = useState<ThreadData | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-  const [sandReady, setSandReady] = useState<boolean | null>(null);
-  const [access, setAccess] = useState<"checking" | "visible" | "missing">("checking");
-  const [snapshot, setSnapshot] = useState<SessionSnapshot | null>(null);
-  const [snapshotError, setSnapshotError] = useState<string | null>(null);
+  const queryClient = useQueryClient();
+  const [signInError, setSignInError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
-  const [readOnlyItems, setReadOnlyItems] = useState<LeadTranscriptItem[]>([]);
-  const [readOnlyCursor, setReadOnlyCursor] = useState<number | null>(null);
-  const [readOnlyLoading, setReadOnlyLoading] = useState(false);
-  const [readOnlyError, setReadOnlyError] = useState<string | null>(null);
-  const [sessionState, setSessionState] = useState<LeadSessionState | null>(null);
   const [peekChildId, setPeekChildId] = useState<string | null>(null);
   const [renaming, setRenaming] = useState(false);
   const [stopArmedAt, setStopArmedAt] = useState<number | null>(null);
   const stopArmedRef = useRef<number | null>(null);
 
-  const reload = useCallback(async () => {
-    setLoading(true);
-    try {
-      const [project, thread, me] = await Promise.all([api.project(projectId), api.leadThread(threadId), api.me()]);
-      const lead = thread.ownerUserId === me.id ? await api.lead(projectId) : null;
-      setData({ project, thread, lead, currentUserId: me.id });
-      setError(null);
-    } catch (failure) {
-      setError(describe(failure));
-    } finally {
-      setLoading(false);
-    }
-  }, [api, projectId, threadId]);
-
-  useEffect(() => { void reload(); }, [reload]);
-  const mine = data !== null && data.thread.ownerUserId === data.currentUserId;
+  // Every part of the page comes from the cache: a chat that was open (or prefetched from the sidebar) shows at once.
+  const meResult = useQuery(meQuery(api));
+  const projectResult = useQuery(projectQuery(api, projectId));
+  const threadResult = useQuery({
+    ...threadQuery(api, threadId),
+    // The sidebar's list has the chat already: show it, and read the chat again when that copy is old.
+    initialData: () => queryClient.getQueryData<LeadThread[]>(keys.threads(projectId))?.find((thread) => thread.id === threadId),
+    initialDataUpdatedAt: () => queryClient.getQueryState(keys.threads(projectId))?.dataUpdatedAt,
+  });
+  const me = meResult.data;
+  const loadedProject = projectResult.data;
+  const loadedThread = threadResult.data;
+  const mine = me !== undefined && loadedThread !== undefined && loadedThread.ownerUserId === me.id;
+  const leadResult = useQuery({ ...leadSettingsQuery(api, projectId), enabled: mine });
+  const data: ThreadData | null = me && loadedProject && loadedThread ? { project: loadedProject, thread: loadedThread, lead: leadResult.data ?? null, currentUserId: me.id } : null;
+  const loadFailure = [meResult, projectResult, threadResult].find((result) => result.error && result.data === undefined)?.error;
+  const error = loadFailure ? describe(loadFailure) : null;
+  const loading = data === null && !error;
   const canChangeVisibility = mine && data !== null && data.project.kind === "project" && data.project.state === "active" && allows(data.project.role, "write");
-  const threadStarting = data?.thread.state === "starting";
-  useEffect(() => {
-    if (!threadStarting) return;
-    const timer = setInterval(() => void reload(), 3000);
-    return () => clearInterval(timer);
-  }, [reload, threadStarting]);
   const sessionId = data?.thread.sessionId ?? null;
 
-  const loadSnapshot = useCallback(async () => {
-    setSnapshotError(null);
-    if (!mine || !sessionId) return;
-    try {
-      const sessions = await api.projectSessions(projectId);
-      if (!sessions.some((session) => session.id === sessionId)) {
-        setAccess("missing");
-        setSnapshot(null);
-        return;
-      }
-      setAccess("visible");
-      const next = await api.sandSession(sessionId);
-      setSnapshot(next ?? null);
-      setSnapshotError(next ? null : "Sand did not return this lead session.");
-    } catch (failure) {
-      setSnapshotError(describe(failure));
-    }
-  }, [api, mine, projectId, sessionId]);
-  const resync = useCallback(() => { void loadSnapshot(); }, [loadSnapshot]);
+  // The person's sessions of the project (the sidebar reads the same list): the chat opens when its session is in it.
+  const sandStatus = useQuery({ ...sandStatusQuery(api), enabled: mine && sessionId !== null });
+  const sandReady = sandStatus.data ?? (sandStatus.isError ? false : null);
+  const sessions = useQuery({ ...sessionsQuery(api, projectId), enabled: sandReady === true && mine && sessionId !== null });
+  const [openedAt] = useState(() => Date.now());
+  const listed = sessionId ? sessions.data?.find((session) => session.id === sessionId) : undefined;
+  // A new chat's session may be missing from a list read before the page opened: read the list once more first.
+  const oldList = sessions.data !== undefined && !listed && listMayBeOld(sessions.dataUpdatedAt, openedAt);
+  const refetchSessions = sessions.refetch;
+  useEffect(() => { if (oldList) void refetchSessions(); }, [oldList, refetchSessions]);
+  const access: "checking" | "visible" | "missing" = sessions.data === undefined || oldList ? "checking" : listed ? "visible" : "missing";
+  const live = useLiveSnapshot(api, sessionId ?? "", access === "visible");
+  const snapshot = live.snapshot ?? null;
+  const snapshotError = signInError ?? live.error ?? (sandStatus.error ? describe(sandStatus.error) : null)
+    ?? (live.snapshot === null ? "Sand did not return this lead session." : null);
+  const resync = live.resync;
+  // The chat state of the header: the cached session list entry, which the live stream keeps current (as the sidebar).
+  const sessionState: LeadSessionState | null = listed ? { status: listed.status, attention: listed.attention } : null;
 
-  useEffect(() => {
-    let live = true;
-    if (!data || !mine || !sessionId) return;
-    void api.sandAvailable().then(async (ready) => {
-      if (!live) return;
-      setSandReady(ready);
-      if (ready) await loadSnapshot();
-    }, (failure) => {
-      if (live) { setSandReady(false); setSnapshotError(describe(failure)); }
-    });
-    return () => { live = false; };
-  }, [api, data, loadSnapshot, mine, sessionId]);
-
-  const loadReadOnlyTranscript = useCallback(async (after?: number) => {
-    setReadOnlyLoading(true);
-    try {
-      const page = await api.leadTranscript(threadId, after);
-      setReadOnlyItems((current) => after === undefined ? page.items : [...current, ...page.items.filter((item) => !current.some((saved) => saved.id === item.id))]);
-      setReadOnlyCursor(page.nextAfter);
-      setReadOnlyError(null);
-    } catch (failure) {
-      setReadOnlyError(describe(failure));
-    } finally {
-      setReadOnlyLoading(false);
-    }
-  }, [api, threadId]);
-
-  useEffect(() => {
-    if (!data || mine) return;
-    void loadReadOnlyTranscript();
-  }, [data?.thread.id, loadReadOnlyTranscript, mine]);
+  // Read-only chats (another person's lead): the transcript cache, read again every 5 seconds while the chat is open.
   const readOnlyActive = data !== null && !mine && data.thread.state === "open";
-  useEffect(() => {
-    if (!readOnlyActive) return;
-    const timer = setInterval(() => void loadReadOnlyTranscript(readOnlyCursor ?? undefined), 5000);
-    return () => clearInterval(timer);
-  }, [loadReadOnlyTranscript, readOnlyActive, readOnlyCursor]);
-  const refreshReadOnlyTranscript = useCallback(() => {
-    void loadReadOnlyTranscript(readOnlyCursor ?? undefined);
-  }, [loadReadOnlyTranscript, readOnlyCursor]);
+  const transcript = useQuery({ ...threadTranscriptQuery(api, threadId), enabled: data !== null && !mine, refetchInterval: readOnlyActive ? 5000 : false });
+  const readOnlyItems = transcript.data?.items ?? [];
+  const readOnlyLoading = transcript.isFetching;
+  const readOnlyError = transcript.error ? describe(transcript.error) : null;
+  const refreshReadOnlyTranscript = useCallback(() => { void transcript.refetch(); }, [transcript.refetch]);
+
+  const delegationAction = useDelegationAction(api, { id: threadId, projectId });
+  const renameThread = useRenameThread(api);
+  const threadVisibility = useThreadVisibility(api);
 
   const runChildAction = async (id: string, action: DelegationAction) => {
     if (!mine || busyId) return;
     setBusyId(id);
     try {
-      if (action === "approve") await api.approveLeadDelegation(id);
-      else if (action === "reject") await api.rejectLeadDelegation(id);
-      else await api.stopLeadDelegation(id);
-      await reload();
+      // Approve, reject and stop change the step when the server accepts, not before.
+      await delegationAction.mutateAsync({ id, action });
       setActionError(null);
     } catch (failure) {
       setActionError(describe(failure));
@@ -627,30 +550,27 @@ export function LeadThreadPage({ api, projectId, threadId, onChatViewChange, onA
     if (!canChangeVisibility || !data || busyId) return;
     setBusyId("visibility");
     try {
-      await api.setLeadThreadVisibility(data.thread.id, { visibility: data.thread.visibility === "project" ? "private" : "project" });
+      // The header and the sidebar change at once; the old visibility comes back if the server refuses.
+      await threadVisibility.mutateAsync({ thread: data.thread, visibility: data.thread.visibility === "project" ? "private" : "project" });
       setActionError(null);
-      await reload();
-      onChatsChanged?.();
     } catch (failure) {
       setActionError(describe(failure));
     } finally {
       setBusyId(null);
     }
-  }, [api, busyId, canChangeVisibility, data, onChatsChanged, reload]);
+  }, [busyId, canChangeVisibility, data, threadVisibility]);
   const rename = useCallback(async (draft: string) => {
     setRenaming(false);
     if (!data) return;
     const title = renamedTitle(data.thread.title, draft);
     if (title === null) return;
     try {
-      await api.renameLeadThread(data.thread.id, title);
+      await renameThread.mutateAsync({ thread: data.thread, title });
       setActionError(null);
-      await reload();
-      onChatsChanged?.();
     } catch (failure) {
       setActionError(describe(failure));
     }
-  }, [api, data, onChatsChanged, reload]);
+  }, [data, renameThread]);
   const canRename = mine && data?.thread.state !== "archived";
 
   // The second Esc must come within the window; after it the page forgets the first one.
@@ -696,7 +616,7 @@ export function LeadThreadPage({ api, projectId, threadId, onChatViewChange, onA
   useEffect(() => () => onChatViewChange?.(null, null), [onChatViewChange]);
 
   const back = <a href={`#/projects/${encodeURIComponent(projectId)}/chats`} aria-label="Back to chats" className="flex size-10 items-center justify-center rounded-md hover:bg-accent"><ArrowLeft className="size-5" /></a>;
-  if (loading && !data) return <div className="flex h-full min-h-0 flex-col"><PageHeader title="Chat" back={back} /><LoadingState label="Loading the chat…" className="m-4" /></div>;
+  if (loading && !data) return <div className="flex h-full min-h-0 flex-col"><PageHeader title="Chat" back={back} /><DelayedPending label="Loading the chat…" className="m-4" /></div>;
   if (error || !data) return <div className="flex h-full min-h-0 flex-col"><PageHeader title="Chat" back={back} /><ErrorState className="m-4">{error ?? "Chat not found."}</ErrorState></div>;
 
   const { project, lead, thread } = data;
@@ -739,13 +659,13 @@ export function LeadThreadPage({ api, projectId, threadId, onChatViewChange, onA
         selectedChildId={peekChildId} onSelectChild={selectChild} />)}
     </div>
   );
-  if (thread.state === "starting" || !thread.sessionId) return <div className="flex h-full min-h-0 flex-col">{pageHeader}<LoadingState label="Starting lead session…" className="m-4" /></div>;
+  if (thread.state === "starting" || !thread.sessionId) return <div className="flex h-full min-h-0 flex-col">{pageHeader}<DelayedPending label="Starting lead session…" className="m-4" /></div>;
   if (sandReady === false) return (
     <div className="flex h-full min-h-0 flex-col">{pageHeader}
       <div className="m-4 flex flex-wrap items-center gap-2 text-sm">
         <span>Sign in to Sand with your own account to watch and prompt the lead session.</span>
         {snapshotError && <ErrorState>{snapshotError}</ErrorState>}
-        <Button className="min-h-10" onClick={() => void api.connectSand().then(() => { setSandReady(true); void loadSnapshot(); }).catch((failure) => setSnapshotError(describe(failure)))}>Sign in to Sand</Button>
+        <Button className="min-h-10" onClick={() => void api.connectSand().then(() => { setSignInError(null); void queryClient.invalidateQueries({ queryKey: keys.sandStatus() }); }).catch((failure) => setSignInError(describe(failure)))}>Sign in to Sand</Button>
       </div>
     </div>
   );
@@ -763,7 +683,7 @@ export function LeadThreadPage({ api, projectId, threadId, onChatViewChange, onA
     </div>
   );
   if (snapshotError) return <div className="flex h-full min-h-0 flex-col">{pageHeader}<ErrorState className="m-4">{snapshotError}</ErrorState></div>;
-  if (!snapshot) return <div className="flex h-full min-h-0 flex-col">{pageHeader}<LoadingState label="Loading lead session…" className="m-4" /></div>;
+  if (!snapshot) return <div className="flex h-full min-h-0 flex-col">{pageHeader}<DelayedPending label="Loading lead session…" className="m-4" /></div>;
 
   const notices = <>
     {stopArmedAt !== null && canStop && <p role="status" className="shrink-0 border-t border-border bg-background px-3 py-1.5 text-center text-xs text-muted-foreground">Press Esc again to stop the lead.</p>}
@@ -772,7 +692,7 @@ export function LeadThreadPage({ api, projectId, threadId, onChatViewChange, onA
     <div className="flex h-full min-h-0 min-w-0 flex-col overflow-hidden">
       {pageHeader}
       {actionError && <ErrorState className="mx-3 my-1 shrink-0">{actionError}</ErrorState>}
-      {withPeek(<LeadChat api={api} snapshot={snapshot} onResync={resync} onSessionState={setSessionState}
+      {withPeek(<LeadChat key={`${sessionId}:${live.generation}`} api={api} snapshot={snapshot} onResync={resync}
         leadQuestion={thread.openRequests[0]?.kind ?? null} notices={notices}
         beforeTranscript={<DelegationSteps thread={thread} autoStart={lead?.autoStart ?? true} canAct busy={busyId !== null}
           selectedId={peekChildId} onSelect={selectChild} onAction={(id, action) => void runChildAction(id, action)} />} />)}
@@ -780,38 +700,25 @@ export function LeadThreadPage({ api, projectId, threadId, onChatViewChange, onA
   );
 }
 
-function LeadChat({ api, snapshot, onResync, onSessionState, leadQuestion, notices, beforeTranscript }: {
+function LeadChat({ api, snapshot, onResync, leadQuestion, notices, beforeTranscript }: {
   api: OrchestraApi;
   snapshot: SessionSnapshot;
   onResync: () => void;
-  onSessionState: (state: LeadSessionState) => void;
   /** The kind of the open request of the lead in Orchestra, shown when the live session has not delivered it yet. */
   leadQuestion: string | null;
   notices: ReactNode;
   beforeTranscript: ReactNode;
 }) {
-  const chatApi = useMemo<SessionChatApi>(() => ({
-    subscribe: (id, after, onEvent) => api.subscribeSand(id, after, onEvent),
-    markRead: (id) => api.sandMarkRead(id),
-    sendPrompt: (id, text, intent) => api.sandSendPrompt(id, text, intent),
-    cancelPrompt: (id, promptId) => api.sandCancelPrompt(id, promptId),
-    configure: (id, settings) => api.sandConfigure(id, settings),
-    setApprovalMode: (id, approvalMode) => api.sandSetApprovalMode(id, approvalMode),
-    retryPrompt: (id, promptId, model) => api.sandRetryPrompt(id, promptId, model),
-    answerRequest: (id, requestId, decision) => api.sandAnswerRequest(id, requestId, decision),
-  }), [api]);
-  const store = useSessionStore(snapshot, chatApi, onResync);
-  const [models, setModels] = useState<ModelChoice[]>([]);
-  const [modelError, setModelError] = useState<string | null>(null);
-  useEffect(() => {
-    let live = true;
-    void Promise.resolve().then(() => api.sandModels(store.session.harness)).then((result) => { if (live) { setModels(result.models); setModelError(null); } }, (failure) => {
-      if (live) setModelError(describe(failure));
-    });
-    return () => { live = false; };
-  }, [api, store.session.harness]);
-  const { status, attention } = store.session;
-  useEffect(() => { onSessionState({ status, attention }); }, [attention, onSessionState, status]);
+  const queryClient = useQueryClient();
+  // The stream's events go into the session store and into the cache: the sidebar, the header and a later visit read them.
+  const chatApi = useMemo<SessionChatApi>(() => liveChatApi(api, queryClient), [api, queryClient]);
+  // The store is made once per generation (a resync remounts this component with a new key).
+  const [initial] = useState(snapshot);
+  const store = useSessionStore(initial, chatApi, onResync);
+  const modelsResult = useQuery(modelsQuery(api, store.session.harness));
+  const models = modelsResult.data?.models ?? [];
+  const modelError = modelsResult.error && !modelsResult.data ? describe(modelsResult.error) : null;
+  const { status } = store.session;
 
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">

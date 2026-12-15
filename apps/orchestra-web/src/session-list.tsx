@@ -1,9 +1,12 @@
-import { useEffect, useRef, useState } from "react";
+import { useMemo } from "react";
+import { useQueries, useQuery } from "@tanstack/react-query";
 import type { LeadThread, Project } from "@orchestra/orchestra-contract";
 import { relTime } from "@orchestra/ui-session/lib/utils.ts";
 import type { OrchestraApi } from "./api.ts";
 import { RAIL_DOT, RAIL_MARK } from "./rail.ts";
 import { chatRowKey, type LeadSessionState } from "./chat-view-model.ts";
+import type { TranscriptCache } from "./cache.ts";
+import { sandStatusQuery, sessionsQuery, threadsQuery, threadTranscriptQuery } from "./queries.ts";
 import { DEFAULT_LEAD_THREAD_TITLE, groupSharedLeadThreads, leadThreadDisplayTitle, leadThreadStatus, orderLeadThreads, type LeadThreadStatus } from "./session-list-model.ts";
 
 const STATUS_DOT: Record<LeadThreadStatus, string> = {
@@ -26,99 +29,62 @@ export interface OrchestraSidebarData {
   loadError: string | null;
 }
 
-/** A change of `refreshKey` loads the chat list again (after a rename, a visibility change or an archive). */
-export function useOrchestraSidebarData(api: OrchestraApi, projects: Project[] | null, currentUserId: string, refreshKey = 0): OrchestraSidebarData {
-  const [leadThreads, setLeadThreads] = useState<Map<string, LeadThread[]>>(new Map());
-  const [unavailableSessionIds, setUnavailableSessionIds] = useState<ReadonlySet<string>>(new Set());
-  const [sessionStates, setSessionStates] = useState<ReadonlyMap<string, LeadSessionState>>(new Map());
-  const [titleSummaries, setTitleSummaries] = useState<Map<string, string>>(new Map());
-  const [runningSessionCounts, setRunningSessionCounts] = useState<Map<string, number>>(new Map());
-  const [loaded, setLoaded] = useState(false);
-  const [loadError, setLoadError] = useState<string | null>(null);
-  const titleCache = useRef(new Map<string, string | null>());
-
-  useEffect(() => {
-    let live = true;
-    if (!projects) return () => { live = false; };
-    const activeProjects = projects.filter((project) => project.state === "active");
-    setLoaded(false);
-    const load = async () => {
-      const sandReady = await api.sandAvailable().catch(() => false);
-      const results = await Promise.all(activeProjects.map(async (project) => {
-        const [threadResult, sessions] = await Promise.all([
-          api.leadThreads(project.id, "all").then(
-            (threads) => ({ threads, failed: false }),
-            () => ({ threads: [] as LeadThread[], failed: true }),
-          ),
-          sandReady ? api.projectSessions(project.id).catch(() => null) : Promise.resolve(null),
-        ]);
-        return { projectId: project.id, threads: threadResult.threads, failed: threadResult.failed, sessions };
-      }));
-      if (!live) return;
-      setLeadThreads(new Map(results.map(({ projectId, threads }) => [projectId, threads])));
-      setLoadError(results.some(({ failed }) => failed) ? "The chat list did not load." : null);
-
-      const unavailable = new Set<string>();
-      const states = new Map<string, LeadSessionState>();
-      const summaries = new Map<string, string>();
-      await Promise.all(results.map(async ({ threads, failed, sessions }) => {
-        if (failed) return;
-        const missingTitles = threads.filter((thread) => thread.title === DEFAULT_LEAD_THREAD_TITLE && !titleCache.current.has(thread.id));
-        const titles = await Promise.all(missingTitles.map(async (thread) => {
-          try {
-            const transcript = await api.leadTranscript(thread.id);
-            const firstUser = transcript.items.find((item) => item.kind === "user" && item.text.trim());
-            const firstTool = transcript.items.find((item) => item.kind === "tool" && item.summary.trim());
-            const summary = firstUser?.kind === "user" ? firstUser.text : firstTool?.kind === "tool" ? firstTool.summary : null;
-            titleCache.current.set(thread.id, summary);
-            return [thread.id, summary] as const;
-          } catch {
-            titleCache.current.set(thread.id, null);
-            return [thread.id, null] as const;
-          }
-        }));
-        for (const [threadId, summary] of titles) if (summary !== null) summaries.set(threadId, summary);
-        if (!sessions) return;
-        const byId = new Map(sessions.map((session) => [session.id, session] as const));
-        for (const thread of threads) {
-          if (thread.ownerUserId !== currentUserId || !thread.sessionId) continue;
-          const session = byId.get(thread.sessionId);
-          if (session) states.set(thread.sessionId, { status: session.status, attention: session.attention });
-          else if (thread.state !== "archived") unavailable.add(thread.sessionId);
-        }
-      }));
-      if (!live) return;
-      for (const thread of results.flatMap((result) => result.threads)) {
-        if (thread.title === DEFAULT_LEAD_THREAD_TITLE && titleCache.current.has(thread.id)) {
-          const summary = titleCache.current.get(thread.id);
-          if (summary !== null && summary !== undefined) summaries.set(thread.id, summary);
-        }
-      }
-      setUnavailableSessionIds(unavailable);
-      setSessionStates(states);
-      setTitleSummaries(summaries);
-      setRunningSessionCounts(new Map(results.map(({ projectId, sessions }) => [projectId, sessions?.filter((session) => session.status === "running").length ?? 0])));
-      setLoaded(true);
-    };
-    void load();
-    const timer = window.setInterval(() => void load(), 30_000);
-    window.addEventListener("focus", load);
-    return () => {
-      live = false;
-      window.clearInterval(timer);
-      window.removeEventListener("focus", load);
-    };
-  }, [api, currentUserId, projects, refreshKey]);
-
-  const activeProjects = projects?.filter((project) => project.state === "active") ?? [];
+/**
+ * The chats of the sidebar, from the query cache: each active project's chat list and the person's Sand sessions. The
+ * chat page reads the same entries (and the live stream writes the session state into them), so a row and the header
+ * of its open chat show the same state.
+ */
+export function useOrchestraSidebarData(api: OrchestraApi, projects: Project[] | null, currentUserId: string): OrchestraSidebarData {
+  const activeProjects = useMemo(() => projects?.filter((project) => project.state === "active") ?? [], [projects]);
+  const sandReady = useQuery(sandStatusQuery(api)).data === true;
+  const threadResults = useQueries({ queries: activeProjects.map((project) => threadsQuery(api, project.id)) });
+  const sessionResults = useQueries({ queries: activeProjects.map((project) => ({ ...sessionsQuery(api, project.id), enabled: sandReady })) });
   // An archived chat leaves the sidebar; its page still opens from a link.
-  const allThreads = activeProjects.flatMap((project) => leadThreads.get(project.id) ?? []).filter((thread) => thread.state !== "archived");
+  const allThreads = activeProjects.flatMap((_project, index) => threadResults[index]?.data ?? []).filter((thread) => thread.state !== "archived");
+  const untitled = allThreads.filter((thread) => thread.title === DEFAULT_LEAD_THREAD_TITLE);
+  // A chat with no title shows its first message: the transcript cache that the chat page reads too.
+  const transcripts = useQueries({
+    queries: untitled.map((thread) => ({ ...threadTranscriptQuery(api, thread.id), staleTime: Number.POSITIVE_INFINITY, refetchOnWindowFocus: false })),
+  });
+
+  const unavailableSessionIds = new Set<string>();
+  const sessionStates = new Map<string, LeadSessionState>();
+  const runningSessionCounts = new Map<string, number>();
+  activeProjects.forEach((project, index) => {
+    const sessions = sandReady ? sessionResults[index]?.data : undefined;
+    runningSessionCounts.set(project.id, sessions?.filter((session) => session.status === "running").length ?? 0);
+    const threads = threadResults[index]?.data;
+    if (!sessions || !threads) return;
+    const byId = new Map(sessions.map((session) => [session.id, session] as const));
+    for (const thread of threads) {
+      if (thread.ownerUserId !== currentUserId || !thread.sessionId) continue;
+      const session = byId.get(thread.sessionId);
+      if (session) sessionStates.set(thread.sessionId, { status: session.status, attention: session.attention });
+      else if (thread.state !== "archived") unavailableSessionIds.add(thread.sessionId);
+    }
+  });
+  const titleSummaries = new Map<string, string>();
+  untitled.forEach((thread, index) => {
+    const summary = firstMessageOf(transcripts[index]?.data);
+    if (summary !== null) titleSummaries.set(thread.id, summary);
+  });
   const orderedThreads = orderLeadThreads(allThreads.filter((thread) => thread.ownerUserId === currentUserId), unavailableSessionIds, sessionStates);
   const sharedThreadsByProject = groupSharedLeadThreads(allThreads, currentUserId);
+  const loaded = projects !== null && threadResults.every((result) => result.data !== undefined || result.isError);
+  const loadError = threadResults.some((result) => result.isError && result.data === undefined) ? "The chat list did not load." : null;
   return { orderedThreads, sharedThreadsByProject, unavailableSessionIds, sessionStates, titleSummaries, runningSessionCounts, loaded, loadError };
 }
 
-export function OrchestraLeadThreadEntry({ thread, projectName, active, unavailableSessionIds, sessionStates, firstMessage, collapsed = false, preview = null, onNavigate, onRowFocus, onRowBlur }: {
+/** The first message of a transcript (a person's text, else a tool's summary): the title of a chat with none. */
+function firstMessageOf(transcript: TranscriptCache | undefined): string | null {
+  if (!transcript) return null;
+  const firstUser = transcript.items.find((item) => item.kind === "user" && item.text.trim());
+  if (firstUser?.kind === "user") return firstUser.text;
+  const firstTool = transcript.items.find((item) => item.kind === "tool" && item.summary.trim());
+  return firstTool?.kind === "tool" ? firstTool.summary : null;
+}
+
+export function OrchestraLeadThreadEntry({ thread, projectName, active, unavailableSessionIds, sessionStates, firstMessage, collapsed = false, preview = null, onNavigate, onRowFocus, onRowBlur, onPrefetch }: {
   thread: LeadThread;
   projectName: string;
   active: boolean;
@@ -131,6 +97,8 @@ export function OrchestraLeadThreadEntry({ thread, projectName, active, unavaila
   onNavigate?: () => void;
   onRowFocus?: (thread: LeadThread, title: string) => void;
   onRowBlur?: (thread: LeadThread, next: EventTarget | null) => void;
+  /** Loads the chat's data before the click (hover, focus, j/k). */
+  onPrefetch?: (thread: LeadThread) => void;
 }) {
   const status = leadThreadStatus(thread, unavailableSessionIds, sessionStates);
   const timestamp = Date.parse(thread.lastActivityAt);
@@ -144,7 +112,8 @@ export function OrchestraLeadThreadEntry({ thread, projectName, active, unavaila
         title={`${title} · ${status}`}
         data-chat-row={chatRowKey(thread)}
         onClick={onNavigate}
-        onFocus={() => onRowFocus?.(thread, title)}
+        onPointerEnter={() => onPrefetch?.(thread)}
+        onFocus={() => { onPrefetch?.(thread); onRowFocus?.(thread, title); }}
         onBlur={(event) => onRowBlur?.(thread, event.relatedTarget)}
         className={collapsed
           // The rail: one square per chat, the initial of its title, its state as a corner dot; the title is the tooltip.
