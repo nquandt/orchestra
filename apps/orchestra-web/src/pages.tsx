@@ -16,7 +16,7 @@ import { relTime } from "@orchestra/ui-session/lib/utils.ts";
 import { ApiFailure, describe, type OrchestraApi } from "./api.ts";
 import { go } from "./route.ts";
 import { ProjectMemory } from "./memory.tsx";
-import { PROJECT_TABS, WORK_STATE_LABELS, workCauseText, type ProjectTabId } from "./project-tabs.tsx";
+import { latestAgentMessage, PROJECT_TABS, projectMemberLabel, requesterLabel, WORK_STATE_LABELS, workCardPullRequests, workCauseText, type ProjectTabId } from "./project-tabs.tsx";
 import { LeadProjectPage } from "./lead.tsx";
 import { heldReasonText, requestKindText, WaitingForAnswer } from "./requests.tsx";
 import { PullRequestList, SubmissionLinks } from "./submission.tsx";
@@ -148,7 +148,7 @@ export function ProjectPage({ api, id, tab = "work", focusComposerRequest = null
     chats: <LeadProjectPage api={api} project={p} focusComposerRequest={focusComposerRequest} onComposerFocusHandled={onComposerFocusHandled} />,
     work: <WorkBoard api={api} project={p} />,
     settings: (
-      <div className="flex flex-col gap-6">
+      <div className="flex w-full max-w-3xl flex-col gap-6">
         <section className="flex flex-col gap-2">
           <h2 className="text-sm font-semibold">Project settings</h2>
           <Problem message={problem} />
@@ -212,6 +212,7 @@ function ProjectRepositories({ api, projectId, editable }: { api: OrchestraApi; 
   const [availableError, setAvailableError] = useState<string | null>(null);
   const [availableLoading, setAvailableLoading] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [confirmRemove, setConfirmRemove] = useState<string | null>(null);
 
   const loadAvailable = useCallback(async () => {
     setAvailableLoading(true);
@@ -258,7 +259,7 @@ function ProjectRepositories({ api, projectId, editable }: { api: OrchestraApi; 
     setBusy(true);
     try {
       await api.removeRepository(projectId, key);
-      setActionError(null);
+      setConfirmRemove(null);
     } catch (failure) {
       setActionError(describe(failure));
     } finally {
@@ -284,11 +285,17 @@ function ProjectRepositories({ api, projectId, editable }: { api: OrchestraApi; 
               <p className="text-xs text-muted-foreground">Repository default: {binding.defaultBranch ?? (binding.verified ? "not reported" : "not checked")}</p>
               <p className="text-xs text-muted-foreground">{binding.verified ? "Verified with Sand" : "Not verified"}</p>
             </div>
-            {editable && (
-              <Button aria-label={`Remove ${binding.repo}`} variant="danger" size="sm" className="min-h-10" disabled={busy} onClick={() => void remove(binding.repo)}>
+            {editable && (confirmRemove === binding.repo ? (
+              <div className="flex items-center gap-2" role="group" aria-label={`Confirm removal of ${binding.repo}`}>
+                <span className="text-xs">Remove this repository?</span>
+                <Button variant="outline" size="sm" disabled={busy} onClick={() => void remove(binding.repo)}>Confirm</Button>
+                <Button variant="ghost" size="sm" disabled={busy} onClick={() => setConfirmRemove(null)}>Cancel</Button>
+              </div>
+            ) : (
+              <Button aria-label={`Remove ${binding.repo}`} variant="outline" size="sm" className="min-h-10" disabled={busy} onClick={() => setConfirmRemove(binding.repo)}>
                 <Trash2 aria-hidden="true" /> Remove
               </Button>
-            )}
+            ))}
           </li>
         ))}
       </ul>
@@ -454,7 +461,7 @@ function WorkBoard({ api, project }: { api: OrchestraApi; project: Project }) {
   const [problem, setProblem] = useState<string | null>(null);
   const writable = project.state === "active" && allows(project.role, "write");
 
-  const run = async (action: () => Promise<WorkItem>) => {
+  const run = async (action: () => Promise<unknown>) => {
     setBusy(true);
     try {
       await action();
@@ -495,7 +502,7 @@ function WorkBoard({ api, project }: { api: OrchestraApi; project: Project }) {
       </form>}
       <Problem message={error ?? problem} />
       <div className="overflow-x-auto">
-        <div className="grid min-w-[72rem] grid-cols-6 gap-3">
+        <div className="grid min-w-[56rem] grid-cols-6 gap-3">
           {WORK_STATES.map((state) => {
             const inState = (items ?? []).filter((item) => item.state === state);
             return <section key={state} className="flex min-h-32 flex-col gap-2 rounded-md border p-2">
@@ -509,12 +516,13 @@ function WorkBoard({ api, project }: { api: OrchestraApi; project: Project }) {
                   <Badge tone="outline">priority {item.priority}</Badge>
                   <Badge tone="outline">{item.dependencyCount} dependencies</Badge>
                 </div>
-                {state === "in_review" && item.submission && <SubmissionLinks submission={item.submission} sandLink={api.sandLink(item.submission.ref)} compact />}
+                {state === "in_review" && workCardPullRequests(item.submission).length > 0 && <PullRequestList pullRequests={workCardPullRequests(item.submission)} />}
                 {writable && <div className="flex flex-wrap gap-1">
                   {state === "proposed" && <Button size="sm" variant="outline" disabled={busy} onClick={() => void run(() => api.promoteWorkItem(project.id, item.id, item.version))}>Promote</Button>}
+                  {state === "ready" && api.dispatchEnabled && <Button size="sm" variant="outline" disabled={busy} onClick={() => void run(() => api.startDispatch(project.id, item.id))}>Start session</Button>}
                   {state !== "done" && state !== "cancelled" && <Button size="sm" variant="ghost" disabled={busy} onClick={() => void run(() => api.cancelWorkItem(project.id, item.id, item.version))}>Cancel</Button>}
                   {state === "in_review" && <>
-                    <Button size="sm" variant="outline" disabled={busy} onClick={() => void run(() => api.completeWorkItem(project.id, item.id, item.version))}>Done (on production)</Button>
+                    <Button size="sm" variant="outline" title="Done (on production)" disabled={busy} onClick={() => void run(() => api.completeWorkItem(project.id, item.id, item.version))}>Done</Button>
                     <Button size="sm" variant="ghost" disabled={busy} onClick={() => void run(() => api.returnWorkItem(project.id, item.id, item.version))}>Return</Button>
                   </>}
                 </div>}
@@ -545,11 +553,12 @@ function MemberRow({ member, editable, onRole, onRemove }: {
   member: Member; editable: boolean; onRole: (role: Role) => void; onRemove: () => void;
 }) {
   const fixed = !editable || member.creator;
+  const label = projectMemberLabel(member);
   return (
     <li className="flex items-center gap-3 px-3 py-2">
       <div className="min-w-0 flex-1">
-        <div className="truncate font-medium">
-          {member.login ?? member.userId}
+        <div className="truncate font-medium" title={member.login ? undefined : member.userId}>
+          {label}
           {member.you && <span className="ml-1.5 text-xs text-muted-foreground">(you)</span>}
           {member.creator && <span className="ml-1.5 text-xs text-muted-foreground">creator</span>}
         </div>
@@ -559,10 +568,10 @@ function MemberRow({ member, editable, onRole, onRemove }: {
         <Badge tone={member.role === "owner" ? "info" : "outline"}>{member.role}</Badge>
       ) : (
         <>
-          <Select aria-label={`Role of ${member.login ?? member.userId}`} className="w-28" value={member.role} onChange={(e) => onRole(e.target.value as Role)}>
+          <Select aria-label={`Role of ${label}`} className="w-28" value={member.role} onChange={(e) => onRole(e.target.value as Role)}>
             {ROLES.map((r) => <option key={r} value={r}>{r}</option>)}
           </Select>
-          <Button variant="ghost" size="iconSm" aria-label={`Remove ${member.login ?? member.userId}`} onClick={onRemove}>
+          <Button variant="ghost" size="iconSm" aria-label={`Remove ${label}`} onClick={onRemove}>
             <Trash2 />
           </Button>
         </>
@@ -670,6 +679,8 @@ export function ItemPage({ api, projectId, itemId }: { api: OrchestraApi; projec
   }, [api, projectId, itemId]);
   const item = useLoad(loadItem);
   const project = useLoad(loadProject);
+  const loadMembers = useCallback(() => api.members(projectId), [api, projectId]);
+  const members = useLoad(loadMembers);
   const loadComments = useCallback(() => api.workComments(projectId, itemId), [api, projectId, itemId]);
   const comments = useLoad(loadComments);
   const dispatch = useLoad(loadDispatch);
@@ -692,7 +703,11 @@ export function ItemPage({ api, projectId, itemId }: { api: OrchestraApi; projec
     }
   };
 
-  if (item.error || project.error) return <div className="flex flex-col gap-3"><PageHeader title="Work item" back={<a href={`#/projects/${encodeURIComponent(projectId)}`} aria-label="Back to project" className="flex size-10 items-center justify-center rounded-md hover:bg-accent"><ArrowLeft className="size-5" /></a>} /><Problem message={item.error ?? project.error} /></div>;
+  if (item.error || project.error) return <div className="flex flex-col gap-3">
+    <a href={`#/projects/${encodeURIComponent(projectId)}/work`} className="hidden w-fit items-center gap-1 text-xs text-muted-foreground hover:text-foreground lg:flex"><ArrowLeft className="size-3.5" />Back to work board</a>
+    <PageHeader title="Work item" back={<a href={`#/projects/${encodeURIComponent(projectId)}/work`} aria-label="Back to work board" className="flex size-10 items-center justify-center rounded-md hover:bg-accent"><ArrowLeft className="size-5" /></a>} />
+    <Problem message={item.error ?? project.error} />
+  </div>;
   if (!item.value || !project.value) return <LoadingState label="Loading item…" className="text-sm" />;
   const work = item.value as WorkItemDetail;
   const writable = project.value.state === "active" && allows(project.value.role, "write");
@@ -703,9 +718,11 @@ export function ItemPage({ api, projectId, itemId }: { api: OrchestraApi; projec
 
   return (
     <div className="flex flex-col gap-5">
+      <a href={`#/projects/${encodeURIComponent(projectId)}/work`} className="hidden w-fit items-center gap-1 text-xs text-muted-foreground hover:text-foreground lg:flex"><ArrowLeft className="size-3.5" />Back to work board</a>
       <PageHeader title={work.title} sub={project.value.name}
         actions={<Badge tone={work.state === "done" ? "ok" : work.state === "cancelled" ? "neutral" : "outline"}>{WORK_STATE_LABELS[work.state]}</Badge>}
-        back={<a href={`#/projects/${encodeURIComponent(projectId)}`} aria-label="Back to project" className="flex size-10 items-center justify-center rounded-md hover:bg-accent"><ArrowLeft className="size-5" /></a>} />
+        back={<a href={`#/projects/${encodeURIComponent(projectId)}/work`} aria-label="Back to work board" className="flex size-10 items-center justify-center rounded-md hover:bg-accent"><ArrowLeft className="size-5" /></a>} />
+      {work.submission && <SubmissionLinks submission={work.submission} sandLink={api.sandLink(work.submission.ref)} />}
       <section className="flex flex-col gap-2">
         {editing
           ? <WorkItemEditor work={work} busy={busy} onCancel={() => setEditing(false)}
@@ -713,10 +730,13 @@ export function ItemPage({ api, projectId, itemId }: { api: OrchestraApi; projec
           : <p className="whitespace-pre-wrap text-sm text-muted-foreground">{work.description || "No description. The description is the brief of a session: add one before you start a session."}</p>}
         {writable && !editing && work.state !== "done" && work.state !== "cancelled" &&
           <Button variant="outline" size="sm" className="w-fit" disabled={busy} onClick={() => setEditing(true)}>Edit</Button>}
-        <p className="text-xs text-muted-foreground"><span className="font-mono">{work.id}</span> · priority {work.priority} · version {work.version}</p>
-        {work.submission && <SubmissionLinks submission={work.submission} sandLink={api.sandLink(work.submission.ref)} />}
+        <p className="text-xs text-muted-foreground" title={work.id}>priority {work.priority}</p>
         <Problem message={problem} />
         {writable && work.state !== "done" && work.state !== "cancelled" && <Button variant="ghost" size="sm" className="w-fit" disabled={busy} onClick={() => void run(() => api.cancelWorkItem(projectId, itemId, work.version))}>Cancel work item</Button>}
+        {writable && work.state === "in_review" && <>
+          <Button variant="outline" size="sm" className="w-fit" title="Done (on production)" disabled={busy} onClick={() => void run(() => api.completeWorkItem(projectId, itemId, work.version))}>Done</Button>
+          <Button variant="ghost" size="sm" className="w-fit" disabled={busy} onClick={() => void run(() => api.returnWorkItem(projectId, itemId, work.version))}>Return</Button>
+        </>}
         {writable && linkedSessions.value && linkedSessions.value.length > 0 && (work.state === "ready" || work.state === "in_work") && work.claimHolder === null &&
           <Button size="sm" variant="outline" className="w-fit" disabled={busy} onClick={() => void run(() => api.reviewSessionWork(projectId, itemId, work.version))}>Move to In review</Button>}
       </section>
@@ -728,7 +748,7 @@ export function ItemPage({ api, projectId, itemId }: { api: OrchestraApi; projec
         </div>
         <Problem message={dispatch.error} />
         {dispatch.value && <>
-          <p className="text-xs text-muted-foreground">{dispatch.value.result ? `Result: ${dispatch.value.result}` : `${dispatch.value.tries} session attempt${dispatch.value.tries === 1 ? "" : "s"}`} · requested by <span className="font-mono">{dispatch.value.requestedBy}</span></p>
+          <p className="text-xs text-muted-foreground">{dispatch.value.result ? `Result: ${dispatch.value.result}` : `${dispatch.value.tries} session attempt${dispatch.value.tries === 1 ? "" : "s"}`} · requested by <span>{requesterLabel(dispatch.value.requestedBy, members.value ?? [])}</span></p>
           {dispatch.value.nextAt && <p className="text-xs text-muted-foreground">Retry after {new Date(dispatch.value.nextAt).toLocaleString()}.</p>}
           {asking && dispatch.value.sessionId && <WaitingForAnswer api={api} sessionId={dispatch.value.sessionId} requests={dispatch.value.openRequests} who="The person who started the session" />}
           <ul className="divide-y rounded border">
@@ -772,7 +792,6 @@ export function ItemPage({ api, projectId, itemId }: { api: OrchestraApi; projec
         <ol className="divide-y rounded-md border">
           <li className="px-3 py-2 text-xs"><span className="font-medium">Created</span><span className="ml-2 text-muted-foreground">{new Date(work.createdAt).toLocaleString()}</span></li>
           {linkedSessions.value?.map((link) => <LinkedSessionRow key={link.sessionId} api={api} projectId={projectId} link={link} />)}
-          {linkedSessions.value?.length === 0 && <li className="px-3 py-2 text-xs text-muted-foreground">No linked sessions.</li>}
           {linkedSessions.error && <li className="px-3 py-2 text-xs text-danger">Session links could not be loaded: {linkedSessions.error}</li>}
         </ol>
       </section>
@@ -864,14 +883,32 @@ function SandSessionPanel({ api, sessionId }: { api: OrchestraApi; sessionId: st
   return <div className="flex min-h-0 flex-col gap-2 rounded-md border p-2"><p className="text-xs font-medium">Live Sand session · {snapshot.session.status}</p><LiveSandTranscript api={api} snapshot={snapshot} onResync={reload} /></div>;
 }
 
+function LastAgentMessage({ store }: { store: SessionStore }) {
+  useSyncExternalStore(store.subscribeList, () => store.ids);
+  const latest = latestAgentMessage(store.items.values());
+  const subscribe = useCallback((changed: () => void) => latest ? store.subscribeItem(latest.id, changed) : () => {}, [store, latest?.id]);
+  useSyncExternalStore(subscribe, () => latest ? store.itemVersion(latest.id) : 0);
+  return <p className="line-clamp-4 whitespace-pre-wrap break-words text-xs text-muted-foreground">{latest ? store.text(latest.id) : "No agent message yet."}</p>;
+}
+
 function LiveSandTranscript({ api, snapshot, onResync }: { api: OrchestraApi; snapshot: SessionSnapshot; onResync: () => void }) {
   const store = useMemo(() => new SessionStore(snapshot), [snapshot]);
+  const [showTranscript, setShowTranscript] = useState(false);
   useSyncExternalStore(store.subscribeMeta, () => store.metaVersion);
   useEffect(() => api.subscribeSand(snapshot.session.id, store.lastSeq, (event: StreamEvent) => {
     if (event.type === "resync") onResync();
     else store.apply(event);
   }), [api, snapshot.session.id, store, onResync]);
-  return <div className="h-[32rem] min-h-64"><Transcript store={store} /></div>;
+  return <div className="flex min-h-0 flex-col gap-2">
+    <div className="flex flex-col gap-2 rounded-md border p-2">
+      <p className="text-xs font-medium">Last agent message</p>
+      <LastAgentMessage store={store} />
+      <Button type="button" size="sm" variant="ghost" className="w-fit" aria-expanded={showTranscript} aria-controls="live-session-transcript" onClick={() => setShowTranscript((visible) => !visible)}>
+        {showTranscript ? "Hide the transcript" : "Show the transcript"}
+      </Button>
+    </div>
+    {showTranscript && <div id="live-session-transcript" className="h-[32rem] min-h-64"><Transcript store={store} /></div>}
+  </div>;
 }
 
 export function SettingsPage({ api, me, onSignOut }: { api: OrchestraApi; me: Me; onSignOut: () => void }) {

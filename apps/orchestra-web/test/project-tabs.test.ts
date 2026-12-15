@@ -1,5 +1,7 @@
 import { expect, test } from "bun:test";
-import { PROJECT_TABS, WORK_STATE_LABELS, workCauseText } from "../src/project-tabs.tsx";
+import { latestAgentMessage, projectMemberLabel, PROJECT_TABS, requesterLabel, WORK_STATE_LABELS, workCardPullRequests, workCauseText } from "../src/project-tabs.tsx";
+import type { Member, WorkSubmission } from "@orchestra/orchestra-contract";
+import type { Item } from "@orchestra/client-core/types.ts";
 
 test("projects expose Work, Chats, and Settings in product order", () => {
   expect(PROJECT_TABS.map(({ id, label }) => [id, label])).toEqual([
@@ -28,4 +30,32 @@ test("work item causes show in words; an unknown cause shows with spaces", () =>
   expect(workCauseText("claimed")).toBe("claimed by a session");
   expect(workCauseText("review_failed")).toBe("returned after review");
   expect(workCauseText("some_new_cause")).toBe("some new cause");
+});
+
+test("work cards show only pull requests attached to their submission", () => {
+  const pullRequests: NonNullable<WorkSubmission["pullRequests"]> = [
+    { url: "https://github.com/acme/api/pull/7", repository: "acme/api", number: 7, head: null, base: null, draft: null },
+  ];
+  expect(workCardPullRequests({ kind: "report", ref: "session", submittedAt: "2026-12-14T10:00:00.000Z", branch: { prefix: "work/", repositories: ["acme/api", "acme/web"] }, pullRequests })).toEqual(pullRequests);
+  expect(workCardPullRequests({ kind: "report", ref: "session", submittedAt: "2026-12-14T10:00:00.000Z", branch: { prefix: "work/", repositories: ["acme/api"] }, pullRequests: [] })).toEqual([]);
+  expect(workCardPullRequests(null)).toEqual([]);
+});
+
+test("members and requesters show names when known without exposing opaque ids", () => {
+  const member = (overrides: Partial<Member> = {}): Member => ({ userId: "opaque-id", role: "member", login: null, you: false, creator: false, addedAt: "2026-12-14T10:00:00.000Z", ...overrides });
+  expect(projectMemberLabel(member())).toBe("Orchestra service");
+  expect(projectMemberLabel(member({ login: "alex@example.test" }))).toBe("alex@example.test");
+  expect(requesterLabel("opaque-id", [member({ login: "alex@example.test" })])).toBe("alex@example.test");
+  expect(requesterLabel("unknown-id", [])).toBe("a service");
+  expect(requesterLabel("opaque-id", [member()])).toBe("a service");
+});
+
+test("collapsed session preview chooses the latest agent message, not a thought", () => {
+  const items: Item[] = [
+    { kind: "assistant_message", id: "first", text: "Earlier result" },
+    { kind: "reasoning", id: "thought", text: "Private thought" },
+    { kind: "assistant_message", id: "last", text: "Final result" },
+  ];
+  expect(latestAgentMessage(items)).toEqual({ id: "last", text: "Final result" });
+  expect(latestAgentMessage([{ kind: "reasoning", id: "thought", text: "Private thought" }])).toBeNull();
 });

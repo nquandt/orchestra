@@ -4,6 +4,7 @@ Orchestra releases on a tag `v<version>`, the version in the root `package.json`
 
 ## Unreleased
 
+- Web: project headers and tabs stay aligned, and work boards use the available width. Work item pages show submission pull requests, review actions and a collapsed live transcript. Settings label service members and confirm repository removal inline.
 - The chat list opens one New chat composer, uses goal titles, and marks lead sessions the person cannot open.
 - Needs-you cards can be dismissed and hide items that are done or cancelled.
 

@@ -166,13 +166,27 @@ function Shell({ api, me, onSignOut }: { api: OrchestraApi; me: Me; onSignOut: (
         contentClassName={immersive ? "h-full min-h-0 overflow-hidden" : "min-h-0 overflow-hidden"}
         baseUrl={import.meta.env.BASE_URL}
       >
-        {immersive
-          ? <Pages api={api} route={route} me={me} onSignOut={onSignOut} projects={projects} projectsError={projectsError} wide={wide}
-              onNewChat={openNewChat} focusComposerRequest={focusComposerRequest} onComposerFocusHandled={onComposerFocusHandled} />
-          : <div className="mx-auto h-full w-full max-w-3xl overflow-y-auto overscroll-contain px-4 pt-6 pb-6">
+        {route.page === "project"
+          ? <div className={`h-full min-h-0 min-w-0 px-4 pt-6 pb-6 ${route.tab === "chats" ? "overflow-hidden" : "overflow-y-auto overscroll-contain"}`}>
               <Pages api={api} route={route} me={me} onSignOut={onSignOut} projects={projects} projectsError={projectsError} wide={wide}
                 onNewChat={openNewChat} focusComposerRequest={focusComposerRequest} onComposerFocusHandled={onComposerFocusHandled} />
-            </div>}
+            </div>
+          : route.page === "settings"
+            ? <div className="h-full min-w-0 overflow-hidden px-4 pt-6 pb-6">
+                <div className="h-full w-full max-w-xl">
+                  <Pages api={api} route={route} me={me} onSignOut={onSignOut} projects={projects} projectsError={projectsError} wide={wide}
+                    onNewChat={openNewChat} focusComposerRequest={focusComposerRequest} onComposerFocusHandled={onComposerFocusHandled} />
+                </div>
+              </div>
+            : immersive
+              ? <Pages api={api} route={route} me={me} onSignOut={onSignOut} projects={projects} projectsError={projectsError} wide={wide}
+                  onNewChat={openNewChat} focusComposerRequest={focusComposerRequest} onComposerFocusHandled={onComposerFocusHandled} />
+              : <div className="h-full min-w-0 overflow-y-auto overscroll-contain px-4 pt-6 pb-6">
+                  <div className="w-full max-w-3xl">
+                    <Pages api={api} route={route} me={me} onSignOut={onSignOut} projects={projects} projectsError={projectsError} wide={wide}
+                      onNewChat={openNewChat} focusComposerRequest={focusComposerRequest} onComposerFocusHandled={onComposerFocusHandled} />
+                  </div>
+                </div>}
       </AppFrame>
     </SandUiProvider>
   );

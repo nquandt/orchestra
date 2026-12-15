@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
-import type { WorkState } from "@orchestra/orchestra-contract";
+import type { Member, WorkState, WorkSubmission } from "@orchestra/orchestra-contract";
+import type { Item } from "@orchestra/client-core/types.ts";
 import type { OrchestraApi } from "./api.ts";
 import type { Project } from "@orchestra/orchestra-contract";
 
@@ -54,3 +55,27 @@ const WORK_CAUSE_TEXT: Record<string, string> = {
 };
 
 export const workCauseText = (cause: string): string => WORK_CAUSE_TEXT[cause] ?? cause.replace(/_/g, " ");
+
+/** Pull requests attached to a submitted work item; branch-wide searches are not card pull requests. */
+export function workCardPullRequests(submission: WorkSubmission | null | undefined) {
+  return submission?.pullRequests ?? [];
+}
+
+/** A missing sign-in name is the service account label; keep its opaque id out of visible text. */
+export function projectMemberLabel(member: Pick<Member, "login" | "userId">) {
+  return member.login ?? "Orchestra service";
+}
+
+/** Resolve a dispatch requester to a known member, otherwise identify it as a service. */
+export function requesterLabel(requestedBy: string, members: readonly Member[]) {
+  return members.find((member) => member.userId === requestedBy)?.login ?? "a service";
+}
+
+type AgentMessage = { id: string; text: string };
+
+/** The newest agent-authored message, excluding reasoning and tool rows. */
+export function latestAgentMessage(items: Iterable<Item>): AgentMessage | null {
+  let latest: AgentMessage | null = null;
+  for (const item of items) if (item.kind === "assistant_message") latest = { id: item.id, text: item.text };
+  return latest;
+}
