@@ -117,19 +117,21 @@ test("the selected store upgrades legacy projects and can migrate again", async 
 });
 
 test("a new store keeps earlier schema objects apart from the additive projects migration", async () => {
+  const isApplicationObject = ({ name }: { name: string }) => !name.startsWith("sqlite_") && !name.startsWith("_litestream_");
   const old = new Database(":memory:");
   old.run(FIXTURE);
-  const before = all(old, "SELECT type, name, sql FROM sqlite_master ORDER BY type, name") as Snapshot["objects"];
+  const before = (all(old, "SELECT type, name, sql FROM sqlite_master ORDER BY type, name") as Snapshot["objects"]).filter(isApplicationObject);
   old.close();
   const db = openTestDb();
   await migrate(db);
-  const now = await db.all<{ type: string; name: string; sql: string | null }>("SELECT type, name, sql FROM sqlite_master ORDER BY type, name");
+  const now = (await db.all<{ type: string; name: string; sql: string | null }>("SELECT type, name, sql FROM sqlite_master ORDER BY type, name")).filter(isApplicationObject);
   await db.close();
   expect(now).toEqual(expect.arrayContaining(before.filter(({ type, name }) => !(type === "table" && name === "projects"))));
   expect(now).toHaveLength(before.length + 1);
   expect(now.find(({ type, name }) => type === "table" && name === "projects")?.sql).toContain("kind TEXT NOT NULL DEFAULT 'project'");
   expect(now.find(({ type, name }) => type === "index" && name === "projects_workspace")).toBeDefined();
 });
+
 
 
 test("the first handover migrates workspace kind and adds handoff_position", async () => {
