@@ -79,7 +79,8 @@ job runs on a GitHub-hosted runner. The workflow signs in to Azure with OIDC as 
 (federated credential for the environment `poc` of this repository; Contributor on `rg-orchestra` only).
 The environment `poc` has the secrets `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID` and
 `ORCHESTRA_DEPLOY_PROFILE` (the deploy profile); every setting is a secret, so that the public run logs show no Azure
-ID or name.
+ID or name. With the sqliteless store (the profile field `store.url`), it also has the secret `ORCHESTRA_DB_TOKEN`
+(the bearer token of the database); only the Deploy step gets it.
 
 A person can deploy too (Owner of `rg-orchestra`; also checks the Entra registration and its redirect address):
 

@@ -5,6 +5,17 @@ Orchestra releases on a tag `v<version>`, the version in the root `package.json`
 ## Unreleased
 
 - A second store: sqliteless over Hrana, selected by `ORCHESTRA_DB_URL` and `ORCHESTRA_DB_TOKEN` (docs/guide.md, "The two stores"); the local file stays the default. A reset connection or a 502/503 of its gateway answers 503 with `Retry-After`.
+- The deploy can run Orchestra on sqliteless: the optional profile field `store: { "url": "https://<host>/<db>/" }` (HTTPS, a path that ends with `/`). The token is never in the profile: the deploy reads it from the environment variable `ORCHESTRA_DB_TOKEN` (the release workflow: the secret `ORCHESTRA_DB_TOKEN` of the environment, for the Deploy step only) and stops when it is missing. The app then gets `ORCHESTRA_DB_URL` and the token as a secret, and no part of the file store (no file, no Litestream or replica variables, no archive container, no disk). The storage account stays, not used, for a rollback. A profile without `store` deploys as before (docs/architecture.md, "Deploy").
+
+  Upgrade note, to move a deployment from the file to sqliteless:
+
+  1. Stop Orchestra, so that nothing writes (for example, deactivate its active revision). The writer does its last sync to Blob Storage at the stop.
+  2. Get the current database: `litestream restore -o orchestra.db abs://<storage account>@sqlite/orchestra` (a sign-in with read access to the storage account).
+  3. Import it into the Orchestra database of sqliteless with `warden import` (the sqliteless README has the arguments).
+  4. Set the secret `ORCHESTRA_DB_TOKEN` (the bearer token of that database) in the environment of the deploy, and add `"store": { "url": "https://<host>/orchestra/" }` to the profile (`ORCHESTRA_DEPLOY_PROFILE`).
+  5. Deploy (the release workflow, or `ORCHESTRA_DB_TOKEN=... bun scripts/deploy-orchestra.ts --config <profile.json> --image-tag v<version>`). The new revision has no disk and no Litestream; check `GET /healthz`.
+
+  To go back: remove `store` from the profile and deploy. The file store then restores its last copy from Blob Storage: the writes made on sqliteless are not in it.
 
 ## 5.7.0
 

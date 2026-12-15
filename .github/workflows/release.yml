@@ -12,6 +12,9 @@ name: release
 # The platform dashboard (platform ADR 0009) is optional: the secrets PLATFORM_STATUS_KEY and PLATFORM_DASHBOARD_IDS
 # give the service its status endpoint; the secrets PLATFORM_DASHBOARD_URL and PLATFORM_DASHBOARD_AUDIENCE register
 # the deploy. Without them, the release does what it did before.
+#
+# The sqliteless store (the profile field store.url) needs the secret ORCHESTRA_DB_TOKEN, the bearer token of the
+# database; only the Deploy step gets it.
 on:
   push:
     tags: ["v*"]
@@ -147,6 +150,9 @@ jobs:
         env:
           PLATFORM_STATUS_KEY: ${{ secrets.PLATFORM_STATUS_KEY }}
           PLATFORM_DASHBOARD_IDS: ${{ secrets.PLATFORM_DASHBOARD_IDS || vars.PLATFORM_DASHBOARD_IDS }}
+          # The token of the sqliteless database; used only when the profile has store.url. The deploy puts it in a
+          # secret of the container app and never prints it.
+          ORCHESTRA_DB_TOKEN: ${{ secrets.ORCHESTRA_DB_TOKEN }}
         # The deploy output names Azure resources and IDs, and the run log of a public repo is public: it goes to a
         # file only. On a failure, only its error lines are printed.
         run: |
