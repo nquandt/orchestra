@@ -1,13 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type FormEvent } from "react";
 import { ArrowLeft, LogIn, Trash2 } from "lucide-react";
-import { allows, ROLES, WORK_STATES, type AvailableProjectRepoList, type DispatchSettingsBody, type Me, type Member, type NeedsYouCard, type Project, type Role, type WorkItem, type WorkItemDetail } from "@orchestra/orchestra-contract";
+import { allows, ROLES, type AvailableProjectRepoList, type DispatchSettingsBody, type Me, type Member, type NeedsYouCard, type Project, type Role, type WorkItem, type WorkItemDetail } from "@orchestra/orchestra-contract";
 import { needsYouCardKey, needsYouItemIsTerminal, needsYouItemKey, orderNeedsYouCards } from "./needs-you-model.ts";
 import { SessionStore } from "@orchestra/client-core/store.ts";
-import type { SessionSnapshot, StreamEvent } from "@orchestra/client-core/types.ts";
+import type { RequestDecision, SessionSnapshot, StreamEvent } from "@orchestra/client-core/types.ts";
 import type { SessionWorkLink } from "@orchestra/orchestra-contract";
 import { Badge } from "@orchestra/ui-session/components/ui/badge.tsx";
 import { EmptyState, ErrorState, LoadingState } from "@orchestra/ui-session/components/app-state.tsx";
 import { Button } from "@orchestra/ui-session/components/ui/button.tsx";
+import { RequestCard } from "@orchestra/ui-session/components/requests.tsx";
 import { Transcript } from "@orchestra/ui-session/components/transcript.tsx";
 import { Input, Label, Select, Textarea } from "@orchestra/ui-session/components/ui/input.tsx";
 import { RepositoryPicker } from "@orchestra/ui-session/components/repository-picker.tsx";
@@ -19,7 +20,10 @@ import { ProjectMemory } from "./memory.tsx";
 import { latestAgentMessage, PROJECT_TABS, projectMemberLabel, requesterLabel, WORK_STATE_LABELS, workCardPullRequests, workCauseText, type ProjectTabId } from "./project-tabs.tsx";
 import { LeadProjectPage } from "./lead.tsx";
 import { heldReasonText, requestKindText, WaitingForAnswer } from "./requests.tsx";
-import { PullRequestList, SubmissionLinks } from "./submission.tsx";
+import { PullRequestList, pullRequestHref, pullRequestText, SubmissionLinks } from "./submission.tsx";
+import { workBoardColumns, workItemsForColumn } from "./work-board-model.ts";
+import { readWorkBoardPreferences, writeWorkBoardPreferences } from "./work-board-preferences.ts";
+import type { WorkItemShortcut } from "./shortcut-registry.ts";
 
 function Problem({ message }: { message: string | null }) {
   return message ? <ErrorState>{message}</ErrorState> : null;
@@ -109,14 +113,16 @@ export function ProjectsPage({ api, focusNewProjectRequest = null, onNewProjectF
   );
 }
 
-export function ProjectPage({ api, id, tab = "work", focusComposerRequest = null, onComposerFocusHandled, focusWorkItemRequest = null, onWorkItemFocusHandled }: {
+export function ProjectPage({ api, id, tab = "work", personId, focusComposerRequest = null, onComposerFocusHandled, focusWorkItemRequest = null, onWorkItemFocusHandled, onFocusedWorkItemChange }: {
   api: OrchestraApi;
   id: string;
   tab?: ProjectTabId;
+  personId: string;
   focusComposerRequest?: number | null;
   onComposerFocusHandled?: (request: number) => void;
   focusWorkItemRequest?: number | null;
   onWorkItemFocusHandled?: (request: number) => void;
+  onFocusedWorkItemChange: (item: WorkItem | null, run: ((action: WorkItemShortcut) => void) | null) => void;
 }) {
   const loadProject = useCallback(() => api.project(id), [api, id]);
   const loadMembers = useCallback(() => api.members(id), [api, id]);
@@ -150,7 +156,7 @@ export function ProjectPage({ api, id, tab = "work", focusComposerRequest = null
   const open = p.state === "active";
   const content = {
     chats: <LeadProjectPage api={api} project={p} focusComposerRequest={focusComposerRequest} onComposerFocusHandled={onComposerFocusHandled} />,
-    work: <WorkBoard api={api} project={p} createFocusRequest={focusWorkItemRequest} onCreateFocusHandled={onWorkItemFocusHandled} />,
+    work: <WorkBoard key={personId} api={api} project={p} personId={personId} createFocusRequest={focusWorkItemRequest} onCreateFocusHandled={onWorkItemFocusHandled} onFocusedWorkItemChange={onFocusedWorkItemChange} />, 
     settings: (
       <div className="flex w-full max-w-3xl flex-col gap-6">
         <section className="flex flex-col gap-2">
@@ -457,97 +463,293 @@ function NeedsYou({ api, projects, personId }: { api: OrchestraApi; projects: Pr
   );
 }
 
-function WorkBoard({ api, project, createFocusRequest, onCreateFocusHandled }: {
+function latestDispatchForItem<T extends { itemId: string }>(dispatches: readonly T[] | null | undefined, itemId: string): T | undefined {
+  if (!dispatches) return undefined;
+  for (let index = dispatches.length - 1; index >= 0; index--) {
+    const dispatch = dispatches[index];
+    if (dispatch?.itemId === itemId) return dispatch;
+  }
+  return undefined;
+}
+
+function WorkBoard({ api, project, personId, createFocusRequest, onCreateFocusHandled, onFocusedWorkItemChange }: {
   api: OrchestraApi;
   project: Project;
+  personId: string;
   createFocusRequest?: number | null;
   onCreateFocusHandled?: (request: number) => void;
+  onFocusedWorkItemChange: (item: WorkItem | null, run: ((action: WorkItemShortcut) => void) | null) => void;
 }) {
-  const load = useCallback(() => api.workItems(project.id), [api, project.id]);
-  const { value: items, error, reload } = useLoad(load);
+  const loadItems = useCallback(() => api.workItems(project.id), [api, project.id]);
+  const loadDispatches = useCallback(() => api.dispatches(project.id), [api, project.id]);
+  const loadNeedsYou = useCallback(() => api.needsYou(), [api]);
+  const loadRepositories = useCallback(() => api.repositories(project.id), [api, project.id]);
+  const { value: items, error: itemsError, reload: reloadItems } = useLoad(loadItems);
+  const { value: dispatches, error: dispatchesError, reload: reloadDispatches } = useLoad(loadDispatches);
+  const { value: needsYou, error: needsYouError, reload: reloadNeedsYou } = useLoad(loadNeedsYou);
+  const { value: repositories, error: repositoriesError, reload: reloadRepositories } = useLoad(loadRepositories);
   const [title, setTitle] = useState("");
   const titleInputRef = useRef<HTMLInputElement>(null);
+  const [creatingIn, setCreatingIn] = useState<"proposed" | "ready" | null>(null);
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
+  const [focusedId, setFocusedId] = useState<string | null>(null);
+  const [peekId, setPeekId] = useState<string | null>(null);
+  const [editRequest, setEditRequest] = useState(0);
+  const [editRequestItemId, setEditRequestItemId] = useState<string | null>(null);
+  const [pendingCancels, setPendingCancels] = useState<WorkItem[]>([]);
+  const cancelTimers = useRef(new Map<string, number>());
+  const [preferences, setPreferences] = useState(() => readWorkBoardPreferences(personId));
+  const cardRefs = useRef(new Map<string, HTMLElement>());
   const writable = project.state === "active" && allows(project.role, "write");
-
-  useEffect(() => {
-    if (createFocusRequest === null || createFocusRequest === undefined) return;
-    titleInputRef.current?.focus();
-    onCreateFocusHandled?.(createFocusRequest);
-  }, [createFocusRequest, onCreateFocusHandled]);
-
-  const run = async (action: () => Promise<unknown>) => {
+  const columns = useMemo(() => workBoardColumns(preferences.showCancelled), [preferences.showCancelled]);
+  const visibleColumns = useMemo(() => columns.map((state) => ({
+    state,
+    items: workItemsForColumn(items ?? [], state, preferences.showOlderDone),
+  })), [columns, items, preferences.showOlderDone]);
+  const visibleItems = useMemo(() => visibleColumns.flatMap(({ items: columnItems }) => columnItems), [visibleColumns]);
+  const refreshBoard = useCallback(() => {
+    void reloadItems();
+    void reloadDispatches();
+    void reloadNeedsYou();
+    void reloadRepositories();
+  }, [reloadItems, reloadDispatches, reloadNeedsYou, reloadRepositories]);
+  const run = useCallback(async (action: () => Promise<unknown>) => {
     setBusy(true);
     try {
       await action();
       setProblem(null);
-    } catch (e) {
-      setProblem(describe(e));
+    } catch (error) {
+      setProblem(describe(error));
     } finally {
       setBusy(false);
-      reload();
+      refreshBoard();
     }
+  }, [refreshBoard]);
+
+  useEffect(() => {
+    writeWorkBoardPreferences(personId, preferences);
+  }, [personId, preferences]);
+  useEffect(() => {
+    const timer = window.setInterval(refreshBoard, 30_000);
+    window.addEventListener("focus", refreshBoard);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener("focus", refreshBoard);
+    };
+  }, [refreshBoard]);
+  useEffect(() => () => {
+    for (const timer of cancelTimers.current.values()) window.clearTimeout(timer);
+    cancelTimers.current.clear();
+  }, []);
+  useEffect(() => {
+    if (createFocusRequest !== null && createFocusRequest !== undefined) setCreatingIn("proposed");
+  }, [createFocusRequest]);
+  useEffect(() => {
+    if (!creatingIn) return;
+    titleInputRef.current?.focus();
+    if (creatingIn === "proposed" && createFocusRequest !== null && createFocusRequest !== undefined) {
+      onCreateFocusHandled?.(createFocusRequest);
+    }
+  }, [creatingIn, createFocusRequest, onCreateFocusHandled]);
+
+  const updatePreferences = (change: Partial<typeof preferences>) => {
+    setPreferences((current) => ({ ...current, ...change }));
   };
+  const queueCancel = useCallback((item: WorkItem) => {
+    if (cancelTimers.current.has(item.id)) return;
+    const timer = window.setTimeout(() => {
+      cancelTimers.current.delete(item.id);
+      setPendingCancels((current) => current.filter((candidate) => candidate.id !== item.id));
+      void run(() => api.cancelWorkItem(project.id, item.id, item.version));
+    }, 8_000);
+    cancelTimers.current.set(item.id, timer);
+    setPendingCancels((current) => [...current.filter((candidate) => candidate.id !== item.id), item]);
+  }, [api, project.id, run]);
+  const undoCancel = (itemId: string) => {
+    const timer = cancelTimers.current.get(itemId);
+    if (timer !== undefined) window.clearTimeout(timer);
+    cancelTimers.current.delete(itemId);
+    setPendingCancels((current) => current.filter((item) => item.id !== itemId));
+  };
+  const focusItem = (itemId: string) => {
+    setFocusedId(itemId);
+    setPeekId((current) => current ? itemId : current);
+  };
+  const focusRelative = useCallback((direction: -1 | 1) => {
+    if (visibleItems.length === 0) return;
+    const currentIndex = visibleItems.findIndex((item) => item.id === focusedId);
+    const nextIndex = currentIndex < 0
+      ? direction > 0 ? 0 : visibleItems.length - 1
+      : (currentIndex + direction + visibleItems.length) % visibleItems.length;
+    const nextId = visibleItems[nextIndex]!.id;
+    window.requestAnimationFrame(() => cardRefs.current.get(nextId)?.focus());
+  }, [visibleItems, focusedId]);
+  const runShortcut = useCallback((action: WorkItemShortcut, itemId: string) => {
+    if (action === "close-peek") {
+      setPeekId(null);
+      return;
+    }
+    if (action === "focus-next") {
+      focusRelative(1);
+      return;
+    }
+    if (action === "focus-previous") {
+      focusRelative(-1);
+      return;
+    }
+    const item = items?.find((candidate) => candidate.id === itemId);
+    if (!item) return;
+    if (action === "peek") {
+      setPeekId((current) => current === item.id ? null : item.id);
+    } else if (action === "open") {
+      go({ page: "item", projectId: project.id, itemId: item.id });
+    } else if (action === "promote" && writable && item.state === "proposed") {
+      void run(() => api.promoteWorkItem(project.id, item.id, item.version));
+    } else if (action === "start" && writable && item.state === "ready" && api.dispatchEnabled) {
+      const currentDispatch = latestDispatchForItem(dispatches, item.id);
+      if (currentDispatch?.state === "held") void run(() => api.resumeDispatch(project.id, item.id));
+      else if (!currentDispatch || currentDispatch.state === "settled") void run(() => api.startDispatch(project.id, item.id));
+    } else if (action === "done" && writable && item.state === "in_review") {
+      void run(() => api.completeWorkItem(project.id, item.id, item.version));
+    } else if (action === "return" && writable && item.state === "in_review") {
+      void run(() => api.returnWorkItem(project.id, item.id, item.version));
+    } else if (action === "open-pull-request") {
+      const url = workCardPullRequests(item.submission).map((pullRequest) => pullRequestHref(pullRequest.url)).find((value): value is string => value !== null);
+      if (url) window.open(url, "_blank", "noopener,noreferrer");
+    } else if (action === "cancel" && writable && item.state !== "done" && item.state !== "cancelled") {
+      queueCancel(item);
+    } else if (action === "edit" && writable && item.state !== "done" && item.state !== "cancelled") {
+      setEditRequestItemId(item.id);
+      setEditRequest((request) => request + 1);
+    }
+  }, [api, items, dispatches, project.id, queueCancel, run, focusRelative, writable]);
+  const focusedItem = items?.find((item) => item.id === focusedId) ?? null;
+  useEffect(() => {
+    onFocusedWorkItemChange(focusedItem, focusedItem ? (action) => runShortcut(action, focusedItem.id) : null);
+  }, [focusedItem, onFocusedWorkItemChange, runShortcut]);
+  useEffect(() => () => onFocusedWorkItemChange(null, null), [onFocusedWorkItemChange]);
+  useEffect(() => {
+    if (focusedId && !visibleItems.some((item) => item.id === focusedId)) setFocusedId(null);
+  }, [focusedId, visibleItems]);
 
   const create = async (event: FormEvent) => {
     event.preventDefault();
-    if (!title.trim()) return;
-    setBusy(true);
-    try {
-      await api.createWorkItem(project.id, title.trim());
+    if (!creatingIn || !title.trim()) return;
+    await run(async () => {
+      await api.createWorkItem(project.id, title.trim(), creatingIn);
       setTitle("");
-      setProblem(null);
-    } catch (e) {
-      setProblem(describe(e));
-    } finally {
-      setBusy(false);
-      reload();
-    }
+      setCreatingIn(null);
+    });
   };
+  const peekItem = items?.find((item) => item.id === peekId) ?? null;
+  const error = itemsError ?? dispatchesError ?? needsYouError ?? repositoriesError ?? problem;
 
   return (
-    <section className="flex flex-col gap-3">
-      <div className="flex items-center gap-2">
+    <section className="flex min-w-0 flex-col gap-3">
+      <header className="flex flex-wrap items-center gap-2">
         <h2 className="text-sm font-semibold">Work</h2>
         <Badge tone="outline">{items?.length ?? 0} items</Badge>
-      </div>
-      {writable && <form onSubmit={create} className="flex gap-2">
-        <Input ref={titleInputRef} aria-label="Work item title" placeholder="Add a work item" maxLength={200} value={title} onChange={(event) => setTitle(event.target.value)} />
-        <Button type="submit" size="sm" disabled={busy || !title.trim()}>Add</Button>
-      </form>}
-      <Problem message={error ?? problem} />
-      <div className="overflow-x-auto">
-        <div className="grid min-w-[56rem] grid-cols-6 gap-3">
-          {WORK_STATES.map((state) => {
-            const inState = (items ?? []).filter((item) => item.state === state);
-            return <section key={state} className="flex min-h-32 flex-col gap-2 rounded-md border p-2">
-              <div className="flex items-center justify-between">
-                <h3 className="text-xs font-semibold">{WORK_STATE_LABELS[state]}</h3>
-                <Badge tone="outline">{inState.length}</Badge>
-              </div>
-              {inState.map((item) => <article key={item.id} className="flex flex-col gap-2 rounded-md bg-muted/40 p-2">
-                <button type="button" className="break-words text-left text-sm font-medium hover:underline" onClick={() => go({ page: "item", projectId: project.id, itemId: item.id })}>{item.title}</button>
-                <div className="flex flex-wrap gap-1">
-                  <Badge tone="outline">priority {item.priority}</Badge>
-                  <Badge tone="outline">{item.dependencyCount} dependencies</Badge>
-                </div>
-                {state === "in_review" && workCardPullRequests(item.submission).length > 0 && <PullRequestList pullRequests={workCardPullRequests(item.submission)} />}
-                {writable && <div className="flex flex-wrap gap-1">
-                  {state === "proposed" && <Button size="sm" variant="outline" disabled={busy} onClick={() => void run(() => api.promoteWorkItem(project.id, item.id, item.version))}>Promote</Button>}
-                  {state === "ready" && api.dispatchEnabled && <Button size="sm" variant="outline" disabled={busy} onClick={() => void run(() => api.startDispatch(project.id, item.id))}>Start session</Button>}
-                  {state !== "done" && state !== "cancelled" && <Button size="sm" variant="ghost" disabled={busy} onClick={() => void run(() => api.cancelWorkItem(project.id, item.id, item.version))}>Cancel</Button>}
-                  {state === "in_review" && <>
-                    <Button size="sm" variant="outline" title="Done (on production)" disabled={busy} onClick={() => void run(() => api.completeWorkItem(project.id, item.id, item.version))}>Done</Button>
-                    <Button size="sm" variant="ghost" disabled={busy} onClick={() => void run(() => api.returnWorkItem(project.id, item.id, item.version))}>Return</Button>
-                  </>}
-                </div>}
-              </article>)}
-              {inState.length === 0 && <p className="text-xs text-muted-foreground">No items</p>}
-            </section>;
-          })}
+        <div className="ml-auto flex flex-wrap items-center gap-3 text-xs text-muted-foreground">
+          <label className="inline-flex items-center gap-1.5"><input type="checkbox" checked={preferences.showCancelled} onChange={(event) => updatePreferences({ showCancelled: event.target.checked })} />Show cancelled</label>
+          <label className="inline-flex items-center gap-1.5"><input type="checkbox" checked={preferences.showOlderDone} onChange={(event) => updatePreferences({ showOlderDone: event.target.checked })} />Show older Done</label>
         </div>
+      </header>
+      <Problem message={error} />
+      {!items && !itemsError && <LoadingState label="Loading work board…" className="text-sm" />}
+      <div className="flex min-w-0 flex-col gap-4 xl:flex-row xl:items-start">
+        <div className="min-w-0 flex-1 overflow-x-auto">
+          <div className={`grid min-w-[60rem] ${peekItem && columns.length === 5 ? "xl:min-w-[44rem]" : ""} gap-3 ${columns.length === 6 ? "grid-cols-6" : "grid-cols-5"}`}>
+            {visibleColumns.map(({ state, items: inState }) => {
+              return <section key={state} className="flex min-h-40 flex-col gap-2 rounded-md border border-border bg-muted/60 p-2">
+                <div className={`flex items-center gap-1.5 ${peekItem ? "xl:flex-wrap" : ""}`}>
+                  <h3 className={`min-w-0 flex-1 text-xs font-semibold ${peekItem ? "xl:w-full xl:flex-none" : ""}`}>{WORK_STATE_LABELS[state]}</h3>
+                  <Badge tone="outline" className={peekItem ? "xl:ml-auto" : ""}>{inState.length}</Badge>
+                  {writable && (state === "proposed" || state === "ready") && <button type="button" aria-label={`Add item to ${WORK_STATE_LABELS[state]}`} title={`Add item to ${WORK_STATE_LABELS[state]}`} onClick={() => setCreatingIn(state)} className="flex size-7 items-center justify-center rounded hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">+</button>}
+                </div>
+                {creatingIn === state && <form onSubmit={create} className="flex flex-col gap-1.5 rounded border border-border bg-background p-2">
+                  <Input ref={titleInputRef} aria-label={`${WORK_STATE_LABELS[state]} work item title`} placeholder="Work item title" maxLength={200} value={title} onChange={(event) => setTitle(event.target.value)} />
+                  <div className="flex justify-end gap-1">
+                    <Button type="button" size="sm" variant="ghost" onClick={() => { setCreatingIn(null); setTitle(""); }}>Dismiss</Button>
+                    <Button type="submit" size="sm" disabled={busy || !title.trim()}>Add</Button>
+                  </div>
+                </form>}
+                {inState.map((item) => {
+                  const dispatch = latestDispatchForItem(dispatches, item.id);
+                  const waiting = needsYou?.some((card) => card.kind === "dispatch_question" && card.itemId === item.id) ?? false;
+                  const sessionLabel = !dispatch ? null
+                    : !api.sandSessionConfigured && dispatch.sessionId ? "Cannot open"
+                      : waiting ? "Waiting for you"
+                        : dispatch.state === "requested" ? "Starting"
+                          : dispatch.state === "active" ? "Running"
+                            : dispatch.state === "retry_wait" ? "Waiting to retry"
+                              : dispatch.state === "held" ? "Failed"
+                                : item.state === "done" ? "Done"
+                                  : item.state === "cancelled" ? "Cancelled" : "Ended";
+                  const sessionDot = sessionLabel === "Failed" ? "bg-danger" : sessionLabel === "Waiting for you" ? "bg-warn" : sessionLabel === "Done" ? "bg-ok" : "bg-info";
+                  const pullRequests = workCardPullRequests(item.submission);
+                  const firstPullRequest = pullRequests[0];
+                  const firstPullRequestUrl = firstPullRequest ? pullRequestHref(firstPullRequest.url) : null;
+                  const repository = item.submission?.branch?.repositories[0] ?? firstPullRequest?.repository ?? repositories?.[0]?.repo ?? null;
+                  const nextAction: { label: string; action: WorkItemShortcut } | null = !writable ? null
+                    : item.state === "proposed" ? { label: "Promote", action: "promote" }
+                      : item.state === "ready" && api.dispatchEnabled && (!dispatch || dispatch.state === "held" || dispatch.state === "settled")
+                        ? { label: dispatch?.state === "held" ? "Resume session" : "Start session", action: "start" }
+                        : item.state === "in_review" ? { label: "Done", action: "done" } : null;
+                  const moreActions: { label: string; action: WorkItemShortcut }[] = [];
+                  if (writable && item.state === "proposed" && nextAction?.action !== "promote") moreActions.push({ label: "Promote", action: "promote" });
+                  if (writable && item.state === "ready" && api.dispatchEnabled && (!dispatch || dispatch.state === "held" || dispatch.state === "settled") && nextAction?.action !== "start") moreActions.push({ label: dispatch?.state === "held" ? "Resume session" : "Start session", action: "start" });
+                  if (writable && item.state === "in_review") {
+                    if (nextAction?.action !== "done") moreActions.push({ label: "Done", action: "done" });
+                    moreActions.push({ label: "Return", action: "return" });
+                  }
+                  if (firstPullRequestUrl) moreActions.push({ label: "Open pull request", action: "open-pull-request" });
+                  if (writable && item.state !== "done" && item.state !== "cancelled") {
+                    moreActions.push({ label: "Edit", action: "edit" }, { label: "Cancel", action: "cancel" });
+                  }
+                  return <article key={item.id} ref={(node) => { if (node) cardRefs.current.set(item.id, node); else cardRefs.current.delete(item.id); }} tabIndex={0} onFocus={() => focusItem(item.id)} onClick={(event) => {
+                    if ((event.target as HTMLElement).closest("button, a, summary, input")) return;
+                    focusItem(item.id);
+                    setPeekId(item.id);
+                  }} aria-label={`${item.title}, ${WORK_STATE_LABELS[item.state]}`} className={`group flex flex-col gap-2 rounded-md border bg-background p-2 shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${focusedId === item.id ? "border-foreground/50" : "border-border"}`}>
+                    <h4 className="line-clamp-2 break-words text-sm font-medium">{item.title}</h4>
+                    <div className="flex flex-wrap items-center gap-1">
+                      {item.priority !== 0 && <Badge tone="outline">priority {item.priority}</Badge>}
+                      {sessionLabel && <span className="inline-flex max-w-full items-center gap-1 rounded border border-border px-1.5 py-px text-[11px] leading-4" aria-label={`Session ${sessionLabel}`}><span aria-hidden="true" className={`size-1.5 shrink-0 rounded-full ${sessionDot}`} />{sessionLabel}</span>}
+                      {firstPullRequest && (firstPullRequestUrl
+                        ? <a className="max-w-full truncate rounded border border-border px-1.5 py-px text-[11px] leading-4 underline" href={firstPullRequestUrl} target="_blank" rel="noreferrer" onClick={(event) => event.stopPropagation()} title={pullRequestText(firstPullRequest)}>{pullRequestText(firstPullRequest)}</a>
+                        : <span className="max-w-full truncate rounded border border-border px-1.5 py-px text-[11px] leading-4" title="Pull request address unavailable">{pullRequestText(firstPullRequest)}</span>)}
+                      {repository && <Badge tone="outline" className="max-w-full truncate" title={repository}>{repository}</Badge>}
+                    </div>
+                    {item.dependencyCount > 0 && <span className="text-[11px] text-muted-foreground">{item.dependencyCount} dependencies</span>}
+                    <div className="flex min-h-8 items-center gap-1 opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100">
+                      {nextAction && <Button size="sm" variant="outline" disabled={busy} onClick={() => runShortcut(nextAction.action, item.id)}>{nextAction.label}</Button>}
+                      {moreActions.length > 0 && <details className="relative ml-auto">
+                        <summary aria-label={`More actions for ${item.title}`} title="More actions" className="flex size-8 cursor-pointer list-none items-center justify-center rounded hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">...</summary>
+                        <div className="absolute right-0 z-10 mt-1 flex min-w-36 flex-col rounded-md border border-border bg-background p-1 shadow-lg">
+                          {moreActions.map(({ label, action }) => <button key={action} type="button" disabled={busy} onClick={() => runShortcut(action, item.id)} className="rounded px-2 py-1.5 text-left text-xs hover:bg-accent disabled:opacity-50">{label}</button>)}
+                        </div>
+                      </details>}
+                    </div>
+                  </article>;
+                })}
+                {inState.length === 0 && creatingIn !== state && <p className="text-xs text-muted-foreground">No items</p>}
+              </section>;
+            })}
+          </div>
+        </div>
+        {peekItem && <aside className="min-w-0 w-full rounded-md border border-border bg-background xl:sticky xl:top-0 xl:h-[calc(100dvh-8rem)] xl:w-[26rem] xl:shrink-0 xl:overflow-y-auto">
+          <ItemPage key={`peek:${peekItem.id}`} api={api} projectId={project.id} itemId={peekItem.id} mode="peek" editRequest={editRequestItemId === peekItem.id ? editRequest : null}
+            onClosePeek={() => setPeekId(null)} onOpenFull={() => go({ page: "item", projectId: project.id, itemId: peekItem.id })}
+            onChanged={refreshBoard} onQueueCancel={queueCancel} />
+        </aside>}
       </div>
+      {pendingCancels.length > 0 && <div role="status" aria-live="polite" className="fixed right-4 bottom-4 z-40 flex max-w-sm flex-col gap-2 rounded-md border border-border bg-background p-3 shadow-lg">
+        {pendingCancels.map((item) => <p key={item.id} className="flex items-center gap-3 text-sm">
+          <span className="min-w-0 flex-1">Canceling “{item.title}” in 8 seconds.</span>
+          <Button size="sm" variant="outline" onClick={() => undoCancel(item.id)}>Undo</Button>
+        </p>)}
+      </div>}
     </section>
   );
 }
@@ -679,7 +881,17 @@ function DispatchSettingsPanel({ api, projectId }: { api: OrchestraApi; projectI
   );
 }
 
-export function ItemPage({ api, projectId, itemId }: { api: OrchestraApi; projectId: string; itemId: string }) {
+export function ItemPage({ api, projectId, itemId, mode = "page", editRequest = null, onClosePeek, onOpenFull, onChanged, onQueueCancel }: {
+  api: OrchestraApi;
+  projectId: string;
+  itemId: string;
+  mode?: "page" | "peek";
+  editRequest?: number | null;
+  onClosePeek?: () => void;
+  onOpenFull?: () => void;
+  onChanged?: () => void;
+  onQueueCancel?: (work: WorkItem) => void;
+}) {
   const loadItem = useCallback(() => api.workItem(projectId, itemId), [api, projectId, itemId]);
   const loadProject = useCallback(() => api.project(projectId), [api, projectId]);
   const [dispatchKnown, setDispatchKnown] = useState(false);
@@ -696,16 +908,19 @@ export function ItemPage({ api, projectId, itemId }: { api: OrchestraApi; projec
   const item = useLoad(loadItem);
   const project = useLoad(loadProject);
   const loadMembers = useCallback(() => api.members(projectId), [api, projectId]);
-  const members = useLoad(loadMembers);
+  const members = useLoad(loadMembers, mode === "page");
   const loadComments = useCallback(() => api.workComments(projectId, itemId), [api, projectId, itemId]);
-  const comments = useLoad(loadComments);
+  const comments = useLoad(loadComments, mode === "page");
   const dispatch = useLoad(loadDispatch);
   const loadSessions = useCallback(() => api.workSessions(projectId, itemId), [api, projectId, itemId]);
-  const linkedSessions = useLoad(loadSessions);
+  const linkedSessions = useLoad(loadSessions, mode === "page");
   const [problem, setProblem] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [editing, setEditing] = useState(false);
-  const refresh = () => { item.reload(); project.reload(); dispatch.reload(); comments.reload(); linkedSessions.reload(); };
+  useEffect(() => {
+    if (mode === "peek" && editRequest !== null) setEditing(true);
+  }, [editRequest, mode]);
+  const refresh = () => { item.reload(); project.reload(); dispatch.reload(); comments.reload(); linkedSessions.reload(); onChanged?.(); };
   const run = async (action: () => Promise<unknown>) => {
     setBusy(true);
     try {
@@ -719,11 +934,21 @@ export function ItemPage({ api, projectId, itemId }: { api: OrchestraApi; projec
     }
   };
 
-  if (item.error || project.error) return <div className="flex flex-col gap-3">
-    <a href={`#/projects/${encodeURIComponent(projectId)}/work`} className="hidden w-fit items-center gap-1 text-xs text-muted-foreground hover:text-foreground lg:flex"><ArrowLeft className="size-3.5" />Back to work board</a>
-    <PageHeader title="Work item" back={<a href={`#/projects/${encodeURIComponent(projectId)}/work`} aria-label="Back to work board" className="flex size-10 items-center justify-center rounded-md hover:bg-accent"><ArrowLeft className="size-5" /></a>} />
-    <Problem message={item.error ?? project.error} />
-  </div>;
+  if (item.error || project.error) {
+    const message = item.error ?? project.error;
+    if (mode === "peek") return <div className="flex flex-col gap-3 p-3">
+      <header className="flex items-center justify-between gap-2">
+        <h2 className="font-semibold">Work item</h2>
+        <button type="button" aria-label="Close work item peek" onClick={onClosePeek} className="rounded px-2 py-1 hover:bg-accent">×</button>
+      </header>
+      <Problem message={message} />
+    </div>;
+    return <div className="flex flex-col gap-3">
+      <a href={`#/projects/${encodeURIComponent(projectId)}/work`} className="hidden w-fit items-center gap-1 text-xs text-muted-foreground hover:text-foreground lg:flex"><ArrowLeft className="size-3.5" />Back to work board</a>
+      <PageHeader title="Work item" back={<a href={`#/projects/${encodeURIComponent(projectId)}/work`} aria-label="Back to work board" className="flex size-10 items-center justify-center rounded-md hover:bg-accent"><ArrowLeft className="size-5" /></a>} />
+      <Problem message={message} />
+    </div>;
+  }
   if (!item.value || !project.value) return <LoadingState label="Loading item…" className="text-sm" />;
   const work = item.value as WorkItemDetail;
   const writable = project.value.state === "active" && allows(project.value.role, "write");
@@ -731,6 +956,53 @@ export function ItemPage({ api, projectId, itemId }: { api: OrchestraApi; projec
   const live = !!dispatch.value && dispatch.value.state !== "settled";
   const asking = dispatch.value?.state === "active" && dispatch.value.openRequests.length > 0;
   const heldHint = held ? heldReasonText(dispatch.value?.result ?? null) : null;
+
+  if (mode === "peek") return <div className="flex flex-col gap-3 p-3">
+    <header className="flex items-start gap-2">
+      <div className="min-w-0 flex-1">
+        <h2 className="break-words text-base font-semibold">{work.title}</h2>
+        <p className="mt-1 text-xs text-muted-foreground">{project.value.name}</p>
+      </div>
+      <Badge tone={work.state === "done" ? "ok" : work.state === "cancelled" ? "neutral" : "outline"}>{WORK_STATE_LABELS[work.state]}</Badge>
+      <button type="button" aria-label="Close work item peek" onClick={onClosePeek} className="rounded px-2 py-1 hover:bg-accent">×</button>
+    </header>
+    <Button size="sm" variant="outline" className="w-fit" onClick={onOpenFull}>Open full item</Button>
+    {work.submission && <SubmissionLinks submission={work.submission} sandLink={api.sandLink(work.submission.ref)} compact />}
+    <section className="flex flex-col gap-2 rounded-md border p-3">
+      {editing
+        ? <WorkItemEditor work={work} busy={busy} onCancel={() => setEditing(false)}
+          onSave={(input) => void run(async () => { await api.updateWorkItem(projectId, itemId, { expectedVersion: work.version, ...input }); setEditing(false); })} />
+        : <p className="whitespace-pre-wrap break-words text-sm text-muted-foreground">{work.description || "No description."}</p>}
+      <p className="text-xs text-muted-foreground">priority {work.priority}</p>
+      <Problem message={problem} />
+      {writable && !editing && work.state !== "done" && work.state !== "cancelled" && <Button variant="outline" size="sm" className="w-fit" disabled={busy} onClick={() => setEditing(true)}>Edit</Button>}
+      {writable && work.state === "proposed" && <Button size="sm" variant="outline" className="w-fit" disabled={busy} onClick={() => void run(() => api.promoteWorkItem(projectId, itemId, work.version))}>Promote</Button>}
+      {writable && work.state === "ready" && !dispatch.value && dispatchKnown && api.dispatchEnabled && <Button size="sm" className="w-fit" disabled={busy} onClick={() => void run(() => api.startDispatch(projectId, itemId))}>Start session</Button>}
+      {writable && work.state === "in_review" && <div className="flex gap-2">
+        <Button size="sm" variant="outline" disabled={busy} onClick={() => void run(() => api.completeWorkItem(projectId, itemId, work.version))}>Done</Button>
+        <Button size="sm" variant="ghost" disabled={busy} onClick={() => void run(() => api.returnWorkItem(projectId, itemId, work.version))}>Return</Button>
+      </div>}
+      {writable && work.state !== "done" && work.state !== "cancelled" && <Button variant="ghost" size="sm" className="w-fit" disabled={busy} onClick={() => onQueueCancel ? onQueueCancel(work) : void run(() => api.cancelWorkItem(projectId, itemId, work.version))}>Cancel work item</Button>}
+    </section>
+    <section className="flex flex-col gap-2 rounded-md border p-3">
+      <div className="flex items-center justify-between gap-2">
+        <h3 className="text-sm font-semibold">Session</h3>
+        {dispatch.value && <Badge tone={held || asking ? "warn" : dispatch.value.state === "settled" ? "neutral" : "outline"}>{dispatch.value.state === "requested" ? "Starting" : asking ? "Waiting for your answer" : dispatch.value.state === "active" ? "Running" : dispatch.value.state === "retry_wait" ? "Waiting to retry" : dispatch.value.state === "held" ? "Failed" : work.state === "done" ? "Done" : "Ended"}</Badge>}
+      </div>
+      <Problem message={dispatch.error} />
+      {dispatch.value && <>
+        <p className="text-xs text-muted-foreground">{dispatch.value.result ? `Result: ${dispatch.value.result}` : `${dispatch.value.tries} session attempt${dispatch.value.tries === 1 ? "" : "s"}`}</p>
+        {asking && dispatch.value.sessionId && !api.sandSessionConfigured && <WaitingForAnswer api={api} sessionId={dispatch.value.sessionId} requests={dispatch.value.openRequests} who="The person who started the session" />}
+        {dispatch.value.sessionId && api.sandSessionConfigured
+          ? <SandSessionPanel api={api} sessionId={dispatch.value.sessionId} showRequests={mode === "peek"} />
+          : dispatch.value.sessionId && <p className="text-xs text-muted-foreground">This session cannot be opened here. {api.sandLink(dispatch.value.sessionId) && <a className="underline" href={api.sandLink(dispatch.value.sessionId)!} target="_blank" rel="noreferrer">Open in Sand</a>}</p>}
+        {writable && held && <Button size="sm" className="w-fit" disabled={busy} onClick={() => void run(() => api.resumeDispatch(projectId, itemId))}>Resume session</Button>}
+        {writable && live && <Button size="sm" variant="danger" className="w-fit" disabled={busy} onClick={() => void run(() => api.cancelDispatch(projectId, itemId))}>Cancel session</Button>}
+        {heldHint && <p className="text-xs text-danger">{heldHint}</p>}
+      </>}
+      {!dispatch.value && dispatchKnown && <p className="text-xs text-muted-foreground">No session has started yet.</p>}
+    </section>
+  </div>;
 
   return (
     <div className="flex flex-col gap-5">
@@ -839,7 +1111,7 @@ function WorkItemEditor({ work, busy, onSave, onCancel }: {
   return (
     <form onSubmit={submit} className="flex flex-col gap-2 rounded-md border p-3">
       <Label htmlFor="work-title">Title</Label>
-      <Input id="work-title" maxLength={200} value={title} onChange={(event) => setTitle(event.target.value)} />
+      <Input id="work-title" autoFocus maxLength={200} value={title} onChange={(event) => setTitle(event.target.value)} />
       <Label htmlFor="work-description">Description (the brief of a session)</Label>
       <Textarea id="work-description" rows={8} maxLength={16 * 1024} value={description} onChange={(event) => setDescription(event.target.value)} />
       <Label htmlFor="work-priority">Priority (-1000 to 1000)</Label>
@@ -871,7 +1143,7 @@ function LinkedSessionRow({ api, projectId, link }: { api: OrchestraApi; project
   );
 }
 
-function SandSessionPanel({ api, sessionId }: { api: OrchestraApi; sessionId: string }) {
+function SandSessionPanel({ api, sessionId, showRequests = false }: { api: OrchestraApi; sessionId: string; showRequests?: boolean }) {
   const [token, setToken] = useState<string | null | undefined>(undefined);
   const [snapshot, setSnapshot] = useState<SessionSnapshot | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -896,7 +1168,7 @@ function SandSessionPanel({ api, sessionId }: { api: OrchestraApi; sessionId: st
   if (!token) return <div className="flex flex-col gap-2"><p className="text-xs text-muted-foreground">Sign in to Sand with your own account to view this live session.</p><Button size="sm" className="w-fit" onClick={() => void api.connectSand().catch((failure) => setError(describe(failure)))}>Sign in to Sand</Button><Problem message={error} /></div>;
   if (error && !snapshot) return <div className="flex flex-col gap-2"><Problem message={error} /><Button size="sm" variant="outline" className="w-fit" onClick={reload}>Reload session</Button></div>;
   if (!snapshot) return <LoadingState label="Loading Sand session…" />;
-  return <div className="flex min-h-0 flex-col gap-2 rounded-md border p-2"><p className="text-xs font-medium">Live Sand session · {snapshot.session.status}</p><LiveSandTranscript api={api} snapshot={snapshot} onResync={reload} /></div>;
+  return <div className="flex min-h-0 flex-col gap-2 rounded-md border p-2"><p className="text-xs font-medium">Live Sand session · {snapshot.session.status}</p><LiveSandTranscript api={api} snapshot={snapshot} onResync={reload} showRequests={showRequests} /></div>;
 }
 
 function LastAgentMessage({ store }: { store: SessionStore }) {
@@ -907,15 +1179,24 @@ function LastAgentMessage({ store }: { store: SessionStore }) {
   return <p className="line-clamp-4 whitespace-pre-wrap break-words text-xs text-muted-foreground">{latest ? store.text(latest.id) : "No agent message yet."}</p>;
 }
 
-function LiveSandTranscript({ api, snapshot, onResync }: { api: OrchestraApi; snapshot: SessionSnapshot; onResync: () => void }) {
+function LiveSandTranscript({ api, snapshot, onResync, showRequests = false }: { api: OrchestraApi; snapshot: SessionSnapshot; onResync: () => void; showRequests?: boolean }) {
   const store = useMemo(() => new SessionStore(snapshot), [snapshot]);
   const [showTranscript, setShowTranscript] = useState(false);
+  const [requestError, setRequestError] = useState<string | null>(null);
   useSyncExternalStore(store.subscribeMeta, () => store.metaVersion);
   useEffect(() => api.subscribeSand(snapshot.session.id, store.lastSeq, (event: StreamEvent) => {
     if (event.type === "resync") onResync();
     else store.apply(event);
   }), [api, snapshot.session.id, store, onResync]);
+  const answerRequest = (requestId: string, decision: RequestDecision) => {
+    void api.sandAnswerRequest(snapshot.session.id, requestId, decision).then(
+      () => setRequestError(null),
+      (failure) => setRequestError(describe(failure)),
+    );
+  };
   return <div className="flex min-h-0 flex-col gap-2">
+    {showRequests && store.requests.map((request) => <RequestCard key={request.id} req={request} onAnswer={(decision) => answerRequest(request.id, decision)} />)}
+    {requestError && <Problem message={requestError} />}
     <div className="flex flex-col gap-2 rounded-md border p-2">
       <p className="text-xs font-medium">Last agent message</p>
       <LastAgentMessage store={store} />

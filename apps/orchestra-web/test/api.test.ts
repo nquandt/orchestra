@@ -277,3 +277,22 @@ test("a work item edit sends PATCH with the version, title, description and prio
     globalThis.fetch = originalFetch;
   }
 });
+test("work item creation can start in Ready", async () => {
+  const originalFetch = globalThis.fetch;
+  let requestBody: unknown;
+  const auth: Auth = {
+    mode: "dev", signedIn: true, sandApiUrl: null, sandWebUrl: null, sandSessionConfigured: false,
+    token: async () => "dev:test", silentSandToken: async () => null, sandToken: async () => null,
+    connectSand: async () => {}, start: async () => {}, signOut: () => {},
+  };
+  globalThis.fetch = async (_input, init) => {
+    requestBody = JSON.parse(String(init?.body));
+    return Response.json({ id: "wi_1" });
+  };
+  try {
+    await new OrchestraApi(auth, () => {}).createWorkItem("prj_1", "Start here", "ready");
+    expect(requestBody).toMatchObject({ title: "Start here", state: "ready", dependencies: [] });
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});

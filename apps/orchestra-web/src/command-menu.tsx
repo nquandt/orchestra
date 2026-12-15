@@ -59,7 +59,7 @@ export function CommandMenu({ open, entries, context, onClose }: {
   }, [results, activeId]);
 
   if (!open) return null;
-  const groups = ["Create", "Go to"] as const;
+  const groups = ["Focused item", "Create", "Go to"] as const;
   return (
     <div className="fixed inset-0 z-[70] flex items-start justify-center bg-black/40 px-3 pt-[12vh]" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}>
       <section role="dialog" aria-modal="true" aria-label="Command menu" className="flex max-h-[min(34rem,calc(100dvh-3rem))] w-full max-w-xl flex-col overflow-hidden rounded-xl border border-border bg-background shadow-2xl">
