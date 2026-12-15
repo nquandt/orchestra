@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import type { LeadThread, Project } from "@orchestra/orchestra-contract";
 import { relTime } from "@orchestra/ui-session/lib/utils.ts";
 import type { OrchestraApi } from "./api.ts";
+import { RAIL_DOT, RAIL_MARK } from "./rail.ts";
 import { chatRowKey, type LeadSessionState } from "./chat-view-model.ts";
 import { DEFAULT_LEAD_THREAD_TITLE, groupSharedLeadThreads, leadThreadDisplayTitle, leadThreadStatus, orderLeadThreads, type LeadThreadStatus } from "./session-list-model.ts";
 
@@ -150,8 +151,10 @@ export function OrchestraLeadThreadEntry({ thread, projectName, active, unavaila
           ? `relative mx-auto flex size-10 items-center justify-center rounded-md hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${active ? "bg-accent" : ""}`
           : `block min-w-0 rounded-md px-2.5 py-2 hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${active ? "bg-accent" : ""}`}>
         {collapsed ? <>
-          <span aria-hidden="true" className={`flex size-6 items-center justify-center rounded text-[11px] font-semibold ${active ? "bg-background text-foreground" : "bg-muted text-muted-foreground"}`}>{railInitial(title)}</span>
-          <span aria-hidden="true" className={`absolute top-1.5 right-1.5 size-2 rounded-full ring-2 ring-background ${STATUS_DOT[status]}`} />
+          <span aria-hidden="true" className={`${RAIL_MARK} relative text-xs font-semibold ${active ? "bg-background text-foreground" : "bg-muted text-muted-foreground"}`}>
+            {railInitial(title)}
+            <span className={`${RAIL_DOT} ${STATUS_DOT[status]}`} />
+          </span>
         </> : <>
           <div className="flex min-w-0 items-center gap-2">
             <span aria-hidden="true" className={`size-2 shrink-0 rounded-full ${STATUS_DOT[status]}`} />

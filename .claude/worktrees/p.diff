@@ -1,0 +1,182 @@
+diff --git a/services/orchestra-control/test/fixtures/handoff-litestream-writer.ts b/services/orchestra-control/test/fixtures/handoff-litestream-writer.ts
+index 25832d4..51695ea 100644
+--- a/services/orchestra-control/test/fixtures/handoff-litestream-writer.ts
++++ b/services/orchestra-control/test/fixtures/handoff-litestream-writer.ts
+@@ -1,7 +1,11 @@
+ /**
+- * A writer in its own process, for the crash case of test/handoff-litestream.test.ts: it becomes the writer with the
+- * real `BlobLock` and `LitestreamReplica`, writes the rows of argv, prints "written <epoch>", and waits until the test
+- * kills its process group (SIGKILL: no gate, no last sync, no record, no release).
++ * A writer in its own process, for test/handoff-litestream.test.ts: it becomes the writer with the real `BlobLock` and
++ * `LitestreamReplica`, writes the rows of argv, prints "written <epoch>", and waits until the test kills its process
++ * group (SIGKILL: no gate, no last sync, no record, no release).
++ *
++ * With the variable HANDOFF_STOP_ON_SIGTERM=1 it stops as src/control/serve.ts does: at SIGTERM it writes the row
++ * "after-signal" (a write between the signal and the write gate), prints "signalled", waits for a line on its standard
++ * input (the test sends it when it saw what it waits for), then closes the handoff and ends with the exit code 0.
+  *
+  *   bun test/fixtures/handoff-litestream-writer.ts <endpoint> <blob path> <database file> <row>...
+  */
+@@ -32,5 +36,14 @@ const handoff = new Handoff<Database>({
+ await handoff.start();
+ const db = await handoff.write();
+ for (const v of values) db.query("INSERT INTO t VALUES (?)").run(v);
++if (process.env.HANDOFF_STOP_ON_SIGTERM === "1") {
++  process.once("SIGTERM", async () => {
++    db.query("INSERT INTO t VALUES ('after-signal')").run();
++    console.log("signalled");
++    for await (const _ of console) break;
++    await handoff.close();
++    process.exit(0);
++  });
++}
+ console.log(`written ${handoff.epoch}`);
+ await new Promise(() => {});
+diff --git a/services/orchestra-control/test/handoff-litestream-sync.test.ts b/services/orchestra-control/test/handoff-litestream-sync.test.ts
+index 481ee4d..da26bbd 100644
+--- a/services/orchestra-control/test/handoff-litestream-sync.test.ts
++++ b/services/orchestra-control/test/handoff-litestream-sync.test.ts
+@@ -8,7 +8,9 @@ import { LitestreamReplica } from "@sand/handoff/azure.ts";
+  * The last sync of `LitestreamReplica` (docs/control-plane.md, "The last sync"), with a fake `litestream` program (a
+  * shell script). Litestream 0.5.18 ends with no sync and the exit code 0 when it gets SIGTERM before its first check
+  * of the database (test/handoff-litestream.test.ts found it), thus the last sync is `litestream sync -wait` and its
+- * positions. The fake replicate process waits for SIGTERM; the fake sync answers as the variable FAKE_SYNC says.
++ * positions. The fake replicate process waits for SIGTERM; the fake sync answers as the file `mode` says. The modes
++ * `signalled`, `signalled-early`, `ends` and `crash` are the ends of Litestream that this process did not ask for
++ * (docs/control-plane.md, "Litestream ended by the stop of the container").
+  * The tests wait for the promises of the library, not for time. Linux and macOS only (a shell script).
+  */
+ 
+@@ -22,13 +24,28 @@ dir=$(dirname "$0")
+ echo "$*" >> "$dir/calls"
+ case "$1" in
+   replicate)
+-    trap 'exit 0' TERM
++    trap 'rm -f "$dir/pid"; exit 0' TERM
++    echo x >> "$dir/replicates"
++    mode=$(cat "$dir/mode")
++    # signalled: the first process ends at once with the exit code 0, as after the SIGTERM of a platform that signals
++    # each process of the container. ends: each process does that. crash: the exit code 1.
++    if [ "$mode" = signalled ] && [ "$(wc -l < "$dir/replicates")" -eq 1 ]; then exit 0; fi
++    # signalled-early: the first process ends by SIGTERM itself (the signal came before Litestream set its handler).
++    if [ "$mode" = signalled-early ] && [ "$(wc -l < "$dir/replicates")" -eq 1 ]; then trap - TERM; kill -TERM $$; fi
++    if [ "$mode" = ends ]; then exit 0; fi
++    if [ "$mode" = crash ]; then exit 1; fi
++    # The pid file says "the handler is set": a sync waits for it, thus the SIGTERM of the stop finds the handler.
++    echo $$ > "$dir/pid"
+     while true; do sleep 1 & wait $!; done ;;
+   sync)
+     echo x >> "$dir/syncs"
+     n=$(wc -l < "$dir/syncs")
+     mode=$(cat "$dir/mode")
++    case "$mode" in signalled*) ;; *) until [ -f "$dir/pid" ]; do :; done ;; esac
+     case "$mode" in
++      signalled|signalled-early) if [ -f "$dir/pid" ] && kill -0 "$(cat "$dir/pid")" 2>/dev/null; then
++                   echo '{"db_path":"x","txid":9,"replica_txid":9,"duration_ms":1}'
++                 else echo "failed to connect to control socket: no such file" >&2; exit 1; fi ;;
+       starting) if [ "$n" -lt 2 ]; then echo "failed to connect to control socket: no such file" >&2; exit 1; fi
+                 echo '{"db_path":"x","txid":7,"replica_txid":7,"duration_ms":1}' ;;
+       ok) echo '{"db_path":"x","txid":5,"replica_txid":5,"duration_ms":1}' ;;
+@@ -90,3 +107,30 @@ test.skipIf(process.platform === "win32")("a sync error fails the last sync, wit
+   await expect(replication.stop()).rejects.toThrow("connection refused");
+   expect(await replication.exited).toBe(0);
+ });
++
++test.skipIf(process.platform === "win32")("Litestream that a signal from outside ended starts again, and the last sync uses the new process", async () => {
++  // Azure Container Apps sends SIGTERM to each process of the container: Litestream ends with the exit code 0 before
++  // the write gate. Before the fix, the last sync failed ("ended before the last sync") and the lease stayed.
++  const { dir, replication } = await start("signalled");
++  await replication.stop();
++  expect(calls(dir).filter((line) => line.startsWith("replicate")).length).toBe(2);
++  expect(await replication.exited).toBe(0);
++});
++
++test.skipIf(process.platform === "win32")("Litestream that SIGTERM ended before its handler starts again too", async () => {
++  const { dir, replication } = await start("signalled-early");
++  await replication.stop();
++  expect(calls(dir).filter((line) => line.startsWith("replicate")).length).toBe(2);
++});
++
++test.skipIf(process.platform === "win32")("an end with a different exit code is a failure: no new start, exited resolves", async () => {
++  const { dir, replication } = await start("crash");
++  expect(await replication.exited).toBe(1);
++  expect(calls(dir).filter((line) => line.startsWith("replicate")).length).toBe(1);
++});
++
++test.skipIf(process.platform === "win32")("Litestream that ends each time starts again at most 3 times, then exited resolves", async () => {
++  const { dir, replication } = await start("ends");
++  expect(await replication.exited).toBe(0);
++  expect(calls(dir).filter((line) => line.startsWith("replicate")).length).toBe(4);
++});
+diff --git a/services/orchestra-control/test/handoff-litestream.test.ts b/services/orchestra-control/test/handoff-litestream.test.ts
+index 4e3de5e..05f2590 100644
+--- a/services/orchestra-control/test/handoff-litestream.test.ts
++++ b/services/orchestra-control/test/handoff-litestream.test.ts
+@@ -252,6 +252,67 @@ describe.skipIf(!enabled)("the handover record with Litestream 0.5.18 and Azurit
+     expect(refusals()).toBe(0);
+   });
+ 
++  /**
++   * The stop of a writer process at SIGTERM (as src/control/serve.ts). `to: "process"`: the signal goes to the Bun
++   * process only, as `docker stop` does to PID 1. `to: "group"`: the signal goes to each process, Bun and its Litestream
++   * child, as Azure Container Apps does (Litestream logs "signal received" before the service starts its stop). The
++   * fixture writes a row after the signal and waits for the test before its stop: for "group", the test waits until
++   * Litestream has shut down, thus the stop always finds Litestream ended. The signal goes only when Litestream runs.
++   */
++  async function stopAtSigterm(name: string, to: "process" | "group") {
++    const path = newPath(name);
++    const dir = mkdtempSync(join(tmpdir(), "handoff-ls-term-"));
++    const child = spawn(
++      process.execPath,
++      [join(import.meta.dir, "fixtures", "handoff-litestream-writer.ts"), endpoint, path, join(dir, "db.sqlite"), "before-1", "before-2"],
++      { detached: true, stdio: ["pipe", "pipe", "pipe"], env: { ...process.env, HANDOFF_STOP_ON_SIGTERM: "1" } },
++    );
++    let output = "";
++    const waits: { text: string; resolve: () => void }[] = [];
++    const seen = (text: string) => new Promise<void>((resolve) => (output.includes(text) ? resolve() : waits.push({ text, resolve })));
++    for (const stream of [child.stdout!, child.stderr!]) {
++      stream.on("data", (chunk: Buffer) => {
++        process.stdout.write(`${name}| ${chunk}`);
++        output += chunk.toString();
++        for (const wait of [...waits]) if (output.includes(wait.text)) waits.splice(waits.indexOf(wait), 1), wait.resolve();
++      });
++    }
++    const exited = new Promise<number | null>((resolve) => child.on("exit", (code) => resolve(code)));
++    await Promise.race([seen("written"), exited.then((code) => Promise.reject(new Error(`the writer process ended with ${code}`)))]);
++    const epoch = Number(/written (\d+)/.exec(output)![1]);
++    // Litestream runs (its signal handler is set before this line), as at a stop in production.
++    await seen("control socket listening");
++    process.kill(to === "group" ? -child.pid! : child.pid!, "SIGTERM");
++    await seen("signalled");
++    if (to === "group") await seen("litestream shut down");
++    child.stdin!.write("go\n");
++    expect(await exited).toBe(0);
++    return { path, epoch, output };
++  }
++
++  test("SIGTERM to the Bun process only (docker stop): mark, last sync, record, release", async () => {
++    const { path, epoch, output } = await stopAtSigterm("term-pid", "process");
++    expect(output).toContain("child: the last sync is complete");
++    expect(output).toContain("child: released the lease");
++    expect(await new BlobLock(options(path)).handover()).toBe(epoch);
++    const next = instance("tp", path);
++    await takeOver(next, ["before-1", "before-2", "after-signal"], epoch);
++    await next.close();
++  });
++
++  test("SIGTERM to each process (Azure Container Apps): Litestream starts again, and the stop is complete", async () => {
++    const { path, epoch, output } = await stopAtSigterm("term-group", "group");
++    // The rows (also the row after the signal, when Litestream had ended already) are in the copy of the next writer.
++    const next = instance("tg", path);
++    await takeOver(next, ["before-1", "before-2", "after-signal"], epoch);
++    await next.close();
++    expect(output).toContain("it starts again for the last sync");
++    expect(output).not.toContain("the replication stopped");
++    expect(output).not.toContain("the last sync failed");
++    expect(output).toContain("child: the last sync is complete");
++    expect(output).toContain("child: released the lease");
++  });
++
+   test("a record ahead of the copy is refused, and the escape accepts it", async () => {
+     const path = newPath("escape");
+     const a = instance("ea", path);
