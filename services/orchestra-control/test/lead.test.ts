@@ -30,6 +30,12 @@ import { createApp } from "../src/app.ts";
 
 const START = Date.parse("2026-11-29T12:00:00.000Z");
 type ApiReply = { status: number; body: unknown };
+function threadItems(reply: ApiReply): LeadThread[] {
+  const body = reply.body;
+  if (!body || typeof body !== "object" || !("items" in body) || !Array.isArray(body.items)) throw new Error("expected a lead thread list");
+  return body.items.map((item) => LeadThread.parse(item));
+}
+
 type SandResult = { prompt: SandPromptState; session: SandSessionState };
 
 class FakeSand implements SandApi {
@@ -244,7 +250,7 @@ describe("project leads", () => {
     }
   });
 
-  test("shares lead threads with project members while keeping contributions owner-only", async () => {
+  test("lead threads stay private until shared; project members remain read only", async () => {
     const e = await environment();
     try {
       const lead = Lead.parse((await e.call("GET", `/v1/projects/${e.project.id}/lead`, "alice")).body);
@@ -260,33 +266,71 @@ describe("project leads", () => {
         title: "Chosen lead work", description: "", priority: 0, clientItemId: "chosen-lead-work", dependencies: [],
       });
       const promoted = await e.work.promote(e.owner, ready.id, ready.version, "person_promoted");
-      const thread = await e.call("POST", `/v1/projects/${e.project.id}/lead/threads`, "bob", {
+      const response = await e.call("POST", `/v1/projects/${e.project.id}/lead/threads`, "bob", {
         clientThreadId: "bob-thread-0001", title: "Bob's private thread", workItemId: promoted.id, prompt: "Plan from Bob's account.",
       });
-      expect(thread.status).toBe(201);
-      const parsed = LeadThread.parse(thread.body);
-      expect(parsed).toMatchObject({ projectId: e.project.id, workItemId: promoted.id, state: "open" });
+      expect(response.status).toBe(201);
+      const thread = LeadThread.parse(response.body);
+      expect(thread).toMatchObject({ projectId: e.project.id, workItemId: promoted.id, state: "open", visibility: "private" });
+      const bob: Caller = { id: "bob", tenant: "dev", login: "bob@dev.local" };
+      const privateDelegation = await e.lead.delegate(bob, thread.id, "private-child-0001", { title: "Private child", prompt: "Keep this private." });
+      expect((await e.call("GET", `/v1/lead/delegations/${privateDelegation.id}`, "alice")).status).toBe(404);
+      expect((await e.call("GET", `/v1/lead/delegations/${privateDelegation.id}/transcript`, "alice")).status).toBe(404);
       const create = e.sand.createCalls.at(-1)!;
       expect(create.personId).toBe("bob");
       expect(create.labels).toEqual({
         "orchestra.project": e.project.id,
         "orchestra.work": promoted.id,
-        "orchestra.thread": parsed.id,
-        "orchestra.lead": parsed.leadId,
+        "orchestra.thread": thread.id,
+        "orchestra.lead": thread.leadId,
       });
       expect(WorkItem.parse(await e.work.get({ id: "bob", tenant: "dev", login: "bob@dev.local" }, e.project.id, promoted.id)).state).toBe("in_work");
-      expect((await e.call("GET", `/v1/lead/threads/${parsed.id}`, "alice")).body).toMatchObject({ ownerUserId: "bob", ownerName: "bob@dev.local" });
-      expect((await e.call("GET", `/v1/lead/threads/${parsed.id}`, "carol")).status).toBe(200);
+      expect((await e.call("GET", `/v1/lead/threads/${thread.id}`, "alice")).status).toBe(404);
+      expect((await e.call("GET", `/v1/lead/threads/${thread.id}`, "carol")).status).toBe(404);
+      expect((await e.call("GET", `/v1/projects/${e.project.id}/lead/threads`, "alice")).body).toMatchObject({ items: [] });
+      expect(threadItems(await e.call("GET", `/v1/projects/${e.project.id}/lead/threads`, "bob")).map((item) => item.id)).toEqual([thread.id]);
+
+      const shared = await e.call("PUT", `/v1/lead/threads/${thread.id}/visibility`, "bob", { visibility: "project" });
+      expect(shared.status).toBe(200);
+      expect(LeadThread.parse(shared.body).visibility).toBe("project");
+      expect((await e.call("GET", `/v1/lead/threads/${thread.id}`, "alice")).status).toBe(200);
+      expect((await e.call("GET", `/v1/lead/threads/${thread.id}`, "carol")).status).toBe(200);
+      expect((await e.call("POST", `/v1/lead/threads/${thread.id}/archive`, "alice")).status).toBe(403);
+      expect((await e.call("PUT", `/v1/lead/threads/${thread.id}/visibility`, "alice", { visibility: "private" })).status).toBe(403);
+      expect((await e.call("PUT", `/v1/lead/threads/${thread.id}/visibility`, "carol", { visibility: "private" })).status).toBe(403);
+
       const aliceThread = await e.createThread("alice-thread-0001", "alice", "Alice thread");
-      expect((await e.call("POST", `/v1/lead/threads/${aliceThread.id}/archive`, "bob")).status).toBe(403);
-      const all = await e.call("GET", `/v1/projects/${e.project.id}/lead/threads?owner=all`, "bob");
-      const defaultAll = await e.call("GET", `/v1/projects/${e.project.id}/lead/threads`, "carol");
-      expect((defaultAll.body as { items: LeadThread[] }).items).toHaveLength(2);
-      expect((all.body as { items: LeadThread[] }).items.map((item) => item.ownerUserId).sort()).toEqual(["alice", "bob"]);
+      expect((await e.call("GET", `/v1/lead/threads/${aliceThread.id}`, "bob")).status).toBe(404);
+      expect((await e.call("POST", `/v1/lead/threads/${aliceThread.id}/archive`, "bob")).status).toBe(404);
+      const aliceAll = await e.call("GET", `/v1/projects/${e.project.id}/lead/threads?owner=all`, "alice");
+      const bobAll = await e.call("GET", `/v1/projects/${e.project.id}/lead/threads?owner=all`, "bob");
+      const carolAll = await e.call("GET", `/v1/projects/${e.project.id}/lead/threads`, "carol");
+      expect(threadItems(aliceAll).map((item) => item.id).sort()).toEqual([aliceThread.id, thread.id].sort());
+      expect(threadItems(bobAll).map((item) => item.id)).toEqual([thread.id]);
+      expect(threadItems(carolAll).map((item) => item.id)).toEqual([thread.id]);
       const mine = await e.call("GET", `/v1/projects/${e.project.id}/lead/threads?owner=me`, "bob");
-      expect((mine.body as { items: LeadThread[] }).items.map((item) => item.ownerUserId)).toEqual(["bob"]);
+      expect(threadItems(mine).map((item) => item.ownerUserId)).toEqual(["bob"]);
       expect((await e.call("GET", `/v1/lead/threads/${aliceThread.id}`, "dave")).status).toBe(404);
       expect((await e.call("GET", `/v1/projects/${e.project.id}/lead`, "bob")).body).toMatchObject({ ownerUserId: "bob" });
+
+      const unshared = await e.call("PUT", `/v1/lead/threads/${thread.id}/visibility`, "bob", { visibility: "private" });
+      expect(LeadThread.parse(unshared.body).visibility).toBe("private");
+      expect((await e.call("GET", `/v1/lead/threads/${thread.id}`, "alice")).status).toBe(404);
+      expect((await e.call("GET", `/v1/lead/threads/${thread.id}/transcript`, "alice")).status).toBe(404);
+      expect(threadItems(await e.call("GET", `/v1/projects/${e.project.id}/lead/threads`, "alice")).map((item) => item.id)).toEqual([aliceThread.id]);
+
+      await e.call("GET", "/v1/me", "alice");
+      const workspace = await e.db.get<{ id: string }>(
+        "SELECT id FROM projects WHERE tenant_id = ? AND owner_user_id = ? AND kind = 'workspace'", "dev", "alice",
+      );
+      expect(workspace).not.toBeNull();
+      const workspaceResponse = await e.call("POST", `/v1/projects/${workspace!.id}/lead/threads`, "alice", {
+        clientThreadId: "workspace-thread-0001", title: "Workspace chat", prompt: "Plan workspace work.",
+      });
+      expect(workspaceResponse.status).toBe(201);
+      const workspaceThread = LeadThread.parse(workspaceResponse.body);
+      expect((await e.call("PUT", `/v1/lead/threads/${workspaceThread.id}/visibility`, "alice", { visibility: "project" })).status).toBe(409);
+      expect(LeadThread.parse((await e.call("GET", `/v1/lead/threads/${workspaceThread.id}`, "alice")).body).visibility).toBe("private");
     } finally {
       await e.close();
     }
@@ -300,6 +344,9 @@ describe("project leads", () => {
       await e.store.setMember(e.owner, e.project.id, "bob", "member");
       await e.store.setMember(e.owner, e.project.id, "carol", "viewer");
       const thread = await e.createThread("shared-transcript-0001");
+      const shared = await e.call("PUT", `/v1/lead/threads/${thread.id}/visibility`, "alice", { visibility: "project" });
+      expect(shared.status).toBe(200);
+      expect(LeadThread.parse(shared.body).visibility).toBe("project");
       const fakeSecret = `ghp_${"x".repeat(24)}`;
       const items: SandTranscriptItem[] = Array.from({ length: 105 }, (_, index) => ({
         id: `item-${index + 1}`, kind: "user_message", seq: index + 1, text: `Message ${index + 1}`,
@@ -446,8 +493,8 @@ describe("project leads", () => {
       await e.call("GET", "/v1/me", "bob");
       await e.store.setMember(e.owner, e.project.id, "bob", "member");
       const bob: Caller = { id: "bob", tenant: "dev", login: "bob@dev.local" };
-      expect(await refusal(e.lead.delegate(bob, thread.id, "bob-delegate-01", args))).toBe("forbidden");
-      expect(await refusal(e.lead.renameThread(bob, thread.id, { title: "Not Bob's thread" }))).toBe("forbidden");
+      expect(await refusal(e.lead.delegate(bob, thread.id, "bob-delegate-01", args))).toBe("not_found");
+      expect(await refusal(e.lead.renameThread(bob, thread.id, { title: "Not Bob's thread" }))).toBe("not_found");
       expect(await refusal(e.lead.delegate(e.owner, thread.id, "short", args))).toBe("invalid_input");
       expect(await refusal(e.lead.delegate(e.owner, thread.id, "secret-prompt-01", { title: "Leak", prompt: ["api_key", "=", "X".repeat(16)].join("") }))).toBe("secret_detected");
       expect(await refusal(e.lead.delegate(e.owner, thread.id, `ghp_${"X".repeat(24)}`, args))).toBe("secret_detected");

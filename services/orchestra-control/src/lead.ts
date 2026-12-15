@@ -9,6 +9,7 @@ import {
   type LeadDelegationDetail,
   type LeadThread as LeadThreadView,
   type LeadThreadCreateBody,
+  type LeadThreadVisibility,
   type LeadSettingsBody,
   type NeedsYouCard,
   type OpenSandRequest,
@@ -27,7 +28,6 @@ import {
   type LeadTranscriptItem,
   type LeadTranscript,
 } from "@orchestra/orchestra-contract";
-
 
 const DEFAULT_LIMITS = { maxLivePerThread: 3, maxLive: 5, dailyLimit: 20 } as const;
 const LIVE = "('approved', 'running')";
@@ -56,7 +56,7 @@ interface LeadRow {
 }
 interface ThreadRow {
   id: string; lead_id: string; project_id: string; client_thread_id: string; title: string; session_id: string | null;
-  sandbox_name: string | null; work_item_id: string; state: string; model: string | null; initial_prompt: string;
+  sandbox_name: string | null; work_item_id: string; state: string; visibility: string; model: string | null; initial_prompt: string;
   first_prompt_id: string | null; next_attempt_at: string | null; created_at: string; last_activity_at: string;
   owner_user_id?: string; owner_name?: string;
 }
@@ -66,11 +66,11 @@ interface DelegationRow {
   result_state: string | null; result_summary: string | null; rollup_state: string | null; rollup_due_at: string | null;
   next_attempt_at: string | null; created_at: string; started_at: string | null; ended_at: string | null;
 }
-interface ProjectAccess { state: string; name: string; tenant_id: string; role: string }
+interface ProjectAccess { state: string; name: string; tenant_id: string; role: string; kind: string }
 interface ThreadAccessRow extends ThreadRow {
   owner_kind: string; owner_user_id: string; owner_name: string; lead_model: string | null; auto_start: number;
   max_live_per_thread: number; max_live: number; daily_limit: number; lead_version: number;
-  project_state: string; project_name: string; tenant_id: string; role: string;
+  project_state: string; project_name: string; project_kind: string; tenant_id: string; role: string;
 }
 /** Inputs of the public delegate / steer / rename operations; `report` defaults to "reply". */
 export type LeadDelegateInput = z.input<typeof LeadDelegateArgs>;
@@ -144,7 +144,7 @@ export class LeadStore {
 
   private async projectAccess(tx: Tx, caller: Caller, projectId: string, write: boolean): Promise<ProjectAccess> {
     const project = await tx.get<ProjectAccess>(
-      `SELECT p.state, p.name, p.tenant_id, m.role FROM projects p JOIN project_members m ON m.project_id = p.id
+      `SELECT p.state, p.name, p.tenant_id, p.kind, m.role FROM projects p JOIN project_members m ON m.project_id = p.id
        WHERE p.id = ? AND p.tenant_id = ? AND m.user_id = ?`, projectId, caller.tenant, caller.id,
     );
     if (!project) throw new OrchestraError("not_found", "no such project");
@@ -204,17 +204,20 @@ export class LeadStore {
     const row = await tx.get<ThreadAccessRow>(
       `SELECT t.*, l.owner_kind, l.owner_user_id, COALESCE(u.login, l.owner_user_id) AS owner_name,
        l.model AS lead_model, l.auto_start, l.max_live_per_thread, l.max_live, l.daily_limit,
-       l.version AS lead_version, p.state AS project_state, p.name AS project_name, p.tenant_id, m.role
+       l.version AS lead_version, p.state AS project_state, p.name AS project_name, p.kind AS project_kind, p.tenant_id, m.role
        FROM lead_threads t JOIN leads l ON l.id = t.lead_id
        JOIN projects p ON p.id = t.project_id JOIN project_members m ON m.project_id = p.id
        LEFT JOIN users u ON u.id = l.owner_user_id
        WHERE t.id = ? AND m.user_id = ? AND p.tenant_id = ?`, threadId, caller.id, caller.tenant,
     );
     if (!row) throw new OrchestraError("not_found", "no such lead thread");
-    const project: ProjectAccess = { state: row.project_state, name: row.project_name, tenant_id: row.tenant_id, role: row.role };
-    if (write && project.role === "viewer") throw new OrchestraError("forbidden", "this project role is read only");
+    const project: ProjectAccess = { state: row.project_state, name: row.project_name, tenant_id: row.tenant_id, role: row.role, kind: row.project_kind };
     const lead = await tx.get<LeadRow>("SELECT * FROM leads WHERE id = ?", row.lead_id);
     if (!lead || lead.owner_kind !== "person") throw new OrchestraError("not_found", "no such lead thread");
+    if (lead.owner_user_id !== caller.id && (row.visibility !== "project" || row.project_kind !== "project")) {
+      throw new OrchestraError("not_found", "no such lead thread");
+    }
+    if (write && project.role === "viewer") throw new OrchestraError("forbidden", "this project role is read only");
     if (write && lead.owner_user_id !== caller.id) throw new OrchestraError("forbidden", "only the lead owner may contribute");
     if (write && project.state !== "active") throw new OrchestraError("invalid_state", "the project is archived");
     return { thread: row, lead, project };
@@ -231,6 +234,7 @@ export class LeadStore {
       ownerUserId: row.owner_user_id!, ownerName: row.owner_name ?? row.owner_user_id!,
       title: row.title, sessionId: row.session_id, sandboxName: row.sandbox_name,
       workItemId: row.work_item_id, state: row.state as LeadThreadView["state"],
+      visibility: row.visibility as LeadThreadView["visibility"],
       createdAt: row.created_at, lastActivityAt: row.last_activity_at, children: views,
       openRequests: row.state === "open" ? await openRequests(tx, "thread", row.id, row.session_id) : [],
     };
@@ -286,9 +290,11 @@ export class LeadStore {
       await this.projectAccess(tx, caller, projectId, false);
       const rows = await tx.all<ThreadRow>(
         `SELECT t.*, l.owner_user_id, COALESCE(u.login, l.owner_user_id) AS owner_name
-         FROM lead_threads t JOIN leads l ON l.id = t.lead_id LEFT JOIN users u ON u.id = l.owner_user_id
+         FROM lead_threads t JOIN leads l ON l.id = t.lead_id JOIN projects p ON p.id = t.project_id
+         LEFT JOIN users u ON u.id = l.owner_user_id
          WHERE t.project_id = ? AND l.owner_kind = 'person' AND (? = 'all' OR l.owner_user_id = ?)
-         ORDER BY t.created_at, t.id`, projectId, owner, caller.id,
+           AND (l.owner_user_id = ? OR (t.visibility = 'project' AND p.kind = 'project'))
+         ORDER BY t.created_at, t.id`, projectId, owner, caller.id, caller.id,
       );
       const result: LeadThreadView[] = [];
       for (const row of rows) result.push(await this.threadView(tx, row));
@@ -345,6 +351,19 @@ export class LeadStore {
       const { thread } = await this.leadForThread(tx, caller, threadId, false);
       return this.threadView(tx, thread);
     });
+  }
+  async setThreadVisibility(caller: Caller, threadId: string, visibility: LeadThreadVisibility): Promise<LeadThreadView> {
+    await this.db.tx(async (tx) => {
+      const { thread, lead, project } = await this.leadForThread(tx, caller, threadId, true);
+      if (lead.owner_user_id !== caller.id) throw new OrchestraError("forbidden", "only the lead owner may change visibility");
+      if (visibility === "project" && project.kind !== "project") {
+        throw new OrchestraError("invalid_state", "Workspace chats are always private");
+      }
+      if (thread.visibility === visibility) return;
+      await tx.run("UPDATE lead_threads SET visibility = ?, last_activity_at = ? WHERE id = ?", visibility, this.time(), threadId);
+      await this.audit(tx, caller.id, "lead.thread.visibility.updated", thread.project_id, threadId, { visibility });
+    });
+    return this.getThread(caller, threadId);
   }
 
   async archiveThread(caller: Caller, threadId: string): Promise<LeadThreadView> {
@@ -599,7 +618,6 @@ export class LeadStore {
       return delegationView((await tx.get<DelegationRow>("SELECT * FROM lead_delegations WHERE id = ?", delegation.id))!);
     });
   }
-
 
   consume(event: ServiceEvent): Promise<boolean> {
     return this.consumeEvent(event);

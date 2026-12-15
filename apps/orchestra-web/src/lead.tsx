@@ -11,9 +11,9 @@ import { describe, type OrchestraApi } from "./api.ts";
 import type { Lead, LeadDelegation, LeadSettingsBody, LeadThread, LeadTranscriptItem } from "@orchestra/orchestra-contract";
 import { leadThreadTitleFromGoal } from "./session-list-model.ts";
 import { go } from "./route.ts";
+import { shouldHandleShortcutInTarget } from "./shortcut-registry.ts";
 import { requestKindText } from "./requests.tsx";
 import { PullRequestList } from "./submission.tsx";
-
 
 function threadStatus(thread: LeadThread, session?: SessionSummary): "needs you" | "running" | "failed" | "ended" {
   if (thread.state === "archived" || session?.status === "archived") return "ended";
@@ -30,7 +30,6 @@ function waitingForAnswer(thread: LeadThread): boolean {
   return thread.openRequests.length > 0 || thread.children.some((child) => child.openRequests.length > 0);
 }
 
-
 export function LeadListLayout({ children, composer }: { children: ReactNode; composer: ReactNode }) {
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-x-hidden">
@@ -40,13 +39,11 @@ export function LeadListLayout({ children, composer }: { children: ReactNode; co
   );
 }
 
-
 export function defaultNewChatProjectId(projects: readonly Project[], preferredProjectId?: string): string {
   const writable = projects.filter((project) => project.state === "active" && allows(project.role, "write"));
   if (preferredProjectId && writable.some((project) => project.id === preferredProjectId)) return preferredProjectId;
   return writable.find((project) => project.kind === "workspace")?.id ?? (writable.length === 1 ? writable[0]!.id : "");
 }
-
 
 function LeadComposer({ api, project, currentUserId, focusComposerRequest, onComposerFocusHandled }: {
   api: OrchestraApi;
@@ -124,7 +121,6 @@ export function LeadNewChatPage({ api, projects, projectsError, personId, prefer
       : defaultNewChatProjectId(projects, preferredProjectId));
   }, [preferredProjectId, projects]);
   const selectedProject = writableProjects.find((project) => project.id === selectedProjectId) ?? null;
-
 
   return (
     <div className="flex h-full min-h-0 flex-col gap-4 overflow-y-auto p-4 sm:px-6">
@@ -448,6 +444,7 @@ export function LeadThreadPage({ api, projectId, threadId }: { api: OrchestraApi
 
   useEffect(() => { void reload(); }, [reload]);
   const mine = data !== null && data.thread.ownerUserId === data.currentUserId;
+  const canChangeVisibility = mine && data !== null && data.project.kind === "project" && data.project.state === "active" && allows(data.project.role, "write");
   const threadStarting = data?.thread.state === "starting";
   useEffect(() => {
     if (!threadStarting) return;
@@ -547,6 +544,31 @@ export function LeadThreadPage({ api, projectId, threadId }: { api: OrchestraApi
       setBusyId(null);
     }
   };
+  const changeVisibility = useCallback(async () => {
+    if (!canChangeVisibility || !data || busyId) return;
+    setBusyId("visibility");
+    try {
+      await api.setLeadThreadVisibility(data.thread.id, { visibility: data.thread.visibility === "project" ? "private" : "project" });
+      setActionError(null);
+      await reload();
+    } catch (failure) {
+      setActionError(describe(failure));
+    } finally {
+      setBusyId(null);
+    }
+  }, [api, busyId, canChangeVisibility, data, reload]);
+
+  useEffect(() => {
+    if (!canChangeVisibility) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key.toLowerCase() !== "s" || !event.shiftKey || event.altKey || event.ctrlKey || event.metaKey || event.repeat
+        || event.isComposing || !shouldHandleShortcutInTarget(event, event.target)) return;
+      event.preventDefault();
+      void changeVisibility();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [canChangeVisibility, changeVisibility]);
 
   const back = <a href={`#/projects/${encodeURIComponent(projectId)}/chats`} aria-label="Back to chats" className="flex size-10 items-center justify-center rounded-md hover:bg-accent"><ArrowLeft className="size-5" /></a>;
   if (loading && !data) return <div className="flex h-full min-h-0 flex-col"><PageHeader title="Lead thread" back={back} /><LoadingState label="Loading lead thread…" className="m-4" /></div>;
@@ -558,7 +580,12 @@ export function LeadThreadPage({ api, projectId, threadId }: { api: OrchestraApi
   const pageHeader = (
     <PageHeader title={thread.title} sub={`${project.name} · Lead · ${statusLabel}`} back={back}
       actions={mine
-        ? access === "missing" ? null : thread.state !== "archived" && <Button variant="danger" className="min-h-10" disabled={busyId !== null} onClick={() => void stopThread()}>Stop thread</Button>
+        ? <div className="flex items-center gap-2">
+          {canChangeVisibility && <Button variant="outline" className="min-h-10" disabled={busyId !== null}
+            aria-keyshortcuts="Shift+S" title={thread.visibility === "project" ? "Make private (Shift+S)" : "Share with project (Shift+S)"}
+            onClick={() => void changeVisibility()}>{thread.visibility === "project" ? "Make private" : "Share with project"}</Button>}
+          {access !== "missing" && thread.state !== "archived" && <Button variant="danger" className="min-h-10" disabled={busyId !== null} onClick={() => void stopThread()}>Stop thread</Button>}
+        </div>
         : <Button variant="outline" className="min-h-10" disabled={readOnlyLoading} onClick={refreshReadOnlyTranscript}>Refresh transcript</Button>} />
   );
 
@@ -606,7 +633,6 @@ export function LeadThreadPage({ api, projectId, threadId }: { api: OrchestraApi
     </div>
   );
 }
-
 
 function LeadChat({ api, snapshot, onResync, beforeTranscript }: {
   api: OrchestraApi;

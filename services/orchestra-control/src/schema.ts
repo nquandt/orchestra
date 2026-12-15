@@ -185,6 +185,8 @@ const STATEMENTS = [
   // Phase A: old projects stay projects; a partial index enforces one workspace per tenant and owner.
   `ALTER TABLE projects ADD COLUMN kind TEXT NOT NULL DEFAULT 'project' CHECK (kind IN ('project', 'workspace'))`,
   `CREATE UNIQUE INDEX IF NOT EXISTS projects_workspace ON projects (tenant_id, owner_user_id) WHERE kind = 'workspace'`,
+  // Phase B: new lead threads are private until their owner shares them with a project.
+  `ALTER TABLE lead_threads ADD COLUMN visibility TEXT NOT NULL DEFAULT 'private' CHECK (visibility IN ('private', 'project'))`,
 ];
 
 /** SQLite has no ADD COLUMN IF NOT EXISTS: a repeated ALTER TABLE fails, and only that duplicate-column error is ignored. */
@@ -219,7 +221,8 @@ export async function migrate(db: Db): Promise<void> {
   await db.tx(async (tx) => {
     const present = new Set((await tx.all<{ table_name: string; name: string }>(
       `SELECT 'project_repos' AS table_name, name FROM pragma_table_info('project_repos')
-       UNION ALL SELECT 'projects' AS table_name, name FROM pragma_table_info('projects')`,
+       UNION ALL SELECT 'projects' AS table_name, name FROM pragma_table_info('projects')
+       UNION ALL SELECT 'lead_threads' AS table_name, name FROM pragma_table_info('lead_threads')`,
     )).map((row) => `${row.table_name}.${row.name}`));
     await tx.batch(STATEMENTS.filter((statement) => {
       const column = addedColumn(statement);

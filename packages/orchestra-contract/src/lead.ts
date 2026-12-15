@@ -24,6 +24,9 @@ export type Lead = z.infer<typeof Lead>;
 export const LEAD_THREAD_STATES = ["starting", "open", "archived"] as const;
 export const LeadThreadState = z.enum(LEAD_THREAD_STATES);
 export type LeadThreadState = z.infer<typeof LeadThreadState>;
+export const LEAD_THREAD_VISIBILITIES = ["private", "project"] as const;
+export const LeadThreadVisibility = z.enum(LEAD_THREAD_VISIBILITIES);
+export type LeadThreadVisibility = z.infer<typeof LeadThreadVisibility>;
 
 export const LEAD_DELEGATION_STATES = ["proposed", "approved", "rejected", "running", "ended", "failed", "cancelled"] as const;
 export const LeadDelegationState = z.enum(LEAD_DELEGATION_STATES);
@@ -67,6 +70,7 @@ export const LeadThread = z.object({
   sandboxName: z.string().nullable(),
   workItemId: Id,
   state: LeadThreadState,
+  visibility: LeadThreadVisibility,
   createdAt: z.string().datetime(),
   lastActivityAt: z.string().datetime(),
   children: z.array(LeadDelegation),
@@ -79,6 +83,8 @@ export const LEAD_TRANSCRIPT_PAGE_SIZE = 100;
 
 export const LeadThreadListQuery = z.object({ owner: z.enum(["all", "me"]).default("all") });
 export type LeadThreadListQuery = z.infer<typeof LeadThreadListQuery>;
+export const LeadThreadVisibilityBody = z.strictObject({ visibility: LeadThreadVisibility });
+export type LeadThreadVisibilityBody = z.infer<typeof LeadThreadVisibilityBody>;
 
 export const LeadTranscriptItem = z.discriminatedUnion("kind", [
   z.strictObject({ seq: z.number().int().positive(), id: Id, kind: z.literal("user"), text: z.string() }),
@@ -91,7 +97,6 @@ export const LeadTranscript = z.object({ items: z.array(LeadTranscriptItem), nex
 export type LeadTranscript = z.infer<typeof LeadTranscript>;
 export const LeadTranscriptQuery = z.object({ after: z.coerce.number().int().min(0).default(0) });
 export type LeadTranscriptQuery = z.infer<typeof LeadTranscriptQuery>;
-
 
 export const LeadDelegationDetail = LeadDelegation.extend({ prompt: z.string() });
 export type LeadDelegationDetail = z.infer<typeof LeadDelegationDetail>;

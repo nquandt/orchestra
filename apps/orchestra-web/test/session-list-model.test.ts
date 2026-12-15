@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import type { LeadThread } from "@orchestra/orchestra-contract";
-import { DEFAULT_LEAD_THREAD_TITLE, leadThreadDisplayTitle, leadThreadStatus, leadThreadTitleFromGoal, orderLeadThreads } from "../src/session-list-model.ts";
+import { DEFAULT_LEAD_THREAD_TITLE, groupSharedLeadThreads, leadThreadDisplayTitle, leadThreadStatus, leadThreadTitleFromGoal, orderLeadThreads } from "../src/session-list-model.ts";
 import { leadRolePrompt } from "@orchestra/orchestra-contract/lead-prompt.ts";
 
 function thread(id: string, lastActivityAt: string, patch: Partial<LeadThread> = {}): LeadThread {
@@ -15,6 +15,7 @@ function thread(id: string, lastActivityAt: string, patch: Partial<LeadThread> =
     sandboxName: null,
     workItemId: "work-1",
     state: "open",
+    visibility: "private",
     createdAt: lastActivityAt,
     lastActivityAt,
     children: [],
@@ -73,6 +74,16 @@ test("a failed child gives its lead thread the Failed status", () => {
 test("a thread whose session is not visible cannot appear as Running", () => {
   const unavailable = thread("unavailable-thread", "2026-01-01T00:00:00.000Z", { sessionId: "missing-session" });
   expect(leadThreadStatus(unavailable, new Set(["missing-session"]))).toBe("Cannot open");
+});
+
+test("shared sidebar groups include only project-visible chats owned by other people", () => {
+  const ownShared = thread("own-shared", "2026-01-03T00:00:00.000Z", { ownerUserId: "reader", visibility: "project" });
+  const otherPrivate = thread("other-private", "2026-01-02T00:00:00.000Z", { ownerUserId: "other", visibility: "private" });
+  const otherShared = thread("other-shared", "2026-01-01T00:00:00.000Z", { ownerUserId: "other", visibility: "project" });
+
+  expect([...groupSharedLeadThreads([ownShared, otherPrivate, otherShared], "reader")]).toEqual([
+    ["project-1", [otherShared]],
+  ]);
 });
 
 test("new thread titles use the first goal line and stop at a word within 60 characters", () => {

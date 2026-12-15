@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import type { LeadThread, Project } from "@orchestra/orchestra-contract";
 import { relTime } from "@orchestra/ui-session/lib/utils.ts";
 import type { OrchestraApi } from "./api.ts";
-import { DEFAULT_LEAD_THREAD_TITLE, leadThreadDisplayTitle, leadThreadStatus, orderLeadThreads, type LeadThreadStatus } from "./session-list-model.ts";
+import { DEFAULT_LEAD_THREAD_TITLE, groupSharedLeadThreads, leadThreadDisplayTitle, leadThreadStatus, orderLeadThreads, type LeadThreadStatus } from "./session-list-model.ts";
 
 const STATUS_DOT: Record<LeadThreadStatus, string> = {
   "Needs you": "bg-amber-500",
@@ -14,6 +14,7 @@ const STATUS_DOT: Record<LeadThreadStatus, string> = {
 
 export interface OrchestraSidebarData {
   orderedThreads: LeadThread[];
+  sharedThreadsByProject: ReadonlyMap<string, LeadThread[]>;
   unavailableSessionIds: ReadonlySet<string>;
   titleSummaries: ReadonlyMap<string, string>;
   runningSessionCounts: ReadonlyMap<string, number>;
@@ -21,7 +22,7 @@ export interface OrchestraSidebarData {
   loadError: string | null;
 }
 
-export function useOrchestraSidebarData(api: OrchestraApi, projects: Project[] | null): OrchestraSidebarData {
+export function useOrchestraSidebarData(api: OrchestraApi, projects: Project[] | null, currentUserId: string): OrchestraSidebarData {
   const [leadThreads, setLeadThreads] = useState<Map<string, LeadThread[]>>(new Map());
   const [unavailableSessionIds, setUnavailableSessionIds] = useState<ReadonlySet<string>>(new Set());
   const [titleSummaries, setTitleSummaries] = useState<Map<string, string>>(new Map());
@@ -39,7 +40,7 @@ export function useOrchestraSidebarData(api: OrchestraApi, projects: Project[] |
       const sandReady = await api.sandAvailable().catch(() => false);
       const results = await Promise.all(activeProjects.map(async (project) => {
         const [threadResult, sessions] = await Promise.all([
-          api.leadThreads(project.id, "me").then(
+          api.leadThreads(project.id, "all").then(
             (threads) => ({ threads, failed: false }),
             () => ({ threads: [] as LeadThread[], failed: true }),
           ),
@@ -73,6 +74,7 @@ export function useOrchestraSidebarData(api: OrchestraApi, projects: Project[] |
         if (!sessions) return;
         const visible = new Set(sessions.map((session) => session.id));
         for (const thread of threads) {
+          if (thread.ownerUserId !== currentUserId) continue;
           if (thread.state !== "archived" && thread.sessionId && !visible.has(thread.sessionId)) unavailable.add(thread.sessionId);
         }
       }));
@@ -96,11 +98,13 @@ export function useOrchestraSidebarData(api: OrchestraApi, projects: Project[] |
       window.clearInterval(timer);
       window.removeEventListener("focus", load);
     };
-  }, [api, projects]);
+  }, [api, currentUserId, projects]);
 
   const activeProjects = projects?.filter((project) => project.state === "active") ?? [];
-  const orderedThreads = orderLeadThreads(activeProjects.flatMap((project) => leadThreads.get(project.id) ?? []), unavailableSessionIds);
-  return { orderedThreads, unavailableSessionIds, titleSummaries, runningSessionCounts, loaded, loadError };
+  const allThreads = activeProjects.flatMap((project) => leadThreads.get(project.id) ?? []);
+  const orderedThreads = orderLeadThreads(allThreads.filter((thread) => thread.ownerUserId === currentUserId), unavailableSessionIds);
+  const sharedThreadsByProject = groupSharedLeadThreads(allThreads, currentUserId);
+  return { orderedThreads, sharedThreadsByProject, unavailableSessionIds, titleSummaries, runningSessionCounts, loaded, loadError };
 }
 
 export function OrchestraLeadThreadEntry({ thread, projectName, active, unavailableSessionIds, firstMessage, collapsed = false, onNavigate }: {
