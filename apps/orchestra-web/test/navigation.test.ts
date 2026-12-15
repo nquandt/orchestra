@@ -6,13 +6,14 @@ test("the rail has only Chats, Projects, and Settings", () => {
   const chats = orchestraNavigationItems(parseRoute("#/"));
   expect(chats.map(({ label }) => label)).toEqual(["Chats", "Projects", "Settings"]);
   expect(chats[0]?.active).toBe(true);
+  expect(orchestraNavigationItems(parseRoute("#/new-chat/project-1"))[0]?.active).toBe(true);
   expect(orchestraNavigationItems(parseRoute("#/projects/p/work"))[1]?.active).toBe(true);
   expect(orchestraNavigationItems(parseRoute("#/settings"))[2]?.active).toBe(true);
 });
 
 test("the wide sidebar is the chat list for every route", () => {
   const routes = [
-    "#/", "#/projects", "#/settings", "#/projects/p/work", "#/projects/p/chats",
+    "#/", "#/new-chat", "#/projects", "#/settings", "#/projects/p/work", "#/projects/p/chats",
     "#/projects/p/work/w", "#/projects/p/sessions/s", "#/projects/p/lead/t",
   ].map(parseRoute);
   expect(routes.map(sidebarFor)).toEqual(routes.map(() => "chats"));

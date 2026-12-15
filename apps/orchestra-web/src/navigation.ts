@@ -12,7 +12,7 @@ export function orchestraNavigationItems(route: Route): NavigationItemSpec[] {
   return [
     {
       label: "Chats",
-      active: route.page === "home" || route.page === "lead-thread" || (route.page === "project" && route.tab === "chats"),
+      active: route.page === "home" || route.page === "new-chat" || route.page === "lead-thread" || (route.page === "project" && route.tab === "chats"),
       href: "#/",
       icon: MessageSquare,
     },

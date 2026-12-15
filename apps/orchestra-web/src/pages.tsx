@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState, useSyncExternalStore, type FormEvent } from "react";
 import { ArrowLeft, LogIn, Trash2 } from "lucide-react";
 import { allows, ROLES, WORK_STATES, type AvailableProjectRepoList, type DispatchSettingsBody, type Me, type Member, type NeedsYouCard, type Project, type Role, type WorkItem, type WorkItemDetail } from "@orchestra/orchestra-contract";
+import { needsYouCardKey, needsYouItemIsTerminal, needsYouItemKey, orderNeedsYouCards } from "./needs-you-model.ts";
 import { SessionStore } from "@orchestra/client-core/store.ts";
 import type { SessionSnapshot, StreamEvent } from "@orchestra/client-core/types.ts";
 import type { SessionWorkLink } from "@orchestra/orchestra-contract";
@@ -34,12 +35,12 @@ export function useLoad<T>(load: () => Promise<T>, enabled = true) {
   return { value, error, reload, setValue };
 }
 
-export function HomePage({ api, projects, projectsError }: { api: OrchestraApi; projects: Project[] | null; projectsError: string | null }) {
+export function HomePage({ api, projects, projectsError, personId }: { api: OrchestraApi; projects: Project[] | null; projectsError: string | null; personId: string }) {
   return (
     <div className="mx-auto flex w-full max-w-3xl flex-col gap-6 p-4 sm:px-6">
       <PageHeader title="Chats" />
       <Problem message={projectsError} />
-      <NeedsYou api={api} projects={projects} />
+      <NeedsYou api={api} projects={projects} personId={personId} />
       <EmptyState>Select a chat from the list to open it.</EmptyState>
     </div>
   );
@@ -321,11 +322,51 @@ function ProjectRepositories({ api, projectId, editable }: { api: OrchestraApi; 
   );
 }
 
-function NeedsYou({ api, projects }: { api: OrchestraApi; projects: Project[] | null }) {
+const NEEDS_YOU_DISMISSALS = "orchestra.needs-you.dismissed.";
+type NeedsYouItemStatus = WorkItem["state"] | "checking" | "unknown";
+
+function readDismissedNeedsYou(personId: string): Set<string> {
+  try {
+    const saved: unknown = JSON.parse(window.localStorage.getItem(`${NEEDS_YOU_DISMISSALS}${personId}`) ?? "[]");
+    return new Set(Array.isArray(saved) ? saved.filter((value): value is string => typeof value === "string") : []);
+  } catch { return new Set(); }
+}
+
+function NeedsYou({ api, projects, personId }: { api: OrchestraApi; projects: Project[] | null; personId: string }) {
   const load = useCallback(() => api.needsYou(), [api]);
   const { value: cards, error, reload } = useLoad(load);
   const [submitting, setSubmitting] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [dismissed, setDismissed] = useState(() => readDismissedNeedsYou(personId));
+  const [itemStates, setItemStates] = useState<Map<string, NeedsYouItemStatus>>(new Map());
+
+  useEffect(() => { setDismissed(readDismissedNeedsYou(personId)); }, [personId]);
+  useEffect(() => {
+    let live = true;
+    if (!cards) return () => { live = false; };
+    const byProject = new Map<string, NeedsYouCard[]>();
+    for (const card of cards) {
+      const projectCards = byProject.get(card.projectId);
+      if (projectCards) projectCards.push(card);
+      else byProject.set(card.projectId, [card]);
+    }
+    const pending = new Map<string, NeedsYouItemStatus>();
+    for (const card of cards) pending.set(needsYouItemKey(card), "checking");
+    setItemStates(pending);
+    void Promise.all([...byProject].map(async ([projectId, projectCards]) => {
+      try {
+        const items = await api.workItems(projectId);
+        const states = new Map(items.map((item) => [item.id, item.state] as const));
+        return projectCards.map((card) => [needsYouItemKey(card), states.get(card.itemId) ?? "unknown"] as const);
+      } catch {
+        return projectCards.map((card) => [needsYouItemKey(card), "unknown"] as const);
+      }
+    })).then((results) => {
+      if (live) setItemStates(new Map(results.flat()));
+    });
+    return () => { live = false; };
+  }, [api, cards]);
+
   const submitHeld = async (card: Extract<NeedsYouCard, { kind: "dispatch_held" }>) => {
     setSubmitting(true);
     setActionError(null);
@@ -338,13 +379,32 @@ function NeedsYou({ api, projects }: { api: OrchestraApi; projects: Project[] | 
       setSubmitting(false);
     }
   };
+  const dismiss = (card: NeedsYouCard) => {
+    const next = new Set(dismissed);
+    next.add(needsYouCardKey(card));
+    setDismissed(next);
+    try { window.localStorage.setItem(`${NEEDS_YOU_DISMISSALS}${personId}`, JSON.stringify([...next])); } catch { /* Storage can be disabled. */ }
+  };
+  const visibleCards = orderNeedsYouCards((cards ?? []).filter((card) => {
+    const state = itemStates.get(needsYouItemKey(card));
+    return state !== undefined && state !== "checking" && state !== "unknown"
+      ? !needsYouItemIsTerminal(state) && !dismissed.has(needsYouCardKey(card))
+      : state === "unknown" && !dismissed.has(needsYouCardKey(card));
+  }));
+  const checking = cards?.some((card) => {
+    const state = itemStates.get(needsYouItemKey(card));
+    return state === undefined || state === "checking";
+  }) ?? false;
+
   return (
     <section className="flex flex-col gap-2">
       <h2 className="text-sm font-semibold">Needs you</h2>
       <Problem message={error} />
-      {cards?.length === 0 && <p className="text-xs text-muted-foreground">Nothing needs your attention.</p>}
+      {cards && visibleCards.length === 0 && (checking
+        ? <LoadingState label="Checking item status…" />
+        : <p className="text-xs text-muted-foreground">Nothing needs your attention.</p>)}
       <ul className="divide-y rounded-md border">
-        {cards?.map((card) => {
+        {visibleCards.map((card) => {
           const label = card.kind === "sand_grant" ? "Grant needed"
             : card.kind === "dispatch_held" ? (card.reason === "deadline" ? "Time limit reached" : card.reason === "turn_limit" ? "Turn limit reached" : "Session needs attention")
               : card.kind === "dispatch_question" || card.kind === "lead_question" ? "Waiting for your answer"
@@ -354,15 +414,17 @@ function NeedsYou({ api, projects }: { api: OrchestraApi; projects: Project[] | 
           const question = card.kind === "dispatch_question" || card.kind === "lead_question" ? card : null;
           const sandLink = question ? api.sandLink(question.sessionId) : null;
           const hint = card.kind === "dispatch_held" ? heldReasonText(card.reason) : null;
-          const key = card.kind === "lead_question" ? `${card.projectId}:${card.sessionId}:${card.kind}` : `${card.projectId}:${card.itemId}:${card.kind}`;
-          return <li key={key}>
-            <button type="button" className="flex min-h-14 w-full items-center gap-3 px-3 py-2 text-left hover:bg-accent" onClick={() => card.kind === "lead_question" ? go({ page: "lead-thread", projectId: card.projectId, threadId: card.threadId }) : go({ page: "item", projectId: card.projectId, itemId: card.itemId })}>
-              <span className="min-w-0 flex-1">
-                <span className="flex min-w-0 items-center gap-2"><Badge tone="warn" className="shrink-0">{label}</Badge><span className="truncate font-medium">{card.title}</span></span>
-                <span className="block truncate text-xs text-muted-foreground">{projectName}</span>
-              </span>
-              <span className="shrink-0 text-xs text-muted-foreground">{relTime(Date.parse(card.since))}</span>
-            </button>
+          return <li key={needsYouCardKey(card)}>
+            <div className="flex items-start gap-1">
+              <button type="button" className="flex min-h-14 min-w-0 flex-1 items-center gap-3 px-3 py-2 text-left hover:bg-accent" onClick={() => card.kind === "lead_question" ? go({ page: "lead-thread", projectId: card.projectId, threadId: card.threadId }) : go({ page: "item", projectId: card.projectId, itemId: card.itemId })}>
+                <span className="min-w-0 flex-1">
+                  <span className="flex min-w-0 items-center gap-2"><Badge tone="warn" className="shrink-0">{label}</Badge><span className="truncate font-medium">{card.title}</span></span>
+                  <span className="block truncate text-xs text-muted-foreground">{projectName}</span>
+                </span>
+                <span className="shrink-0 text-xs text-muted-foreground">{relTime(Date.parse(card.since))}</span>
+              </button>
+              <Button type="button" size="sm" variant="ghost" className="m-1 min-h-9 shrink-0" aria-label={`Dismiss ${card.title}`} onClick={() => dismiss(card)}>Dismiss</Button>
+            </div>
             {card.kind === "sand_grant" && <p className="px-3 pb-2 text-xs text-muted-foreground">Grant Orchestra in Sand under Settings → Services, then resume the session.</p>}
             {hint && <p className="px-3 pb-2 text-xs text-muted-foreground">{hint}</p>}
             {card.kind === "dispatch_held" && card.canSubmitForReview && <div className="flex flex-col items-start gap-2 px-3 pb-3 text-xs">

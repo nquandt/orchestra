@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import type { LeadThread } from "@orchestra/orchestra-contract";
+import type { LeadThread, Project } from "@orchestra/orchestra-contract";
 import type { OrchestraApi } from "../src/api.ts";
 const windowDescriptor = Object.getOwnPropertyDescriptor(globalThis, "window");
 const documentDescriptor = Object.getOwnPropertyDescriptor(globalThis, "document");
@@ -14,7 +14,7 @@ if (windowDescriptor) Object.defineProperty(globalThis, "window", windowDescript
 else Reflect.deleteProperty(globalThis, "window");
 if (documentDescriptor) Object.defineProperty(globalThis, "document", documentDescriptor);
 else Reflect.deleteProperty(globalThis, "document");
-const { LeadDelegations, LeadListLayout, LeadOwnerFilterControl, LeadReadOnlyContent, LeadThreadRows } = leadUi;
+const { LeadDelegations, LeadProjectPage, LeadReadOnlyContent } = leadUi;
 const { OrchestraLeadThreadEntry } = sessionListUi;
 
 const thread: LeadThread = {
@@ -50,25 +50,23 @@ const thread: LeadThread = {
   openRequests: [],
 };
 
-test("Lead list renders thread summaries and keeps its composer fixed below one scroll area", () => {
-  const rows = createElement(LeadThreadRows, {
-    projectId: "project-1",
-    currentUserId: "viewer-2",
-    threads: [thread],
-    previews: new Map([[thread.id, { status: "needs you", line: "The design is ready for review." }]]),
-  });
-  const html = renderToStaticMarkup(createElement(LeadListLayout, {
-    children: rows,
-    composer: createElement("form", { "aria-label": "Start a lead thread" }, createElement("textarea", { "aria-label": "Prompt" })),
+const project: Project = {
+  id: "project-1", name: "Project One", state: "active", version: 1, ownerId: "owner-1",
+  createdAt: "2026-01-01T00:00:00.000Z", updatedAt: "2026-01-01T00:00:00.000Z", archivedAt: null, role: "owner",
+};
+
+
+test("project Chats keeps the composer and points to the single chat list", () => {
+  const html = renderToStaticMarkup(createElement(LeadProjectPage, {
+    api: {} as unknown as OrchestraApi,
+    project,
   }));
-  expect(html).toContain("Ship the dashboard");
-  expect(html).toContain("needs you");
-  expect(html).toContain("The design is ready for review.");
-  expect(html).toContain("Alex Example");
-  expect(html).toContain("overflow-y-auto");
-  expect(html).toContain("overflow-x-hidden");
-  expect(html).toContain("shrink-0 border-t");
-  expect(html.indexOf("overflow-y-auto")).toBeLessThan(html.indexOf("Start a lead thread"));
+  expect(html).toContain("Your chats are in the left list.");
+  expect(html).toContain("Thread title (optional)");
+  expect(html).toContain("Give the lead a goal");
+  expect(html).not.toContain("Lead threads");
+  expect(html).not.toContain("Mine");
+  expect(html).not.toContain("All");
 });
 
 test("proposed child controls precede summaries and only render when auto start is off", () => {
@@ -96,12 +94,6 @@ test("proposed child controls precede summaries and only render when auto start 
   expect(on).not.toContain("Reject");
 });
 
-test("Lead owner filter exposes Mine and All", () => {
-  const html = renderToStaticMarkup(createElement(LeadOwnerFilterControl, { value: "all", onChange: () => {} }));
-  expect(html).toContain("Mine");
-  expect(html).toContain("All");
-  expect(html).toContain('aria-label="Thread owner filter"');
-});
 
 test("other members get an inference notice and sanitized read-only transcript without write controls", () => {
   const html = renderToStaticMarkup(createElement(LeadReadOnlyContent, {
@@ -131,10 +123,28 @@ test("chat list rows open a thread and mark the active thread", () => {
     thread,
     projectName: "Project One",
     active: true,
+    unavailableSessionIds: new Set(),
+    firstMessage: null,
   }));
   expect(html).toContain("Ship the dashboard");
   expect(html).toContain("Project One");
   expect(html).toContain("Needs you");
   expect(html).toContain('href="#/projects/project-1/lead/thread-1"');
   expect(html).toContain('aria-current="page"');
+});
+
+test("legacy generic chat titles use their first message and unavailable rows are not green", () => {
+  const html = renderToStaticMarkup(createElement(OrchestraLeadThreadEntry, {
+    thread: { ...thread, title: "Project lead thread" },
+    projectName: "Project One",
+    active: false,
+    unavailableSessionIds: new Set(["lead-session-1"]),
+    firstMessage: "Rebuild the sidebar\nKeep one chat list.",
+  }));
+  expect(html).toContain("Rebuild the sidebar");
+  expect(html).toContain("Cannot open");
+  expect(html).toContain("This chat cannot be opened");
+  expect(html).toContain("bg-danger");
+  expect(html).not.toContain("bg-emerald-500");
+  expect(html).not.toContain("Project lead thread");
 });

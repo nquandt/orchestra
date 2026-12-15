@@ -4,6 +4,9 @@ Orchestra releases on a tag `v<version>`, the version in the root `package.json`
 
 ## Unreleased
 
+- The chat list opens one New chat composer, uses goal titles, and marks lead sessions the person cannot open.
+- Needs-you cards can be dismissed and hide items that are done or cancelled.
+
 ## 5.9.0
 
 - The web app now centers on Chats and Projects. Work, Chats, and Settings replace the old project tabs; the session and sandbox pages are gone.
