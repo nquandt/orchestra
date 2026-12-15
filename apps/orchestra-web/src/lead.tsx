@@ -15,7 +15,6 @@ import { shouldHandleShortcutInTarget } from "./shortcut-registry.ts";
 import { requestKindText } from "./requests.tsx";
 import { PullRequestList } from "./submission.tsx";
 
-
 function threadStatus(thread: LeadThread, session?: SessionSummary): "needs you" | "running" | "failed" | "ended" {
   if (thread.state === "archived" || session?.status === "archived") return "ended";
   if (session?.status === "failed") return "failed";
@@ -31,7 +30,6 @@ function waitingForAnswer(thread: LeadThread): boolean {
   return thread.openRequests.length > 0 || thread.children.some((child) => child.openRequests.length > 0);
 }
 
-
 export function LeadListLayout({ children, composer }: { children: ReactNode; composer: ReactNode }) {
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-x-hidden">
@@ -41,13 +39,11 @@ export function LeadListLayout({ children, composer }: { children: ReactNode; co
   );
 }
 
-
 export function defaultNewChatProjectId(projects: readonly Project[], preferredProjectId?: string): string {
   const writable = projects.filter((project) => project.state === "active" && allows(project.role, "write"));
   if (preferredProjectId && writable.some((project) => project.id === preferredProjectId)) return preferredProjectId;
   return writable.find((project) => project.kind === "workspace")?.id ?? (writable.length === 1 ? writable[0]!.id : "");
 }
-
 
 function LeadComposer({ api, project, currentUserId, focusComposerRequest, onComposerFocusHandled }: {
   api: OrchestraApi;
@@ -125,7 +121,6 @@ export function LeadNewChatPage({ api, projects, projectsError, personId, prefer
       : defaultNewChatProjectId(projects, preferredProjectId));
   }, [preferredProjectId, projects]);
   const selectedProject = writableProjects.find((project) => project.id === selectedProjectId) ?? null;
-
 
   return (
     <div className="flex h-full min-h-0 flex-col gap-4 overflow-y-auto p-4 sm:px-6">
@@ -575,7 +570,6 @@ export function LeadThreadPage({ api, projectId, threadId }: { api: OrchestraApi
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [canChangeVisibility, changeVisibility]);
 
-
   const back = <a href={`#/projects/${encodeURIComponent(projectId)}/chats`} aria-label="Back to chats" className="flex size-10 items-center justify-center rounded-md hover:bg-accent"><ArrowLeft className="size-5" /></a>;
   if (loading && !data) return <div className="flex h-full min-h-0 flex-col"><PageHeader title="Lead thread" back={back} /><LoadingState label="Loading lead thread…" className="m-4" /></div>;
   if (error || !data) return <div className="flex h-full min-h-0 flex-col"><PageHeader title="Lead thread" back={back} /><ErrorState className="m-4">{error ?? "Lead thread not found."}</ErrorState></div>;
@@ -639,7 +633,6 @@ export function LeadThreadPage({ api, projectId, threadId }: { api: OrchestraApi
     </div>
   );
 }
-
 
 function LeadChat({ api, snapshot, onResync, beforeTranscript }: {
   api: OrchestraApi;

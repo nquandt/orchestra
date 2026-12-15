@@ -108,7 +108,6 @@ export function Sidebar({
   const currentProject = currentProjectId ? activeProjects.find((project) => project.id === currentProjectId) : undefined;
   const chatProjectNames = new Map(activeProjects.map((project) => [project.id, project.kind === "workspace" ? "Workspace" : project.name]));
 
-
   return (
     <div className="flex h-full min-h-0 flex-col bg-background">
       <header className={`relative flex h-12 shrink-0 items-center border-b border-border ${collapsed ? "justify-center px-1" : "gap-2 px-3"}`}>
@@ -176,7 +175,6 @@ export function Sidebar({
             </section>,
           ];
         })}
-
 
         <section aria-labelledby="sidebar-projects-title">
           <div id="sidebar-projects-title" className={`mb-1 flex min-h-8 items-center gap-2 rounded-md px-2 text-xs font-semibold tracking-wide text-muted-foreground uppercase ${collapsed ? "justify-center px-1" : ""}`}>

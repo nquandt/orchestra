@@ -29,7 +29,6 @@ import {
   type LeadTranscript,
 } from "@orchestra/orchestra-contract";
 
-
 const DEFAULT_LIMITS = { maxLivePerThread: 3, maxLive: 5, dailyLimit: 20 } as const;
 const LIVE = "('approved', 'running')";
 const TERMINAL_PROMPTS: Record<string, true> = {
@@ -367,7 +366,6 @@ export class LeadStore {
     return this.getThread(caller, threadId);
   }
 
-
   async archiveThread(caller: Caller, threadId: string): Promise<LeadThreadView> {
     if (!this.sand) throw new OrchestraError("unavailable", "Project leads require a configured Sand connection");
     const selected = await this.db.tx(async (tx) => {
@@ -620,7 +618,6 @@ export class LeadStore {
       return delegationView((await tx.get<DelegationRow>("SELECT * FROM lead_delegations WHERE id = ?", delegation.id))!);
     });
   }
-
 
   consume(event: ServiceEvent): Promise<boolean> {
     return this.consumeEvent(event);
