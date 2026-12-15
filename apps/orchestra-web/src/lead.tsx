@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, type FormEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { allows, type Project } from "@orchestra/orchestra-contract";
 import { ArrowLeft } from "lucide-react";
 import type { ModelChoice, SessionSnapshot, SessionSummary } from "@orchestra/client-core/types.ts";
@@ -107,7 +107,12 @@ export function LeadThreadRows({ projectId, threads, previews, currentUserId }: 
   );
 }
 
-export function LeadProjectPage({ api, project }: { api: OrchestraApi; project: Project }) {
+export function LeadProjectPage({ api, project, focusComposerRequest = null, onComposerFocusHandled }: {
+  api: OrchestraApi;
+  project: Project;
+  focusComposerRequest?: number | null;
+  onComposerFocusHandled?: (request: number) => void;
+}) {
   const [lead, setLead] = useState<Lead | null>(null);
   const [threads, setThreads] = useState<LeadThread[] | null>(null);
   const [currentUserId, setCurrentUserId] = useState<string | null>(null);
@@ -124,6 +129,12 @@ export function LeadProjectPage({ api, project }: { api: OrchestraApi; project: 
   const [creating, setCreating] = useState(false);
   const [createError, setCreateError] = useState<string | null>(null);
   const writable = project.state === "active" && allows(project.role, "write") && currentUserId !== null;
+  const promptRef = useRef<HTMLTextAreaElement>(null);
+  useEffect(() => {
+    if (focusComposerRequest === null || !promptRef.current) return;
+    promptRef.current.focus();
+    onComposerFocusHandled?.(focusComposerRequest);
+  }, [focusComposerRequest, onComposerFocusHandled]);
 
   const reload = useCallback(async () => {
     setLoading(true);
@@ -235,7 +246,7 @@ export function LeadProjectPage({ api, project }: { api: OrchestraApi; project: 
         placeholder="Thread title (optional)" className="min-h-9 min-w-0 rounded-md border border-input bg-background px-3 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring" />
       <div className="flex min-w-0 items-end gap-2">
         <label className="sr-only" htmlFor="lead-prompt">What should the lead work on?</label>
-        <textarea id="lead-prompt" value={prompt} onChange={(event) => setPrompt(event.target.value)} maxLength={16 * 1024} rows={2}
+        <textarea ref={promptRef} id="lead-prompt" value={prompt} onChange={(event) => setPrompt(event.target.value)} maxLength={16 * 1024} rows={2}
           disabled={!writable || creating} placeholder="Give the lead a goal…" className="min-h-11 min-w-0 flex-1 resize-y rounded-md border border-input bg-background px-3 py-2 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring" />
         <Button type="submit" variant="default" size="lg" disabled={!writable || creating || !prompt.trim()}>{creating ? "Starting…" : "Start"}</Button>
       </div>

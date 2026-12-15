@@ -107,7 +107,13 @@ export function ProjectsPage({ api }: { api: OrchestraApi }) {
   );
 }
 
-export function ProjectPage({ api, id, tab = "work" }: { api: OrchestraApi; id: string; tab?: ProjectTabId }) {
+export function ProjectPage({ api, id, tab = "work", focusComposerRequest = null, onComposerFocusHandled }: {
+  api: OrchestraApi;
+  id: string;
+  tab?: ProjectTabId;
+  focusComposerRequest?: number | null;
+  onComposerFocusHandled?: (request: number) => void;
+}) {
   const loadProject = useCallback(() => api.project(id), [api, id]);
   const loadMembers = useCallback(() => api.members(id), [api, id]);
   const project = useLoad(loadProject);
@@ -138,7 +144,7 @@ export function ProjectPage({ api, id, tab = "work" }: { api: OrchestraApi; id: 
   const owner = allows(p.role, "admin");
   const open = p.state === "active";
   const content = {
-    chats: <LeadProjectPage api={api} project={p} />,
+    chats: <LeadProjectPage api={api} project={p} focusComposerRequest={focusComposerRequest} onComposerFocusHandled={onComposerFocusHandled} />,
     work: <WorkBoard api={api} project={p} />,
     settings: (
       <div className="flex flex-col gap-6">

@@ -2,62 +2,68 @@ import { useEffect, useState, type ReactNode } from "react";
 import { allows, type LeadThread, type Project } from "@orchestra/orchestra-contract";
 import { EmptyState, ErrorState, LoadingState } from "@orchestra/ui-session/components/app-state.tsx";
 import { Button } from "@orchestra/ui-session/components/ui/button.tsx";
+import { relTime } from "@orchestra/ui-session/lib/utils.ts";
 import type { OrchestraApi } from "./api.ts";
-import { go } from "./route.ts";
+import { leadThreadStatus, orderLeadThreads, type LeadThreadStatus } from "./session-list-model.ts";
 
-function threadNeedsYou(thread: LeadThread): boolean {
-  return thread.openRequests.length > 0 || thread.children.some((child) => child.state === "proposed" || child.openRequests.length > 0);
-}
+const STATUS_DOT: Record<LeadThreadStatus, string> = {
+  "Needs you": "bg-amber-500",
+  Failed: "bg-danger",
+  Running: "bg-emerald-500",
+  Idle: "bg-muted-foreground",
+};
 
-export function OrchestraProjectLeadEntry({ project, threads, active, currentUserId }: { project: Pick<Project, "id" | "name">; threads: readonly LeadThread[]; active: boolean; currentUserId: string | null }) {
-  const owned = threads.filter((thread) => thread.ownerUserId === currentUserId);
-  const needsYou = owned.filter(threadNeedsYou).length;
-  const failed = owned.some((thread) => thread.children.some((child) => child.state === "failed"));
-  const running = owned.some((thread) => thread.state === "open" || thread.state === "starting");
-  const status = needsYou > 0 ? "Needs you" : failed ? "Failed" : running ? "Running" : "Idle";
-  const dot = needsYou > 0 ? "bg-amber-500" : failed ? "bg-danger" : running ? "bg-emerald-500" : "bg-muted-foreground";
+export function OrchestraLeadThreadEntry({ thread, projectName, active }: { thread: LeadThread; projectName: string; active: boolean }) {
+  const status = leadThreadStatus(thread);
+  const timestamp = Date.parse(thread.lastActivityAt);
+  const activityTime = Number.isFinite(timestamp) ? relTime(timestamp) : thread.lastActivityAt;
   return (
-    <a href={`#/projects/${encodeURIComponent(project.id)}/chats`} aria-current={active ? "page" : undefined}
-      aria-label={`${project.name} Chats, ${needsYou} need you`} className={`flex min-h-10 items-center gap-2 rounded-lg px-2.5 py-2 text-[13px] hover:bg-accent ${active ? "bg-accent font-medium" : ""}`}>
-      <span className={`size-2 shrink-0 rounded-full ${dot}`} aria-label={status} title={status} />
-      <span className="min-w-0 flex-1 truncate">{project.name} · Chats</span>
-      <span className="shrink-0 text-[11px] text-muted-foreground">{threads.length} · {needsYou} need you</span>
-    </a>
+    <li className="min-w-0">
+      <a href={`#/projects/${encodeURIComponent(thread.projectId)}/lead/${encodeURIComponent(thread.id)}`}
+        aria-current={active ? "page" : undefined}
+        className={`block min-w-0 rounded-lg px-2.5 py-2 hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${active ? "bg-accent" : ""}`}>
+        <div className="flex min-w-0 items-center gap-2">
+          <span aria-label={status} title={status} className={`size-2 shrink-0 rounded-full ${STATUS_DOT[status]}`} />
+          <span className="min-w-0 flex-1 truncate text-sm font-medium">{thread.title}</span>
+          <time className="shrink-0 text-[11px] text-muted-foreground" dateTime={thread.lastActivityAt}>{activityTime}</time>
+        </div>
+        <p className="mt-1 truncate pl-4 text-[11px] text-muted-foreground">{projectName}</p>
+      </a>
+    </li>
   );
 }
 
-export function OrchestraSessionList({ api, projects, wide, mobileBrand, activeLeadProjectId }: {
+export function OrchestraSessionList({ api, projects, wide, mobileBrand, activeLeadProjectId, activeLeadThreadId, onNewChat }: {
   api: OrchestraApi;
   projects: Project[] | null;
   wide: boolean;
   mobileBrand?: ReactNode;
   activeLeadProjectId?: string;
+  activeLeadThreadId?: string;
+  onNewChat: (projectId: string) => void;
 }) {
-  const [currentUserId, setCurrentUserId] = useState<string | null>(null);
   const [leadThreads, setLeadThreads] = useState<Map<string, LeadThread[]>>(new Map());
+  const [loaded, setLoaded] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [choosingProject, setChoosingProject] = useState(false);
 
   useEffect(() => {
     let live = true;
     if (!projects) return () => { live = false; };
+    const activeProjects = projects.filter((project) => project.state === "active");
+    setLoaded(false);
     const load = async () => {
-      try {
-        const [me, entries] = await Promise.all([
-          api.me(),
-          Promise.all(projects.filter((project) => project.state === "active").map(async (project): Promise<[string, LeadThread[]]> => {
-            try { return [project.id, await api.leadThreads(project.id, "all")]; }
-            catch { return [project.id, []]; }
-          })),
-        ]);
-        if (live) {
-          setCurrentUserId(me.id);
-          setLeadThreads(new Map(entries));
-          setLoadError(null);
+      const results = await Promise.all(activeProjects.map(async (project) => {
+        try {
+          return { projectId: project.id, threads: await api.leadThreads(project.id, "me"), failed: false };
+        } catch {
+          return { projectId: project.id, threads: [], failed: true };
         }
-      } catch {
-        if (live) setLoadError("The chat list did not load.");
-      }
+      }));
+      if (!live) return;
+      setLeadThreads(new Map(results.map(({ projectId, threads }) => [projectId, threads])));
+      setLoadError(results.some(({ failed }) => failed) ? "The chat list did not load." : null);
+      setLoaded(true);
     };
     void load();
     const timer = setInterval(() => void load(), 30_000);
@@ -66,20 +72,12 @@ export function OrchestraSessionList({ api, projects, wide, mobileBrand, activeL
 
   const activeProjects = projects?.filter((project) => project.state === "active") ?? [];
   const writableProjects = activeProjects.filter((project) => allows(project.role, "write"));
-  const orderedProjects = [...activeProjects].sort((a, b) => {
-    const aThreads = leadThreads.get(a.id) ?? [];
-    const bThreads = leadThreads.get(b.id) ?? [];
-    const aWaiting = aThreads.some((thread) => thread.ownerUserId === currentUserId && threadNeedsYou(thread));
-    const bWaiting = bThreads.some((thread) => thread.ownerUserId === currentUserId && threadNeedsYou(thread));
-    if (aWaiting !== bWaiting) return aWaiting ? -1 : 1;
-    const aLast = Math.max(0, ...aThreads.map((thread) => Date.parse(thread.lastActivityAt)));
-    const bLast = Math.max(0, ...bThreads.map((thread) => Date.parse(thread.lastActivityAt)));
-    return bLast - aLast || a.name.localeCompare(b.name);
-  });
+  const projectById = new Map(activeProjects.map((project) => [project.id, project]));
+  const orderedThreads = orderLeadThreads(activeProjects.flatMap((project) => leadThreads.get(project.id) ?? []));
 
   const newChat = () => {
     if (writableProjects.length === 1) {
-      go({ page: "project", id: writableProjects[0]!.id, tab: "chats" });
+      onNewChat(writableProjects[0]!.id);
     } else if (writableProjects.length > 1) {
       setChoosingProject((open) => !open);
     }
@@ -97,7 +95,7 @@ export function OrchestraSessionList({ api, projects, wide, mobileBrand, activeL
           <p className="px-2 text-xs text-muted-foreground">Choose a project</p>
           {writableProjects.map((project) => (
             <button key={project.id} type="button" className="flex min-h-10 w-full items-center rounded-md px-2 text-left text-sm hover:bg-accent"
-              onClick={() => { setChoosingProject(false); go({ page: "project", id: project.id, tab: "chats" }); }}>{project.name}</button>
+              onClick={() => { setChoosingProject(false); onNewChat(project.id); }}>{project.name}</button>
           ))}
         </div>
       )}
@@ -105,10 +103,17 @@ export function OrchestraSessionList({ api, projects, wide, mobileBrand, activeL
         {loadError && <ErrorState>{loadError}</ErrorState>}
         {!projects && !loadError && <LoadingState label="Loading projects…" />}
         {projects && activeProjects.length === 0 && <EmptyState>No active projects yet.</EmptyState>}
-        {projects && activeProjects.length > 0 && orderedProjects.map((project) => (
-          <OrchestraProjectLeadEntry key={project.id} project={project} threads={leadThreads.get(project.id) ?? []}
-            active={project.id === activeLeadProjectId} currentUserId={currentUserId} />
-        ))}
+        {projects && activeProjects.length > 0 && !loaded && !loadError && orderedThreads.length === 0 && <LoadingState label="Loading chats…" />}
+        {projects && activeProjects.length > 0 && loaded && orderedThreads.length === 0 && !loadError && <EmptyState>No chats yet.</EmptyState>}
+        {orderedThreads.length > 0 && (
+          <ul className="space-y-1">
+            {orderedThreads.map((thread) => (
+              <OrchestraLeadThreadEntry key={thread.id} thread={thread}
+                projectName={projectById.get(thread.projectId)?.name ?? thread.projectId}
+                active={thread.projectId === activeLeadProjectId && thread.id === activeLeadThreadId} />
+            ))}
+          </ul>
+        )}
       </div>
     </div>
   );

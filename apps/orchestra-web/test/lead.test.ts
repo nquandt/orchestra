@@ -15,7 +15,7 @@ else Reflect.deleteProperty(globalThis, "window");
 if (documentDescriptor) Object.defineProperty(globalThis, "document", documentDescriptor);
 else Reflect.deleteProperty(globalThis, "document");
 const { LeadDelegations, LeadListLayout, LeadOwnerFilterControl, LeadReadOnlyContent, LeadThreadRows } = leadUi;
-const { OrchestraProjectLeadEntry } = sessionListUi;
+const { OrchestraLeadThreadEntry } = sessionListUi;
 
 const thread: LeadThread = {
   id: "thread-1",
@@ -126,15 +126,15 @@ test("other members get an inference notice and sanitized read-only transcript w
   expect(html).not.toContain("Open session");
 });
 
-test("project Chats entry shows the current owner's attention count", () => {
-  const html = renderToStaticMarkup(createElement(OrchestraProjectLeadEntry, {
-    project: { id: "project-1", name: "Project One" },
-    threads: [thread, { ...thread, id: "thread-other", ownerUserId: "owner-2", ownerName: "Other Owner" }],
+test("chat list rows open a thread and mark the active thread", () => {
+  const html = renderToStaticMarkup(createElement(OrchestraLeadThreadEntry, {
+    thread,
+    projectName: "Project One",
     active: true,
-    currentUserId: "owner-1",
   }));
-  expect(html).toContain("Project One · Chats");
-  expect(html).toContain("1 need you");
-  expect(html).toContain('aria-label="Project One Chats, 1 need you"');
+  expect(html).toContain("Ship the dashboard");
+  expect(html).toContain("Project One");
+  expect(html).toContain("Needs you");
+  expect(html).toContain('href="#/projects/project-1/lead/thread-1"');
   expect(html).toContain('aria-current="page"');
 });

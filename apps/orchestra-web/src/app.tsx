@@ -55,7 +55,7 @@ export function App() {
   );
 }
 
-function Pages({ api, route, me, onSignOut, projects, projectsError, wide }: {
+function Pages({ api, route, me, onSignOut, projects, projectsError, wide, onNewChat, focusComposerRequest, onComposerFocusHandled }: {
   api: OrchestraApi;
   route: Route;
   me: Me;
@@ -63,15 +63,19 @@ function Pages({ api, route, me, onSignOut, projects, projectsError, wide }: {
   projects: Project[] | null;
   projectsError: string | null;
   wide: boolean;
+  onNewChat: (projectId: string) => void;
+  focusComposerRequest: number | null;
+  onComposerFocusHandled: (request: number) => void;
 }) {
   if (route.page === "settings") return <SettingsPage api={api} me={me} onSignOut={onSignOut} />;
   if (route.page === "home") return wide
     ? <div className="scrollbar-thin h-full min-h-0 overflow-y-auto overscroll-contain"><HomePage api={api} projects={projects} projectsError={projectsError} /></div>
-    : <OrchestraSessionList api={api} projects={projects} wide={false} mobileBrand={<Mark className="size-7" />} />;
+    : <OrchestraSessionList api={api} projects={projects} wide={false} mobileBrand={<Mark className="size-7" />} onNewChat={onNewChat} />;
   if (route.page === "lead-thread") return <LeadThreadPage key={`${route.projectId}:${route.threadId}`} api={api} projectId={route.projectId} threadId={route.threadId} />;
   if (route.page === "item") return <ItemPage key={`${route.projectId}:${route.itemId}`} api={api} projectId={route.projectId} itemId={route.itemId} />;
   if (route.page === "session") return <ProjectSessionPage key={`${route.projectId}:${route.sessionId}`} api={api} projectId={route.projectId} sessionId={route.sessionId} />;
-  if (route.page === "project") return <ProjectPage key={route.id} api={api} id={route.id} tab={route.tab} />;
+  if (route.page === "project") return <ProjectPage key={route.id} api={api} id={route.id} tab={route.tab}
+    focusComposerRequest={route.tab === "chats" ? focusComposerRequest : null} onComposerFocusHandled={onComposerFocusHandled} />;
   return <ProjectsPage api={api} />;
 }
 
@@ -115,6 +119,14 @@ function SignIn({ auth, onSignedIn }: { auth: Auth; onSignedIn: () => void }) {
 
 function Shell({ api, me, onSignOut }: { api: OrchestraApi; me: Me; onSignOut: () => void }) {
   const route = useRoute();
+  const [composerFocus, setComposerFocus] = useState<{ projectId: string; request: number } | null>(null);
+  const openNewChat = useCallback((projectId: string) => {
+    setComposerFocus((current) => ({ projectId, request: (current?.request ?? 0) + 1 }));
+    go({ page: "project", id: projectId, tab: "chats" });
+  }, []);
+  const onComposerFocusHandled = useCallback((request: number) => {
+    setComposerFocus((current) => current?.request === request ? null : current);
+  }, []);
   const wide = useAppWide();
   const loadProjects = useCallback(() => api.projects("active"), [api]);
   const { value: projects, error: projectsError, reload: reloadProjects } = useLoad(loadProjects);
@@ -128,9 +140,13 @@ function Shell({ api, me, onSignOut }: { api: OrchestraApi; me: Me; onSignOut: (
     active,
     content: <a href={href} title={label} aria-label={label} className="flex size-full items-center justify-center rounded-md hover:bg-accent hover:text-foreground"><Icon /></a>,
   }));
-  const activeLeadProjectId = route.page === "lead-thread" ? route.projectId : route.page === "project" && route.tab === "chats" ? route.id : undefined;
+  const activeLeadProjectId = route.page === "lead-thread" ? route.projectId : undefined;
+  const activeLeadThreadId = route.page === "lead-thread" ? route.threadId : undefined;
+  const focusComposerRequest = route.page === "project" && route.tab === "chats" && composerFocus?.projectId === route.id
+    ? composerFocus.request
+    : null;
   const sidebar = wide && sidebarFor(route) === "chats"
-    ? <OrchestraSessionList api={api} projects={projects} wide activeLeadProjectId={activeLeadProjectId} />
+    ? <OrchestraSessionList api={api} projects={projects} wide activeLeadProjectId={activeLeadProjectId} activeLeadThreadId={activeLeadThreadId} onNewChat={openNewChat} />
     : null;
   const immersive = route.page === "home" || route.page === "session" || route.page === "settings" || route.page === "lead-thread" || (route.page === "project" && route.tab === "chats");
 
@@ -147,9 +163,11 @@ function Shell({ api, me, onSignOut }: { api: OrchestraApi; me: Me; onSignOut: (
         baseUrl={import.meta.env.BASE_URL}
       >
         {immersive
-          ? <Pages api={api} route={route} me={me} onSignOut={onSignOut} projects={projects} projectsError={projectsError} wide={wide} />
+          ? <Pages api={api} route={route} me={me} onSignOut={onSignOut} projects={projects} projectsError={projectsError} wide={wide}
+              onNewChat={openNewChat} focusComposerRequest={focusComposerRequest} onComposerFocusHandled={onComposerFocusHandled} />
           : <div className="mx-auto h-full w-full max-w-3xl overflow-y-auto overscroll-contain px-4 pt-6 pb-6">
-              <Pages api={api} route={route} me={me} onSignOut={onSignOut} projects={projects} projectsError={projectsError} wide={wide} />
+              <Pages api={api} route={route} me={me} onSignOut={onSignOut} projects={projects} projectsError={projectsError} wide={wide}
+                onNewChat={openNewChat} focusComposerRequest={focusComposerRequest} onComposerFocusHandled={onComposerFocusHandled} />
             </div>}
       </AppFrame>
     </SandUiProvider>
