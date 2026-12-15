@@ -14,8 +14,10 @@ if (windowDescriptor) Object.defineProperty(globalThis, "window", windowDescript
 else Reflect.deleteProperty(globalThis, "window");
 if (documentDescriptor) Object.defineProperty(globalThis, "document", documentDescriptor);
 else Reflect.deleteProperty(globalThis, "document");
-const { LeadDelegations, LeadProjectPage, LeadReadOnlyContent } = leadUi;
+const { defaultNewChatProjectId, LeadDelegations, LeadProjectPage, LeadReadOnlyContent } = leadUi;
 const { OrchestraLeadThreadEntry } = sessionListUi;
+
+
 
 const thread: LeadThread = {
   id: "thread-1",
@@ -51,9 +53,17 @@ const thread: LeadThread = {
 };
 
 const project: Project = {
-  id: "project-1", name: "Project One", state: "active", version: 1, ownerId: "owner-1",
+  id: "project-1", name: "Project One", kind: "project", state: "active", version: 1, ownerId: "owner-1",
   createdAt: "2026-01-01T00:00:00.000Z", updatedAt: "2026-01-01T00:00:00.000Z", archivedAt: null, role: "owner",
 };
+const workspace: Project = { ...project, id: "workspace-1", name: "Workspace", kind: "workspace" };
+
+test("New chat defaults to Workspace unless the route names a writable project", () => {
+  expect(defaultNewChatProjectId([project, workspace])).toBe(workspace.id);
+  expect(defaultNewChatProjectId([workspace, project], project.id)).toBe(project.id);
+  expect(defaultNewChatProjectId([project, { ...workspace, role: "viewer" }])).toBe(project.id);
+  expect(defaultNewChatProjectId([workspace], "missing")).toBe(workspace.id);
+});
 
 
 test("project Chats keeps the composer and points to the single chat list", () => {

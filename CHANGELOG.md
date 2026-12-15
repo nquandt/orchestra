@@ -5,6 +5,7 @@ Orchestra releases on a tag `v<version>`, the version in the root `package.json`
 ## Unreleased
 
 - Web: the shell adds a per-person sidebar, account menu, command menu, and keyboard shortcuts.
+- Each person gets a Workspace at first sign-in. It appears first in the project sidebar and is the default for New chat.
 
 ## 5.10.1
 

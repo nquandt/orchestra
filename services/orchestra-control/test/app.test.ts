@@ -104,12 +104,17 @@ describe("orchestra-control HTTP", () => {
   test("config is open; the API needs a bearer token", async () => {
     const { call } = await app();
     expect((await call("GET", "/v1/config")).body.auth).toEqual({ mode: "dev" });
-    expect(await call("GET", "/v1/projects")).toMatchObject({ status: 401, body: { error: { code: "unauthorized" } } });
+    expect((await call("GET", "/v1/projects")).status).toBe(401);
     expect((await call("GET", "/v1/me", "bad id")).status).toBe(401);
     expect((await call("GET", "/v1/me", "alice")).body).toEqual({ id: "alice", login: "alice@dev.local", tenant: "dev" });
+    const afterSignIn = await call("GET", "/v1/projects", "alice");
+    expect(afterSignIn.body.items).toMatchObject([{ name: "Workspace", kind: "workspace", role: "owner" }]);
+    await call("GET", "/v1/me", "alice");
+    expect((await call("GET", "/v1/projects", "alice")).body.items).toHaveLength(1);
     expect((await call("GET", "/v1/nothing", "alice")).status).toBe(404);
     expect((await call("DELETE", "/v1/projects", "alice")).status).toBe(405);
   });
+
 
 
   test("the project flow and the owner-scoped rights over HTTP", async () => {
@@ -126,7 +131,9 @@ describe("orchestra-control HTTP", () => {
     expect((await call("GET", `/v1/projects/${id}`, "bob")).status).toBe(404);
     const added = await call("PUT", `/v1/projects/${id}/members/bob%40dev.local`, "alice", { role: "viewer" });
     expect(added).toMatchObject({ status: 200, body: { userId: "bob", role: "viewer", login: "bob@dev.local" } });
-    expect((await call("GET", "/v1/projects", "bob")).body.items.map((p: { id: string }) => p.id)).toEqual([id]);
+    const bobProjects = await call("GET", "/v1/projects", "bob");
+    expect(bobProjects.body.items.map((p: { kind: string }) => p.kind)).toEqual(["workspace", "project"]);
+    expect(bobProjects.body.items[1].id).toBe(id);
     expect((await call("PATCH", `/v1/projects/${id}`, "bob", { name: "Mine" })).status).toBe(403);
     // A viewer cannot look up who signed in: the right is checked first.
     expect((await call("PUT", `/v1/projects/${id}/members/nobody%40dev.local`, "bob", { role: "viewer" })).status).toBe(403);

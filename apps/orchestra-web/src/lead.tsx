@@ -41,16 +41,12 @@ export function LeadListLayout({ children, composer }: { children: ReactNode; co
 }
 
 
-const LAST_LEAD_PROJECT_PREFIX = "orchestra.last-lead-project.";
-
-function lastLeadProject(personId: string): string | null {
-  try { return window.localStorage.getItem(`${LAST_LEAD_PROJECT_PREFIX}${personId}`); } catch { return null; }
+export function defaultNewChatProjectId(projects: readonly Project[], preferredProjectId?: string): string {
+  const writable = projects.filter((project) => project.state === "active" && allows(project.role, "write"));
+  if (preferredProjectId && writable.some((project) => project.id === preferredProjectId)) return preferredProjectId;
+  return writable.find((project) => project.kind === "workspace")?.id ?? (writable.length === 1 ? writable[0]!.id : "");
 }
 
-function rememberLeadProject(personId: string | null, projectId: string) {
-  if (!personId) return;
-  try { window.localStorage.setItem(`${LAST_LEAD_PROJECT_PREFIX}${personId}`, projectId); } catch { /* Storage can be disabled. */ }
-}
 
 function LeadComposer({ api, project, currentUserId, focusComposerRequest, onComposerFocusHandled }: {
   api: OrchestraApi;
@@ -83,7 +79,6 @@ function LeadComposer({ api, project, currentUserId, focusComposerRequest, onCom
         title: title.trim() || leadThreadTitleFromGoal(prompt),
         prompt: prompt.trim(),
       });
-      rememberLeadProject(currentUserId, project.id);
       location.hash = `#/projects/${encodeURIComponent(project.id)}/lead/${encodeURIComponent(thread.id)}`;
     } catch (failure) {
       setCreateError(describe(failure));
@@ -124,16 +119,12 @@ export function LeadNewChatPage({ api, projects, projectsError, personId, prefer
   const writableProjects = projects?.filter((project) => project.state === "active" && allows(project.role, "write")) ?? [];
   useEffect(() => {
     if (!projects) return;
-    setSelectedProjectId((current) => {
-      if (writableProjects.some((project) => project.id === current)) return current;
-      if (preferredProjectId && writableProjects.some((project) => project.id === preferredProjectId)) return preferredProjectId;
-      const lastUsed = lastLeadProject(personId);
-      if (lastUsed && writableProjects.some((project) => project.id === lastUsed)) return lastUsed;
-      return writableProjects.length === 1 ? writableProjects[0]!.id : "";
-    });
-  }, [personId, preferredProjectId, projects]);
-  useEffect(() => { if (selectedProjectId) rememberLeadProject(personId, selectedProjectId); }, [personId, selectedProjectId]);
+    setSelectedProjectId((current) => writableProjects.some((project) => project.id === current)
+      ? current
+      : defaultNewChatProjectId(projects, preferredProjectId));
+  }, [preferredProjectId, projects]);
   const selectedProject = writableProjects.find((project) => project.id === selectedProjectId) ?? null;
+
 
   return (
     <div className="flex h-full min-h-0 flex-col gap-4 overflow-y-auto p-4 sm:px-6">
@@ -148,7 +139,7 @@ export function LeadNewChatPage({ api, projects, projectsError, personId, prefer
           }}
           className="min-h-10 rounded-md border border-input bg-background px-3 text-sm font-normal outline-none focus-visible:ring-2 focus-visible:ring-ring">
           <option value="" disabled>{projects ? "Choose a project" : "Loading projects…"}</option>
-          {writableProjects.map((project) => <option key={project.id} value={project.id}>{project.name}</option>)}
+          {writableProjects.map((project) => <option key={project.id} value={project.id}>{project.kind === "workspace" ? "Workspace" : project.name}</option>)}
         </select>
       </label>
       {!projects && !projectsError && <LoadingState label="Loading projects…" />}
@@ -193,9 +184,6 @@ export function LeadProjectPage({ api, project, focusComposerRequest = null, onC
   }, [api, project.id]);
 
   useEffect(() => { void reload(); }, [reload]);
-  useEffect(() => {
-    if (currentUserId && project.state === "active" && allows(project.role, "write")) rememberLeadProject(currentUserId, project.id);
-  }, [currentUserId, project.id, project.role, project.state]);
   useEffect(() => {
     let live = true;
     void Promise.resolve().then(() => api.sandModels("omp")).then((result) => { if (live) { setModels(result.models); setModelError(null); } }, (failure) => {

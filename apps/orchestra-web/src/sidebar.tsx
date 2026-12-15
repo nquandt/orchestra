@@ -102,10 +102,12 @@ export function Sidebar({
   onCloseMobile: () => void;
 }) {
   const accountName = me.login ?? "Account";
-  const activeProjects = projects?.filter((project) => project.state === "active") ?? [];
+  const activeProjects = projects?.filter((project) => project.state === "active")
+    .sort((a, b) => Number(a.kind !== "workspace") - Number(b.kind !== "workspace")) ?? [];
   const writableProjects = activeProjects.filter((project) => allows(project.role, "write"));
   const currentProject = currentProjectId ? activeProjects.find((project) => project.id === currentProjectId) : undefined;
-  const chatProjectNames = new Map(activeProjects.map((project) => [project.id, project.name]));
+  const chatProjectNames = new Map(activeProjects.map((project) => [project.id, project.kind === "workspace" ? "Workspace" : project.name]));
+
 
   return (
     <div className="flex h-full min-h-0 flex-col bg-background">
@@ -161,23 +163,27 @@ export function Sidebar({
           {projects && activeProjects.length === 0 && <p className={`px-2 py-2 text-xs text-muted-foreground ${collapsed ? "sr-only" : ""}`}>No active projects.</p>}
           <ul className="space-y-0.5">
             {activeProjects.map((project, index) => {
+              const label = project.kind === "workspace" ? "Workspace" : project.name;
+
               const isCurrent = (route.page === "project" && route.id === project.id && route.tab !== "settings")
                 || ((route.page === "item" || route.page === "session" || route.page === "lead-thread") && route.projectId === project.id);
               return <li key={project.id} className="group relative flex min-w-0 items-center rounded-md hover:bg-accent">
-                <a ref={index === 0 ? firstProjectRef : undefined} href={`#/projects/${encodeURIComponent(project.id)}/work`} onClick={onCloseMobile} title={project.name} aria-current={isCurrent ? "page" : undefined}
+                <a ref={index === 0 ? firstProjectRef : undefined} href={`#/projects/${encodeURIComponent(project.id)}/work`} onClick={onCloseMobile} title={label} aria-current={isCurrent ? "page" : undefined}
+
                   className={`flex min-h-9 min-w-0 flex-1 items-center gap-2 rounded-md px-2 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${isCurrent ? "bg-accent font-medium" : ""} ${collapsed ? "justify-center px-1" : "pr-9"}`}>
-                  <span className="flex size-5 shrink-0 items-center justify-center rounded bg-muted text-[10px] font-semibold text-muted-foreground">{project.name.trim().slice(0, 1).toUpperCase() || "P"}</span>
-                  <span className={collapsed ? "sr-only" : "min-w-0 flex-1 truncate"}>{project.name}</span>
+                  <span className="flex size-5 shrink-0 items-center justify-center rounded bg-muted text-[10px] font-semibold text-muted-foreground">{label.trim().slice(0, 1).toUpperCase() || "P"}</span>
+                  <span className={collapsed ? "sr-only" : "min-w-0 flex-1 truncate"}>{label}</span>
+
                   {!collapsed && <span className="shrink-0 text-[10px] text-muted-foreground">{chats.runningSessionCounts.get(project.id) ?? 0} running</span>}
                 </a>
-                <a href={`#/projects/${encodeURIComponent(project.id)}/settings`} aria-label={`${project.name} settings`} title={`${project.name} settings`} onClick={onCloseMobile}
+                <a href={`#/projects/${encodeURIComponent(project.id)}/settings`} aria-label={`${label} settings`} title={`${label} settings`} onClick={onCloseMobile}
                   className={`absolute right-1 rounded p-1.5 text-muted-foreground hover:bg-background hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring md:opacity-0 md:group-hover:opacity-100 md:group-focus-within:opacity-100 ${collapsed ? "hidden" : ""}`}>
                   <Settings className="size-3.5" />
                 </a>
               </li>;
             })}
           </ul>
-          {currentProject && <span className="sr-only">Current project: {currentProject.name}</span>}
+          {currentProject && <span className="sr-only">Current project: {currentProject.kind === "workspace" ? "Workspace" : currentProject.name}</span>}
         </section>
       </div>
 
