@@ -4,6 +4,8 @@ Orchestra releases on a tag `v<version>`, the version in the root `package.json`
 
 ## Unreleased
 
+## 5.8.0
+
 - A second store: sqliteless over Hrana, selected by `ORCHESTRA_DB_URL` and `ORCHESTRA_DB_TOKEN` (docs/guide.md, "The two stores"); the local file stays the default. A reset connection or a 502/503 of its gateway answers 503 with `Retry-After`.
 - The deploy can run Orchestra on sqliteless: the optional profile field `store: { "url": "https://<host>/<db>/" }` (HTTPS, a path that ends with `/`). The token is never in the profile: the deploy reads it from the environment variable `ORCHESTRA_DB_TOKEN` (the release workflow: the secret `ORCHESTRA_DB_TOKEN` of the environment, for the Deploy step only) and stops when it is missing. The app then gets `ORCHESTRA_DB_URL` and the token as a secret, and no part of the file store (no file, no Litestream or replica variables, no archive container, no disk). The storage account stays, not used, for a rollback. A profile without `store` deploys as before (docs/architecture.md, "Deploy").
 
