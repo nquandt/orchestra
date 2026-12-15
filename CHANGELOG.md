@@ -5,6 +5,7 @@ Orchestra releases on a tag `v<version>`, the version in the root `package.json`
 ## Unreleased
 
 - Web: the shell adds a per-person sidebar, account menu, command menu, and keyboard shortcuts.
+- Web: project boards use five work columns, keep cancelled and older Done items behind per-person display options, create items inline in Proposed or Ready, and open details in a keyboard-driven peek.
 
 ## 5.10.1
 

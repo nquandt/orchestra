@@ -318,6 +318,10 @@ describe("work routes and needs-you", () => {
       expect(promotedByPerson.status).toBe(200);
       // A promote by a person has the cause person_promoted, not lead_promoted.
       expect(WorkItemSchema.parse(promotedByPerson.body)).toMatchObject({ state: "ready", cause: "person_promoted" });
+      const readyItem = WorkItemSchema.parse((await call("POST", `/v1/projects/${projectId}/work`, "charlie", {
+        title: "ready item", description: "", priority: 0, clientItemId: "ready-item", dependencies: [], state: "ready",
+      })).body);
+      expect(readyItem).toMatchObject({ state: "ready", cause: "created", version: 1 });
       const promotedDetail = (await call("GET", `/v1/projects/${projectId}/work/${memberItem.id}`, "charlie")).body as { transitions: { to: string; cause: string; actor: string }[] };
       expect(promotedDetail.transitions.at(-1)).toMatchObject({ to: "ready", cause: "person_promoted", actor: "charlie" });
       const itemResponse = await call("POST", `/v1/projects/${projectId}/work`, "alice", {

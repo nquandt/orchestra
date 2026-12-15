@@ -13,7 +13,7 @@ const actions = {
   openCommandMenu: () => {}, openShortcutSheet: () => {}, closeOverlays: () => {}, newChat: () => {},
   newWorkItem: () => {}, createProject: () => {}, openProjectsListing: () => {}, openNeedsYou: () => {}, openChats: () => {},
   focusFirstProject: () => {}, openSettings: () => {}, toggleSidebar: () => {}, openProject: () => {},
-  openChat: () => {}, openProjectSettings: () => {}, openWorkItem: () => {},
+  openChat: () => {}, openProjectSettings: () => {}, openWorkItem: () => {}, workItemShortcut: () => {},
 };
 
 const entries = createShortcutRegistry({
@@ -52,6 +52,10 @@ test("only command menu and Escape keys pass through text fields", () => {
   const checkbox = { tagName: "INPUT", type: "checkbox" };
   expect(isTextEntryTarget(checkbox)).toBe(false);
   expect(shouldHandleShortcutInTarget({ key: "n" }, checkbox)).toBe(true);
+  expect(shouldHandleShortcutInTarget({ key: " " }, checkbox)).toBe(false);
+  const button = { tagName: "BUTTON", type: "button", getAttribute: () => null };
+  expect(shouldHandleShortcutInTarget({ key: "Enter" }, button)).toBe(false);
+  expect(shouldHandleShortcutInTarget({ key: " " }, button)).toBe(false);
   expect(shouldHandleShortcutInTarget({ key: "k", metaKey: true }, input)).toBe(true);
   expect(shouldHandleShortcutInTarget({ key: "Escape" }, input)).toBe(true);
   expect(shouldHandleShortcutInTarget({ key: "n" }, input)).toBe(false);
@@ -64,4 +68,28 @@ test("filters commands by context, category prefix, and label", () => {
   expect(filterCommandEntries(entries, "w sidebar", "project").map(({ id }) => id)).toEqual(["work-item:p1:w1"]);
   expect(filterCommandEntries(entries, "> settings", "global").map(({ id }) => id)).toEqual(["settings"]);
   expect(filterCommandEntries(entries, "w sidebar", "global")).toEqual([]);
+});
+test("focused work item shortcuts target only actions that apply", () => {
+  const calls: string[] = [];
+  const focused = createShortcutRegistry({
+    projects: [], chats: [], workItems: [], currentProjectId: "p1",
+    focusedWorkItem: { id: "w1", projectId: "p1", title: "Ready task", state: "ready", hasPullRequest: true },
+    canWriteFocusedWorkItem: true, dispatchEnabled: true,
+    actions: { ...actions, workItemShortcut: (action) => calls.push(action) },
+  });
+  const actionIds = focused.filter(({ group }) => group === "Focused item").map(({ id }) => id);
+  expect(actionIds.slice(0, 4)).toEqual([
+    "focused-work:peek", "focused-work:open", "focused-work:next", "focused-work:previous",
+  ]);
+  expect(actionIds).toContain("focused-work:start");
+  expect(actionIds).toContain("focused-work:pull-request");
+  expect(actionIds).not.toContain("focused-work:promote");
+  expect(focused.find(({ id }) => id === "focused-work:start")?.keys).toEqual(["s"]);
+  const match = advanceShortcut(focused, { key: "s" }, "project");
+  expect(match).toMatchObject({ kind: "matched", entry: { id: "focused-work:start" } });
+  if (match.kind === "matched") match.entry.run();
+  const arrow = advanceShortcut(focused, { key: "ArrowDown" }, "project");
+  expect(arrow).toMatchObject({ kind: "matched", entry: { id: "focused-work:next" } });
+  if (arrow.kind === "matched") arrow.entry.run();
+  expect(calls).toEqual(["start", "focus-next"]);
 });

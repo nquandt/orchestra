@@ -90,6 +90,7 @@ export const CreateWorkItemBody = z.strictObject({
   priority: z.number().int().min(-1000).max(1000).default(0),
   clientItemId: z.string().trim().min(1).max(128),
   dependencies: z.array(z.string().min(1).max(128)).max(50).default([]),
+  state: z.enum(["proposed", "ready"]).optional(),
 });
 export type CreateWorkItemBody = z.infer<typeof CreateWorkItemBody>;
 

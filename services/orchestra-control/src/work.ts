@@ -244,7 +244,7 @@ export class WorkStore {
   }
 
   async create(caller: Caller, projectId: string, input: CreateWorkItemBody): Promise<WorkItem> {
-    return this.createWithSession(caller, projectId, input, null, "proposed");
+    return this.createWithSession(caller, projectId, input, null, input.state ?? "proposed");
   }
 
   async createForSession(
@@ -257,7 +257,7 @@ export class WorkStore {
     return this.createWithSession(caller, projectId, input, sessionId, status);
   }
 
-  private createWithSession(caller: Caller, projectId: string, input: CreateWorkItemBody, sessionId: null, status: "proposed"): Promise<WorkItem>;
+  private createWithSession(caller: Caller, projectId: string, input: CreateWorkItemBody, sessionId: null, status: "proposed" | "ready"): Promise<WorkItem>;
   private createWithSession(caller: Caller, projectId: string, input: CreateWorkItemBody, sessionId: string, status: "proposed"): Promise<WorkItem>;
   private createWithSession(caller: Caller, projectId: string, input: CreateWorkItemBody, sessionId: string, status: "in_work"): Promise<WorkItem | WorkClaimed>;
   private createWithSession(caller: Caller, projectId: string, input: CreateWorkItemBody, sessionId: string, status: "proposed" | "in_work"): Promise<WorkItem | WorkClaimed>;
@@ -266,7 +266,7 @@ export class WorkStore {
     projectId: string,
     input: CreateWorkItemBody,
     sessionId: string | null,
-    status: "proposed" | "in_work",
+    status: "proposed" | "ready" | "in_work",
   ): Promise<WorkItem | WorkClaimed> {
     return this.db.tx(async (tx) => {
       await this.projectAccess(tx, caller, projectId, "write");
@@ -287,7 +287,7 @@ export class WorkStore {
       }
 
       const inWork = status === "in_work" && sessionId !== null;
-      const initialState: WorkState = inWork ? "in_work" : "proposed";
+      const initialState: WorkState = inWork ? "in_work" : status === "ready" ? "ready" : "proposed";
       const cause = inWork ? "claimed" : "created";
       const claimUntil = inWork ? new Date(this.now().getTime() + CLAIM_LIMIT_MS).toISOString() : null;
       const claimHolder = inWork ? sessionId : null;

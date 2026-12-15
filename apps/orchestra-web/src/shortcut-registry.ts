@@ -1,6 +1,7 @@
 export type RegistryContext = "global" | "project";
-export type RegistryGroup = "Create" | "Go to";
+export type RegistryGroup = "Focused item" | "Create" | "Go to";
 export type RegistryCategory = "command" | "project" | "chat" | "work";
+export type WorkItemShortcut = "focus-next" | "focus-previous" | "peek" | "close-peek" | "open" | "promote" | "start" | "done" | "return" | "open-pull-request" | "cancel" | "edit";
 
 export interface ShortcutEntry {
   id: string;
@@ -16,8 +17,7 @@ export interface ShortcutEntry {
 
 export interface RegistryProject { id: string; name: string }
 export interface RegistryChat { id: string; projectId: string; title: string }
-export interface RegistryWorkItem { id: string; projectId: string; title: string }
-
+export interface RegistryWorkItem { id: string; projectId: string; title: string; state?: string; hasPullRequest?: boolean }
 export interface RegistryActions {
   openCommandMenu: () => void;
   openShortcutSheet: () => void;
@@ -35,6 +35,7 @@ export interface RegistryActions {
   openChat: (projectId: string, chatId: string) => void;
   openProjectSettings: (projectId: string) => void;
   openWorkItem: (projectId: string, itemId: string) => void;
+  workItemShortcut: (action: WorkItemShortcut) => void;
 }
 
 export interface RegistryInput {
@@ -43,6 +44,9 @@ export interface RegistryInput {
   workItems: readonly RegistryWorkItem[];
   currentProjectId?: string;
   canCreateWorkItem?: boolean;
+  focusedWorkItem?: RegistryWorkItem;
+  canWriteFocusedWorkItem?: boolean;
+  dispatchEnabled?: boolean;
   actions: RegistryActions;
 }
 
@@ -72,8 +76,32 @@ function entry(
 }
 
 /** Build the shell's complete action registry from app data and injected actions. */
-export function createShortcutRegistry({ projects, chats, workItems, currentProjectId, canCreateWorkItem, actions }: RegistryInput): ShortcutEntry[] {
+export function createShortcutRegistry({ projects, chats, workItems, currentProjectId, canCreateWorkItem, focusedWorkItem, canWriteFocusedWorkItem, dispatchEnabled, actions }: RegistryInput): ShortcutEntry[] {
+  const focusedEntries: ShortcutEntry[] = [];
+  if (focusedWorkItem) {
+    const addFocused = (id: string, label: string, keys: readonly string[], action: WorkItemShortcut, menu = true) => {
+      focusedEntries.push(entry(`focused-work:${id}`, label, keys, "Focused item", "work", () => actions.workItemShortcut(action), {
+        contexts: projectContext, menu, globalShortcut: true,
+      }));
+    };
+    addFocused("peek", "Open or close work item peek", ["Space"], "peek");
+    addFocused("open", "Open full work item", ["Enter"], "open");
+    addFocused("next", "Focus next work item", ["j", "ArrowDown"], "focus-next", false);
+    addFocused("previous", "Focus previous work item", ["k", "ArrowUp"], "focus-previous", false);
+    if (canWriteFocusedWorkItem && focusedWorkItem.state === "proposed") addFocused("promote", "Promote work item", ["r"], "promote");
+    if (canWriteFocusedWorkItem && focusedWorkItem.state === "ready" && dispatchEnabled) addFocused("start", "Start work item session", ["s"], "start");
+    if (canWriteFocusedWorkItem && focusedWorkItem.state === "in_review") {
+      addFocused("done", "Mark work item done", ["d"], "done");
+      addFocused("return", "Return work item", ["Shift+R"], "return");
+    }
+    if (focusedWorkItem.hasPullRequest) addFocused("pull-request", "Open first pull request", ["o"], "open-pull-request");
+    if (canWriteFocusedWorkItem && focusedWorkItem.state !== "done" && focusedWorkItem.state !== "cancelled") {
+      addFocused("cancel", "Cancel work item", ["Backspace"], "cancel");
+      addFocused("edit", "Edit work item", ["e"], "edit");
+    }
+  }
   const entries: ShortcutEntry[] = [
+    ...focusedEntries,
     entry("command-menu", "Open command menu", ["Mod+K"], "Create", "command", actions.openCommandMenu, { globalShortcut: true }),
     entry("shortcut-sheet", "Keyboard shortcuts", ["?"], "Create", "command", actions.openShortcutSheet, { globalShortcut: true }),
     entry("escape", "Close open menu or drawer", ["Esc"], "Create", "command", actions.closeOverlays, { globalShortcut: true }),
@@ -86,7 +114,6 @@ export function createShortcutRegistry({ projects, chats, workItems, currentProj
     entry("projects-list", "Archived projects", ["Enter"], "Go to", "project", actions.openProjectsListing, { menu: true }),
     entry("create-project", "New project", ["Enter"], "Create", "command", actions.createProject, { menu: true }),
   ];
-
   if (currentProjectId) {
     if (canCreateWorkItem) entries.push(entry("new-work-item", "New work item", ["c"], "Create", "work", actions.newWorkItem, {
       contexts: projectContext,
@@ -175,11 +202,26 @@ export function isTextEntryTarget(target: unknown): boolean {
   return tagName === "textarea" || tagName === "select" || role === "textbox" || role === "searchbox" || role === "combobox";
 }
 
-/** Cmd/Ctrl+K and Escape remain available while typing; other global keys do not. */
+function isNativeActivationTarget(target: unknown): boolean {
+  if (!target || typeof target !== "object") return false;
+  const element = target as { tagName?: unknown; type?: unknown; getAttribute?: (name: string) => string | null };
+  const tagName = typeof element.tagName === "string" ? element.tagName.toLowerCase() : "";
+  const role = element.getAttribute?.("role");
+  if (tagName === "button" || tagName === "a" || tagName === "summary") return true;
+  if (tagName === "input") {
+    const type = typeof element.type === "string" ? element.type.toLowerCase() : "text";
+    return NON_TEXT_INPUT_TYPES[type] === true;
+  }
+  return role === "button" || role === "link" || role === "checkbox" || role === "radio" || role === "menuitem" || role === "option";
+}
+
+/** Cmd/Ctrl+K and Escape remain available while typing; native controls keep Enter and Space. */
 export function shouldHandleShortcutInTarget(event: ShortcutKeyEvent, target: unknown): boolean {
-  if (!isTextEntryTarget(target)) return true;
   const key = normalizeKey(event.key);
-  return key === "escape" || (key === "k" && Boolean(event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey);
+  if (isTextEntryTarget(target)) return key === "escape" || (key === "k" && Boolean(event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey);
+  if ((key === "enter" || key === "space") && isNativeActivationTarget(target)
+    && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey) return false;
+  return true;
 }
 
 function strokeMatches(expected: KeyStroke, actual: ShortcutKeyEvent): boolean {
@@ -219,6 +261,18 @@ export type ShortcutStep =
   | { kind: "pending"; first: KeyStroke }
   | { kind: "none" };
 
+function matchingSequence(candidate: ShortcutEntry, length: number, event: ShortcutKeyEvent, first?: KeyStroke): KeyStroke[] | null {
+  for (const keys of candidate.keys) {
+    const sequence = parseKeySequence(keys);
+    if (sequence.length !== length) continue;
+    if (first && !strokeMatches(sequence[0]!, first)) continue;
+    const eventIndex = first ? length - 1 : length === 2 ? 0 : length - 1;
+    if (!strokeMatches(sequence[eventIndex]!, event)) continue;
+    return sequence;
+  }
+  return null;
+}
+
 /** Resolve one key press, retaining a first chord stroke only when a registered chord starts with it. */
 export function advanceShortcut(
   entries: readonly ShortcutEntry[],
@@ -228,22 +282,16 @@ export function advanceShortcut(
 ): ShortcutStep {
   const shortcuts = filterGlobalShortcuts(entries, context);
   if (pending) {
-    const chord = shortcuts.find((candidate) => {
-      const sequence = parseKeySequence(candidate.keys[0] ?? "");
-      return sequence.length === 2 && strokeMatches(sequence[0]!, pending) && strokeMatches(sequence[1]!, event);
-    });
+    const chord = shortcuts.find((candidate) => matchingSequence(candidate, 2, event, pending) !== null);
     if (chord) return { kind: "matched", entry: chord };
   }
-  const direct = shortcuts.find((candidate) => {
-    const sequence = parseKeySequence(candidate.keys[0] ?? "");
-    return sequence.length === 1 && strokeMatches(sequence[0]!, event);
-  });
+  const direct = shortcuts.find((candidate) => matchingSequence(candidate, 1, event) !== null);
   if (direct) return { kind: "matched", entry: direct };
-  const chord = shortcuts.find((candidate) => {
-    const sequence = parseKeySequence(candidate.keys[0] ?? "");
-    return sequence.length === 2 && strokeMatches(sequence[0]!, event);
-  });
-  return chord ? { kind: "pending", first: parseKeySequence(chord.keys[0]!)[0]! } : { kind: "none" };
+  for (const candidate of shortcuts) {
+    const sequence = matchingSequence(candidate, 2, event);
+    if (sequence) return { kind: "pending", first: sequence[0]! };
+  }
+  return { kind: "none" };
 }
 
 export function formatShortcut(sequence: string): string {
