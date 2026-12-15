@@ -9,6 +9,8 @@ test("Chats, projects, settings, and retained detail routes parse", () => {
   expect(parseRoute("#/projects/p")).toEqual({ page: "project", id: "p", tab: "work" });
   expect(parseRoute("#/projects/p/work")).toEqual({ page: "project", id: "p", tab: "work" });
   expect(parseRoute("#/projects/p/chats")).toEqual({ page: "project", id: "p", tab: "chats" });
+  expect(parseRoute("#/new-chat")).toEqual({ page: "new-chat" });
+  expect(parseRoute("#/new-chat/proj%2Fone")).toEqual({ page: "new-chat", projectId: "proj/one" });
   expect(parseRoute("#/projects/p/settings")).toEqual({ page: "project", id: "p", tab: "settings" });
   expect(parseRoute("#/projects/proj%2Fone/sessions/session%20one")).toEqual({
     page: "session", projectId: "proj/one", sessionId: "session one",

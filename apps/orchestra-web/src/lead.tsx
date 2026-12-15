@@ -7,18 +7,15 @@ import { Button } from "@orchestra/ui-session/components/ui/button.tsx";
 import { ModelSelect } from "@orchestra/ui-session/components/model-select.tsx";
 import { PageHeader } from "@orchestra/ui-session/components/settings-page.tsx";
 import { SessionConversation, useSessionStore, type SessionChatApi } from "@orchestra/ui-session/components/session-chat.tsx";
-import { relTime } from "@orchestra/ui-session/lib/utils.ts";
 import { describe, type OrchestraApi } from "./api.ts";
-import type { Lead, LeadDelegation, LeadSettingsBody, LeadThread, LeadThreadListQuery, LeadTranscriptItem } from "@orchestra/orchestra-contract";
+import type { Lead, LeadDelegation, LeadSettingsBody, LeadThread, LeadTranscriptItem } from "@orchestra/orchestra-contract";
+import { leadThreadTitleFromGoal } from "./session-list-model.ts";
+import { go } from "./route.ts";
 import { requestKindText } from "./requests.tsx";
 import { PullRequestList } from "./submission.tsx";
 
-interface LeadPreview {
-  status: "needs you" | "running" | "failed" | "ended";
-  line: string;
-}
 
-function threadStatus(thread: LeadThread, session?: SessionSummary): LeadPreview["status"] {
+function threadStatus(thread: LeadThread, session?: SessionSummary): "needs you" | "running" | "failed" | "ended" {
   if (thread.state === "archived" || session?.status === "archived") return "ended";
   if (session?.status === "failed") return "failed";
   if (session && session.attention !== "none") return "needs you";
@@ -33,21 +30,6 @@ function waitingForAnswer(thread: LeadThread): boolean {
   return thread.openRequests.length > 0 || thread.children.some((child) => child.openRequests.length > 0);
 }
 
-function lastLeadLine(items: LeadTranscriptItem[]): string {
-  for (let index = items.length - 1; index >= 0; index--) {
-    const item = items[index]!;
-    if (item.kind === "assistant" && item.text?.trim()) return item.text.trim();
-  }
-  return "No lead message yet";
-}
-
-
-const statusStyles: Record<LeadPreview["status"], string> = {
-  "needs you": "bg-amber-500",
-  running: "bg-emerald-500",
-  failed: "bg-danger",
-  ended: "bg-muted-foreground",
-};
 
 export function LeadListLayout({ children, composer }: { children: ReactNode; composer: ReactNode }) {
   return (
@@ -58,52 +40,123 @@ export function LeadListLayout({ children, composer }: { children: ReactNode; co
   );
 }
 
-export function LeadOwnerFilterControl({ value, onChange }: { value: LeadThreadListQuery["owner"]; onChange: (value: LeadThreadListQuery["owner"]) => void }) {
+
+const LAST_LEAD_PROJECT_PREFIX = "orchestra.last-lead-project.";
+
+function lastLeadProject(personId: string): string | null {
+  try { return window.localStorage.getItem(`${LAST_LEAD_PROJECT_PREFIX}${personId}`); } catch { return null; }
+}
+
+function rememberLeadProject(personId: string | null, projectId: string) {
+  if (!personId) return;
+  try { window.localStorage.setItem(`${LAST_LEAD_PROJECT_PREFIX}${personId}`, projectId); } catch { /* Storage can be disabled. */ }
+}
+
+function LeadComposer({ api, project, currentUserId, focusComposerRequest, onComposerFocusHandled }: {
+  api: OrchestraApi;
+  project: Project;
+  currentUserId: string | null;
+  focusComposerRequest?: number | null;
+  onComposerFocusHandled?: (request: number) => void;
+}) {
+  const [title, setTitle] = useState("");
+  const [prompt, setPrompt] = useState("");
+  const [creating, setCreating] = useState(false);
+  const [createError, setCreateError] = useState<string | null>(null);
+  const promptRef = useRef<HTMLTextAreaElement>(null);
+  const writable = project.state === "active" && allows(project.role, "write") && currentUserId !== null;
+
+  useEffect(() => {
+    if (focusComposerRequest == null || !promptRef.current) return;
+    promptRef.current.focus();
+    onComposerFocusHandled?.(focusComposerRequest);
+  }, [focusComposerRequest, onComposerFocusHandled]);
+
+  const createThread = async (event: FormEvent) => {
+    event.preventDefault();
+    if (!prompt.trim() || creating || !writable) return;
+    setCreating(true);
+    setCreateError(null);
+    try {
+      const thread = await api.createLeadThread(project.id, {
+        clientThreadId: crypto.randomUUID(),
+        title: title.trim() || leadThreadTitleFromGoal(prompt),
+        prompt: prompt.trim(),
+      });
+      rememberLeadProject(currentUserId, project.id);
+      location.hash = `#/projects/${encodeURIComponent(project.id)}/lead/${encodeURIComponent(thread.id)}`;
+    } catch (failure) {
+      setCreateError(describe(failure));
+    } finally {
+      setCreating(false);
+    }
+  };
+
   return (
-    <div role="group" aria-label="Thread owner filter" className="inline-flex shrink-0 rounded-md border p-0.5">
-      <button type="button" aria-pressed={value === "me"} onClick={() => onChange("me")}
-        className={`min-h-8 rounded px-2 text-xs ${value === "me" ? "bg-accent font-medium" : "text-muted-foreground"}`}>Mine</button>
-      <button type="button" aria-pressed={value === "all"} onClick={() => onChange("all")}
-        className={`min-h-8 rounded px-2 text-xs ${value === "all" ? "bg-accent font-medium" : "text-muted-foreground"}`}>All</button>
-    </div>
+    <form onSubmit={createThread} className="mx-auto flex w-full max-w-3xl flex-col gap-2">
+      {createError && <ErrorState>{createError}</ErrorState>}
+      <label className="flex flex-col gap-1 text-xs text-muted-foreground" htmlFor="lead-title">
+        Thread title (optional)
+        <input id="lead-title" value={title} onChange={(event) => setTitle(event.target.value)} maxLength={200} disabled={!writable || creating}
+          placeholder="Thread title (optional)" className="min-h-10 rounded-md border border-input bg-background px-3 text-sm text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring" />
+      </label>
+      <div className="flex min-w-0 flex-col gap-2">
+        <label className="sr-only" htmlFor="lead-prompt">What should the lead work on?</label>
+        <textarea ref={promptRef} id="lead-prompt" value={prompt} onChange={(event) => setPrompt(event.target.value)} maxLength={16 * 1024} rows={5}
+          disabled={!writable || creating} placeholder="Give the lead a goal…" className="min-h-32 min-w-0 w-full resize-y rounded-md border border-input bg-background px-3 py-2 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring" />
+        <Button type="submit" variant="default" size="lg" className="self-end" disabled={!writable || creating || !prompt.trim()}>{creating ? "Starting…" : "Start chat"}</Button>
+      </div>
+      {!writable && <p className="text-xs text-muted-foreground">You need write access to an active project to start a chat.</p>}
+    </form>
   );
 }
 
-export function LeadThreadRows({ projectId, threads, previews, currentUserId }: {
-  projectId: string;
-  threads: LeadThread[];
-  previews: ReadonlyMap<string, LeadPreview>;
-  currentUserId: string | null;
+export function LeadNewChatPage({ api, projects, projectsError, personId, preferredProjectId, focusComposerRequest = null, onComposerFocusHandled }: {
+  api: OrchestraApi;
+  projects: Project[] | null;
+  projectsError: string | null;
+  personId: string;
+  preferredProjectId?: string;
+  focusComposerRequest?: number | null;
+  onComposerFocusHandled?: (request: number) => void;
 }) {
-  const orderedThreads = [...threads].sort((a, b) => {
-    const aWaiting = (previews.get(a.id)?.status ?? threadStatus(a)) === "needs you";
-    const bWaiting = (previews.get(b.id)?.status ?? threadStatus(b)) === "needs you";
-    if (aWaiting !== bWaiting) return aWaiting ? -1 : 1;
-    return Date.parse(b.lastActivityAt) - Date.parse(a.lastActivityAt);
-  });
-  if (threads.length === 0) return <EmptyState>Start a thread to give your lead a goal.</EmptyState>;
+  const [selectedProjectId, setSelectedProjectId] = useState("");
+  const writableProjects = projects?.filter((project) => project.state === "active" && allows(project.role, "write")) ?? [];
+  useEffect(() => {
+    if (!projects) return;
+    setSelectedProjectId((current) => {
+      if (writableProjects.some((project) => project.id === current)) return current;
+      if (preferredProjectId && writableProjects.some((project) => project.id === preferredProjectId)) return preferredProjectId;
+      const lastUsed = lastLeadProject(personId);
+      if (lastUsed && writableProjects.some((project) => project.id === lastUsed)) return lastUsed;
+      return writableProjects.length === 1 ? writableProjects[0]!.id : "";
+    });
+  }, [personId, preferredProjectId, projects]);
+  useEffect(() => { if (selectedProjectId) rememberLeadProject(personId, selectedProjectId); }, [personId, selectedProjectId]);
+  const selectedProject = writableProjects.find((project) => project.id === selectedProjectId) ?? null;
+
   return (
-    <ul className="divide-y rounded-md border">
-      {orderedThreads.map((thread) => {
-        const preview = previews.get(thread.id) ?? { status: threadStatus(thread), line: "No lead message yet" };
-        const timestamp = Date.parse(thread.lastActivityAt);
-        const activityTime = Number.isFinite(timestamp) ? relTime(timestamp) : thread.lastActivityAt;
-        return (
-          <li key={thread.id} className="min-w-0">
-            <a href={`#/projects/${encodeURIComponent(projectId)}/lead/${encodeURIComponent(thread.id)}`}
-              className="block min-h-16 min-w-0 px-3 py-3 hover:bg-accent/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
-              <div className="flex min-w-0 items-center gap-2">
-                <span aria-label={preview.status} title={preview.status} className={`size-2 shrink-0 rounded-full ${statusStyles[preview.status]}`} />
-                <span className="min-w-0 flex-1 break-words text-sm font-medium">{thread.title}</span>
-                <time className="shrink-0 text-[11px] text-muted-foreground" dateTime={thread.lastActivityAt}>{activityTime}</time>
-              </div>
-              <p className="mt-1 line-clamp-2 break-words pl-4 text-xs text-muted-foreground">{preview.line}</p>
-              <p className="mt-1 pl-4 text-[11px] text-muted-foreground">{thread.children.length} {thread.children.length === 1 ? "child" : "children"} · {preview.status} · {thread.ownerName}{thread.ownerUserId === currentUserId ? " (you)" : ""}</p>
-            </a>
-          </li>
-        );
-      })}
-    </ul>
+    <div className="flex h-full min-h-0 flex-col gap-4 overflow-y-auto p-4 sm:px-6">
+      <PageHeader title="New chat" back={<a href="#/" aria-label="Back to chats" className="flex size-10 items-center justify-center rounded-md hover:bg-accent"><ArrowLeft className="size-5" /></a>} />
+      {projectsError && <ErrorState>{projectsError}</ErrorState>}
+      <label className="flex max-w-3xl flex-col gap-1 text-sm font-medium" htmlFor="new-chat-project">
+        Project
+        <select id="new-chat-project" value={selectedProjectId} disabled={!projects || writableProjects.length === 0}
+          onChange={(event) => {
+            const projectId = event.target.value;
+            setSelectedProjectId(projectId);
+          }}
+          className="min-h-10 rounded-md border border-input bg-background px-3 text-sm font-normal outline-none focus-visible:ring-2 focus-visible:ring-ring">
+          <option value="" disabled>{projects ? "Choose a project" : "Loading projects…"}</option>
+          {writableProjects.map((project) => <option key={project.id} value={project.id}>{project.name}</option>)}
+        </select>
+      </label>
+      {!projects && !projectsError && <LoadingState label="Loading projects…" />}
+      {projects && writableProjects.length === 0 && <p className="text-sm text-muted-foreground">You need write access to an active project to start a chat.</p>}
+      {projects && writableProjects.length > 1 && !selectedProject && <p className="text-sm text-muted-foreground">Choose a project for this chat.</p>}
+      {selectedProject && <LeadComposer key={selectedProject.id} api={api} project={selectedProject} currentUserId={personId}
+        focusComposerRequest={focusComposerRequest} onComposerFocusHandled={onComposerFocusHandled} />}
+    </div>
   );
 }
 
@@ -114,38 +167,21 @@ export function LeadProjectPage({ api, project, focusComposerRequest = null, onC
   onComposerFocusHandled?: (request: number) => void;
 }) {
   const [lead, setLead] = useState<Lead | null>(null);
-  const [threads, setThreads] = useState<LeadThread[] | null>(null);
   const [currentUserId, setCurrentUserId] = useState<string | null>(null);
-  const [ownerFilter, setOwnerFilter] = useState<LeadThreadListQuery["owner"]>("all");
-  const [previews, setPreviews] = useState<Map<string, LeadPreview>>(new Map());
-  const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [models, setModels] = useState<ModelChoice[]>([]);
   const [modelError, setModelError] = useState<string | null>(null);
   const [settingsBusy, setSettingsBusy] = useState(false);
   const [settingsError, setSettingsError] = useState<string | null>(null);
-  const [title, setTitle] = useState("");
-  const [prompt, setPrompt] = useState("");
-  const [creating, setCreating] = useState(false);
-  const [createError, setCreateError] = useState<string | null>(null);
   const writable = project.state === "active" && allows(project.role, "write") && currentUserId !== null;
-  const promptRef = useRef<HTMLTextAreaElement>(null);
-  useEffect(() => {
-    if (focusComposerRequest === null || !promptRef.current) return;
-    promptRef.current.focus();
-    onComposerFocusHandled?.(focusComposerRequest);
-  }, [focusComposerRequest, onComposerFocusHandled]);
 
   const reload = useCallback(async () => {
-    setLoading(true);
     try {
-      const [nextThreads, me] = await Promise.all([api.leadThreads(project.id, ownerFilter), api.me()]);
-      setThreads(nextThreads);
+      const me = await api.me();
       setCurrentUserId(me.id);
       setError(null);
       try {
-        const nextLead = await api.lead(project.id);
-        setLead(nextLead);
+        setLead(await api.lead(project.id));
         setSettingsError(null);
       } catch (failure) {
         setLead(null);
@@ -153,22 +189,13 @@ export function LeadProjectPage({ api, project, focusComposerRequest = null, onC
       }
     } catch (failure) {
       setError(describe(failure));
-    } finally {
-      setLoading(false);
     }
-  }, [api, ownerFilter, project.id]);
+  }, [api, project.id]);
 
+  useEffect(() => { void reload(); }, [reload]);
   useEffect(() => {
-    void reload();
-    const onFocus = () => void reload();
-    window.addEventListener("focus", onFocus);
-    let unsubscribe: (() => void) | undefined;
-    if (api.sandSessionConfigured) {
-      try { unsubscribe = api.subscribeSandSessions(() => void reload()); } catch { /* The transcript API remains available without a Sand browser session. */ }
-    }
-    return () => { window.removeEventListener("focus", onFocus); unsubscribe?.(); };
-  }, [api, reload]);
-
+    if (currentUserId && project.state === "active" && allows(project.role, "write")) rememberLeadProject(currentUserId, project.id);
+  }, [currentUserId, project.id, project.role, project.state]);
   useEffect(() => {
     let live = true;
     void Promise.resolve().then(() => api.sandModels("omp")).then((result) => { if (live) { setModels(result.models); setModelError(null); } }, (failure) => {
@@ -176,34 +203,6 @@ export function LeadProjectPage({ api, project, focusComposerRequest = null, onC
     });
     return () => { live = false; };
   }, [api]);
-
-  useEffect(() => {
-    let live = true;
-    if (!threads || !currentUserId) return;
-    void (async () => {
-      const ownSessions = new Map<string, SessionSummary>();
-      if (threads.some((thread) => thread.ownerUserId === currentUserId && thread.sessionId)) {
-        try {
-          if (await api.sandAvailable()) {
-            const sessions = await api.projectSessions(project.id);
-            for (const session of sessions) ownSessions.set(session.id, session);
-          }
-        } catch { /* Read-only transcripts still provide previews if Sand is unavailable. */ }
-      }
-      const values = await Promise.all(threads.map(async (thread): Promise<[string, LeadPreview]> => {
-        if (!thread.sessionId) return [thread.id, { status: threadStatus(thread), line: "Lead session is starting" }];
-        try {
-          const transcript = await api.leadTranscript(thread.id);
-          const ownSession = thread.ownerUserId === currentUserId ? ownSessions.get(thread.sessionId) : undefined;
-          return [thread.id, { status: threadStatus(thread, ownSession), line: lastLeadLine(transcript.items) }];
-        } catch {
-          return [thread.id, { status: threadStatus(thread), line: "Lead transcript is unavailable" }];
-        }
-      }));
-      if (live) setPreviews(new Map(values));
-    })().catch((failure) => { if (live) setError(describe(failure)); });
-    return () => { live = false; };
-  }, [api, currentUserId, project.id, threads]);
 
   const saveSettings = async (patch: Pick<LeadSettingsBody, "autoStart" | "model">) => {
     if (!lead || settingsBusy) return;
@@ -219,77 +218,36 @@ export function LeadProjectPage({ api, project, focusComposerRequest = null, onC
     }
   };
 
-  const createThread = async (event: FormEvent) => {
-    event.preventDefault();
-    if (!prompt.trim() || creating || !writable) return;
-    setCreating(true);
-    setCreateError(null);
-    try {
-      const thread = await api.createLeadThread(project.id, {
-        clientThreadId: crypto.randomUUID(),
-        ...(title.trim() ? { title: title.trim() } : {}),
-        prompt: prompt.trim(),
-      });
-      location.hash = `#/projects/${encodeURIComponent(project.id)}/lead/${encodeURIComponent(thread.id)}`;
-    } catch (failure) {
-      setCreateError(describe(failure));
-    } finally {
-      setCreating(false);
-    }
-  };
-
-  const composer = (
-    <form onSubmit={createThread} className="mx-auto flex w-full max-w-3xl flex-col gap-2 p-3 sm:px-4">
-      {createError && <ErrorState>{createError}</ErrorState>}
-      <label className="sr-only" htmlFor="lead-title">Thread title (optional)</label>
-      <input id="lead-title" value={title} onChange={(event) => setTitle(event.target.value)} maxLength={200} disabled={!writable || creating}
-        placeholder="Thread title (optional)" className="min-h-9 min-w-0 rounded-md border border-input bg-background px-3 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring" />
-      <div className="flex min-w-0 items-end gap-2">
-        <label className="sr-only" htmlFor="lead-prompt">What should the lead work on?</label>
-        <textarea ref={promptRef} id="lead-prompt" value={prompt} onChange={(event) => setPrompt(event.target.value)} maxLength={16 * 1024} rows={2}
-          disabled={!writable || creating} placeholder="Give the lead a goal…" className="min-h-11 min-w-0 flex-1 resize-y rounded-md border border-input bg-background px-3 py-2 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring" />
-        <Button type="submit" variant="default" size="lg" disabled={!writable || creating || !prompt.trim()}>{creating ? "Starting…" : "Start"}</Button>
-      </div>
-    </form>
-  );
-
   return (
-    <LeadListLayout composer={composer}>
+    <LeadListLayout composer={<LeadComposer api={api} project={project} currentUserId={currentUserId}
+      focusComposerRequest={focusComposerRequest} onComposerFocusHandled={onComposerFocusHandled} />}>
       <div className="mx-auto flex w-full max-w-3xl min-w-0 flex-col gap-4 p-3 sm:px-4">
-        <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
-          <h2 className="text-sm font-semibold">Lead threads</h2>
-          <div className="flex min-w-0 items-center gap-2">
-            <LeadOwnerFilterControl value={ownerFilter} onChange={setOwnerFilter} />
-            <details className="relative shrink-0">
-              <summary className="min-h-9 cursor-pointer rounded-md border px-3 py-2 text-xs">Your lead settings</summary>
-              <div className="absolute right-0 z-10 mt-1 flex w-[min(22rem,calc(100vw-2rem))] flex-col gap-3 rounded-md border bg-background p-3 shadow-lg">
-                {!lead && !settingsError && <LoadingState label="Loading settings…" />}
-                {settingsError && <ErrorState>{settingsError}</ErrorState>}
-                {modelError && <ErrorState>{modelError}</ErrorState>}
-                {lead && lead.ownerUserId === currentUserId && (
-                  <>
-                    <label className="flex min-h-10 items-center justify-between gap-3 text-sm">
-                      <span>Start delegations automatically</span>
-                      <input type="checkbox" checked={lead.autoStart} disabled={!writable || settingsBusy}
-                        onChange={(event) => void saveSettings({ autoStart: event.target.checked, model: lead.model })} />
-                    </label>
-                    <div className="flex flex-col gap-1 text-sm">
-                      <span>Model</span>
-                      <ModelSelect value={lead.model ?? undefined} models={models} disabled={!writable || settingsBusy}
-                        onChange={(model) => void saveSettings({ autoStart: lead.autoStart, model })} />
-                    </div>
-                    <p className="text-[11px] text-muted-foreground">Limits: {lead.maxLivePerThread} live children per thread, {lead.maxLive} per project, {lead.dailyLimit} delegations per day.</p>
-                  </>
-                )}
-              </div>
-            </details>
-          </div>
-        </div>
+        <p className="text-sm text-muted-foreground">Your chats are in the left list.</p>
         {project.state !== "active" && <p className="text-xs text-muted-foreground">Archived projects are read-only.</p>}
         {error && <ErrorState>{error}</ErrorState>}
-        {loading && !threads ? <LoadingState label="Loading lead threads…" /> : threads
-          ? <LeadThreadRows projectId={project.id} threads={threads} previews={previews} currentUserId={currentUserId} />
-          : !error && <LoadingState label="Loading lead threads…" />}
+        <details className="relative self-start">
+          <summary className="min-h-9 cursor-pointer rounded-md border px-3 py-2 text-xs">Your lead settings</summary>
+          <div className="absolute left-0 z-10 mt-1 flex w-[min(22rem,calc(100vw-2rem))] flex-col gap-3 rounded-md border bg-background p-3 shadow-lg">
+            {!lead && !settingsError && <LoadingState label="Loading settings…" />}
+            {settingsError && <ErrorState>{settingsError}</ErrorState>}
+            {modelError && <ErrorState>{modelError}</ErrorState>}
+            {lead && lead.ownerUserId === currentUserId && (
+              <>
+                <label className="flex min-h-10 items-center justify-between gap-3 text-sm">
+                  <span>Start delegations automatically</span>
+                  <input type="checkbox" checked={lead.autoStart} disabled={!writable || settingsBusy}
+                    onChange={(event) => void saveSettings({ autoStart: event.target.checked, model: lead.model })} />
+                </label>
+                <div className="flex flex-col gap-1 text-sm">
+                  <span>Model</span>
+                  <ModelSelect value={lead.model ?? undefined} models={models} disabled={!writable || settingsBusy}
+                    onChange={(model) => void saveSettings({ autoStart: lead.autoStart, model })} />
+                </div>
+                <p className="text-[11px] text-muted-foreground">Limits: {lead.maxLivePerThread} live children per thread, {lead.maxLive} per project, {lead.dailyLimit} delegations per day.</p>
+              </>
+            )}
+          </div>
+        </details>
       </div>
     </LeadListLayout>
   );
@@ -592,8 +550,9 @@ export function LeadThreadPage({ api, projectId, threadId }: { api: OrchestraApi
     setBusyId("thread");
     try {
       await api.archiveLeadThread(data.thread.id);
-      await reload();
       setActionError(null);
+      if (access === "missing") go({ page: "project", id: projectId, tab: "chats" });
+      else await reload();
     } catch (failure) {
       setActionError(describe(failure));
     } finally {
@@ -607,13 +566,14 @@ export function LeadThreadPage({ api, projectId, threadId }: { api: OrchestraApi
 
   const { project, lead, thread } = data;
   const status = threadStatus(thread, mine ? snapshot?.session : undefined);
-  const statusLabel = status === "needs you" ? (waitingForAnswer(thread) ? (mine ? "Waiting for your answer" : "Waiting for an answer") : "Needs you") : status === "ended" ? "Ended" : status === "failed" ? "Failed" : "Running";
+  const statusLabel = access === "missing" ? "Cannot open" : status === "needs you" ? (waitingForAnswer(thread) ? (mine ? "Waiting for your answer" : "Waiting for an answer") : "Needs you") : status === "ended" ? "Ended" : status === "failed" ? "Failed" : "Running";
   const pageHeader = (
     <PageHeader title={thread.title} sub={`${project.name} · Lead · ${statusLabel}`} back={back}
       actions={mine
-        ? thread.state !== "archived" && <Button variant="danger" className="min-h-10" disabled={busyId !== null} onClick={() => void stopThread()}>Stop thread</Button>
+        ? access === "missing" ? null : thread.state !== "archived" && <Button variant="danger" className="min-h-10" disabled={busyId !== null} onClick={() => void stopThread()}>Stop thread</Button>
         : <Button variant="outline" className="min-h-10" disabled={readOnlyLoading} onClick={refreshReadOnlyTranscript}>Refresh transcript</Button>} />
   );
+
   if (!mine) return (
     <div className="flex h-full min-h-0 min-w-0 flex-col overflow-hidden">
       {pageHeader}
@@ -632,7 +592,19 @@ export function LeadThreadPage({ api, projectId, threadId }: { api: OrchestraApi
       </div>
     </div>
   );
-  if (access === "missing") return <div className="flex h-full min-h-0 flex-col">{pageHeader}<ErrorState className="m-4">This lead session is not visible in your Sand sessions for this project. Check the service-created session's person visibility and your Sand grant.</ErrorState></div>;
+  if (access === "missing") return (
+    <div className="flex h-full min-h-0 flex-col">
+      {pageHeader}
+      <section className="m-4 flex flex-col gap-3 rounded-md border border-danger/40 p-4">
+        <div>
+          <h2 className="text-sm font-semibold">This chat cannot be opened</h2>
+          <p className="mt-1 text-sm text-muted-foreground">Its lead session is not in your Sand sessions for this project. Check that your Sand grant is active and ask an operator to make the Orchestra-created session visible to you.</p>
+        </div>
+        {actionError && <ErrorState>{actionError}</ErrorState>}
+        {thread.state !== "archived" && <Button variant="danger" className="w-fit min-h-10" disabled={busyId !== null} onClick={() => void stopThread()}>Archive chat</Button>}
+      </section>
+    </div>
+  );
   if (snapshotError) return <div className="flex h-full min-h-0 flex-col">{pageHeader}<ErrorState className="m-4">{snapshotError}</ErrorState></div>;
   if (!snapshot) return <div className="flex h-full min-h-0 flex-col">{pageHeader}<LoadingState label="Loading lead session…" className="m-4" /></div>;
 
@@ -646,6 +618,7 @@ export function LeadThreadPage({ api, projectId, threadId }: { api: OrchestraApi
     </div>
   );
 }
+
 
 function LeadChat({ api, snapshot, onResync, beforeTranscript }: {
   api: OrchestraApi;

@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import type { LeadThread } from "@orchestra/orchestra-contract";
-import { leadThreadStatus, orderLeadThreads } from "../src/session-list-model.ts";
+import { DEFAULT_LEAD_THREAD_TITLE, leadThreadDisplayTitle, leadThreadStatus, leadThreadTitleFromGoal, orderLeadThreads } from "../src/session-list-model.ts";
 
 function thread(id: string, lastActivityAt: string, patch: Partial<LeadThread> = {}): LeadThread {
   return {
@@ -67,4 +67,21 @@ test("a failed child gives its lead thread the Failed status", () => {
   });
 
   expect(leadThreadStatus(failed)).toBe("Failed");
+});
+
+test("a thread whose session is not visible cannot appear as Running", () => {
+  const unavailable = thread("unavailable-thread", "2026-01-01T00:00:00.000Z", { sessionId: "missing-session" });
+  expect(leadThreadStatus(unavailable, new Set(["missing-session"]))).toBe("Cannot open");
+});
+
+test("new thread titles use the first goal line and stop at a word within 60 characters", () => {
+  expect(leadThreadTitleFromGoal("Ship the search flow\nAdd tests and docs.")).toBe("Ship the search flow");
+  const title = leadThreadTitleFromGoal(`${"alpha ".repeat(20)}\nignored`);
+  expect(title).toBe(Array(10).fill("alpha").join(" "));
+  expect([...title].length).toBeLessThanOrEqual(60);
+});
+
+test("legacy generic thread titles use the first message when available", () => {
+  expect(leadThreadDisplayTitle(DEFAULT_LEAD_THREAD_TITLE, "Rebuild the sidebar\nKeep one chat list.")).toBe("Rebuild the sidebar");
+  expect(leadThreadDisplayTitle(DEFAULT_LEAD_THREAD_TITLE)).toBe(DEFAULT_LEAD_THREAD_TITLE);
 });
