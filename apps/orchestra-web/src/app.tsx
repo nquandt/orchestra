@@ -1,26 +1,36 @@
-import { useCallback, useEffect, useMemo, useState, type FormEvent, type ReactNode } from "react";
-import { type Me, type Project } from "@orchestra/orchestra-contract";
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { Menu as MenuIcon } from "lucide-react";
+import { allows, type Me, type Project, type WorkItem } from "@orchestra/orchestra-contract";
 import type { SandApi, SessionFilter } from "@orchestra/client-core/api.ts";
 import type { Backend, SessionSummary } from "@orchestra/client-core/types.ts";
 import { SandUiProvider, type SandLinkProps, type SandRoute, type SandUi } from "@orchestra/ui-session/context.tsx";
-import { AppFrame, useAppWide, type AppFrameNavigationItem } from "@orchestra/ui-session/components/app-frame.tsx";
-import { AppMenu } from "@orchestra/ui-session/components/app-menu.tsx";
 import { LoadingState } from "@orchestra/ui-session/components/app-state.tsx";
 import { SignInFailed } from "@orchestra/ui-session/components/signin-failed.tsx";
 import { Button } from "@orchestra/ui-session/components/ui/button.tsx";
 import { Input, Label } from "@orchestra/ui-session/components/ui/input.tsx";
+import { WebUpdateBar } from "@orchestra/ui-session/components/web-update-bar.tsx";
 import { describe, loadAuth, OrchestraApi, type Auth } from "./api.ts";
 import { HomePage, ItemPage, ProjectPage, ProjectsPage, SettingsPage, useLoad } from "./pages.tsx";
 import { ProjectSessionPage } from "./sessions.tsx";
 import { LeadNewChatPage, LeadThreadPage } from "./lead.tsx";
-import { OrchestraSessionList } from "./session-list.tsx";
+import { useOrchestraSidebarData } from "./session-list.tsx";
+import { leadThreadDisplayTitle } from "./session-list-model.ts";
 import { tagProjectSession } from "./session-groups.ts";
 import { go, useRoute, type Route } from "./route.ts";
-import { orchestraNavigationItems, sidebarFor } from "./navigation.ts";
+import { projectIdForRoute } from "./navigation.ts";
 import { OrchestraMark } from "@orchestra/ui-session/components/brand.tsx";
-
+import { Sidebar, useNeedsYouCount } from "./sidebar.tsx";
+import { CommandMenu, ShortcutSheet } from "./command-menu.tsx";
+import { advanceShortcut, createShortcutRegistry, shouldHandleShortcutInTarget, type KeyStroke, type RegistryContext, type ShortcutEntry } from "./shortcut-registry.ts";
 export function Mark({ className = "size-6" }: { className?: string }) {
   return <OrchestraMark className={className} />;
+}
+
+const SIDEBAR_COLLAPSE_PREFIX = "orchestra.sidebar.collapsed.";
+
+function readSidebarCollapsed(personId: string): boolean {
+  try { return window.localStorage.getItem(`${SIDEBAR_COLLAPSE_PREFIX}${personId}`) === "true"; }
+  catch { return false; }
 }
 
 type State =
@@ -55,30 +65,32 @@ export function App() {
   );
 }
 
-function Pages({ api, route, me, onSignOut, projects, projectsError, wide, onNewChat, focusComposerRequest, onComposerFocusHandled }: {
+function Pages({ api, route, me, onSignOut, projects, projectsError, onNewChat, focusComposerRequest, onComposerFocusHandled, focusNewProjectRequest, onNewProjectFocusHandled, focusWorkItemRequest, onWorkItemFocusHandled }: {
   api: OrchestraApi;
   route: Route;
   me: Me;
   onSignOut: () => void;
   projects: Project[] | null;
   projectsError: string | null;
-  wide: boolean;
   onNewChat: (projectId?: string) => void;
   focusComposerRequest: number | null;
   onComposerFocusHandled: (request: number) => void;
+  focusNewProjectRequest: number | null;
+  onNewProjectFocusHandled: (request: number) => void;
+  focusWorkItemRequest: number | null;
+  onWorkItemFocusHandled: (request: number) => void;
 }) {
   if (route.page === "settings") return <SettingsPage api={api} me={me} onSignOut={onSignOut} />;
   if (route.page === "new-chat") return <LeadNewChatPage key={route.projectId ?? "new-chat"} api={api} projects={projects} projectsError={projectsError} personId={me.id}
     preferredProjectId={route.projectId} focusComposerRequest={focusComposerRequest} onComposerFocusHandled={onComposerFocusHandled} />;
-  if (route.page === "home") return wide
-    ? <div className="scrollbar-thin h-full min-h-0 overflow-y-auto overscroll-contain"><HomePage api={api} projects={projects} projectsError={projectsError} personId={me.id} /></div>
-    : <OrchestraSessionList api={api} projects={projects} wide={false} mobileBrand={<Mark className="size-7" />} onNewChat={onNewChat} />;
+  if (route.page === "home") return <div className="scrollbar-thin h-full min-h-0 overflow-y-auto overscroll-contain"><HomePage api={api} projects={projects} projectsError={projectsError} personId={me.id} /></div>;
   if (route.page === "lead-thread") return <LeadThreadPage key={`${route.projectId}:${route.threadId}`} api={api} projectId={route.projectId} threadId={route.threadId} />;
   if (route.page === "item") return <ItemPage key={`${route.projectId}:${route.itemId}`} api={api} projectId={route.projectId} itemId={route.itemId} />;
   if (route.page === "session") return <ProjectSessionPage key={`${route.projectId}:${route.sessionId}`} api={api} projectId={route.projectId} sessionId={route.sessionId} />;
   if (route.page === "project") return <ProjectPage key={route.id} api={api} id={route.id} tab={route.tab}
-    focusComposerRequest={route.tab === "chats" ? focusComposerRequest : null} onComposerFocusHandled={onComposerFocusHandled} />;
-  return <ProjectsPage api={api} />;
+    focusComposerRequest={route.tab === "chats" ? focusComposerRequest : null} onComposerFocusHandled={onComposerFocusHandled}
+    focusWorkItemRequest={route.tab !== "settings" ? focusWorkItemRequest : null} onWorkItemFocusHandled={onWorkItemFocusHandled} />;
+  return <ProjectsPage api={api} focusNewProjectRequest={focusNewProjectRequest} onNewProjectFocusHandled={onNewProjectFocusHandled} />;
 }
 
 function Center({ children }: { children: ReactNode }) {
@@ -121,7 +133,21 @@ function SignIn({ auth, onSignedIn }: { auth: Auth; onSignedIn: () => void }) {
 
 function Shell({ api, me, onSignOut }: { api: OrchestraApi; me: Me; onSignOut: () => void }) {
   const route = useRoute();
+  const currentProjectId = projectIdForRoute(route);
   const [composerFocus, setComposerFocus] = useState<{ projectId: string; request: number } | null>(null);
+  const [workItemFocus, setWorkItemFocus] = useState<{ projectId: string; request: number } | null>(null);
+  const [newProjectFocusRequest, setNewProjectFocusRequest] = useState(0);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(() => readSidebarCollapsed(me.id));
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [commandMenuOpen, setCommandMenuOpen] = useState(false);
+  const [shortcutSheetOpen, setShortcutSheetOpen] = useState(false);
+  const [desktop, setDesktop] = useState(() => window.matchMedia("(min-width: 768px)").matches);
+  const firstProjectRef = useRef<HTMLAnchorElement>(null);
+  const drawerCloseButtonRef = useRef<HTMLButtonElement>(null);
+  const pendingChord = useRef<KeyStroke | null>(null);
+  const chordTimer = useRef<number | null>(null);
+  const registryRef = useRef<ShortcutEntry[]>([]);
+
   const openNewChat = useCallback((projectId?: string) => {
     setComposerFocus((current) => ({ projectId: projectId ?? "", request: (current?.request ?? 0) + 1 }));
     go({ page: "new-chat", ...(projectId ? { projectId } : {}) });
@@ -129,65 +155,204 @@ function Shell({ api, me, onSignOut }: { api: OrchestraApi; me: Me; onSignOut: (
   const onComposerFocusHandled = useCallback((request: number) => {
     setComposerFocus((current) => current?.request === request ? null : current);
   }, []);
-  const wide = useAppWide();
+  const openNewWorkItem = useCallback(() => {
+    if (!currentProjectId) return;
+    setWorkItemFocus((current) => ({ projectId: currentProjectId, request: (current?.request ?? 0) + 1 }));
+    go({ page: "project", id: currentProjectId, tab: "work" });
+  }, [currentProjectId]);
+  const onWorkItemFocusHandled = useCallback((request: number) => {
+    setWorkItemFocus((current) => current?.request === request ? null : current);
+  }, []);
+  const onNewProjectFocusHandled = useCallback((request: number) => {
+    setNewProjectFocusRequest((current) => current === request ? 0 : current);
+  }, []);
+
+  useEffect(() => {
+    const query = window.matchMedia("(min-width: 768px)");
+    const update = () => setDesktop(query.matches);
+    query.addEventListener("change", update);
+    return () => query.removeEventListener("change", update);
+  }, []);
+  useEffect(() => setSidebarCollapsed(readSidebarCollapsed(me.id)), [me.id]);
+  useEffect(() => {
+    if (!drawerOpen || desktop) return;
+    const frame = window.requestAnimationFrame(() => drawerCloseButtonRef.current?.focus());
+    return () => window.cancelAnimationFrame(frame);
+  }, [drawerOpen, desktop]);
+
   const loadProjects = useCallback(() => api.projects("active"), [api]);
   const { value: projects, error: projectsError, reload: reloadProjects } = useLoad(loadProjects);
   useEffect(() => {
     window.addEventListener("focus", reloadProjects);
     return () => window.removeEventListener("focus", reloadProjects);
   }, [reloadProjects]);
+  const sidebarData = useOrchestraSidebarData(api, projects);
+  const needsYouCount = useNeedsYouCount(api, me.id);
+  const [commandWorkItems, setCommandWorkItems] = useState<WorkItem[]>([]);
+  useEffect(() => {
+    let live = true;
+    if (!currentProjectId) {
+      setCommandWorkItems([]);
+      return () => { live = false; };
+    }
+    const load = () => api.workItems(currentProjectId).then(
+      (items) => { if (live) setCommandWorkItems(items); },
+      () => { if (live) setCommandWorkItems([]); },
+    );
+    void load();
+    const timer = window.setInterval(() => void load(), 30_000);
+    window.addEventListener("focus", load);
+    return () => {
+      live = false;
+      window.clearInterval(timer);
+      window.removeEventListener("focus", load);
+    };
+  }, [api, currentProjectId]);
+
+  const toggleSidebar = useCallback(() => {
+    if (!desktop) {
+      setDrawerOpen((open) => !open);
+      return;
+    }
+    setSidebarCollapsed((current) => {
+      const next = !current;
+      try { window.localStorage.setItem(`${SIDEBAR_COLLAPSE_PREFIX}${me.id}`, String(next)); } catch { /* Storage can be disabled. */ }
+      return next;
+    });
+  }, [desktop, me.id]);
+  const openShortcuts = useCallback(() => {
+    setCommandMenuOpen(false);
+    setShortcutSheetOpen(true);
+    setDrawerOpen(false);
+  }, []);
+  const openCommandMenu = useCallback(() => {
+    setShortcutSheetOpen(false);
+    setCommandMenuOpen((open) => !open);
+    setDrawerOpen(false);
+  }, []);
+  const closeOverlays = useCallback(() => {
+    setCommandMenuOpen(false);
+    setShortcutSheetOpen(false);
+    setDrawerOpen(false);
+  }, []);
+  const openProjectListing = useCallback(() => go({ page: "projects" }), []);
+  const createProject = useCallback(() => {
+    setNewProjectFocusRequest((request) => request + 1);
+    go({ page: "projects" });
+  }, []);
+  const focusFirstProject = useCallback(() => {
+    if (desktop) {
+      firstProjectRef.current?.focus();
+      return;
+    }
+    setDrawerOpen(true);
+    window.requestAnimationFrame(() => firstProjectRef.current?.focus());
+  }, [desktop]);
+  const actions = useMemo(() => ({
+    openCommandMenu,
+    openShortcutSheet: openShortcuts,
+    closeOverlays,
+    newChat: () => openNewChat(),
+    newWorkItem: openNewWorkItem,
+    createProject,
+    openProjectsListing: openProjectListing,
+    openNeedsYou: () => go({ page: "home" }),
+    openChats: () => go({ page: "home" }),
+    focusFirstProject,
+    openSettings: () => go({ page: "settings" }),
+    toggleSidebar,
+    openProject: (projectId: string) => go({ page: "project", id: projectId }),
+    openChat: (projectId: string, chatId: string) => go({ page: "lead-thread", projectId, threadId: chatId }),
+    openProjectSettings: (projectId: string) => go({ page: "project", id: projectId, tab: "settings" }),
+    openWorkItem: (projectId: string, itemId: string) => go({ page: "item", projectId, itemId }),
+  }), [openCommandMenu, openShortcuts, closeOverlays, openNewChat, openNewWorkItem, createProject, openProjectListing, focusFirstProject, toggleSidebar]);
+  const currentProject = currentProjectId ? projects?.find((project) => project.id === currentProjectId) : undefined;
+  const registry = useMemo(() => createShortcutRegistry({
+    projects: projects ?? [],
+    chats: sidebarData.orderedThreads.map((thread) => ({
+      id: thread.id,
+      projectId: thread.projectId,
+      title: leadThreadDisplayTitle(thread.title, sidebarData.titleSummaries.get(thread.id) ?? null),
+    })),
+    workItems: commandWorkItems.map((item) => ({ id: item.id, projectId: currentProjectId ?? "", title: item.title })),
+    currentProjectId,
+    canCreateWorkItem: Boolean(currentProject && allows(currentProject.role, "write")),
+    actions,
+  }), [projects, sidebarData.orderedThreads, sidebarData.titleSummaries, commandWorkItems, currentProjectId, currentProject, actions]);
+  registryRef.current = registry;
+  const context: RegistryContext = currentProjectId ? "project" : "global";
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (!shouldHandleShortcutInTarget(event, event.target)) return;
+      const step = advanceShortcut(registryRef.current, event, context, pendingChord.current);
+      if (chordTimer.current !== null) window.clearTimeout(chordTimer.current);
+      pendingChord.current = step.kind === "pending" ? step.first : null;
+      if (step.kind === "pending") {
+        event.preventDefault();
+        chordTimer.current = window.setTimeout(() => { pendingChord.current = null; chordTimer.current = null; }, 1_000);
+      } else if (step.kind === "matched") {
+        event.preventDefault();
+        step.entry.run();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      if (chordTimer.current !== null) window.clearTimeout(chordTimer.current);
+    };
+  }, [context]);
+
   const sessionUi = useMemo(() => makeOrchestraSessionUi(api), [api]);
-  const navigationItems: AppFrameNavigationItem[] = orchestraNavigationItems(route).map(({ label, active, href, icon: Icon }) => ({
-    label,
-    active,
-    content: <a href={href} title={label} aria-label={label} className="flex size-full items-center justify-center rounded-md hover:bg-accent hover:text-foreground"><Icon /></a>,
-  }));
-  const activeLeadProjectId = route.page === "lead-thread" ? route.projectId : undefined;
-  const activeLeadThreadId = route.page === "lead-thread" ? route.threadId : undefined;
   const focusComposerRequest = route.page === "new-chat"
     ? composerFocus?.request ?? null
-    : route.page === "project" && route.tab === "chats" && composerFocus?.projectId === route.id
-      ? composerFocus.request
-      : null;
-  const sidebar = wide && sidebarFor(route) === "chats"
-    ? <OrchestraSessionList api={api} projects={projects} wide activeLeadProjectId={activeLeadProjectId} activeLeadThreadId={activeLeadThreadId} onNewChat={openNewChat} />
-    : null;
+    : route.page === "project" && route.tab === "chats" && composerFocus?.projectId === route.id ? composerFocus.request : null;
+  const focusWorkItemRequest = route.page === "project" && route.id === workItemFocus?.projectId && route.tab !== "settings" ? workItemFocus.request : null;
+  const focusProjectRequest = route.page === "projects" && newProjectFocusRequest > 0 ? newProjectFocusRequest : null;
+  const pageProps = {
+    api, route, me, onSignOut, projects, projectsError, onNewChat: openNewChat,
+    focusComposerRequest, onComposerFocusHandled, focusNewProjectRequest: focusProjectRequest,
+    onNewProjectFocusHandled, focusWorkItemRequest, onWorkItemFocusHandled,
+  };
   const immersive = route.page === "home" || route.page === "new-chat" || route.page === "session" || route.page === "settings" || route.page === "lead-thread" || (route.page === "project" && route.tab === "chats");
+  const closeMobile = useCallback(() => setDrawerOpen(false), []);
+  const sidebar = <Sidebar api={api} me={me} route={route} projects={projects} chats={sidebarData} needsYouCount={needsYouCount}
+    collapsed={sidebarCollapsed} currentProjectId={currentProjectId} firstProjectRef={firstProjectRef} closeButtonRef={drawerCloseButtonRef} onToggleCollapsed={toggleSidebar}
+    onNewChat={openNewChat} onOpenSettings={() => go({ page: "settings" })} onOpenShortcuts={openShortcuts} onSignOut={onSignOut} onCloseMobile={closeMobile} />;
 
   return (
     <SandUiProvider value={sessionUi}>
-      <AppFrame
-        appName="Orchestra"
-        logo={<a href="#/" aria-label="Orchestra" className="flex items-center justify-center"><Mark className="size-7" /></a>}
-        navigationItems={navigationItems}
-        accountMenu={<AppMenu appName="Orchestra" version={__APP_VERSION__} baseUrl={import.meta.env.BASE_URL} onSettings={() => go({ page: "settings" })} onSignOut={onSignOut} accountName={me.login} />}
-        sidebar={sidebar}
-        sidebarClassName="w-[380px] xl:w-[420px]"
-        contentClassName={immersive ? "h-full min-h-0 overflow-hidden" : "min-h-0 overflow-hidden"}
-        baseUrl={import.meta.env.BASE_URL}
-      >
-        {route.page === "project"
-          ? <div className={`h-full min-h-0 min-w-0 px-4 pt-6 pb-6 ${route.tab === "chats" ? "overflow-hidden" : "overflow-y-auto overscroll-contain"}`}>
-              <Pages api={api} route={route} me={me} onSignOut={onSignOut} projects={projects} projectsError={projectsError} wide={wide}
-                onNewChat={openNewChat} focusComposerRequest={focusComposerRequest} onComposerFocusHandled={onComposerFocusHandled} />
-            </div>
-          : route.page === "settings"
-            ? <div className="h-full min-w-0 overflow-hidden px-4 pt-6 pb-6">
-                <div className="h-full w-full max-w-xl">
-                  <Pages api={api} route={route} me={me} onSignOut={onSignOut} projects={projects} projectsError={projectsError} wide={wide}
-                    onNewChat={openNewChat} focusComposerRequest={focusComposerRequest} onComposerFocusHandled={onComposerFocusHandled} />
-                </div>
-              </div>
-            : immersive
-              ? <Pages api={api} route={route} me={me} onSignOut={onSignOut} projects={projects} projectsError={projectsError} wide={wide}
-                  onNewChat={openNewChat} focusComposerRequest={focusComposerRequest} onComposerFocusHandled={onComposerFocusHandled} />
-              : <div className="h-full min-w-0 overflow-y-auto overscroll-contain px-4 pt-6 pb-6">
-                  <div className="w-full max-w-3xl">
-                    <Pages api={api} route={route} me={me} onSignOut={onSignOut} projects={projects} projectsError={projectsError} wide={wide}
-                      onNewChat={openNewChat} focusComposerRequest={focusComposerRequest} onComposerFocusHandled={onComposerFocusHandled} />
-                  </div>
-                </div>}
-      </AppFrame>
+      <div className="flex h-dvh flex-col px-safe pt-safe pb-safe">
+        <WebUpdateBar appName="Orchestra" baseUrl={import.meta.env.BASE_URL} />
+        <div className="flex min-h-0 flex-1">
+          <aside className={`hidden shrink-0 border-r border-border md:flex ${sidebarCollapsed ? "w-16" : "w-72"}`}>{sidebar}</aside>
+          {drawerOpen && <div className="fixed inset-0 z-[60] md:hidden">
+            <button type="button" aria-label="Dismiss sidebar" onClick={closeMobile} className="absolute inset-0 size-full bg-black/40" />
+            <aside className="absolute inset-y-0 left-0 w-[min(20rem,85vw)] border-r border-border bg-background pt-safe pb-safe shadow-xl">
+              <Sidebar api={api} me={me} route={route} projects={projects} chats={sidebarData} needsYouCount={needsYouCount}
+                collapsed={false} currentProjectId={currentProjectId} firstProjectRef={firstProjectRef} closeButtonRef={drawerCloseButtonRef} onToggleCollapsed={toggleSidebar}
+                onNewChat={openNewChat} onOpenSettings={() => go({ page: "settings" })} onOpenShortcuts={openShortcuts} onSignOut={onSignOut} onCloseMobile={closeMobile} />
+            </aside>
+          </div>}
+          <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+            <header className="flex h-12 shrink-0 items-center gap-2 border-b border-border px-3 md:hidden">
+              <button type="button" aria-label="Open sidebar" onClick={() => setDrawerOpen(true)} className="rounded-md p-2 hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"><MenuIcon className="size-5" /></button>
+              <a href="#/" aria-label="Orchestra home" className="flex min-w-0 items-center gap-2 rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"><Mark className="size-6" /><span className="text-sm font-semibold">Orchestra</span></a>
+              <button type="button" onClick={openCommandMenu} aria-label="Open command menu" className="ml-auto rounded-md border border-border px-2 py-1 text-xs text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">⌘/Ctrl+K</button>
+            </header>
+            <main className="min-h-0 min-w-0 flex-1 overflow-hidden">
+              {route.page === "project"
+                ? <div className={`h-full min-h-0 min-w-0 px-4 pt-6 pb-6 ${route.tab === "chats" ? "overflow-hidden" : "overflow-y-auto overscroll-contain"}`}><Pages {...pageProps} /></div>
+                : route.page === "settings"
+                  ? <div className="h-full min-w-0 overflow-y-auto px-4 pt-6 pb-6"><div className="h-full w-full max-w-xl"><Pages {...pageProps} /></div></div>
+                  : immersive ? <Pages {...pageProps} />
+                    : <div className="h-full min-w-0 overflow-y-auto overscroll-contain px-4 pt-6 pb-6"><div className="w-full max-w-3xl"><Pages {...pageProps} /></div></div>}
+            </main>
+          </div>
+        </div>
+        <CommandMenu open={commandMenuOpen} entries={registry} context={context} onClose={() => setCommandMenuOpen(false)} />
+        <ShortcutSheet open={shortcutSheetOpen} entries={registry} context={context} onClose={() => setShortcutSheetOpen(false)} />
+      </div>
     </SandUiProvider>
   );
 }
