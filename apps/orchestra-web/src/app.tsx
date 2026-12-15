@@ -193,7 +193,7 @@ function Shell({ api, me, onSignOut }: { api: OrchestraApi; me: Me; onSignOut: (
     window.addEventListener("focus", reloadProjects);
     return () => window.removeEventListener("focus", reloadProjects);
   }, [reloadProjects]);
-  const sidebarData = useOrchestraSidebarData(api, projects);
+  const sidebarData = useOrchestraSidebarData(api, projects, me.id);
   const needsYouCount = useNeedsYouCount(api, me.id);
   const [commandWorkItems, setCommandWorkItems] = useState<WorkItem[]>([]);
   useEffect(() => {

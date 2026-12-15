@@ -53,3 +53,13 @@ export function orderLeadThreads(threads: readonly LeadThread[], unavailableSess
     return (Number.isFinite(bActivity) ? bActivity : 0) - (Number.isFinite(aActivity) ? aActivity : 0);
   });
 }
+
+export function groupSharedLeadThreads(threads: readonly LeadThread[], currentUserId: string): Map<string, LeadThread[]> {
+  const grouped = new Map<string, LeadThread[]>();
+  for (const thread of orderLeadThreads(threads.filter((item) => item.ownerUserId !== currentUserId && item.visibility === "project"))) {
+    const projectThreads = grouped.get(thread.projectId);
+    if (projectThreads) projectThreads.push(thread);
+    else grouped.set(thread.projectId, [thread]);
+  }
+  return grouped;
+}

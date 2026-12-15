@@ -49,15 +49,34 @@ function withoutProjectKind(row: unknown): unknown {
   delete copy.kind;
   return copy;
 }
+function withoutThreadVisibility(row: unknown): unknown {
+  if (!row || typeof row !== "object" || Array.isArray(row) || !("visibility" in row)) return row;
+  const copy: Record<string, unknown> = { ...row };
+  delete copy.visibility;
+  return copy;
+}
+
+function threadVisibility(row: unknown): unknown {
+  if (!row || typeof row !== "object" || Array.isArray(row) || !("visibility" in row)) return undefined;
+  return row.visibility;
+}
 
 
 
-test("an existing SQLite store adds project.kind without changing legacy rows", async () => {
+
+test("an existing SQLite store adds workspace and chat visibility without changing legacy rows", async () => {
   const dir = mkdtempSync(join(tmpdir(), "orchestra-existing-"));
   try {
     const path = join(dir, "orchestra.db");
     const old = new Database(path, { create: true, strict: true });
     old.run(FIXTURE);
+    old.run(`INSERT INTO lead_threads (
+      id, lead_id, project_id, client_thread_id, title, session_id, sandbox_name, work_item_id, state, model, initial_prompt,
+      first_prompt_id, next_attempt_at, created_at, last_activity_at
+    ) VALUES (
+      'legacy-thread', 'legacy-lead', 'legacy-project', 'legacy-client', 'Legacy chat', NULL, NULL, 'legacy-work', 'open', NULL,
+      'Initial request', NULL, NULL, '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z'
+    )`);
     old.close();
     const before = snapshot(path);
     expect(before.objects.length).toBeGreaterThan(50);
@@ -77,15 +96,19 @@ test("an existing SQLite store adds project.kind without changing legacy rows", 
     await db.close();
 
     const after = snapshot(path);
-    expect(after.objects.filter(({ type, name }) => !(type === "table" && name === "projects") && !(type === "index" && name === "projects_workspace")))
-      .toEqual(before.objects.filter(({ type, name }) => !(type === "table" && name === "projects")));
+    expect(after.objects.filter(({ type, name }) =>
+      !(type === "table" && (name === "projects" || name === "lead_threads")) && !(type === "index" && name === "projects_workspace")))
+      .toEqual(before.objects.filter(({ type, name }) => !(type === "table" && (name === "projects" || name === "lead_threads"))));
     expect(after.objects).toHaveLength(before.objects.length + 1);
     expect(after.objects.find(({ type, name }) => type === "table" && name === "projects")?.sql).toContain("kind TEXT NOT NULL DEFAULT 'project'");
     expect(after.objects.find(({ type, name }) => type === "index" && name === "projects_workspace")).toBeDefined();
+    expect(after.objects.find(({ type, name }) => type === "table" && name === "lead_threads")?.sql).toContain("visibility TEXT NOT NULL DEFAULT 'private'");
     expect(after.rows.projects?.map(withoutProjectKind)).toEqual(before.rows.projects);
     expect(after.rows.projects?.map((row) => row && typeof row === "object" && "kind" in row ? row.kind : null)).toEqual(["project"]);
-    expect(Object.fromEntries(Object.entries(after.rows).filter(([name]) => name !== "projects"))).toEqual(
-      Object.fromEntries(Object.entries(before.rows).filter(([name]) => name !== "projects")),
+    expect(after.rows.lead_threads?.map(withoutThreadVisibility)).toEqual(before.rows.lead_threads);
+    expect(after.rows.lead_threads?.map(threadVisibility)).toEqual(["private"]);
+    expect(Object.fromEntries(Object.entries(after.rows).filter(([name]) => name !== "projects" && name !== "lead_threads"))).toEqual(
+      Object.fromEntries(Object.entries(before.rows).filter(([name]) => name !== "projects" && name !== "lead_threads")),
     );
     const check = new Database(path, { readonly: true });
     expect(all(check, "PRAGMA integrity_check")).toEqual([{ integrity_check: "ok" }]);
@@ -96,7 +119,7 @@ test("an existing SQLite store adds project.kind without changing legacy rows", 
 });
 
 
-test("the selected store upgrades legacy projects and can migrate again", async () => {
+test("the selected store upgrades legacy projects and threads, and can migrate again", async () => {
   const db = openTestDb();
   try {
     await db.batch([
@@ -106,17 +129,26 @@ test("the selected store upgrades legacy projects and can migrate again", async 
         created_at TEXT NOT NULL, updated_at TEXT NOT NULL, archived_at TEXT, archive_reason TEXT)` },
       { sql: `INSERT INTO projects (id, tenant_id, name, owner_user_id, client_project_id, state, version, created_at, updated_at)
         VALUES ('legacy', 'test-tenant', 'Legacy', 'owner', 'legacy-client', 'active', 1, '2026-01-01', '2026-01-01')` },
+      { sql: `CREATE TABLE lead_threads (
+        id TEXT PRIMARY KEY, lead_id TEXT NOT NULL, project_id TEXT NOT NULL, client_thread_id TEXT NOT NULL,
+        title TEXT NOT NULL, session_id TEXT, sandbox_name TEXT, work_item_id TEXT NOT NULL, state TEXT NOT NULL,
+        model TEXT, initial_prompt TEXT NOT NULL, first_prompt_id TEXT, next_attempt_at TEXT,
+        created_at TEXT NOT NULL, last_activity_at TEXT NOT NULL, UNIQUE (lead_id, client_thread_id))` },
+      { sql: `INSERT INTO lead_threads (id, lead_id, project_id, client_thread_id, title, work_item_id, state, initial_prompt, created_at, last_activity_at)
+        VALUES ('legacy-thread', 'legacy-lead', 'legacy', 'legacy-client', 'Legacy chat', 'legacy-work', 'open', 'Initial request', '2026-01-01', '2026-01-01')` },
     ]);
     await migrate(db);
     await migrate(db);
     expect(await db.get<{ kind: string; name: string }>("SELECT kind, name FROM projects WHERE id = 'legacy'")).toEqual({ kind: "project", name: "Legacy" });
     expect(await db.all<{ name: string }>("SELECT name FROM pragma_table_info('projects')")).toContainEqual({ name: "kind" });
+    expect(await db.get<{ visibility: string }>("SELECT visibility FROM lead_threads WHERE id = 'legacy-thread'")).toEqual({ visibility: "private" });
+    expect(await db.all<{ name: string }>("SELECT name FROM pragma_table_info('lead_threads')")).toContainEqual({ name: "visibility" });
   } finally {
     await db.close();
   }
 });
 
-test("a new store keeps earlier schema objects apart from the additive projects migration", async () => {
+test("a new store keeps earlier schema objects apart from the workspace and chat visibility migrations", async () => {
   const isApplicationObject = ({ name }: { name: string }) => !name.startsWith("sqlite_") && !name.startsWith("_litestream_");
   const old = new Database(":memory:");
   old.run(FIXTURE);
@@ -126,9 +158,10 @@ test("a new store keeps earlier schema objects apart from the additive projects 
   await migrate(db);
   const now = (await db.all<{ type: string; name: string; sql: string | null }>("SELECT type, name, sql FROM sqlite_master ORDER BY type, name")).filter(isApplicationObject);
   await db.close();
-  expect(now).toEqual(expect.arrayContaining(before.filter(({ type, name }) => !(type === "table" && name === "projects"))));
+  expect(now).toEqual(expect.arrayContaining(before.filter(({ type, name }) => !(type === "table" && (name === "projects" || name === "lead_threads")))));
   expect(now).toHaveLength(before.length + 1);
   expect(now.find(({ type, name }) => type === "table" && name === "projects")?.sql).toContain("kind TEXT NOT NULL DEFAULT 'project'");
+  expect(now.find(({ type, name }) => type === "table" && name === "lead_threads")?.sql).toContain("visibility TEXT NOT NULL DEFAULT 'private'");
   expect(now.find(({ type, name }) => type === "index" && name === "projects_workspace")).toBeDefined();
 });
 
@@ -180,15 +213,16 @@ test("the first handover migrates workspace kind and adds handoff_position", asy
     writeFileSync(after, remote);
     const now = snapshot(after);
     expect(now.objects.filter(({ type, name }) =>
-      !(type === "table" && name === "projects") && !(type === "index" && name === "projects_workspace")
+      !(type === "table" && (name === "projects" || name === "lead_threads")) && !(type === "index" && name === "projects_workspace")
         && !(type === "table" && name === "handoff_position")))
-      .toEqual(before.objects.filter(({ type, name }) => !(type === "table" && name === "projects")));
+      .toEqual(before.objects.filter(({ type, name }) => !(type === "table" && (name === "projects" || name === "lead_threads"))));
     expect(now.objects).toHaveLength(before.objects.length + 2);
     expect(now.rows.projects?.map(withoutProjectKind)).toEqual(before.rows.projects);
     expect(now.rows.projects?.map((row) => row && typeof row === "object" && "kind" in row ? row.kind : null)).toEqual(["project"]);
+    expect(now.rows.lead_threads?.map(withoutThreadVisibility)).toEqual(before.rows.lead_threads);
     expect(now.rows.handoff_position).toEqual([{ id: 1, epoch: 7 }]);
-    expect(Object.fromEntries(Object.entries(now.rows).filter(([name]) => name !== "projects" && name !== "handoff_position"))).toEqual(
-      Object.fromEntries(Object.entries(before.rows).filter(([name]) => name !== "projects")),
+    expect(Object.fromEntries(Object.entries(now.rows).filter(([name]) => name !== "projects" && name !== "lead_threads" && name !== "handoff_position"))).toEqual(
+      Object.fromEntries(Object.entries(before.rows).filter(([name]) => name !== "projects" && name !== "lead_threads")),
     );
   } finally {
     rmSync(dir, { recursive: true, force: true });

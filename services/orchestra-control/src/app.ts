@@ -32,6 +32,7 @@ import {
   LeadThreadListQuery,
   LeadTranscriptQuery,
   LeadThreadCreateBody,
+  LeadThreadVisibilityBody,
 } from "@orchestra/orchestra-contract";
 import { CreateSessionWorkItemBody, LinkProjectSessionBody, ProjectMemoryQuery } from "@orchestra/orchestra-contract";
 import { AgentMemoryStore } from "./agent-memory.ts";
@@ -253,6 +254,13 @@ export function createApp(options: AppOptions): (request: Request) => Promise<Re
     {
       method: "GET", pattern: new RegExp(`^/v1/lead/threads/${P}$`),
       handler: async (_r, caller, [id]) => json(await leads.getThread(caller, id!)),
+    },
+    {
+      method: "PUT", pattern: new RegExp(`^/v1/lead/threads/${P}/visibility$`),
+      handler: async (request, caller, [id]) => {
+        const input = await body(request, LeadThreadVisibilityBody);
+        return json(await leads.setThreadVisibility(caller, id!, input.visibility));
+      },
     },
     {
       method: "GET", pattern: new RegExp(`^/v1/lead/delegations/${P}/transcript$`),

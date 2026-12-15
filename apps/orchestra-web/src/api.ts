@@ -36,6 +36,7 @@ import {
   type LeadSettingsBody,
   type LeadThread,
   type LeadThreadCreateBody,
+  type LeadThreadVisibilityBody,
   type LeadThreadListQuery,
   type LeadTranscript,
 } from "@orchestra/orchestra-contract";
@@ -275,6 +276,8 @@ export class OrchestraApi {
     this.call<LeadTranscript>("GET", `/v1/lead/delegations/${encodeURIComponent(delegationId)}/transcript?after=${after}`);
   archiveLeadThread = (threadId: string) =>
     this.call<LeadThread>("POST", `/v1/lead/threads/${encodeURIComponent(threadId)}/archive`, {});
+  setLeadThreadVisibility = (threadId: string, input: LeadThreadVisibilityBody) =>
+    this.call<LeadThread>("PUT", `/v1/lead/threads/${encodeURIComponent(threadId)}/visibility`, input);
   approveLeadDelegation = (delegationId: string) =>
     this.call<LeadDelegation>("POST", `/v1/lead/delegations/${encodeURIComponent(delegationId)}/approve`, {});
   rejectLeadDelegation = (delegationId: string) =>

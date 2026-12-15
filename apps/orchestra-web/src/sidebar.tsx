@@ -143,7 +143,7 @@ export function Sidebar({
           </a>
           {chats.loadError && <p role="status" className={`px-2 py-2 text-xs text-danger ${collapsed ? "sr-only" : ""}`}>{chats.loadError}</p>}
           {!projects && <p className={`px-2 py-2 text-xs text-muted-foreground ${collapsed ? "sr-only" : ""}`}>Loading projects…</p>}
-          {projects && chats.orderedThreads.length === 0 && !chats.loadError && <p className={`px-2 py-2 text-xs text-muted-foreground ${collapsed ? "sr-only" : ""}`}>{chats.loaded ? "No chats yet." : "Loading chats…"}</p>}
+          {projects && chats.orderedThreads.length === 0 && chats.sharedThreadsByProject.size === 0 && !chats.loadError && <p className={`px-2 py-2 text-xs text-muted-foreground ${collapsed ? "sr-only" : ""}`}>{chats.loaded ? "No chats yet." : "Loading chats…"}</p>}
           <ul className="space-y-0.5">
             {chats.orderedThreads.map((thread) => <OrchestraLeadThreadEntry key={`${thread.projectId}:${thread.id}`} thread={thread}
               projectName={chatProjectNames.get(thread.projectId) ?? thread.projectId}
@@ -154,6 +154,29 @@ export function Sidebar({
               onNavigate={onCloseMobile} />)}
           </ul>
         </section>
+        {activeProjects.flatMap((project) => {
+          const threads = chats.sharedThreadsByProject.get(project.id) ?? [];
+          if (threads.length === 0) return [];
+          const label = chatProjectNames.get(project.id) ?? project.id;
+          const headingId = `sidebar-shared-${project.id}`;
+          return [
+            <section key={project.id} aria-labelledby={headingId}>
+              <div id={headingId} className={`mb-1 flex min-h-8 items-center gap-2 rounded-md px-2 text-xs font-semibold tracking-wide text-muted-foreground uppercase ${collapsed ? "justify-center px-1" : ""}`}>
+                <MessageSquare className="size-4 shrink-0" />{!collapsed && <span>Shared in {label}</span>}
+              </div>
+              <ul className="space-y-0.5">
+                {threads.map((thread) => <OrchestraLeadThreadEntry key={`${thread.projectId}:${thread.id}`} thread={thread}
+                  projectName={label}
+                  active={route.page === "lead-thread" && route.projectId === thread.projectId && route.threadId === thread.id}
+                  unavailableSessionIds={chats.unavailableSessionIds}
+                  firstMessage={chats.titleSummaries.get(thread.id) ?? null}
+                  collapsed={collapsed}
+                  onNavigate={onCloseMobile} />)}
+              </ul>
+            </section>,
+          ];
+        })}
+
 
         <section aria-labelledby="sidebar-projects-title">
           <div id="sidebar-projects-title" className={`mb-1 flex min-h-8 items-center gap-2 rounded-md px-2 text-xs font-semibold tracking-wide text-muted-foreground uppercase ${collapsed ? "justify-center px-1" : ""}`}>
