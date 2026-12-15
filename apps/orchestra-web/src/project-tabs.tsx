@@ -71,7 +71,18 @@ export function requesterLabel(requestedBy: string, members: readonly Member[]) 
   return members.find((member) => member.userId === requestedBy)?.login ?? "a service";
 }
 
-type AgentMessage = { id: string; text: string };
+/**
+ * The name of a person (a user ID) in words: "you" for the signed-in person, else the sign-in name of a known member,
+ * else a short form of the ID (the first 8 characters). `full` is the ID, for a title attribute.
+ */
+export function personLabel(userId: string, members: readonly Pick<Member, "userId" | "login" | "you">[]): { text: string; full: string } {
+  const member = members.find((candidate) => candidate.userId === userId);
+  if (member?.you) return { text: "you", full: userId };
+  if (member?.login) return { text: member.login, full: userId };
+  return { text: userId.length > 8 ? `${userId.slice(0, 8)}…` : userId, full: userId };
+}
+
+type AgentMessage ={ id: string; text: string };
 
 /** The newest agent-authored message, excluding reasoning and tool rows. */
 export function latestAgentMessage(items: Iterable<Item>): AgentMessage | null {

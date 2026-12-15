@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type FormEvent } from "react";
-import { ArrowLeft, LogIn, Trash2 } from "lucide-react";
+import { ArrowLeft, LogIn, Trash2, X } from "lucide-react";
 import { allows, ROLES, type AvailableProjectRepoList, type DispatchSettingsBody, type Me, type Member, type NeedsYouCard, type Project, type Role, type WorkItem, type WorkItemDetail } from "@orchestra/orchestra-contract";
 import { needsYouCardKey, needsYouItemIsTerminal, needsYouItemKey, orderNeedsYouCards } from "./needs-you-model.ts";
 import { SessionStore } from "@orchestra/client-core/store.ts";
@@ -17,11 +17,11 @@ import { relTime } from "@orchestra/ui-session/lib/utils.ts";
 import { ApiFailure, describe, type OrchestraApi } from "./api.ts";
 import { go } from "./route.ts";
 import { ProjectMemory } from "./memory.tsx";
-import { latestAgentMessage, PROJECT_TABS, projectMemberLabel, requesterLabel, WORK_STATE_LABELS, workCardPullRequests, workCauseText, type ProjectTabId } from "./project-tabs.tsx";
+import { latestAgentMessage, personLabel, PROJECT_TABS, projectMemberLabel, requesterLabel, WORK_STATE_LABELS, workCardPullRequests, workCauseText, type ProjectTabId } from "./project-tabs.tsx";
 import { LeadProjectPage } from "./lead.tsx";
 import { heldReasonText, requestKindText, WaitingForAnswer } from "./requests.tsx";
 import { PullRequestList, pullRequestHref, pullRequestText, SubmissionLinks } from "./submission.tsx";
-import { workBoardColumns, workItemsForColumn } from "./work-board-model.ts";
+import { isOldSession, recordNote, workBoardColumns, workCardRepository, workCardSessionChip, workItemsForColumn, type WorkCardSessionTone } from "./work-board-model.ts";
 import { readWorkBoardPreferences, writeWorkBoardPreferences } from "./work-board-preferences.ts";
 import type { WorkItemShortcut } from "./shortcut-registry.ts";
 
@@ -472,6 +472,8 @@ function latestDispatchForItem<T extends { itemId: string }>(dispatches: readonl
   return undefined;
 }
 
+const SESSION_CHIP_DOT: Record<WorkCardSessionTone, string> = { info: "bg-info", warn: "bg-warn", danger: "bg-danger" };
+
 function WorkBoard({ api, project, personId, createFocusRequest, onCreateFocusHandled, onFocusedWorkItemChange }: {
   api: OrchestraApi;
   project: Project;
@@ -483,11 +485,9 @@ function WorkBoard({ api, project, personId, createFocusRequest, onCreateFocusHa
   const loadItems = useCallback(() => api.workItems(project.id), [api, project.id]);
   const loadDispatches = useCallback(() => api.dispatches(project.id), [api, project.id]);
   const loadNeedsYou = useCallback(() => api.needsYou(), [api]);
-  const loadRepositories = useCallback(() => api.repositories(project.id), [api, project.id]);
   const { value: items, error: itemsError, reload: reloadItems } = useLoad(loadItems);
   const { value: dispatches, error: dispatchesError, reload: reloadDispatches } = useLoad(loadDispatches);
   const { value: needsYou, error: needsYouError, reload: reloadNeedsYou } = useLoad(loadNeedsYou);
-  const { value: repositories, error: repositoriesError, reload: reloadRepositories } = useLoad(loadRepositories);
   const [title, setTitle] = useState("");
   const titleInputRef = useRef<HTMLInputElement>(null);
   const [creatingIn, setCreatingIn] = useState<"proposed" | "ready" | null>(null);
@@ -512,8 +512,7 @@ function WorkBoard({ api, project, personId, createFocusRequest, onCreateFocusHa
     void reloadItems();
     void reloadDispatches();
     void reloadNeedsYou();
-    void reloadRepositories();
-  }, [reloadItems, reloadDispatches, reloadNeedsYou, reloadRepositories]);
+  }, [reloadItems, reloadDispatches, reloadNeedsYou]);
   const run = useCallback(async (action: () => Promise<unknown>) => {
     setBusy(true);
     try {
@@ -643,7 +642,7 @@ function WorkBoard({ api, project, personId, createFocusRequest, onCreateFocusHa
     });
   };
   const peekItem = items?.find((item) => item.id === peekId) ?? null;
-  const error = itemsError ?? dispatchesError ?? needsYouError ?? repositoriesError ?? problem;
+  const error = itemsError ?? dispatchesError ?? needsYouError ?? problem;
 
   return (
     <section className="flex min-w-0 flex-col gap-3">
@@ -657,93 +656,86 @@ function WorkBoard({ api, project, personId, createFocusRequest, onCreateFocusHa
       </header>
       <Problem message={error} />
       {!items && !itemsError && <LoadingState label="Loading work board…" className="text-sm" />}
-      <div className="flex min-w-0 flex-col gap-4 xl:flex-row xl:items-start">
-        <div className="min-w-0 flex-1 overflow-x-auto">
-          <div className={`grid min-w-[60rem] ${peekItem && columns.length === 5 ? "xl:min-w-[44rem]" : ""} gap-3 ${columns.length === 6 ? "grid-cols-6" : "grid-cols-5"}`}>
-            {visibleColumns.map(({ state, items: inState }) => {
-              return <section key={state} className="flex min-h-40 flex-col gap-2 rounded-md border border-border bg-muted/60 p-2">
-                <div className={`flex items-center gap-1.5 ${peekItem ? "xl:flex-wrap" : ""}`}>
-                  <h3 className={`min-w-0 flex-1 text-xs font-semibold ${peekItem ? "xl:w-full xl:flex-none" : ""}`}>{WORK_STATE_LABELS[state]}</h3>
-                  <Badge tone="outline" className={peekItem ? "xl:ml-auto" : ""}>{inState.length}</Badge>
-                  {writable && (state === "proposed" || state === "ready") && <button type="button" aria-label={`Add item to ${WORK_STATE_LABELS[state]}`} title={`Add item to ${WORK_STATE_LABELS[state]}`} onClick={() => setCreatingIn(state)} className="flex size-7 items-center justify-center rounded hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">+</button>}
+      {/* Below xl the board scrolls sideways; from xl it has its full width, and the column headers stay under the
+          project header (a sideways scroll box would stop them). */}
+      <div className="min-w-0 overflow-x-auto xl:overflow-x-visible">
+        <div className={`grid min-w-[60rem] gap-3 xl:min-w-0 ${columns.length === 6 ? "grid-cols-6" : "grid-cols-5"}`}>
+          {visibleColumns.map(({ state, items: inState }) => {
+            return <section key={state} aria-label={WORK_STATE_LABELS[state]} className="flex min-h-40 flex-col gap-1.5 rounded-md bg-muted/60 px-1.5 pb-1.5">
+              <div className="sticky top-12 z-[5] -mx-1.5 rounded-t-md bg-background">
+                <div className="flex items-center gap-1.5 rounded-t-md bg-muted/60 px-3 py-2">
+                  <h3 className="min-w-0 flex-1 truncate text-xs font-semibold">{WORK_STATE_LABELS[state]}</h3>
+                  <Badge tone="outline">{inState.length}</Badge>
+                  {writable && (state === "proposed" || state === "ready") && <button type="button" aria-label={`Add item to ${WORK_STATE_LABELS[state]}`} title={`Add item to ${WORK_STATE_LABELS[state]}`} onClick={() => setCreatingIn(state)} className="flex size-6 items-center justify-center rounded hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">+</button>}
                 </div>
-                {creatingIn === state && <form onSubmit={create} className="flex flex-col gap-1.5 rounded border border-border bg-background p-2">
-                  <Input ref={titleInputRef} aria-label={`${WORK_STATE_LABELS[state]} work item title`} placeholder="Work item title" maxLength={200} value={title} onChange={(event) => setTitle(event.target.value)} />
-                  <div className="flex justify-end gap-1">
-                    <Button type="button" size="sm" variant="ghost" onClick={() => { setCreatingIn(null); setTitle(""); }}>Dismiss</Button>
-                    <Button type="submit" size="sm" disabled={busy || !title.trim()}>Add</Button>
-                  </div>
-                </form>}
-                {inState.map((item) => {
-                  const dispatch = latestDispatchForItem(dispatches, item.id);
-                  const waiting = needsYou?.some((card) => card.kind === "dispatch_question" && card.itemId === item.id) ?? false;
-                  const sessionLabel = !dispatch ? null
-                    : !api.sandSessionConfigured && dispatch.sessionId ? "Cannot open"
-                      : waiting ? "Waiting for you"
-                        : dispatch.state === "requested" ? "Starting"
-                          : dispatch.state === "active" ? "Running"
-                            : dispatch.state === "retry_wait" ? "Waiting to retry"
-                              : dispatch.state === "held" ? "Failed"
-                                : item.state === "done" ? "Done"
-                                  : item.state === "cancelled" ? "Cancelled" : "Ended";
-                  const sessionDot = sessionLabel === "Failed" ? "bg-danger" : sessionLabel === "Waiting for you" ? "bg-warn" : sessionLabel === "Done" ? "bg-ok" : "bg-info";
-                  const pullRequests = workCardPullRequests(item.submission);
-                  const firstPullRequest = pullRequests[0];
-                  const firstPullRequestUrl = firstPullRequest ? pullRequestHref(firstPullRequest.url) : null;
-                  const repository = item.submission?.branch?.repositories[0] ?? firstPullRequest?.repository ?? repositories?.[0]?.repo ?? null;
-                  const nextAction: { label: string; action: WorkItemShortcut } | null = !writable ? null
-                    : item.state === "proposed" ? { label: "Promote", action: "promote" }
-                      : item.state === "ready" && api.dispatchEnabled && (!dispatch || dispatch.state === "held" || dispatch.state === "settled")
-                        ? { label: dispatch?.state === "held" ? "Resume session" : "Start session", action: "start" }
-                        : item.state === "in_review" ? { label: "Done", action: "done" } : null;
-                  const moreActions: { label: string; action: WorkItemShortcut }[] = [];
-                  if (writable && item.state === "proposed" && nextAction?.action !== "promote") moreActions.push({ label: "Promote", action: "promote" });
-                  if (writable && item.state === "ready" && api.dispatchEnabled && (!dispatch || dispatch.state === "held" || dispatch.state === "settled") && nextAction?.action !== "start") moreActions.push({ label: dispatch?.state === "held" ? "Resume session" : "Start session", action: "start" });
-                  if (writable && item.state === "in_review") {
-                    if (nextAction?.action !== "done") moreActions.push({ label: "Done", action: "done" });
-                    moreActions.push({ label: "Return", action: "return" });
-                  }
-                  if (firstPullRequestUrl) moreActions.push({ label: "Open pull request", action: "open-pull-request" });
-                  if (writable && item.state !== "done" && item.state !== "cancelled") {
-                    moreActions.push({ label: "Edit", action: "edit" }, { label: "Cancel", action: "cancel" });
-                  }
-                  return <article key={item.id} ref={(node) => { if (node) cardRefs.current.set(item.id, node); else cardRefs.current.delete(item.id); }} tabIndex={0} onFocus={() => focusItem(item.id)} onClick={(event) => {
-                    if ((event.target as HTMLElement).closest("button, a, summary, input")) return;
-                    focusItem(item.id);
-                    setPeekId(item.id);
-                  }} aria-label={`${item.title}, ${WORK_STATE_LABELS[item.state]}`} className={`group flex flex-col gap-2 rounded-md border bg-background p-2 shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${focusedId === item.id ? "border-foreground/50" : "border-border"}`}>
-                    <h4 className="line-clamp-2 break-words text-sm font-medium">{item.title}</h4>
-                    <div className="flex flex-wrap items-center gap-1">
-                      {item.priority !== 0 && <Badge tone="outline">priority {item.priority}</Badge>}
-                      {sessionLabel && <span className="inline-flex max-w-full items-center gap-1 rounded border border-border px-1.5 py-px text-[11px] leading-4" aria-label={`Session ${sessionLabel}`}><span aria-hidden="true" className={`size-1.5 shrink-0 rounded-full ${sessionDot}`} />{sessionLabel}</span>}
-                      {firstPullRequest && (firstPullRequestUrl
-                        ? <a className="max-w-full truncate rounded border border-border px-1.5 py-px text-[11px] leading-4 underline" href={firstPullRequestUrl} target="_blank" rel="noreferrer" onClick={(event) => event.stopPropagation()} title={pullRequestText(firstPullRequest)}>{pullRequestText(firstPullRequest)}</a>
-                        : <span className="max-w-full truncate rounded border border-border px-1.5 py-px text-[11px] leading-4" title="Pull request address unavailable">{pullRequestText(firstPullRequest)}</span>)}
-                      {repository && <Badge tone="outline" className="max-w-full truncate" title={repository}>{repository}</Badge>}
-                    </div>
+              </div>
+              {creatingIn === state && <form onSubmit={create} className="flex flex-col gap-1.5">
+                <Input ref={titleInputRef} aria-label={`${WORK_STATE_LABELS[state]} work item title`} placeholder="Work item title" maxLength={200} value={title} onChange={(event) => setTitle(event.target.value)} />
+                <div className="flex justify-end gap-1">
+                  <Button type="button" size="sm" variant="ghost" onClick={() => { setCreatingIn(null); setTitle(""); }}>Dismiss</Button>
+                  <Button type="submit" size="sm" disabled={busy || !title.trim()}>Add</Button>
+                </div>
+              </form>}
+              {inState.map((item) => {
+                const dispatch = latestDispatchForItem(dispatches, item.id);
+                const waiting = needsYou?.some((card) => card.kind === "dispatch_question" && card.itemId === item.id) ?? false;
+                const sessionChip = workCardSessionChip({ dispatchState: dispatch?.state, hasSession: Boolean(dispatch?.sessionId), waiting, sandSessionConfigured: api.sandSessionConfigured });
+                const pullRequests = workCardPullRequests(item.submission);
+                const firstPullRequest = pullRequests[0];
+                const firstPullRequestUrl = firstPullRequest ? pullRequestHref(firstPullRequest.url) : null;
+                // The pull request chip already names its repository: show the repository only once.
+                const repository = firstPullRequest && workCardRepository(item) === firstPullRequest.repository ? null : workCardRepository(item);
+                const nextAction: { label: string; action: WorkItemShortcut } | null = !writable ? null
+                  : item.state === "proposed" ? { label: "Promote", action: "promote" }
+                    : item.state === "ready" && api.dispatchEnabled && (!dispatch || dispatch.state === "held" || dispatch.state === "settled")
+                      ? { label: dispatch?.state === "held" ? "Resume session" : "Start session", action: "start" }
+                      : item.state === "in_review" ? { label: "Done", action: "done" } : null;
+                const moreActions: { label: string; action: WorkItemShortcut }[] = [];
+                if (writable && item.state === "in_review") moreActions.push({ label: "Return", action: "return" });
+                if (firstPullRequestUrl) moreActions.push({ label: "Open pull request", action: "open-pull-request" });
+                if (writable && item.state !== "done" && item.state !== "cancelled") {
+                  moreActions.push({ label: "Edit", action: "edit" }, { label: "Cancel", action: "cancel" });
+                }
+                const hasChips = item.priority !== 0 || sessionChip !== null || firstPullRequest !== undefined || repository !== null || item.dependencyCount > 0;
+                return <article key={item.id} ref={(node) => { if (node) cardRefs.current.set(item.id, node); else cardRefs.current.delete(item.id); }} tabIndex={0} onFocus={() => focusItem(item.id)} onClick={(event) => {
+                  if ((event.target as HTMLElement).closest("button, a, summary, input")) return;
+                  focusItem(item.id);
+                  setPeekId(item.id);
+                }} aria-label={`${item.title}, ${WORK_STATE_LABELS[item.state]}`} aria-current={peekId === item.id ? "true" : undefined}
+                  className={`group relative flex flex-col gap-1.5 rounded-md border bg-background px-2.5 py-2 shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${focusedId === item.id || peekId === item.id ? "border-foreground/50" : "border-border"}`}>
+                  <h4 className="line-clamp-3 break-words text-sm leading-snug font-medium">{item.title}</h4>
+                  {hasChips && <div className="flex flex-wrap items-center gap-1">
+                    {item.priority !== 0 && <Badge tone="outline">priority {item.priority}</Badge>}
+                    {sessionChip && <span className="inline-flex max-w-full items-center gap-1 rounded border border-border px-1.5 py-px text-[11px] leading-4" aria-label={`Session ${sessionChip.label}`}><span aria-hidden="true" className={`size-1.5 shrink-0 rounded-full ${SESSION_CHIP_DOT[sessionChip.tone]}`} />{sessionChip.label}</span>}
+                    {firstPullRequest && (firstPullRequestUrl
+                      ? <a className="max-w-full truncate rounded border border-border px-1.5 py-px text-[11px] leading-4 underline" href={firstPullRequestUrl} target="_blank" rel="noreferrer" onClick={(event) => event.stopPropagation()} title={pullRequestText(firstPullRequest)}>{pullRequestText(firstPullRequest)}</a>
+                      : <span className="max-w-full truncate rounded border border-border px-1.5 py-px text-[11px] leading-4" title="Pull request address unavailable">{pullRequestText(firstPullRequest)}</span>)}
+                    {repository && <Badge tone="outline" className="max-w-full truncate" title={repository}>{repository}</Badge>}
                     {item.dependencyCount > 0 && <span className="text-[11px] text-muted-foreground">{item.dependencyCount} dependencies</span>}
-                    <div className="flex min-h-8 items-center gap-1 opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100">
-                      {nextAction && <Button size="sm" variant="outline" disabled={busy} onClick={() => runShortcut(nextAction.action, item.id)}>{nextAction.label}</Button>}
-                      {moreActions.length > 0 && <details className="relative ml-auto">
-                        <summary aria-label={`More actions for ${item.title}`} title="More actions" className="flex size-8 cursor-pointer list-none items-center justify-center rounded hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">...</summary>
-                        <div className="absolute right-0 z-10 mt-1 flex min-w-36 flex-col rounded-md border border-border bg-background p-1 shadow-lg">
-                          {moreActions.map(({ label, action }) => <button key={action} type="button" disabled={busy} onClick={() => runShortcut(action, item.id)} className="rounded px-2 py-1.5 text-left text-xs hover:bg-accent disabled:opacity-50">{label}</button>)}
-                        </div>
-                      </details>}
-                    </div>
-                  </article>;
-                })}
-                {inState.length === 0 && creatingIn !== state && <p className="text-xs text-muted-foreground">No items</p>}
-              </section>;
-            })}
-          </div>
+                  </div>}
+                  {(nextAction || moreActions.length > 0) && <div className="absolute right-1.5 bottom-1.5 hidden items-center gap-1 rounded-md border border-border bg-background p-0.5 shadow-sm group-hover:flex group-focus-within:flex">
+                    {nextAction && <Button size="sm" variant="ghost" className="h-7 px-2 text-xs" disabled={busy} onClick={() => runShortcut(nextAction.action, item.id)}>{nextAction.label}</Button>}
+                    {moreActions.length > 0 && <details className="relative">
+                      <summary aria-label={`More actions for ${item.title}`} title="More actions" className="flex size-7 cursor-pointer list-none items-center justify-center rounded hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">...</summary>
+                      <div className="absolute right-0 z-10 mt-1 flex min-w-36 flex-col rounded-md border border-border bg-background p-1 shadow-lg">
+                        {moreActions.map(({ label, action }) => <button key={action} type="button" disabled={busy} onClick={() => runShortcut(action, item.id)} className="rounded px-2 py-1.5 text-left text-xs hover:bg-accent disabled:opacity-50">{label}</button>)}
+                      </div>
+                    </details>}
+                  </div>}
+                </article>;
+              })}
+              {inState.length === 0 && creatingIn !== state && <p className="px-1.5 text-xs text-muted-foreground">No items</p>}
+            </section>;
+          })}
         </div>
-        {peekItem && <aside className="min-w-0 w-full rounded-md border border-border bg-background xl:sticky xl:top-0 xl:h-[calc(100dvh-8rem)] xl:w-[26rem] xl:shrink-0 xl:overflow-y-auto">
-          <ItemPage key={`peek:${peekItem.id}`} api={api} projectId={project.id} itemId={peekItem.id} mode="peek" editRequest={editRequestItemId === peekItem.id ? editRequest : null}
-            onClosePeek={() => setPeekId(null)} onOpenFull={() => go({ page: "item", projectId: project.id, itemId: peekItem.id })}
-            onChanged={refreshBoard} onQueueCancel={queueCancel} />
-        </aside>}
       </div>
+      {/* The peek: a flyout over the right side of the board, under the project header. Its containing block is the
+          main area of the app (`relative`), so it does not scroll with the page; the board keeps its width under it. */}
+      {peekItem && <aside aria-label="Work item peek" className="absolute top-12 right-0 bottom-0 z-20 flex w-[min(32rem,100%)] flex-col overflow-y-auto overscroll-contain border-l border-border bg-background shadow-2xl">
+        <ItemPage key={`peek:${peekItem.id}`} api={api} projectId={project.id} itemId={peekItem.id} mode="peek" editRequest={editRequestItemId === peekItem.id ? editRequest : null}
+          onClosePeek={() => setPeekId(null)} onOpenFull={() => go({ page: "item", projectId: project.id, itemId: peekItem.id })}
+          onChanged={refreshBoard} onQueueCancel={queueCancel} />
+      </aside>}
       {pendingCancels.length > 0 && <div role="status" aria-live="polite" className="fixed right-4 bottom-4 z-40 flex max-w-sm flex-col gap-2 rounded-md border border-border bg-background p-3 shadow-lg">
         {pendingCancels.map((item) => <p key={item.id} className="flex items-center gap-3 text-sm">
           <span className="min-w-0 flex-1">Canceling “{item.title}” in 8 seconds.</span>
@@ -908,9 +900,9 @@ export function ItemPage({ api, projectId, itemId, mode = "page", editRequest = 
   const item = useLoad(loadItem);
   const project = useLoad(loadProject);
   const loadMembers = useCallback(() => api.members(projectId), [api, projectId]);
-  const members = useLoad(loadMembers, mode === "page");
+  const members = useLoad(loadMembers);
   const loadComments = useCallback(() => api.workComments(projectId, itemId), [api, projectId, itemId]);
-  const comments = useLoad(loadComments, mode === "page");
+  const comments = useLoad(loadComments);
   const dispatch = useLoad(loadDispatch);
   const loadSessions = useCallback(() => api.workSessions(projectId, itemId), [api, projectId, itemId]);
   const linkedSessions = useLoad(loadSessions, mode === "page");
@@ -934,19 +926,21 @@ export function ItemPage({ api, projectId, itemId, mode = "page", editRequest = 
     }
   };
 
+  const boardHref = `#/projects/${encodeURIComponent(projectId)}/work`;
+  const backToBoard = <a href={boardHref} aria-label="Back to work board" className="flex size-10 items-center justify-center rounded-md hover:bg-accent"><ArrowLeft className="size-5" /></a>;
+  const closePeek = <button type="button" aria-label="Close work item peek" title="Close (Esc)" onClick={onClosePeek} className="flex size-8 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"><X className="size-4" /></button>;
   if (item.error || project.error) {
     const message = item.error ?? project.error;
-    if (mode === "peek") return <div className="flex flex-col gap-3 p-3">
-      <header className="flex items-center justify-between gap-2">
-        <h2 className="font-semibold">Work item</h2>
-        <button type="button" aria-label="Close work item peek" onClick={onClosePeek} className="rounded px-2 py-1 hover:bg-accent">×</button>
+    if (mode === "peek") return <div className="flex flex-col">
+      <header className="flex items-center gap-2 border-b border-border px-4 py-3">
+        <h2 className="flex-1 font-semibold">Work item</h2>
+        {closePeek}
       </header>
-      <Problem message={message} />
+      <div className="px-4 py-3"><Problem message={message} /></div>
     </div>;
-    return <div className="flex flex-col gap-3">
-      <a href={`#/projects/${encodeURIComponent(projectId)}/work`} className="hidden w-fit items-center gap-1 text-xs text-muted-foreground hover:text-foreground lg:flex"><ArrowLeft className="size-3.5" />Back to work board</a>
-      <PageHeader title="Work item" back={<a href={`#/projects/${encodeURIComponent(projectId)}/work`} aria-label="Back to work board" className="flex size-10 items-center justify-center rounded-md hover:bg-accent"><ArrowLeft className="size-5" /></a>} />
-      <Problem message={message} />
+    return <div className="flex flex-col">
+      <PageHeader title="Work item" sub={<a href={boardHref} className="hover:text-foreground hover:underline">Back to work board</a>} back={backToBoard} />
+      <div className="py-4"><Problem message={message} /></div>
     </div>;
   }
   if (!item.value || !project.value) return <LoadingState label="Loading item…" className="text-sm" />;
@@ -956,145 +950,182 @@ export function ItemPage({ api, projectId, itemId, mode = "page", editRequest = 
   const live = !!dispatch.value && dispatch.value.state !== "settled";
   const asking = dispatch.value?.state === "active" && dispatch.value.openRequests.length > 0;
   const heldHint = held ? heldReasonText(dispatch.value?.result ?? null) : null;
+  const memberList = members.value ?? [];
+  const recorder = work.submission?.kind === "external" ? personLabel(work.submission.ref, memberList) : undefined;
+  const note = work.submission?.kind === "external" ? recordNote(comments.value, work.submission.ref) : null;
+  const open = work.state !== "done" && work.state !== "cancelled";
+  const editor = <WorkItemEditor work={work} busy={busy} onCancel={() => setEditing(false)}
+    onSave={(input) => void run(async () => { await api.updateWorkItem(projectId, itemId, { expectedVersion: work.version, ...input }); setEditing(false); })} />;
+  const stateBadge = <Badge tone={work.state === "done" ? "ok" : work.state === "cancelled" ? "neutral" : "outline"}>{WORK_STATE_LABELS[work.state]}</Badge>;
+  const sessionBadge = dispatch.value && <Badge tone={held || asking ? "warn" : dispatch.value.state === "settled" ? "neutral" : "outline"}>{dispatch.value.state === "requested" ? "Starting" : asking ? "Waiting for your answer" : dispatch.value.state === "active" ? "Running" : dispatch.value.state === "retry_wait" ? "Waiting to retry" : dispatch.value.state === "held" ? "Failed" : "Ended"}</Badge>;
+  const submissionSection = work.submission && <section className={SECTION}>
+    <h3 className={HEADING}>{work.submission.kind === "external" ? "Recorded" : "Submission"}</h3>
+    <SubmissionLinks submission={work.submission} sandLink={api.sandLink(work.submission.ref)} recorder={recorder} compact={mode === "peek"} />
+    {note && <p className="whitespace-pre-wrap break-words text-sm">{note}</p>}
+  </section>;
 
-  if (mode === "peek") return <div className="flex flex-col gap-3 p-3">
-    <header className="flex items-start gap-2">
-      <div className="min-w-0 flex-1">
-        <h2 className="break-words text-base font-semibold">{work.title}</h2>
-        <p className="mt-1 text-xs text-muted-foreground">{project.value.name}</p>
-      </div>
-      <Badge tone={work.state === "done" ? "ok" : work.state === "cancelled" ? "neutral" : "outline"}>{WORK_STATE_LABELS[work.state]}</Badge>
-      <button type="button" aria-label="Close work item peek" onClick={onClosePeek} className="rounded px-2 py-1 hover:bg-accent">×</button>
-    </header>
-    <Button size="sm" variant="outline" className="w-fit" onClick={onOpenFull}>Open full item</Button>
-    {work.submission && <SubmissionLinks submission={work.submission} sandLink={api.sandLink(work.submission.ref)} compact />}
-    <section className="flex flex-col gap-2 rounded-md border p-3">
-      {editing
-        ? <WorkItemEditor work={work} busy={busy} onCancel={() => setEditing(false)}
-          onSave={(input) => void run(async () => { await api.updateWorkItem(projectId, itemId, { expectedVersion: work.version, ...input }); setEditing(false); })} />
-        : <p className="whitespace-pre-wrap break-words text-sm text-muted-foreground">{work.description || "No description."}</p>}
-      <p className="text-xs text-muted-foreground">priority {work.priority}</p>
-      <Problem message={problem} />
-      {writable && !editing && work.state !== "done" && work.state !== "cancelled" && <Button variant="outline" size="sm" className="w-fit" disabled={busy} onClick={() => setEditing(true)}>Edit</Button>}
-      {writable && work.state === "proposed" && <Button size="sm" variant="outline" className="w-fit" disabled={busy} onClick={() => void run(() => api.promoteWorkItem(projectId, itemId, work.version))}>Promote</Button>}
-      {writable && work.state === "ready" && !dispatch.value && dispatchKnown && api.dispatchEnabled && <Button size="sm" className="w-fit" disabled={busy} onClick={() => void run(() => api.startDispatch(projectId, itemId))}>Start session</Button>}
-      {writable && work.state === "in_review" && <div className="flex gap-2">
-        <Button size="sm" variant="outline" disabled={busy} onClick={() => void run(() => api.completeWorkItem(projectId, itemId, work.version))}>Done</Button>
-        <Button size="sm" variant="ghost" disabled={busy} onClick={() => void run(() => api.returnWorkItem(projectId, itemId, work.version))}>Return</Button>
+  if (mode === "peek") {
+    const oldSession = dispatch.value ? isOldSession(dispatch.value, work.submission) : false;
+    const sessionBody = dispatch.value && <>
+      <p className="text-xs text-muted-foreground">{dispatch.value.result ? `Result: ${dispatch.value.result}` : `${dispatch.value.tries} session attempt${dispatch.value.tries === 1 ? "" : "s"}`}</p>
+      {asking && dispatch.value.sessionId && !api.sandSessionConfigured && <WaitingForAnswer api={api} sessionId={dispatch.value.sessionId} requests={dispatch.value.openRequests} who="The person who started the session" />}
+      {dispatch.value.sessionId && api.sandSessionConfigured
+        ? <SandSessionPanel api={api} sessionId={dispatch.value.sessionId} showRequests />
+        : dispatch.value.sessionId && <p className="text-xs text-muted-foreground">This session cannot be opened here. {api.sandLink(dispatch.value.sessionId) && <a className="underline" href={api.sandLink(dispatch.value.sessionId)!} target="_blank" rel="noreferrer">Open in Sand</a>}</p>}
+      {(writable && (held || live)) && <div className="flex flex-wrap gap-2">
+        {writable && held && <Button size="sm" disabled={busy} onClick={() => void run(() => api.resumeDispatch(projectId, itemId))}>Resume session</Button>}
+        {writable && live && <Button size="sm" variant="danger" disabled={busy} onClick={() => void run(() => api.cancelDispatch(projectId, itemId))}>Cancel session</Button>}
       </div>}
-      {writable && work.state !== "done" && work.state !== "cancelled" && <Button variant="ghost" size="sm" className="w-fit" disabled={busy} onClick={() => onQueueCancel ? onQueueCancel(work) : void run(() => api.cancelWorkItem(projectId, itemId, work.version))}>Cancel work item</Button>}
-    </section>
-    <section className="flex flex-col gap-2 rounded-md border p-3">
-      <div className="flex items-center justify-between gap-2">
-        <h3 className="text-sm font-semibold">Session</h3>
-        {dispatch.value && <Badge tone={held || asking ? "warn" : dispatch.value.state === "settled" ? "neutral" : "outline"}>{dispatch.value.state === "requested" ? "Starting" : asking ? "Waiting for your answer" : dispatch.value.state === "active" ? "Running" : dispatch.value.state === "retry_wait" ? "Waiting to retry" : dispatch.value.state === "held" ? "Failed" : work.state === "done" ? "Done" : "Ended"}</Badge>}
+      {heldHint && <p className="text-xs text-danger">{heldHint}</p>}
+    </>;
+    return <div className="flex flex-col">
+      <header className="sticky top-0 z-10 flex items-start gap-2 border-b border-border bg-background px-4 py-3">
+        <div className="min-w-0 flex-1">
+          <h2 className="break-words text-base leading-snug font-semibold">{work.title}</h2>
+          <p className="mt-0.5 text-xs text-muted-foreground">{project.value.name}</p>
+        </div>
+        {stateBadge}
+        <Button size="sm" variant="ghost" className="h-8 px-2 text-xs" title="Open full item (Enter)" onClick={onOpenFull}>Open full item</Button>
+        {closePeek}
+      </header>
+      <div className="flex flex-col divide-y divide-border px-4">
+        {submissionSection}
+        <section className={SECTION}>
+          <h3 className={HEADING}>Brief</h3>
+          {editing ? editor : <p className="whitespace-pre-wrap break-words text-sm text-muted-foreground">{work.description || "No description."}</p>}
+          {work.priority !== 0 && <p className="text-xs text-muted-foreground">priority {work.priority}</p>}
+          <Problem message={problem} />
+          {writable && !editing && open && <div className="flex flex-wrap gap-2">
+            {work.state === "proposed" && <Button size="sm" variant="outline" disabled={busy} onClick={() => void run(() => api.promoteWorkItem(projectId, itemId, work.version))}>Promote</Button>}
+            {work.state === "ready" && !dispatch.value && dispatchKnown && api.dispatchEnabled && <Button size="sm" disabled={busy} onClick={() => void run(() => api.startDispatch(projectId, itemId))}>Start session</Button>}
+            {work.state === "in_review" && <>
+              <Button size="sm" variant="outline" disabled={busy} onClick={() => void run(() => api.completeWorkItem(projectId, itemId, work.version))}>Done</Button>
+              <Button size="sm" variant="ghost" disabled={busy} onClick={() => void run(() => api.returnWorkItem(projectId, itemId, work.version))}>Return</Button>
+            </>}
+            <Button variant="outline" size="sm" disabled={busy} onClick={() => setEditing(true)}>Edit</Button>
+            <Button variant="ghost" size="sm" disabled={busy} onClick={() => onQueueCancel ? onQueueCancel(work) : void run(() => api.cancelWorkItem(projectId, itemId, work.version))}>Cancel work item</Button>
+          </div>}
+        </section>
+        {oldSession && dispatch.value
+          ? <details className={`${SECTION} group/session`}>
+            <summary className="flex cursor-pointer list-none items-center gap-2 text-sm font-semibold">
+              <span className="text-muted-foreground transition-transform group-open/session:rotate-90" aria-hidden="true">›</span>
+              <span className="flex-1">Earlier session</span>{sessionBadge}
+            </summary>
+            <div className="flex flex-col gap-2 pt-2">{sessionBody}</div>
+          </details>
+          : <section className={SECTION}>
+            <div className="flex items-center justify-between gap-2"><h3 className={HEADING}>Session</h3>{sessionBadge}</div>
+            <Problem message={dispatch.error} />
+            {sessionBody}
+            {!dispatch.value && dispatchKnown && <p className="text-xs text-muted-foreground">No session has started yet.</p>}
+          </section>}
       </div>
-      <Problem message={dispatch.error} />
-      {dispatch.value && <>
-        <p className="text-xs text-muted-foreground">{dispatch.value.result ? `Result: ${dispatch.value.result}` : `${dispatch.value.tries} session attempt${dispatch.value.tries === 1 ? "" : "s"}`}</p>
-        {asking && dispatch.value.sessionId && !api.sandSessionConfigured && <WaitingForAnswer api={api} sessionId={dispatch.value.sessionId} requests={dispatch.value.openRequests} who="The person who started the session" />}
-        {dispatch.value.sessionId && api.sandSessionConfigured
-          ? <SandSessionPanel api={api} sessionId={dispatch.value.sessionId} showRequests={mode === "peek"} />
-          : dispatch.value.sessionId && <p className="text-xs text-muted-foreground">This session cannot be opened here. {api.sandLink(dispatch.value.sessionId) && <a className="underline" href={api.sandLink(dispatch.value.sessionId)!} target="_blank" rel="noreferrer">Open in Sand</a>}</p>}
-        {writable && held && <Button size="sm" className="w-fit" disabled={busy} onClick={() => void run(() => api.resumeDispatch(projectId, itemId))}>Resume session</Button>}
-        {writable && live && <Button size="sm" variant="danger" className="w-fit" disabled={busy} onClick={() => void run(() => api.cancelDispatch(projectId, itemId))}>Cancel session</Button>}
-        {heldHint && <p className="text-xs text-danger">{heldHint}</p>}
-      </>}
-      {!dispatch.value && dispatchKnown && <p className="text-xs text-muted-foreground">No session has started yet.</p>}
-    </section>
-  </div>;
+    </div>;
+  }
 
   return (
-    <div className="flex flex-col gap-5">
-      <a href={`#/projects/${encodeURIComponent(projectId)}/work`} className="hidden w-fit items-center gap-1 text-xs text-muted-foreground hover:text-foreground lg:flex"><ArrowLeft className="size-3.5" />Back to work board</a>
-      <PageHeader title={work.title} sub={project.value.name}
-        actions={<Badge tone={work.state === "done" ? "ok" : work.state === "cancelled" ? "neutral" : "outline"}>{WORK_STATE_LABELS[work.state]}</Badge>}
-        back={<a href={`#/projects/${encodeURIComponent(projectId)}/work`} aria-label="Back to work board" className="flex size-10 items-center justify-center rounded-md hover:bg-accent"><ArrowLeft className="size-5" /></a>} />
-      {work.submission && <SubmissionLinks submission={work.submission} sandLink={api.sandLink(work.submission.ref)} />}
-      <section className="flex flex-col gap-2">
-        {editing
-          ? <WorkItemEditor work={work} busy={busy} onCancel={() => setEditing(false)}
-            onSave={(input) => void run(async () => { await api.updateWorkItem(projectId, itemId, { expectedVersion: work.version, ...input }); setEditing(false); })} />
-          : <p className="whitespace-pre-wrap text-sm text-muted-foreground">{work.description || "No description. The description is the brief of a session: add one before you start a session."}</p>}
-        {writable && !editing && work.state !== "done" && work.state !== "cancelled" &&
-          <Button variant="outline" size="sm" className="w-fit" disabled={busy} onClick={() => setEditing(true)}>Edit</Button>}
-        <p className="text-xs text-muted-foreground" title={work.id}>priority {work.priority}</p>
-        <Problem message={problem} />
-        {writable && work.state !== "done" && work.state !== "cancelled" && <Button variant="ghost" size="sm" className="w-fit" disabled={busy} onClick={() => void run(() => api.cancelWorkItem(projectId, itemId, work.version))}>Cancel work item</Button>}
-        {writable && work.state === "in_review" && <>
-          <Button variant="outline" size="sm" className="w-fit" title="Done (on production)" disabled={busy} onClick={() => void run(() => api.completeWorkItem(projectId, itemId, work.version))}>Done</Button>
-          <Button variant="ghost" size="sm" className="w-fit" disabled={busy} onClick={() => void run(() => api.returnWorkItem(projectId, itemId, work.version))}>Return</Button>
-        </>}
-        {writable && linkedSessions.value && linkedSessions.value.length > 0 && (work.state === "ready" || work.state === "in_work") && work.claimHolder === null &&
-          <Button size="sm" variant="outline" className="w-fit" disabled={busy} onClick={() => void run(() => api.reviewSessionWork(projectId, itemId, work.version))}>Move to In review</Button>}
-      </section>
+    <div className="flex flex-col">
+      <PageHeader title={work.title} sub={<a href={boardHref} className="hover:text-foreground hover:underline">{project.value.name} · Work board</a>}
+        actions={stateBadge} back={backToBoard} />
+      <div className="flex flex-col divide-y divide-border">
+        {submissionSection}
+        <section className={SECTION}>
+          <h2 className={HEADING}>Brief</h2>
+          {editing
+            ? editor
+            : <p className="whitespace-pre-wrap text-sm text-muted-foreground">{work.description || "No description. The description is the brief of a session: add one before you start a session."}</p>}
+          {work.priority !== 0 && <p className="text-xs text-muted-foreground">priority {work.priority}</p>}
+          <Problem message={problem} />
+          {writable && !editing && <div className="flex flex-wrap gap-2">
+            {work.state === "in_review" && <>
+              <Button variant="outline" size="sm" title="Done (on production)" disabled={busy} onClick={() => void run(() => api.completeWorkItem(projectId, itemId, work.version))}>Done</Button>
+              <Button variant="ghost" size="sm" disabled={busy} onClick={() => void run(() => api.returnWorkItem(projectId, itemId, work.version))}>Return</Button>
+            </>}
+            {linkedSessions.value && linkedSessions.value.length > 0 && (work.state === "ready" || work.state === "in_work") && work.claimHolder === null &&
+              <Button size="sm" variant="outline" disabled={busy} onClick={() => void run(() => api.reviewSessionWork(projectId, itemId, work.version))}>Move to In review</Button>}
+            {open && <Button variant="outline" size="sm" disabled={busy} onClick={() => setEditing(true)}>Edit</Button>}
+            {open && <Button variant="ghost" size="sm" disabled={busy} onClick={() => void run(() => api.cancelWorkItem(projectId, itemId, work.version))}>Cancel work item</Button>}
+          </div>}
+        </section>
 
-      <section className="flex flex-col gap-3 rounded-md border p-3">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <h2 className="text-sm font-semibold">Session</h2>
-          {dispatch.value && <Badge tone={held || asking ? "warn" : dispatch.value.state === "settled" ? "neutral" : "outline"}>{dispatch.value.state === "requested" ? "Starting" : asking ? "Waiting for your answer" : dispatch.value.state === "active" ? "Running" : dispatch.value.state === "retry_wait" ? "Waiting to retry" : dispatch.value.state === "held" ? "Needs you" : "Ended"}</Badge>}
-        </div>
-        <Problem message={dispatch.error} />
-        {dispatch.value && <>
-          <p className="text-xs text-muted-foreground">{dispatch.value.result ? `Result: ${dispatch.value.result}` : `${dispatch.value.tries} session attempt${dispatch.value.tries === 1 ? "" : "s"}`} · requested by <span>{requesterLabel(dispatch.value.requestedBy, members.value ?? [])}</span></p>
-          {dispatch.value.nextAt && <p className="text-xs text-muted-foreground">Retry after {new Date(dispatch.value.nextAt).toLocaleString()}.</p>}
-          {asking && dispatch.value.sessionId && <WaitingForAnswer api={api} sessionId={dispatch.value.sessionId} requests={dispatch.value.openRequests} who="The person who started the session" />}
-          <ul className="divide-y rounded border">
-            {dispatch.value.runs.map((run) => <li key={run.try} className="flex flex-wrap items-center gap-2 px-2 py-1.5 text-xs">
-              <span>Try {run.try}</span><code className="min-w-0 flex-1 truncate">{run.sessionId}</code>
-              <span className="text-muted-foreground">{run.endCode ?? "running"}</span>
-              {api.sandLink(run.sessionId) && <a className="underline" href={api.sandLink(run.sessionId)!} target="_blank" rel="noreferrer">Sand console</a>}
+        <section className={SECTION}>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className={HEADING}>Session</h2>
+            {sessionBadge}
+          </div>
+          <Problem message={dispatch.error} />
+          {dispatch.value && <>
+            <p className="text-xs text-muted-foreground">{dispatch.value.result ? `Result: ${dispatch.value.result}` : `${dispatch.value.tries} session attempt${dispatch.value.tries === 1 ? "" : "s"}`} · requested by <span>{requesterLabel(dispatch.value.requestedBy, memberList)}</span></p>
+            {dispatch.value.nextAt && <p className="text-xs text-muted-foreground">Retry after {new Date(dispatch.value.nextAt).toLocaleString()}.</p>}
+            {asking && dispatch.value.sessionId && <WaitingForAnswer api={api} sessionId={dispatch.value.sessionId} requests={dispatch.value.openRequests} who="The person who started the session" />}
+            {dispatch.value.runs.length > 0
+              ? <ul className="flex flex-col text-xs">
+                {dispatch.value.runs.map((run) => <li key={run.try} className="flex flex-wrap items-center gap-2 py-1">
+                  <span>Try {run.try}</span><code className="min-w-0 flex-1 truncate text-muted-foreground">{run.sessionId}</code>
+                  <span className="text-muted-foreground">{run.endCode ?? "running"}</span>
+                  {api.sandLink(run.sessionId) && <a className="underline" href={api.sandLink(run.sessionId)!} target="_blank" rel="noreferrer">Sand console</a>}
+                </li>)}
+              </ul>
+              : <p className="text-xs text-muted-foreground">No session has started yet.</p>}
+            {dispatch.value.sessionId && api.sandSessionConfigured
+              ? <SandSessionPanel api={api} sessionId={dispatch.value.sessionId} />
+              : dispatch.value.sessionId && <p className="text-xs">Session <code>{dispatch.value.sessionId}</code>{api.sandLink(dispatch.value.sessionId) && <> · <a className="underline" href={api.sandLink(dispatch.value.sessionId)!} target="_blank" rel="noreferrer">Open in Sand console</a></>}</p>}
+          </>}
+          {!dispatch.value && dispatchKnown && <p className="text-xs text-muted-foreground">No session has started yet.</p>}
+          {writable && !dispatch.value && dispatchKnown && work.state === "ready" && !api.dispatchEnabled &&
+            <p className="text-xs text-muted-foreground">This Orchestra has no Sand connection, so it cannot start a session. The operator sets the Sand connection at the deploy.</p>}
+          {writable && work.state === "proposed" && <p className="text-xs text-muted-foreground">A proposed item waits for a person. Promote it to Ready, then start a session.</p>}
+          {heldHint && <p className="text-xs text-danger">{heldHint}</p>}
+          {writable && <div className="flex flex-wrap gap-2">
+            {!dispatch.value && dispatchKnown && work.state === "ready" && api.dispatchEnabled &&
+              <Button size="sm" className="min-h-10" disabled={busy} onClick={() => void run(() => api.startDispatch(projectId, itemId))}>Start session</Button>}
+            {work.state === "proposed" && <Button size="sm" variant="outline" className="min-h-10" disabled={busy} onClick={() => void run(() => api.promoteWorkItem(projectId, itemId, work.version))}>Promote</Button>}
+            {dispatch.value && held && <Button size="sm" className="min-h-10" disabled={busy} onClick={() => void run(() => api.resumeDispatch(projectId, itemId))}>Resume session</Button>}
+            {live && <Button size="sm" variant="danger" className="min-h-10" disabled={busy} onClick={() => void run(() => api.cancelDispatch(projectId, itemId))}>Cancel session</Button>}
+          </div>}
+        </section>
+
+        <section className={SECTION}>
+          <h2 className={HEADING}>Comments</h2>
+          <Problem message={comments.error} />
+          <ol className="flex flex-col divide-y divide-border">
+            {comments.value?.map((comment) => {
+              const author = personLabel(comment.author, memberList);
+              return <li key={comment.id} className="flex flex-col gap-1 py-2 text-xs">
+                <p className="whitespace-pre-wrap">{comment.text}</p>
+                <p className="text-muted-foreground"><span title={author.full}>{author.text}</span> · {new Date(comment.createdAt).toLocaleString()}</p>
+              </li>;
+            })}
+          </ol>
+          {comments.value?.length === 0 && <p className="text-xs text-muted-foreground">No comments yet.</p>}
+        </section>
+
+        <section className={SECTION}>
+          <h2 className={HEADING}>Session timeline</h2>
+          <ol className="flex flex-col divide-y divide-border">
+            <li className="py-1.5 text-xs"><span className="font-medium">Created</span><span className="ml-2 text-muted-foreground">{new Date(work.createdAt).toLocaleString()}</span></li>
+            {linkedSessions.value?.map((link) => <LinkedSessionRow key={link.sessionId} api={api} projectId={projectId} link={link} />)}
+            {linkedSessions.error && <li className="py-1.5 text-xs text-danger">Session links could not be loaded: {linkedSessions.error}</li>}
+          </ol>
+        </section>
+
+        <section className={SECTION}>
+          <h2 className={HEADING}>Work history</h2>
+          <ol className="flex flex-col divide-y divide-border">
+            {work.transitions.map((transition, index) => <li key={`${transition.at}:${index}`} className="flex flex-wrap gap-2 py-1.5 text-xs">
+              <span>{transition.from ? WORK_STATE_LABELS[transition.from] : "Created"} → {WORK_STATE_LABELS[transition.to]}</span><span className="text-muted-foreground">{workCauseText(transition.cause)}</span><span className="ml-auto text-muted-foreground">{relTime(Date.parse(transition.at))}</span>
             </li>)}
-            {dispatch.value.runs.length === 0 && <li><EmptyState className="px-2 py-1.5 text-left text-xs">No session has started yet.</EmptyState></li>}
-          </ul>
-          {dispatch.value.sessionId && api.sandSessionConfigured
-            ? <SandSessionPanel api={api} sessionId={dispatch.value.sessionId} />
-            : dispatch.value.sessionId && <p className="text-xs">Session <code>{dispatch.value.sessionId}</code>{api.sandLink(dispatch.value.sessionId) && <> · <a className="underline" href={api.sandLink(dispatch.value.sessionId)!} target="_blank" rel="noreferrer">Open in Sand console</a></>}</p>}
-        </>}
-        {writable && !dispatch.value && dispatchKnown && work.state === "ready" && api.dispatchEnabled &&
-          <Button size="sm" className="min-h-10 w-fit" disabled={busy} onClick={() => void run(() => api.startDispatch(projectId, itemId))}>Start session</Button>}
-        {writable && !dispatch.value && dispatchKnown && work.state === "ready" && !api.dispatchEnabled &&
-          <p className="text-xs text-muted-foreground">This Orchestra has no Sand connection, so it cannot start a session. The operator sets the Sand connection at the deploy.</p>}
-        {writable && work.state === "proposed" && <>
-          <p className="text-xs text-muted-foreground">A proposed item waits for a person. Promote it to Ready, then start a session.</p>
-          <Button size="sm" variant="outline" className="min-h-10 w-fit" disabled={busy} onClick={() => void run(() => api.promoteWorkItem(projectId, itemId, work.version))}>Promote</Button>
-        </>}
-        {writable && dispatch.value && held && <Button size="sm" className="min-h-10 w-fit" disabled={busy} onClick={() => void run(() => api.resumeDispatch(projectId, itemId))}>Resume session</Button>}
-        {writable && live && <Button size="sm" variant="danger" className="min-h-10 w-fit" disabled={busy} onClick={() => void run(() => api.cancelDispatch(projectId, itemId))}>Cancel session</Button>}
-        {heldHint && <p className="text-xs text-danger">{heldHint}</p>}
-      </section>
-      <section className="flex flex-col gap-2">
-        <h2 className="text-sm font-semibold">Comments</h2>
-        <Problem message={comments.error} />
-        <ol className="divide-y rounded-md border">
-          {comments.value?.map((comment) => <li key={comment.id} className="flex flex-col gap-1 px-3 py-2 text-xs">
-            <p className="whitespace-pre-wrap">{comment.text}</p>
-            <p className="text-muted-foreground">{comment.author} · {new Date(comment.createdAt).toLocaleString()}</p>
-          </li>)}
-          {comments.value?.length === 0 && <li className="px-3 py-2"><EmptyState className="text-left text-xs">No comments yet.</EmptyState></li>}
-        </ol>
-      </section>
-
-      <section className="flex flex-col gap-2">
-        <h2 className="text-sm font-semibold">Session timeline</h2>
-        <ol className="divide-y rounded-md border">
-          <li className="px-3 py-2 text-xs"><span className="font-medium">Created</span><span className="ml-2 text-muted-foreground">{new Date(work.createdAt).toLocaleString()}</span></li>
-          {linkedSessions.value?.map((link) => <LinkedSessionRow key={link.sessionId} api={api} projectId={projectId} link={link} />)}
-          {linkedSessions.error && <li className="px-3 py-2 text-xs text-danger">Session links could not be loaded: {linkedSessions.error}</li>}
-        </ol>
-      </section>
-
-      <section className="flex flex-col gap-2">
-        <h2 className="text-sm font-semibold">Work history</h2>
-        <ol className="divide-y rounded-md border">
-          {work.transitions.map((transition, index) => <li key={`${transition.at}:${index}`} className="flex flex-wrap gap-2 px-3 py-2 text-xs">
-            <span>{transition.from ? WORK_STATE_LABELS[transition.from] : "Created"} → {WORK_STATE_LABELS[transition.to]}</span><span className="text-muted-foreground">{workCauseText(transition.cause)}</span><span className="ml-auto text-muted-foreground">{relTime(Date.parse(transition.at))}</span>
-          </li>)}
-        </ol>
-      </section>
+          </ol>
+        </section>
+      </div>
     </div>
   );
 }
+
+/** One level of sections: a heading and a thin divider between sections (the parent's `divide-y`), no box in a box. */
+const SECTION = "flex flex-col gap-2 py-4";
+const HEADING = "text-sm font-semibold";
 
 function WorkItemEditor({ work, busy, onSave, onCancel }: {
   work: WorkItem; busy: boolean; onSave: (input: { title: string; description: string; priority: number }) => void; onCancel: () => void;
@@ -1109,7 +1140,7 @@ function WorkItemEditor({ work, busy, onSave, onCancel }: {
     if (valid) onSave({ title: title.trim(), description, priority: priorityValue });
   };
   return (
-    <form onSubmit={submit} className="flex flex-col gap-2 rounded-md border p-3">
+    <form onSubmit={submit} className="flex flex-col gap-2">
       <Label htmlFor="work-title">Title</Label>
       <Input id="work-title" autoFocus maxLength={200} value={title} onChange={(event) => setTitle(event.target.value)} />
       <Label htmlFor="work-description">Description (the brief of a session)</Label>
@@ -1132,7 +1163,7 @@ function LinkedSessionRow({ api, projectId, link }: { api: OrchestraApi; project
   const { value: snapshot } = useLoad(loadSnapshot, api.sandSessionConfigured);
   const session = snapshot?.session;
   return (
-    <li className="flex flex-wrap items-center gap-2 px-3 py-2 text-xs">
+    <li className="flex flex-wrap items-center gap-2 py-1.5 text-xs">
       <span>{link.role} · {session ? `Sand ${session.status}` : "Sand status unavailable"}</span>
       <span className="text-muted-foreground">{link.sandboxName} · {relTime(Date.parse(link.linkedAt))}</span>
       {session?.config.model && <span className="text-muted-foreground">{session.config.model}</span>}
@@ -1168,7 +1199,7 @@ function SandSessionPanel({ api, sessionId, showRequests = false }: { api: Orche
   if (!token) return <div className="flex flex-col gap-2"><p className="text-xs text-muted-foreground">Sign in to Sand with your own account to view this live session.</p><Button size="sm" className="w-fit" onClick={() => void api.connectSand().catch((failure) => setError(describe(failure)))}>Sign in to Sand</Button><Problem message={error} /></div>;
   if (error && !snapshot) return <div className="flex flex-col gap-2"><Problem message={error} /><Button size="sm" variant="outline" className="w-fit" onClick={reload}>Reload session</Button></div>;
   if (!snapshot) return <LoadingState label="Loading Sand session…" />;
-  return <div className="flex min-h-0 flex-col gap-2 rounded-md border p-2"><p className="text-xs font-medium">Live Sand session · {snapshot.session.status}</p><LiveSandTranscript api={api} snapshot={snapshot} onResync={reload} showRequests={showRequests} /></div>;
+  return <div className="flex min-h-0 flex-col gap-2"><p className="text-xs text-muted-foreground">Live Sand session · {snapshot.session.status}</p><LiveSandTranscript api={api} snapshot={snapshot} onResync={reload} showRequests={showRequests} /></div>;
 }
 
 function LastAgentMessage({ store }: { store: SessionStore }) {
@@ -1197,10 +1228,10 @@ function LiveSandTranscript({ api, snapshot, onResync, showRequests = false }: {
   return <div className="flex min-h-0 flex-col gap-2">
     {showRequests && store.requests.map((request) => <RequestCard key={request.id} req={request} onAnswer={(decision) => answerRequest(request.id, decision)} />)}
     {requestError && <Problem message={requestError} />}
-    <div className="flex flex-col gap-2 rounded-md border p-2">
+    <div className="flex flex-col gap-1">
       <p className="text-xs font-medium">Last agent message</p>
       <LastAgentMessage store={store} />
-      <Button type="button" size="sm" variant="ghost" className="w-fit" aria-expanded={showTranscript} aria-controls="live-session-transcript" onClick={() => setShowTranscript((visible) => !visible)}>
+      <Button type="button" size="sm" variant="ghost" className="-ml-2 w-fit" aria-expanded={showTranscript} aria-controls="live-session-transcript" onClick={() => setShowTranscript((visible) => !visible)}>
         {showTranscript ? "Hide the transcript" : "Show the transcript"}
       </Button>
     </div>

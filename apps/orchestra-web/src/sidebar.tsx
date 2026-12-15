@@ -126,37 +126,44 @@ export function Sidebar({
   });
 
   return (
-    <div className="flex h-full min-h-0 flex-col bg-background">
-      <header className={`relative flex h-12 shrink-0 items-center border-b border-border ${collapsed ? "justify-center px-1" : "gap-2 px-3"}`}>
-        <a href="#/" aria-label="Orchestra home" onClick={onCloseMobile} className="flex min-w-0 items-center gap-2 rounded-md p-1 text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+    // w-full: the panel fills the sidebar column exactly (no strip between the panel and the border of the column).
+    <div className="flex h-full min-h-0 w-full min-w-0 flex-col bg-background">
+      <header className={`flex h-12 shrink-0 items-center border-b border-border ${collapsed ? "justify-center" : "gap-2 px-3"}`}>
+        {/* The rail has no room for the logo and the expand button side by side: it shows only the expand button. */}
+        {!collapsed && <a href="#/" aria-label="Orchestra home" onClick={onCloseMobile} className="flex min-w-0 items-center gap-2 rounded-md p-1 text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
           <OrchestraMark className="size-6 shrink-0" />
-          {!collapsed && <span className="truncate text-sm font-semibold">Orchestra</span>}
-        </a>
+          <span className="truncate text-sm font-semibold">Orchestra</span>
+        </a>}
         <button type="button" title={collapsed ? "Expand sidebar ([)" : "Collapse sidebar ([)"} aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"} onClick={onToggleCollapsed}
-          className={`hidden rounded-md p-1.5 text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring md:inline-flex ${collapsed ? "absolute right-2 top-2" : "ml-auto"}`}>
+          className={`hidden items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring md:inline-flex ${collapsed ? "size-10" : "ml-auto size-8"}`}>
           {collapsed ? <PanelLeftOpen className="size-4" /> : <PanelLeftClose className="size-4" />}
         </button>
         <button ref={closeButtonRef} type="button" aria-label="Close sidebar" onClick={onCloseMobile} className="ml-auto rounded-md p-1.5 text-muted-foreground hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring md:hidden"><X className="size-4" /></button>
       </header>
 
-      <div data-chat-list className="scrollbar-thin min-h-0 flex-1 space-y-4 overflow-y-auto p-2">
+      <div data-chat-list className={`scrollbar-thin min-h-0 flex-1 overflow-y-auto p-2 ${collapsed ? "space-y-2" : "space-y-4"}`}>
         <div className="space-y-1">
           <button type="button" disabled={writableProjects.length === 0} onClick={() => { onNewChat(writableProjects.length === 1 ? writableProjects[0]!.id : undefined); onCloseMobile(); }} title="New chat (n)"
-            className={`flex min-h-10 w-full items-center gap-3 rounded-md bg-primary px-3 text-left text-sm font-medium text-primary-foreground hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${collapsed ? "justify-center px-1" : ""}`}>
+            className={`flex items-center rounded-md bg-primary text-left text-sm font-medium text-primary-foreground hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${collapsed ? RAIL_ROW : "min-h-10 w-full gap-3 px-3"}`}>
             <Plus className="size-4 shrink-0" /><span className={collapsed ? "sr-only" : "flex-1"}>New chat</span>
             {!collapsed && <kbd className="rounded border border-primary-foreground/30 px-1.5 py-0.5 text-[10px]">N</kbd>}
           </button>
           <a href="#/" aria-current={route.page === "home" ? "page" : undefined} onClick={onCloseMobile} title={`Needs you (${needsYouCount})`}
-            className={`relative flex min-h-10 items-center gap-3 rounded-md px-3 text-sm hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${route.page === "home" ? "bg-accent font-medium" : ""} ${collapsed ? "justify-center px-1" : ""}`}>
+            className={`relative flex items-center rounded-md text-sm hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${route.page === "home" ? "bg-accent font-medium" : ""} ${collapsed ? RAIL_ROW : "min-h-10 gap-3 px-3"}`}>
             <Inbox className="size-4 shrink-0" /><span className={collapsed ? "sr-only" : "flex-1"}>Needs you</span>
-            <span aria-label={`${needsYouCount} items need you`} className={`rounded-full bg-warn-bg px-2 py-0.5 text-[11px] font-medium text-warn ${collapsed ? "absolute right-0 top-0 px-1 text-[9px]" : ""}`}>{needsYouCount}</span>
+            {/* No badge at 0. On the rail the badge is a corner dot, so it never covers the icon. */}
+            {needsYouCount > 0 && (collapsed
+              ? <span aria-label={`${needsYouCount} items need you`} className="absolute top-1.5 right-1.5 size-2 rounded-full bg-warn ring-2 ring-background" />
+              : <span aria-label={`${needsYouCount} items need you`} className="rounded-full bg-warn-bg px-2 py-0.5 text-[11px] font-medium text-warn">{needsYouCount}</span>)}
           </a>
         </div>
 
         <section aria-labelledby="sidebar-chats-title">
-          <a id="sidebar-chats-title" href="#/" onClick={onCloseMobile} className={`mb-1 flex min-h-8 items-center gap-2 rounded-md px-2 text-xs font-semibold tracking-wide text-muted-foreground uppercase hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${collapsed ? "justify-center px-1" : ""}`}>
-            <MessageSquare className="size-4 shrink-0" />{!collapsed && <span>Chats</span>}
-          </a>
+          {collapsed
+            ? <RailDivider id="sidebar-chats-title" label="Chats" />
+            : <a id="sidebar-chats-title" href="#/" onClick={onCloseMobile} className="mb-1 flex min-h-8 items-center gap-2 rounded-md px-2 text-xs font-semibold tracking-wide text-muted-foreground uppercase hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+              <MessageSquare className="size-4 shrink-0" /><span>Chats</span>
+            </a>}
           {chats.loadError && <p role="status" className={`px-2 py-2 text-xs text-danger ${collapsed ? "sr-only" : ""}`}>{chats.loadError}</p>}
           {!projects && <p className={`px-2 py-2 text-xs text-muted-foreground ${collapsed ? "sr-only" : ""}`}>Loading projects…</p>}
           {projects && ownThreads.length === 0 && chats.sharedThreadsByProject.size === 0 && !chats.loadError && <p className={`px-2 py-2 text-xs text-muted-foreground ${collapsed ? "sr-only" : ""}`}>{chats.loaded ? "No chats yet." : "Loading chats…"}</p>}
@@ -164,7 +171,7 @@ export function Sidebar({
             {ownThreads.map((thread) => <OrchestraLeadThreadEntry {...rowProps(thread)} key={`${thread.projectId}:${thread.id}`} thread={thread}
               projectName={chatProjectNames.get(thread.projectId) ?? thread.projectId}
               active={route.page === "lead-thread" && route.projectId === thread.projectId && route.threadId === thread.id}
-              unavailableSessionIds={chats.unavailableSessionIds}
+              unavailableSessionIds={chats.unavailableSessionIds} sessionStates={chats.sessionStates}
               firstMessage={chats.titleSummaries.get(thread.id) ?? null}
               collapsed={collapsed}
               onNavigate={onCloseMobile} />)}
@@ -177,14 +184,16 @@ export function Sidebar({
           const headingId = `sidebar-shared-${project.id}`;
           return [
             <section key={project.id} aria-labelledby={headingId}>
-              <div id={headingId} className={`mb-1 flex min-h-8 items-center gap-2 rounded-md px-2 text-xs font-semibold tracking-wide text-muted-foreground uppercase ${collapsed ? "justify-center px-1" : ""}`}>
-                <MessageSquare className="size-4 shrink-0" />{!collapsed && <span>Shared in {label}</span>}
-              </div>
+              {collapsed
+                ? <RailDivider id={headingId} label={`Shared in ${label}`} />
+                : <div id={headingId} className="mb-1 flex min-h-8 items-center gap-2 rounded-md px-2 text-xs font-semibold tracking-wide text-muted-foreground uppercase">
+                  <MessageSquare className="size-4 shrink-0" /><span>Shared in {label}</span>
+                </div>}
               <ul className="space-y-0.5">
                 {threads.map((thread) => <OrchestraLeadThreadEntry {...rowProps(thread)} key={`${thread.projectId}:${thread.id}`} thread={thread}
                   projectName={label}
                   active={route.page === "lead-thread" && route.projectId === thread.projectId && route.threadId === thread.id}
-                  unavailableSessionIds={chats.unavailableSessionIds}
+                  unavailableSessionIds={chats.unavailableSessionIds} sessionStates={chats.sessionStates}
                   firstMessage={chats.titleSummaries.get(thread.id) ?? null}
                   collapsed={collapsed}
                   onNavigate={onCloseMobile} />)}
@@ -194,9 +203,11 @@ export function Sidebar({
         })}
 
         <section aria-labelledby="sidebar-projects-title">
-          <div id="sidebar-projects-title" className={`mb-1 flex min-h-8 items-center gap-2 rounded-md px-2 text-xs font-semibold tracking-wide text-muted-foreground uppercase ${collapsed ? "justify-center px-1" : ""}`}>
-            <FolderKanban className="size-4 shrink-0" />{!collapsed && <span>Projects</span>}
-          </div>
+          {collapsed
+            ? <RailDivider id="sidebar-projects-title" label="Projects" />
+            : <div id="sidebar-projects-title" className="mb-1 flex min-h-8 items-center gap-2 rounded-md px-2 text-xs font-semibold tracking-wide text-muted-foreground uppercase">
+              <FolderKanban className="size-4 shrink-0" /><span>Projects</span>
+            </div>}
           {!projects && <p className={`px-2 py-2 text-xs text-muted-foreground ${collapsed ? "sr-only" : ""}`}>Loading projects…</p>}
           {projects && activeProjects.length === 0 && <p className={`px-2 py-2 text-xs text-muted-foreground ${collapsed ? "sr-only" : ""}`}>No active projects.</p>}
           <ul className="space-y-0.5">
@@ -205,11 +216,11 @@ export function Sidebar({
 
               const isCurrent = (route.page === "project" && route.id === project.id && route.tab !== "settings")
                 || ((route.page === "item" || route.page === "session" || route.page === "lead-thread") && route.projectId === project.id);
-              return <li key={project.id} className="group relative flex min-w-0 items-center rounded-md hover:bg-accent">
+              return <li key={project.id} className={`group relative flex min-w-0 items-center rounded-md ${collapsed ? "" : "hover:bg-accent"}`}>
                 <a ref={index === 0 ? firstProjectRef : undefined} href={`#/projects/${encodeURIComponent(project.id)}/work`} onClick={onCloseMobile} title={label} aria-current={isCurrent ? "page" : undefined}
 
-                  className={`flex min-h-9 min-w-0 flex-1 items-center gap-2 rounded-md px-2 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${isCurrent ? "bg-accent font-medium" : ""} ${collapsed ? "justify-center px-1" : "pr-9"}`}>
-                  <span className="flex size-5 shrink-0 items-center justify-center rounded bg-muted text-[10px] font-semibold text-muted-foreground">{label.trim().slice(0, 1).toUpperCase() || "P"}</span>
+                  className={`flex items-center rounded-md text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${isCurrent ? "bg-accent font-medium" : ""} ${collapsed ? `${RAIL_ROW} hover:bg-accent` : "min-h-9 min-w-0 flex-1 gap-2 px-2 pr-9"}`}>
+                  <span className={`flex shrink-0 items-center justify-center rounded font-semibold ${collapsed ? "size-6 text-[11px]" : "size-5 text-[10px]"} ${isCurrent && collapsed ? "bg-background text-foreground" : "bg-muted text-muted-foreground"}`}>{label.trim().slice(0, 1).toUpperCase() || "P"}</span>
                   <span className={collapsed ? "sr-only" : "min-w-0 flex-1 truncate"}>{label}</span>
 
                   {!collapsed && <span className="shrink-0 text-[10px] text-muted-foreground">{chats.runningSessionCounts.get(project.id) ?? 0} running</span>}
@@ -228,6 +239,14 @@ export function Sidebar({
       <AccountMenu accountName={accountName} collapsed={collapsed} onSettings={() => { onOpenSettings(); onCloseMobile(); }} onShortcuts={() => { onOpenShortcuts(); onCloseMobile(); }} onSignOut={onSignOut} />
     </div>
   );
+}
+
+/** One row of the collapsed sidebar (the rail): a 40 px square, centered in the column, the icon in its middle. */
+const RAIL_ROW = "relative mx-auto size-10 justify-center px-0";
+
+/** A section heading on the rail: a short line; the name stays for screen readers. */
+function RailDivider({ id, label }: { id: string; label: string }) {
+  return <div id={id} className="flex h-3 items-center justify-center"><span className="sr-only">{label}</span><span aria-hidden="true" className="h-px w-6 bg-border" /></div>;
 }
 
 function AccountMenu({ accountName, collapsed, onSettings, onShortcuts, onSignOut }: {
@@ -282,7 +301,7 @@ function AccountMenu({ accountName, collapsed, onSettings, onShortcuts, onSignOu
         </button>
       </div>}
       <button type="button" aria-haspopup="menu" aria-expanded={open} aria-label={`Account menu for ${accountName}`} title={accountName} onClick={() => { setOpen((value) => !value); setShowThemes(false); }}
-        className={`flex min-h-10 w-full items-center gap-3 rounded-md px-2 hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${collapsed ? "justify-center px-0" : ""}`}>
+        className={`flex items-center rounded-md hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${collapsed ? RAIL_ROW : "min-h-10 w-full gap-3 px-2"}`}>
         <span aria-hidden="true" className="flex size-7 shrink-0 items-center justify-center rounded-full bg-accent text-[11px] font-semibold">{initials}</span>
         {!collapsed && <><span className="min-w-0 flex-1 truncate text-left text-sm font-medium">{accountName}</span><ChevronDown className="size-4 text-muted-foreground" /></>}
       </button>

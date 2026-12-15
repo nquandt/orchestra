@@ -71,9 +71,19 @@ test("work done outside Orchestra names the person who recorded it and links its
     pullRequests: [{ url: "https://github.com/acme/api/pull/9", repository: "acme/api", number: 9, head: null, base: null, draft: null }],
   });
   const html = renderToStaticMarkup(createElement(SubmissionLinks, { submission: recorded, sandLink: "https://sand.example/s/alice" }));
-  expect(html).toContain("Done outside Orchestra, recorded by <code>alice</code>.");
+  expect(html).toContain('Done outside Orchestra, recorded by <span class="text-foreground" title="alice">alice</span>.');
   expect(html).toContain('href="https://github.com/acme/api/pull/9"');
   expect(html).not.toContain("Sand session");
   expect(html).not.toContain("sand.example");
   expect(render(recorded, true)).toContain('href="https://github.com/acme/api/pull/9"');
+  // The compact form (the peek) also names the person.
+  expect(render(recorded, true)).toContain("Done outside Orchestra");
+});
+
+test("a recorded item names the person in words, and keeps a long user id out of the text", () => {
+  const recorded = submission({ kind: "external", ref: "8a25318e-f742-4c1d-9a51-0123456789ab", branch: null, pullRequests: [] });
+  const short = renderToStaticMarkup(createElement(SubmissionLinks, { submission: recorded, sandLink: null }));
+  expect(short).toContain('title="8a25318e-f742-4c1d-9a51-0123456789ab">8a25318e…</span>');
+  const named = renderToStaticMarkup(createElement(SubmissionLinks, { submission: recorded, sandLink: null, recorder: { text: "you", full: recorded.ref } }));
+  expect(named).toContain(">you</span>");
 });

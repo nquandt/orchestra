@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import type { LeadThread } from "@orchestra/orchestra-contract";
 import { DEFAULT_LEAD_THREAD_TITLE, groupSharedLeadThreads, leadThreadDisplayTitle, leadThreadStatus, leadThreadTitleFromGoal, orderLeadThreads } from "../src/session-list-model.ts";
 import { leadRolePrompt } from "@orchestra/orchestra-contract/lead-prompt.ts";
+import { chatHeaderState, type LeadSessionState } from "../src/chat-view-model.ts";
 
 function thread(id: string, lastActivityAt: string, patch: Partial<LeadThread> = {}): LeadThread {
   return {
@@ -116,4 +117,34 @@ test("a legacy title skips the lead role prompt and uses the person's initial re
   const first = `${role}\n\nCurrent thread: ${DEFAULT_LEAD_THREAD_TITLE}\n\nInitial request:\nShip the billing page\nWith tests.`;
   expect(leadThreadDisplayTitle(DEFAULT_LEAD_THREAD_TITLE, first)).toBe("Ship the billing page");
   expect(leadThreadDisplayTitle(DEFAULT_LEAD_THREAD_TITLE, `${role}\n\nInitial request:\n   `)).toBe(DEFAULT_LEAD_THREAD_TITLE);
+});
+
+test("the sidebar row and the chat header give one chat the same state (one source)", () => {
+  const open = thread("chat", "2026-01-01T00:00:00.000Z", { sessionId: "session-1" });
+  const states = (status: LeadSessionState["status"], attention: LeadSessionState["attention"] = "none") =>
+    new Map<string, LeadSessionState>([["session-1", { status, attention }]]);
+  // The defect: an open chat whose Sand session is idle was "Running" in the sidebar and "idle" in the header.
+  expect(leadThreadStatus(open, new Set(), states("idle"))).toBe("Idle");
+  expect(chatHeaderState(open, { status: "idle", attention: "none" }).word).toBe("idle");
+  expect(leadThreadStatus(open, new Set(), states("running"))).toBe("Running");
+  expect(leadThreadStatus(open, new Set(), states("idle", "input"))).toBe("Needs you");
+  expect(leadThreadStatus(open, new Set(), states("failed"))).toBe("Failed");
+  // With no known session state, both say running while the chat is open.
+  expect(leadThreadStatus(open)).toBe("Running");
+  expect(chatHeaderState(open, null).word).toBe("running");
+  // The mapping holds for every session state.
+  const words: Record<string, string> = { "cannot open": "Cannot open", "waiting for you": "Needs you", failed: "Failed", running: "Running", idle: "Idle", done: "Idle" };
+  for (const status of ["starting", "idle", "running", "paused", "moving", "failed", "archived"] as const) {
+    for (const attention of ["none", "input"] as const) {
+      const header = chatHeaderState(open, { status, attention });
+      expect(leadThreadStatus(open, new Set(), states(status, attention))).toBe(words[header.word] as never);
+    }
+  }
+});
+
+test("the sidebar orders chats by the attention of their session state", () => {
+  const idle = thread("idle", "2026-01-02T00:00:00.000Z", { sessionId: "s-idle" });
+  const asks = thread("asks", "2026-01-01T00:00:00.000Z", { sessionId: "s-asks" });
+  const states = new Map<string, LeadSessionState>([["s-idle", { status: "idle", attention: "none" }], ["s-asks", { status: "idle", attention: "input" }]]);
+  expect(orderLeadThreads([idle, asks], new Set(), states).map(({ id }) => id)).toEqual(["asks", "idle"]);
 });

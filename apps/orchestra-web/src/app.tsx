@@ -491,13 +491,15 @@ function Shell({ api, me, onSignOut }: { api: OrchestraApi; me: Me; onSignOut: (
               <a href="#/" aria-label="Orchestra home" className="flex min-w-0 items-center gap-2 rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"><Mark className="size-6" /><span className="text-sm font-semibold">Orchestra</span></a>
               <button type="button" onClick={openCommandMenu} aria-label="Open command menu" className="ml-auto rounded-md border border-border px-2 py-1 text-xs text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">⌘/Ctrl+K</button>
             </header>
-            <main className="min-h-0 min-w-0 flex-1 overflow-hidden">
+            {/* relative: the containing block of the work item flyout. The page scroll boxes have no top padding, so
+                a sticky page header sits at the very top and no page text shows above it. */}
+            <main className="relative min-h-0 min-w-0 flex-1 overflow-hidden">
               {route.page === "project"
-                ? <div className={`h-full min-h-0 min-w-0 px-4 pt-6 pb-6 ${route.tab === "chats" ? "overflow-hidden" : "overflow-y-auto overscroll-contain"}`}><Pages {...pageProps} /></div>
+                ? <div className={`h-full min-h-0 min-w-0 px-4 ${route.tab === "chats" ? "overflow-hidden pb-3" : "overflow-y-auto overscroll-contain pb-6"}`}><Pages {...pageProps} /></div>
                 : route.page === "settings"
                   ? <div className="h-full min-w-0 overflow-y-auto px-4 pt-6 pb-6"><div className="h-full w-full max-w-xl"><Pages {...pageProps} /></div></div>
                   : immersive ? <Pages {...pageProps} />
-                    : <div className="h-full min-w-0 overflow-y-auto overscroll-contain px-4 pt-6 pb-6"><div className="w-full max-w-3xl"><Pages {...pageProps} /></div></div>}
+                    : <div className="h-full min-w-0 overflow-y-auto overscroll-contain px-4 pb-6"><div className="w-full max-w-3xl"><Pages {...pageProps} /></div></div>}
             </main>
           </div>
         </div>

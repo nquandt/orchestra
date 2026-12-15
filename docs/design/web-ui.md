@@ -25,7 +25,7 @@ puts the threads that wait for a person first, `j`/`k`/`Space`/`Enter`/`e` on th
 5. Shortcuts do nothing while the focus is in a text field (except `Cmd/Ctrl+K`, `Esc` and the composer keys).
 6. The state of an agent session is always visible as a dot **and** a word (running, waiting for you, failed,
    done, cannot open). Never color alone.
-7. Opening an item does not lose the board: the peek is a right side panel. The full page is `Enter` in the peek.
+7. Opening an item does not lose the board: the peek is a flyout over the right side of the board. The full page is `Enter` in the peek.
 8. Archive and dismiss are one key, so the lists show only the current work.
 9. Filters and display options that a person sets are kept per person in the browser.
 10. No browser dialogs (`alert`, `confirm`). A destructive one-key action (cancel) shows an undo toast for 8
@@ -47,7 +47,21 @@ The left sidebar replaces the icon rail plus the chat list. From the top:
   Theme, Sign out. This replaces the Settings icon in the rail. Today the account button at the bottom left does
   nothing when clicked: that is the defect to fix.
 
-The sidebar can collapse (`[`), and its state is kept. On a narrow screen it is a drawer.
+The sidebar can collapse (`[`), and its state is kept. On a narrow screen it is a drawer. Expanded, the panel fills
+its column exactly (no strip between the panel and the main content).
+
+**Collapsed rail**: one width and one row height (40 px square rows) for every entry, with the icon centered. The
+expand button replaces the logo at the top. A chat or project shows its initial (or icon) with its name as a title
+tooltip; the current one is highlighted. Section headings become a short divider. The Needs-you count is a small dot
+in the corner of its icon (never over the icon), and there is no badge or dot at 0, in either mode.
+
+**One chat state**: the sidebar row and the chat header give the same state word for a chat. Both map the thread and
+its Sand session state (status, attention) through `chatHeaderState`; the sidebar reads the session states of the
+project's session list, so it can lag the open chat by one refresh.
+
+**Flat containers**: one level of sections, each with a heading and a thin divider. No bordered box inside a bordered
+box, and small, consistent padding. This holds for the item page, the peek, board cards and the chat composer (one
+box with the title field, the message field and the send button).
 
 **Command menu** (`Cmd/Ctrl+K`):
 
@@ -81,13 +95,22 @@ the same registry. Parts 2 and 3 register their actions in it.
 
 - Columns: Proposed, Ready, In progress, In review, Done. Cancelled is hidden by default (a display option shows
   it). Done shows the last 7 days by default.
-- A card shows: the title (at most 2 lines), then at most four small chips: priority (only if not 0), the session
-  state dot and word, the pull request state (open, CI failed, merged) and the repository. No description and no
-  "0 dependencies" chip (show dependencies only when there are some).
+- A card sizes to its content: the title (at most 3 lines), then the chips, only those that apply: priority (only if
+  not 0), the session dot and word, the first pull request and the repository. No description and no
+  "0 dependencies" chip (show dependencies only when there are some). A card with no chips is the title alone.
+- The session chip shows only for a live session (Starting, Running, Waiting to retry, Cannot open) or one that needs
+  the person (Waiting for you, Failed). An ended session shows no chip: no "Ended" on a Ready card, no "Done" on a
+  Done card.
+- The repository chip shows only when the item names a repository (the branch of its submission, else its first pull
+  request), and not when the pull request chip already names the same repository. There is no fallback to a
+  repository of the project.
 - On hover or focus, a card shows the one next action as a button (Promote, Start session, Done) and a `...` for the
-  rest. The list of buttons under every card goes away.
+  rest, as a small overlay at the bottom right of the card (it takes no space of its own). The list of buttons under
+  every card goes away.
 - A `+` at the top of the Proposed and Ready columns creates an item there (inline title field, `Enter` saves).
-- Use more contrast between the column background and the cards, and a column header with the count.
+- Use more contrast between the column background and the cards, and a column header with the count. The column
+  headers stay visible under the project header when the page scrolls (from a 1280 px wide window; on a narrower
+  window the board scrolls sideways and the headers scroll with it).
 
 **Work item keys** (on the focused card or in the peek):
 
@@ -103,9 +126,20 @@ the same registry. Parts 2 and 3 register their actions in it.
 | `Backspace` | Cancel, with an undo toast |
 | `e` | Edit the title and description |
 
-**Peek panel** (right side, the board stays visible): the title, the state, the one next action, the pull request
-links, the description, and the session (the last agent message, a question that waits for an answer with its
-answer box, the transcript behind a toggle). `Enter` opens the full page.
+**Peek panel**: a flyout over the right side of the board, under the project header, the full remaining height,
+about 512 px wide, with its own scroll and a shadow on its left edge. The board keeps its full width and does not
+reflow. `Esc` and the close button close it; a click on another card swaps its content. Its header (title, project,
+state, "Open full item", close) stays at the top. Below it, flat sections: the submission first (for a recorded item:
+"Recorded", the person who recorded it, the pull request links and the note), the brief (description, priority, the
+actions), and the session (the last agent message, a question that waits for an answer with its answer box, the
+transcript behind a toggle). An ended session that did not make the submission is collapsed, as "Earlier session".
+`Enter` opens the full page.
+
+**People**: a person shows as "you" for the signed-in person, else their sign-in name, else the first 8 characters of
+the ID with the full ID as a title tooltip. This holds for the person who recorded an item and for comment authors.
+
+**Full item page**: the title bar is sticky at the very top of the page (no page text above it); its second line links
+back to the board. The sections are flat: Brief, Session, Comments, Session timeline, Work history.
 
 ## Part 3: the chat view
 

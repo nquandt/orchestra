@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { latestAgentMessage, projectMemberLabel, PROJECT_TABS, requesterLabel, WORK_STATE_LABELS, workCardPullRequests, workCauseText } from "../src/project-tabs.tsx";
+import { latestAgentMessage, personLabel, projectMemberLabel, PROJECT_TABS, requesterLabel, WORK_STATE_LABELS, workCardPullRequests, workCauseText } from "../src/project-tabs.tsx";
 import type { Member, WorkSubmission } from "@orchestra/orchestra-contract";
 import type { Item } from "@orchestra/client-core/types.ts";
 
@@ -58,4 +58,17 @@ test("collapsed session preview chooses the latest agent message, not a thought"
   ];
   expect(latestAgentMessage(items)).toEqual({ id: "last", text: "Final result" });
   expect(latestAgentMessage([{ kind: "reasoning", id: "thought", text: "Private thought" }])).toBeNull();
+});
+
+test("a person shows as you, as a sign-in name, or as a short id with the full id kept", () => {
+  const members = [
+    { userId: "me-id", login: "me@example.com", you: true },
+    { userId: "bob-id", login: "bob@example.com", you: false },
+    { userId: "8a25318e-f742-4c1d-9a51-0123456789ab", login: null, you: false },
+  ];
+  expect(personLabel("me-id", members)).toEqual({ text: "you", full: "me-id" });
+  expect(personLabel("bob-id", members)).toEqual({ text: "bob@example.com", full: "bob-id" });
+  expect(personLabel("8a25318e-f742-4c1d-9a51-0123456789ab", members)).toEqual({ text: "8a25318e…", full: "8a25318e-f742-4c1d-9a51-0123456789ab" });
+  expect(personLabel("unknown-person-id", [])).toEqual({ text: "unknown-…", full: "unknown-person-id" });
+  expect(personLabel("alice", [])).toEqual({ text: "alice", full: "alice" });
 });
