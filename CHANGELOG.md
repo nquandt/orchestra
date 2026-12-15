@@ -4,6 +4,8 @@ Orchestra releases on a tag `v<version>`, the version in the root `package.json`
 
 ## Unreleased
 
+## 5.13.0
+
 - Web: a TanStack Query data layer. Pages switch without a reload, chats and boards show cached data at once and catch up in the background, transcripts load only new items, and the cache is kept per person in IndexedDB for up to 24 hours (cleared at sign-out).
 - Web: every row of the collapsed sidebar shows one 32 px mark on one center line (New chat, Needs you, chats, projects); state dots sit on the mark.
 - Docs: `docs/design/ux-review-1.md`, a UX review of 5.12.0 with a vocabulary for the UI.
