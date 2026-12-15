@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type RefObject } from "react";
-import { allows, type LeadThread, type Me, type NeedsYouCard, type Project, type WorkItem } from "@orchestra/orchestra-contract";
+import { useQuery } from "@tanstack/react-query";
+import { allows, type LeadThread, type Me, type Project } from "@orchestra/orchestra-contract";
 import { ChevronDown, Command, FolderKanban, Inbox, LogOut, MessageSquare, Monitor, Moon, PanelLeftClose, PanelLeftOpen, Plus, Settings, Sun, X } from "lucide-react";
 
 import { OrchestraMark } from "@orchestra/ui-session/components/brand.tsx";
@@ -9,6 +10,7 @@ import { OrchestraLeadThreadEntry, type OrchestraSidebarData } from "./session-l
 import { chatRowKey } from "./chat-view-model.ts";
 import { needsYouCardKey, needsYouItemIsTerminal, needsYouItemKey } from "./needs-you-model.ts";
 import type { OrchestraApi } from "./api.ts";
+import { needsYouQuery, useNeedsYouItemStates } from "./queries.ts";
 import type { Route } from "./route.ts";
 
 const DISMISSED_NEEDS_YOU = "orchestra.needs-you.dismissed.";
@@ -18,47 +20,16 @@ const THEMES: readonly { value: ThemeChoice; label: string; Icon: typeof Monitor
   { value: "dark", label: "Dark", Icon: Moon },
 ];
 
+/** The count of the Needs-you badge: the cards that are not dismissed and whose item is not done (the same cache as the page). */
 export function useNeedsYouCount(api: OrchestraApi, personId: string): number {
-  const [count, setCount] = useState(0);
-  useEffect(() => {
-    let live = true;
-    const load = async () => {
-      try {
-        const cards = await api.needsYou();
-        const dismissed = readDismissed(personId);
-        const projects = new Map<string, NeedsYouCard[]>();
-        for (const card of cards) {
-          const group = projects.get(card.projectId);
-          if (group) group.push(card);
-          else projects.set(card.projectId, [card]);
-        }
-        const states = new Map<string, WorkItem["state"]>();
-        await Promise.all([...projects].map(async ([projectId, projectCards]) => {
-          try {
-            const items = await api.workItems(projectId);
-            for (const card of projectCards) {
-              const state = items.find((item) => item.id === card.itemId)?.state;
-              if (state) states.set(needsYouItemKey(card), state);
-            }
-          } catch { /* The Needs-you page keeps an item visible when its state is unknown. */ }
-        }));
-        const visible = cards.filter((card) => !dismissed.has(needsYouCardKey(card))
-          && !needsYouItemIsTerminal(states.get(needsYouItemKey(card))));
-        if (live) setCount(visible.length);
-      } catch {
-        if (live) setCount(0);
-      }
-    };
-    void load();
-    const timer = window.setInterval(() => void load(), 30_000);
-    window.addEventListener("focus", load);
-    return () => {
-      live = false;
-      window.clearInterval(timer);
-      window.removeEventListener("focus", load);
-    };
-  }, [api, personId]);
-  return count;
+  const cards = useQuery(needsYouQuery(api)).data;
+  const states = useNeedsYouItemStates(api, cards);
+  if (!cards) return 0;
+  const dismissed = readDismissed(personId);
+  return cards.filter((card) => {
+    const state = states.get(needsYouItemKey(card));
+    return !dismissed.has(needsYouCardKey(card)) && !needsYouItemIsTerminal(state === "checking" || state === "unknown" ? undefined : state);
+  }).length;
 }
 
 function readDismissed(personId: string): Set<string> {
@@ -89,6 +60,8 @@ export function Sidebar({
   chatPreview,
   onChatRowFocus,
   onChatRowBlur,
+  onPrefetchChat,
+  onPrefetchProject,
 }: {
   api: OrchestraApi;
   me: Me;
@@ -112,6 +85,9 @@ export function Sidebar({
   chatPreview: { key: string; text: string } | null;
   onChatRowFocus: (thread: LeadThread, title: string) => void;
   onChatRowBlur: (thread: LeadThread, next: EventTarget | null) => void;
+  /** Hover or focus of a row: its page's data loads before the click. */
+  onPrefetchChat: (thread: LeadThread) => void;
+  onPrefetchProject: (projectId: string) => void;
 }) {
   const accountName = me.login ?? "Account";
   const activeProjects = projects?.filter((project) => project.state === "active")
@@ -124,6 +100,7 @@ export function Sidebar({
     preview: chatPreview?.key === chatRowKey(thread) ? chatPreview.text : null,
     onRowFocus: onChatRowFocus,
     onRowBlur: onChatRowBlur,
+    onPrefetch: onPrefetchChat,
   });
 
   return (
@@ -225,7 +202,7 @@ export function Sidebar({
                 || ((route.page === "item" || route.page === "session" || route.page === "lead-thread") && route.projectId === project.id);
               return <li key={project.id} className={`group relative flex min-w-0 items-center rounded-md ${collapsed ? "" : "hover:bg-accent"}`}>
                 <a ref={index === 0 ? firstProjectRef : undefined} href={`#/projects/${encodeURIComponent(project.id)}/work`} onClick={onCloseMobile} title={label} aria-current={isCurrent ? "page" : undefined}
-
+                  onPointerEnter={() => onPrefetchProject(project.id)} onFocus={() => onPrefetchProject(project.id)}
                   className={`flex items-center rounded-md text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${isCurrent ? "bg-accent font-medium" : ""} ${collapsed ? `${RAIL_ROW} hover:bg-accent` : "min-h-9 min-w-0 flex-1 gap-2 px-2 pr-9"}`}>
                   <span className={`flex shrink-0 items-center justify-center font-semibold ${collapsed ? `${RAIL_MARK} text-xs` : "size-5 rounded text-[10px]"} ${isCurrent && collapsed ? "bg-background text-foreground" : "bg-muted text-muted-foreground"}`}>{label.trim().slice(0, 1).toUpperCase() || "P"}</span>
                   <span className={collapsed ? "sr-only" : "min-w-0 flex-1 truncate"}>{label}</span>

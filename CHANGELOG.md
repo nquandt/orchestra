@@ -4,11 +4,13 @@ Orchestra releases on a tag `v<version>`, the version in the root `package.json`
 
 ## Unreleased
 
+- Web: a TanStack Query data layer. Pages switch without a reload, chats and boards show cached data at once and catch up in the background, transcripts load only new items, and the cache is kept per person in IndexedDB for up to 24 hours (cleared at sign-out).
 - Web: every row of the collapsed sidebar shows one 32 px mark on one center line (New chat, Needs you, chats, projects); state dots sit on the mark.
 - Docs: `docs/design/ux-review-1.md`, a UX review of 5.12.0 with a vocabulary for the UI.
 
 ## 5.12.0
 
+- Web: a TanStack Query data layer. Pages switch without a reload, chats and boards show cached data at once and catch up in the background, transcripts load only new items, and the cache is kept per person in IndexedDB for up to 24 hours (cleared at sign-out).
 - Web: the work item peek is a flyout over the board, cards size to their content with fewer chips, column headers stay visible, item pages use flat sections, recorded items show who recorded them, and the collapsed sidebar rail and chat states are consistent.
 
 ## 5.11.0

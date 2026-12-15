@@ -1,0 +1,371 @@
+// The page and the peek of a work item: its own chunk (React.lazy), loaded on the first open.
+import { useCallback, useEffect, useState, useSyncExternalStore, type FormEvent } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { ArrowLeft, X } from "lucide-react";
+import { allows, type WorkItem, type WorkItemDetail } from "@orchestra/orchestra-contract";
+import { SessionStore } from "@orchestra/client-core/store.ts";
+import type { RequestDecision, SessionSnapshot, StreamEvent } from "@orchestra/client-core/types.ts";
+import type { SessionWorkLink } from "@orchestra/orchestra-contract";
+import { Badge } from "@orchestra/ui-session/components/ui/badge.tsx";
+import { Button } from "@orchestra/ui-session/components/ui/button.tsx";
+import { RequestCard } from "@orchestra/ui-session/components/requests.tsx";
+import { Transcript } from "@orchestra/ui-session/components/transcript.tsx";
+import { Input, Label, Textarea } from "@orchestra/ui-session/components/ui/input.tsx";
+
+import { PageHeader } from "@orchestra/ui-session/components/settings-page.tsx";
+import { relTime } from "@orchestra/ui-session/lib/utils.ts";
+import { describe, type OrchestraApi } from "./api.ts";
+
+import { latestAgentMessage, personLabel, requesterLabel, WORK_STATE_LABELS, workCauseText } from "./project-tabs.tsx";
+
+import { heldReasonText, WaitingForAnswer } from "./requests.tsx";
+import { SubmissionLinks } from "./submission.tsx";
+import { isOldSession, recordNote } from "./work-board-model.ts";
+
+import { DelayedPending, loaded, Problem } from "./pending.tsx";
+import { settleWork } from "./queries.ts";
+import { itemDispatchQuery, liveChatApi, membersQuery, projectQuery, sandSignInQuery, sessionSnapshotQuery, useDispatchAction, useLiveSnapshot, useUpdateWorkItem, useWorkAction, workCommentsQuery, workItemQuery, workSessionsQuery, type DispatchAction, type WorkAction } from "./queries.ts";
+
+export function ItemPage({ api, projectId, itemId, mode = "page", editRequest = null, onClosePeek, onOpenFull, onChanged, onQueueCancel }: {
+  api: OrchestraApi;
+  projectId: string;
+  itemId: string;
+  mode?: "page" | "peek";
+  editRequest?: number | null;
+  onClosePeek?: () => void;
+  onOpenFull?: () => void;
+  onChanged?: () => void;
+  onQueueCancel?: (work: WorkItem) => void;
+}) {
+  const queryClient = useQueryClient();
+  const item = loaded(useQuery(workItemQuery(api, projectId, itemId)));
+  const project = loaded(useQuery(projectQuery(api, projectId)));
+  const members = loaded(useQuery(membersQuery(api, projectId)));
+  const comments = loaded(useQuery(workCommentsQuery(api, projectId, itemId)));
+  const dispatch = loaded(useQuery(itemDispatchQuery(api, projectId, itemId)));
+  const dispatchKnown = dispatch.known;
+  const linkedSessions = loaded(useQuery({ ...workSessionsQuery(api, projectId, itemId), enabled: mode === "page" }));
+  const workAction = useWorkAction(api, projectId);
+  const dispatchAction = useDispatchAction(api, projectId);
+  const updateWorkItem = useUpdateWorkItem(api, projectId);
+  const [problem, setProblem] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [editing, setEditing] = useState(false);
+  useEffect(() => {
+    if (mode === "peek" && editRequest !== null) setEditing(true);
+  }, [editRequest, mode]);
+  // The mutations change the board and the item in the cache and read them again; `onChanged` is for the board.
+  const run = async (action: () => Promise<unknown>) => {
+    setBusy(true);
+    try {
+      await action();
+      setProblem(null);
+    } catch (error) {
+      setProblem(describe(error));
+    } finally {
+      setBusy(false);
+      void settleWork(queryClient, projectId);
+      onChanged?.();
+    }
+  };
+  const act = (action: WorkAction) => () => void run(() => workAction.mutateAsync({ action, item: item.value! }));
+  const session = (action: DispatchAction) => () => void run(() => dispatchAction.mutateAsync({ action, itemId }));
+
+  const boardHref = `#/projects/${encodeURIComponent(projectId)}/work`;
+  const backToBoard = <a href={boardHref} aria-label="Back to work board" className="flex size-10 items-center justify-center rounded-md hover:bg-accent"><ArrowLeft className="size-5" /></a>;
+  const closePeek = <button type="button" aria-label="Close work item peek" title="Close (Esc)" onClick={onClosePeek} className="flex size-8 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"><X className="size-4" /></button>;
+  if (item.error || project.error) {
+    const message = item.error ?? project.error;
+    if (mode === "peek") return <div className="flex flex-col">
+      <header className="flex items-center gap-2 border-b border-border px-4 py-3">
+        <h2 className="flex-1 font-semibold">Work item</h2>
+        {closePeek}
+      </header>
+      <div className="px-4 py-3"><Problem message={message} /></div>
+    </div>;
+    return <div className="flex flex-col">
+      <PageHeader title="Work item" sub={<a href={boardHref} className="hover:text-foreground hover:underline">Back to work board</a>} back={backToBoard} />
+      <div className="py-4"><Problem message={message} /></div>
+    </div>;
+  }
+  if (!item.value || !project.value) return <DelayedPending label="Loading item…" className="text-sm" />;
+  const work = item.value as WorkItemDetail;
+  const writable = project.value.state === "active" && allows(project.value.role, "write");
+  const held = dispatch.value?.state === "held";
+  const live = !!dispatch.value && dispatch.value.state !== "settled";
+  const asking = dispatch.value?.state === "active" && dispatch.value.openRequests.length > 0;
+  const heldHint = held ? heldReasonText(dispatch.value?.result ?? null) : null;
+  const memberList = members.value ?? [];
+  const recorder = work.submission?.kind === "external" ? personLabel(work.submission.ref, memberList) : undefined;
+  const note = work.submission?.kind === "external" ? recordNote(comments.value, work.submission.ref) : null;
+  const open = work.state !== "done" && work.state !== "cancelled";
+  const editor = <WorkItemEditor work={work} busy={busy} onCancel={() => setEditing(false)}
+    onSave={(input) => void run(async () => { await updateWorkItem.mutateAsync({ item: work, input }); setEditing(false); })} />;
+  const stateBadge = <Badge tone={work.state === "done" ? "ok" : work.state === "cancelled" ? "neutral" : "outline"}>{WORK_STATE_LABELS[work.state]}</Badge>;
+  const sessionBadge = dispatch.value && <Badge tone={held || asking ? "warn" : dispatch.value.state === "settled" ? "neutral" : "outline"}>{dispatch.value.state === "requested" ? "Starting" : asking ? "Waiting for your answer" : dispatch.value.state === "active" ? "Running" : dispatch.value.state === "retry_wait" ? "Waiting to retry" : dispatch.value.state === "held" ? "Failed" : "Ended"}</Badge>;
+  const submissionSection = work.submission && <section className={SECTION}>
+    <h3 className={HEADING}>{work.submission.kind === "external" ? "Recorded" : "Submission"}</h3>
+    <SubmissionLinks submission={work.submission} sandLink={api.sandLink(work.submission.ref)} recorder={recorder} compact={mode === "peek"} />
+    {note && <p className="whitespace-pre-wrap break-words text-sm">{note}</p>}
+  </section>;
+
+  if (mode === "peek") {
+    const oldSession = dispatch.value ? isOldSession(dispatch.value, work.submission) : false;
+    const sessionBody = dispatch.value && <>
+      <p className="text-xs text-muted-foreground">{dispatch.value.result ? `Result: ${dispatch.value.result}` : `${dispatch.value.tries} session attempt${dispatch.value.tries === 1 ? "" : "s"}`}</p>
+      {asking && dispatch.value.sessionId && !api.sandSessionConfigured && <WaitingForAnswer api={api} sessionId={dispatch.value.sessionId} requests={dispatch.value.openRequests} who="The person who started the session" />}
+      {dispatch.value.sessionId && api.sandSessionConfigured
+        ? <SandSessionPanel api={api} sessionId={dispatch.value.sessionId} showRequests />
+        : dispatch.value.sessionId && <p className="text-xs text-muted-foreground">This session cannot be opened here. {api.sandLink(dispatch.value.sessionId) && <a className="underline" href={api.sandLink(dispatch.value.sessionId)!} target="_blank" rel="noreferrer">Open in Sand</a>}</p>}
+      {(writable && (held || live)) && <div className="flex flex-wrap gap-2">
+        {writable && held && <Button size="sm" disabled={busy} onClick={session("resume")}>Resume session</Button>}
+        {writable && live && <Button size="sm" variant="danger" disabled={busy} onClick={session("cancel")}>Cancel session</Button>}
+      </div>}
+      {heldHint && <p className="text-xs text-danger">{heldHint}</p>}
+    </>;
+    return <div className="flex flex-col">
+      <header className="sticky top-0 z-10 flex items-start gap-2 border-b border-border bg-background px-4 py-3">
+        <div className="min-w-0 flex-1">
+          <h2 className="break-words text-base leading-snug font-semibold">{work.title}</h2>
+          <p className="mt-0.5 text-xs text-muted-foreground">{project.value.name}</p>
+        </div>
+        {stateBadge}
+        <Button size="sm" variant="ghost" className="h-8 px-2 text-xs" title="Open full item (Enter)" onClick={onOpenFull}>Open full item</Button>
+        {closePeek}
+      </header>
+      <div className="flex flex-col divide-y divide-border px-4">
+        {submissionSection}
+        <section className={SECTION}>
+          <h3 className={HEADING}>Brief</h3>
+          {editing ? editor : <p className="whitespace-pre-wrap break-words text-sm text-muted-foreground">{work.description || "No description."}</p>}
+          {work.priority !== 0 && <p className="text-xs text-muted-foreground">priority {work.priority}</p>}
+          <Problem message={problem} />
+          {writable && !editing && open && <div className="flex flex-wrap gap-2">
+            {work.state === "proposed" && <Button size="sm" variant="outline" disabled={busy} onClick={act("promote")}>Promote</Button>}
+            {work.state === "ready" && !dispatch.value && dispatchKnown && api.dispatchEnabled && <Button size="sm" disabled={busy} onClick={session("start")}>Start session</Button>}
+            {work.state === "in_review" && <>
+              <Button size="sm" variant="outline" disabled={busy} onClick={act("complete")}>Done</Button>
+              <Button size="sm" variant="ghost" disabled={busy} onClick={act("return")}>Return</Button>
+            </>}
+            <Button variant="outline" size="sm" disabled={busy} onClick={() => setEditing(true)}>Edit</Button>
+            <Button variant="ghost" size="sm" disabled={busy} onClick={() => onQueueCancel ? onQueueCancel(work) : act("cancel")()}>Cancel work item</Button>
+          </div>}
+        </section>
+        {oldSession && dispatch.value
+          ? <details className={`${SECTION} group/session`}>
+            <summary className="flex cursor-pointer list-none items-center gap-2 text-sm font-semibold">
+              <span className="text-muted-foreground transition-transform group-open/session:rotate-90" aria-hidden="true">›</span>
+              <span className="flex-1">Earlier session</span>{sessionBadge}
+            </summary>
+            <div className="flex flex-col gap-2 pt-2">{sessionBody}</div>
+          </details>
+          : <section className={SECTION}>
+            <div className="flex items-center justify-between gap-2"><h3 className={HEADING}>Session</h3>{sessionBadge}</div>
+            <Problem message={dispatch.error} />
+            {sessionBody}
+            {!dispatch.value && dispatchKnown && <p className="text-xs text-muted-foreground">No session has started yet.</p>}
+          </section>}
+      </div>
+    </div>;
+  }
+
+  return (
+    <div className="flex flex-col">
+      <PageHeader title={work.title} sub={<a href={boardHref} className="hover:text-foreground hover:underline">{project.value.name} · Work board</a>}
+        actions={stateBadge} back={backToBoard} />
+      <div className="flex flex-col divide-y divide-border">
+        {submissionSection}
+        <section className={SECTION}>
+          <h2 className={HEADING}>Brief</h2>
+          {editing
+            ? editor
+            : <p className="whitespace-pre-wrap text-sm text-muted-foreground">{work.description || "No description. The description is the brief of a session: add one before you start a session."}</p>}
+          {work.priority !== 0 && <p className="text-xs text-muted-foreground">priority {work.priority}</p>}
+          <Problem message={problem} />
+          {writable && !editing && <div className="flex flex-wrap gap-2">
+            {work.state === "in_review" && <>
+              <Button variant="outline" size="sm" title="Done (on production)" disabled={busy} onClick={act("complete")}>Done</Button>
+              <Button variant="ghost" size="sm" disabled={busy} onClick={act("return")}>Return</Button>
+            </>}
+            {linkedSessions.value && linkedSessions.value.length > 0 && (work.state === "ready" || work.state === "in_work") && work.claimHolder === null &&
+              <Button size="sm" variant="outline" disabled={busy} onClick={act("review")}>Move to In review</Button>}
+            {open && <Button variant="outline" size="sm" disabled={busy} onClick={() => setEditing(true)}>Edit</Button>}
+            {open && <Button variant="ghost" size="sm" disabled={busy} onClick={act("cancel")}>Cancel work item</Button>}
+          </div>}
+        </section>
+
+        <section className={SECTION}>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className={HEADING}>Session</h2>
+            {sessionBadge}
+          </div>
+          <Problem message={dispatch.error} />
+          {dispatch.value && <>
+            <p className="text-xs text-muted-foreground">{dispatch.value.result ? `Result: ${dispatch.value.result}` : `${dispatch.value.tries} session attempt${dispatch.value.tries === 1 ? "" : "s"}`} · requested by <span>{requesterLabel(dispatch.value.requestedBy, memberList)}</span></p>
+            {dispatch.value.nextAt && <p className="text-xs text-muted-foreground">Retry after {new Date(dispatch.value.nextAt).toLocaleString()}.</p>}
+            {asking && dispatch.value.sessionId && <WaitingForAnswer api={api} sessionId={dispatch.value.sessionId} requests={dispatch.value.openRequests} who="The person who started the session" />}
+            {dispatch.value.runs.length > 0
+              ? <ul className="flex flex-col text-xs">
+                {dispatch.value.runs.map((run) => <li key={run.try} className="flex flex-wrap items-center gap-2 py-1">
+                  <span>Try {run.try}</span><code className="min-w-0 flex-1 truncate text-muted-foreground">{run.sessionId}</code>
+                  <span className="text-muted-foreground">{run.endCode ?? "running"}</span>
+                  {api.sandLink(run.sessionId) && <a className="underline" href={api.sandLink(run.sessionId)!} target="_blank" rel="noreferrer">Sand console</a>}
+                </li>)}
+              </ul>
+              : <p className="text-xs text-muted-foreground">No session has started yet.</p>}
+            {dispatch.value.sessionId && api.sandSessionConfigured
+              ? <SandSessionPanel api={api} sessionId={dispatch.value.sessionId} />
+              : dispatch.value.sessionId && <p className="text-xs">Session <code>{dispatch.value.sessionId}</code>{api.sandLink(dispatch.value.sessionId) && <> · <a className="underline" href={api.sandLink(dispatch.value.sessionId)!} target="_blank" rel="noreferrer">Open in Sand console</a></>}</p>}
+          </>}
+          {!dispatch.value && dispatchKnown && <p className="text-xs text-muted-foreground">No session has started yet.</p>}
+          {writable && !dispatch.value && dispatchKnown && work.state === "ready" && !api.dispatchEnabled &&
+            <p className="text-xs text-muted-foreground">This Orchestra has no Sand connection, so it cannot start a session. The operator sets the Sand connection at the deploy.</p>}
+          {writable && work.state === "proposed" && <p className="text-xs text-muted-foreground">A proposed item waits for a person. Promote it to Ready, then start a session.</p>}
+          {heldHint && <p className="text-xs text-danger">{heldHint}</p>}
+          {writable && <div className="flex flex-wrap gap-2">
+            {!dispatch.value && dispatchKnown && work.state === "ready" && api.dispatchEnabled &&
+              <Button size="sm" className="min-h-10" disabled={busy} onClick={session("start")}>Start session</Button>}
+            {work.state === "proposed" && <Button size="sm" variant="outline" className="min-h-10" disabled={busy} onClick={act("promote")}>Promote</Button>}
+            {dispatch.value && held && <Button size="sm" className="min-h-10" disabled={busy} onClick={session("resume")}>Resume session</Button>}
+            {live && <Button size="sm" variant="danger" className="min-h-10" disabled={busy} onClick={session("cancel")}>Cancel session</Button>}
+          </div>}
+        </section>
+
+        <section className={SECTION}>
+          <h2 className={HEADING}>Comments</h2>
+          <Problem message={comments.error} />
+          <ol className="flex flex-col divide-y divide-border">
+            {comments.value?.map((comment) => {
+              const author = personLabel(comment.author, memberList);
+              return <li key={comment.id} className="flex flex-col gap-1 py-2 text-xs">
+                <p className="whitespace-pre-wrap">{comment.text}</p>
+                <p className="text-muted-foreground"><span title={author.full}>{author.text}</span> · {new Date(comment.createdAt).toLocaleString()}</p>
+              </li>;
+            })}
+          </ol>
+          {comments.value?.length === 0 && <p className="text-xs text-muted-foreground">No comments yet.</p>}
+        </section>
+
+        <section className={SECTION}>
+          <h2 className={HEADING}>Session timeline</h2>
+          <ol className="flex flex-col divide-y divide-border">
+            <li className="py-1.5 text-xs"><span className="font-medium">Created</span><span className="ml-2 text-muted-foreground">{new Date(work.createdAt).toLocaleString()}</span></li>
+            {linkedSessions.value?.map((link) => <LinkedSessionRow key={link.sessionId} api={api} projectId={projectId} link={link} />)}
+            {linkedSessions.error && <li className="py-1.5 text-xs text-danger">Session links could not be loaded: {linkedSessions.error}</li>}
+          </ol>
+        </section>
+
+        <section className={SECTION}>
+          <h2 className={HEADING}>Work history</h2>
+          <ol className="flex flex-col divide-y divide-border">
+            {work.transitions.map((transition, index) => <li key={`${transition.at}:${index}`} className="flex flex-wrap gap-2 py-1.5 text-xs">
+              <span>{transition.from ? WORK_STATE_LABELS[transition.from] : "Created"} → {WORK_STATE_LABELS[transition.to]}</span><span className="text-muted-foreground">{workCauseText(transition.cause)}</span><span className="ml-auto text-muted-foreground">{relTime(Date.parse(transition.at))}</span>
+            </li>)}
+          </ol>
+        </section>
+      </div>
+    </div>
+  );
+}
+
+/** One level of sections: a heading and a thin divider between sections (the parent's `divide-y`), no box in a box. */
+const SECTION = "flex flex-col gap-2 py-4";
+const HEADING = "text-sm font-semibold";
+
+function WorkItemEditor({ work, busy, onSave, onCancel }: {
+  work: WorkItem; busy: boolean; onSave: (input: { title: string; description: string; priority: number }) => void; onCancel: () => void;
+}) {
+  const [title, setTitle] = useState(work.title);
+  const [description, setDescription] = useState(work.description);
+  const [priority, setPriority] = useState(String(work.priority));
+  const priorityValue = Number(priority);
+  const valid = title.trim().length > 0 && Number.isInteger(priorityValue) && priorityValue >= -1000 && priorityValue <= 1000;
+  const submit = (event: FormEvent) => {
+    event.preventDefault();
+    if (valid) onSave({ title: title.trim(), description, priority: priorityValue });
+  };
+  return (
+    <form onSubmit={submit} className="flex flex-col gap-2">
+      <Label htmlFor="work-title">Title</Label>
+      <Input id="work-title" autoFocus maxLength={200} value={title} onChange={(event) => setTitle(event.target.value)} />
+      <Label htmlFor="work-description">Description (the brief of a session)</Label>
+      <Textarea id="work-description" rows={8} maxLength={16 * 1024} value={description} onChange={(event) => setDescription(event.target.value)} />
+      <Label htmlFor="work-priority">Priority (-1000 to 1000)</Label>
+      <Input id="work-priority" type="number" min={-1000} max={1000} step={1} className="w-32" value={priority} onChange={(event) => setPriority(event.target.value)} />
+      <div className="flex gap-2">
+        <Button type="submit" size="sm" disabled={busy || !valid}>Save</Button>
+        <Button type="button" size="sm" variant="ghost" disabled={busy} onClick={onCancel}>Cancel</Button>
+      </div>
+    </form>
+  );
+}
+
+function LinkedSessionRow({ api, projectId, link }: { api: OrchestraApi; projectId: string; link: SessionWorkLink }) {
+  const { data: snapshot } = useQuery({ ...sessionSnapshotQuery(api, link.sessionId), enabled: api.sandSessionConfigured, retry: false });
+  const session = snapshot?.session;
+  return (
+    <li className="flex flex-wrap items-center gap-2 py-1.5 text-xs">
+      <span>{link.role} · {session ? `Sand ${session.status}` : "Sand status unavailable"}</span>
+      <span className="text-muted-foreground">{link.sandboxName} · {relTime(Date.parse(link.linkedAt))}</span>
+      {session?.config.model && <span className="text-muted-foreground">{session.config.model}</span>}
+      {session?.branch && <span className="font-mono text-muted-foreground">branch {session.branch}</span>}
+      {session?.reportedRepos && session.reportedRepos.length > 0 && <span className="text-muted-foreground">reported {session.reportedRepos.join(", ")}</span>}
+      <a className="ml-auto underline" href={`#/projects/${encodeURIComponent(projectId)}/sessions/${encodeURIComponent(link.sessionId)}`}>Open in Orchestra</a>
+    </li>
+  );
+}
+
+function SandSessionPanel({ api, sessionId, showRequests = false }: { api: OrchestraApi; sessionId: string; showRequests?: boolean }) {
+  const signIn = useQuery(sandSignInQuery(api));
+  const token = signIn.data === undefined ? (signIn.isError ? null : undefined) : signIn.data ? "signed-in" : null;
+  const [signInError, setSignInError] = useState<string | null>(null);
+  const live = useLiveSnapshot(api, sessionId, Boolean(token));
+  const snapshot = live.snapshot ?? null;
+  const reload = live.resync;
+  const error = signInError ?? (signIn.error ? describe(signIn.error) : null) ?? live.error ?? (live.snapshot === null ? "Sand did not return this session." : null);
+  if (token === undefined) return <DelayedPending label="Checking Sand sign-in…" />;
+  if (!token) return <div className="flex flex-col gap-2"><p className="text-xs text-muted-foreground">Sign in to Sand with your own account to view this live session.</p><Button size="sm" className="w-fit" onClick={() => void api.connectSand().catch((failure) => setSignInError(describe(failure)))}>Sign in to Sand</Button><Problem message={error} /></div>;
+  if (error && !snapshot) return <div className="flex flex-col gap-2"><Problem message={error} /><Button size="sm" variant="outline" className="w-fit" onClick={reload}>Reload session</Button></div>;
+  if (!snapshot) return <DelayedPending label="Loading Sand session…" />;
+  return <div className="flex min-h-0 flex-col gap-2"><p className="text-xs text-muted-foreground">Live Sand session · {snapshot.session.status}</p><LiveSandTranscript key={live.generation} api={api} snapshot={snapshot} onResync={reload} showRequests={showRequests} /></div>;
+}
+
+function LastAgentMessage({ store }: { store: SessionStore }) {
+  useSyncExternalStore(store.subscribeList, () => store.ids);
+  const latest = latestAgentMessage(store.items.values());
+  const subscribe = useCallback((changed: () => void) => latest ? store.subscribeItem(latest.id, changed) : () => {}, [store, latest?.id]);
+  useSyncExternalStore(subscribe, () => latest ? store.itemVersion(latest.id) : 0);
+  return <p className="line-clamp-4 whitespace-pre-wrap break-words text-xs text-muted-foreground">{latest ? store.text(latest.id) : "No agent message yet."}</p>;
+}
+
+function LiveSandTranscript({ api, snapshot, onResync, showRequests = false }: { api: OrchestraApi; snapshot: SessionSnapshot; onResync: () => void; showRequests?: boolean }) {
+  const queryClient = useQueryClient();
+  // The snapshot of this generation (a resync makes a new one): the stream keeps the store and the cache current.
+  const [store] = useState(() => new SessionStore(snapshot));
+  const [showTranscript, setShowTranscript] = useState(false);
+  const [requestError, setRequestError] = useState<string | null>(null);
+  useSyncExternalStore(store.subscribeMeta, () => store.metaVersion);
+  useEffect(() => liveChatApi(api, queryClient).subscribe(snapshot.session.id, store.lastSeq, (event: StreamEvent) => {
+    if (event.type === "resync") onResync();
+    else store.apply(event);
+  }), [api, queryClient, snapshot.session.id, store, onResync]);
+  const answerRequest = (requestId: string, decision: RequestDecision) => {
+    void api.sandAnswerRequest(snapshot.session.id, requestId, decision).then(
+      () => setRequestError(null),
+      (failure) => setRequestError(describe(failure)),
+    );
+  };
+  return <div className="flex min-h-0 flex-col gap-2">
+    {showRequests && store.requests.map((request) => <RequestCard key={request.id} req={request} onAnswer={(decision) => answerRequest(request.id, decision)} />)}
+    {requestError && <Problem message={requestError} />}
+    <div className="flex flex-col gap-1">
+      <p className="text-xs font-medium">Last agent message</p>
+      <LastAgentMessage store={store} />
+      <Button type="button" size="sm" variant="ghost" className="-ml-2 w-fit" aria-expanded={showTranscript} aria-controls="live-session-transcript" onClick={() => setShowTranscript((visible) => !visible)}>
+        {showTranscript ? "Hide the transcript" : "Show the transcript"}
+      </Button>
+    </div>
+    {showTranscript && <div id="live-session-transcript" className="h-[32rem] min-h-64"><Transcript store={store} /></div>}
+  </div>;
+}
+

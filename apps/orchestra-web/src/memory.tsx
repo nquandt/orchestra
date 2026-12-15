@@ -1,8 +1,10 @@
-import { useCallback, useEffect, useState } from "react";
+import { useState } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { ProjectMemoryEntry } from "@orchestra/orchestra-contract";
 import { EmptyState } from "@orchestra/ui-session/components/app-state.tsx";
 import { Button } from "@orchestra/ui-session/components/ui/button.tsx";
 import { describe, type OrchestraApi } from "./api.ts";
+import { loadOlderMemory, memoryQuery } from "./queries.ts";
 
 /** The entries of the project memory, newest first. */
 export function MemoryEntries({ entries }: { entries: ProjectMemoryEntry[] }) {
@@ -19,26 +21,26 @@ export function MemoryEntries({ entries }: { entries: ProjectMemoryEntry[] }) {
 
 /** The project memory section of the project page: the notes that agents keep for later sessions. */
 export function ProjectMemory({ api, projectId }: { api: OrchestraApi; projectId: string }) {
-  const [entries, setEntries] = useState<ProjectMemoryEntry[] | null>(null);
-  const [next, setNext] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const queryClient = useQueryClient();
+  // The newest page and every older page read so far, in one cache entry: a second visit shows them at once.
+  const memory = useQuery(memoryQuery(api, projectId));
+  const [olderError, setOlderError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const entries = memory.data?.items ?? null;
+  const next = memory.data?.next ?? null;
+  const error = olderError ?? (memory.error && !memory.data ? describe(memory.error) : null);
 
-  const load = useCallback(async (before: string | null) => {
+  const loadOlder = async (before: string) => {
     setBusy(true);
     try {
-      const page = await api.projectMemory(projectId, before ?? undefined);
-      setEntries((current) => before === null ? page.items : [...current ?? [], ...page.items]);
-      setNext(page.next);
-      setError(null);
+      await loadOlderMemory(queryClient, api, projectId, before);
+      setOlderError(null);
     } catch (failure) {
-      setError(describe(failure));
+      setOlderError(describe(failure));
     } finally {
       setBusy(false);
     }
-  }, [api, projectId]);
-
-  useEffect(() => { void load(null); }, [load]);
+  };
 
   return (
     <section className="flex flex-col gap-2">
@@ -46,7 +48,7 @@ export function ProjectMemory({ api, projectId }: { api: OrchestraApi; projectId
       <p className="text-xs text-muted-foreground">Notes that agents keep for later sessions of this project. A lead reads them with memory_list.</p>
       {error && <p role="alert" className="text-xs text-danger">{error}</p>}
       {entries && <MemoryEntries entries={entries} />}
-      {next && <div><Button size="sm" variant="outline" disabled={busy} onClick={() => void load(next)}>Show older entries</Button></div>}
+      {next && <div><Button size="sm" variant="outline" disabled={busy} onClick={() => void loadOlder(next)}>Show older entries</Button></div>}
     </section>
   );
 }

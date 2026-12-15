@@ -1,16 +1,20 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { Suspense, useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { Menu as MenuIcon } from "lucide-react";
 import { allows, type LeadThread, type Me, type Project, type WorkItem } from "@orchestra/orchestra-contract";
 import type { SandApi, SessionFilter } from "@orchestra/client-core/api.ts";
 import type { Backend, SessionSummary } from "@orchestra/client-core/types.ts";
 import { SandUiProvider, type SandLinkProps, type SandRoute, type SandUi } from "@orchestra/ui-session/context.tsx";
-import { LoadingState } from "@orchestra/ui-session/components/app-state.tsx";
 import { SignInFailed } from "@orchestra/ui-session/components/signin-failed.tsx";
 import { Button } from "@orchestra/ui-session/components/ui/button.tsx";
 import { Input, Label } from "@orchestra/ui-session/components/ui/input.tsx";
 import { WebUpdateBar } from "@orchestra/ui-session/components/web-update-bar.tsx";
-import { describe, loadAuth, OrchestraApi, type Auth } from "./api.ts";
-import { HomePage, ItemPage, ProjectPage, ProjectsPage, SettingsPage, useLoad } from "./pages.tsx";
+import { cachePerson, describe, loadAuth, OrchestraApi, type Auth } from "./api.ts";
+import { HomePage, ItemPage, ProjectPage, ProjectsPage, SettingsPage } from "./pages.tsx";
+import { DelayedPending } from "./pending.tsx";
+import { clearPersistedCache, startPersistence } from "./query-client.ts";
+import { keys } from "./query-keys.ts";
+import { catchUpTranscript, meQuery, prefetchBoard, prefetchChat, projectsQuery, sessionsQuery, useArchiveThread, workBoardQuery } from "./queries.ts";
 import { ProjectSessionPage } from "./sessions.tsx";
 import { LeadNewChatPage, LeadThreadPage, type ChatViewHandle } from "./lead.tsx";
 import { useOrchestraSidebarData } from "./session-list.tsx";
@@ -22,7 +26,7 @@ import { OrchestraMark } from "@orchestra/ui-session/components/brand.tsx";
 import { Sidebar, useNeedsYouCount } from "./sidebar.tsx";
 import { CommandMenu, ShortcutSheet } from "./command-menu.tsx";
 import { advanceShortcut, createShortcutRegistry, shouldHandleShortcutInTarget, type ChatShortcut, type KeyStroke, type RegistryChat, type RegistryContext, type RegistryCurrentChat, type RegistryFocusedChat, type ShortcutEntry, type WorkItemShortcut } from "./shortcut-registry.ts";
-import { chatPreviewText, chatRowKey, loadLastChatMessage, moveListFocus } from "./chat-view-model.ts";
+import { chatPreviewText, chatRowKey, lastChatMessage, moveListFocus } from "./chat-view-model.ts";
 export function Mark({ className = "size-6" }: { className?: string }) {
   return <OrchestraMark className={className} />;
 }
@@ -43,32 +47,55 @@ type State =
   | { kind: "ready"; auth: Auth; api: OrchestraApi; me: Me };
 
 export function App() {
+  const queryClient = useQueryClient();
   const [state, setState] = useState<State>({ kind: "loading" });
 
   const enter = useCallback(async (auth: Auth) => {
     if (!auth.signedIn) return setState({ kind: "signed-out", auth });
     const api = new OrchestraApi(auth, () => setState({ kind: "signed-out", auth }));
+    // The person's cache comes back from IndexedDB first: with it, the last page shows its data at once.
+    const person = await cachePerson(auth);
+    if (person) await startPersistence(queryClient, person, __APP_VERSION__);
+    const cachedMe = queryClient.getQueryData<Me>(keys.me());
+    if (cachedMe) {
+      setState({ kind: "ready", auth, api, me: cachedMe });
+      void queryClient.fetchQuery({ ...meQuery(api), staleTime: 0 }).then(
+        (me) => setState((current) => current.kind === "ready" && current.me.id !== me.id ? { ...current, me } : current),
+        () => { if (!auth.signedIn) setState({ kind: "signed-out", auth }); },
+      );
+      return;
+    }
     try {
-      setState({ kind: "ready", auth, api, me: await api.me() });
+      setState({ kind: "ready", auth, api, me: await queryClient.fetchQuery(meQuery(api)) });
     } catch (error) {
       if (!auth.signedIn) return setState({ kind: "signed-out", auth });
       setState({ kind: "failed", message: describe(error) });
     }
-  }, []);
+  }, [queryClient]);
 
   useEffect(() => {
     loadAuth().then(enter, (error) => setState({ kind: "failed", message: describe(error) }));
   }, [enter]);
 
-  if (state.kind === "loading") return <Center><LoadingState label="Loading…" /></Center>;
+  if (state.kind === "loading") return <Center><DelayedPending label="Loading…" /></Center>;
   if (state.kind === "failed") return <SignInFailed title="Orchestra cannot start" retryLabel="Try again" message={state.message} onRetry={() => location.reload()} />;
   if (state.kind === "signed-out") return <SignIn auth={state.auth} onSignedIn={() => enter(state.auth)} />;
   return (
-    <Shell api={state.api} me={state.me} onSignOut={() => { state.auth.signOut(); setState({ kind: "signed-out", auth: state.auth }); }} />
+    <Shell api={state.api} me={state.me} onSignOut={() => {
+      // No data of the person stays in memory or in IndexedDB.
+      void clearPersistedCache(queryClient);
+      state.auth.signOut();
+      setState({ kind: "signed-out", auth: state.auth });
+    }} />
   );
 }
 
-function Pages({ api, route, me, onSignOut, projects, projectsError, onNewChat, focusComposerRequest, onComposerFocusHandled, focusNewProjectRequest, onNewProjectFocusHandled, focusWorkItemRequest, onWorkItemFocusHandled, onFocusedWorkItemChange, onChatViewChange, onArchiveChat, onChatsChanged }: {
+function Pages(props: PagesProps) {
+  // A lazy page (settings, a work item) shows nothing for 300 ms while its code loads, then a loading line.
+  return <Suspense fallback={<DelayedPending label="Loading…" className="m-4" />}><PageSwitch {...props} /></Suspense>;
+}
+
+interface PagesProps {
   api: OrchestraApi;
   route: Route;
   me: Me;
@@ -85,14 +112,15 @@ function Pages({ api, route, me, onSignOut, projects, projectsError, onNewChat, 
   onFocusedWorkItemChange: (item: WorkItem | null, run: ((action: WorkItemShortcut) => void) | null) => void;
   onChatViewChange: (chat: RegistryCurrentChat | null, handle: ChatViewHandle | null) => void;
   onArchiveChat: (chat: RegistryChat) => void;
-  onChatsChanged: () => void;
-}) {
+}
+
+function PageSwitch({ api, route, me, onSignOut, projects, projectsError, focusComposerRequest, onComposerFocusHandled, focusNewProjectRequest, onNewProjectFocusHandled, focusWorkItemRequest, onWorkItemFocusHandled, onFocusedWorkItemChange, onChatViewChange, onArchiveChat }: PagesProps) {
   if (route.page === "settings") return <SettingsPage api={api} me={me} onSignOut={onSignOut} />;
   if (route.page === "new-chat") return <LeadNewChatPage key={route.projectId ?? "new-chat"} api={api} projects={projects} projectsError={projectsError} personId={me.id}
     preferredProjectId={route.projectId} focusComposerRequest={focusComposerRequest} onComposerFocusHandled={onComposerFocusHandled} />;
   if (route.page === "home") return <div className="scrollbar-thin h-full min-h-0 overflow-y-auto overscroll-contain"><HomePage api={api} projects={projects} projectsError={projectsError} personId={me.id} /></div>;
   if (route.page === "lead-thread") return <LeadThreadPage key={`${route.projectId}:${route.threadId}`} api={api} projectId={route.projectId} threadId={route.threadId}
-    onChatViewChange={onChatViewChange} onArchiveChat={onArchiveChat} onChatsChanged={onChatsChanged} />;
+    onChatViewChange={onChatViewChange} onArchiveChat={onArchiveChat} />;
   if (route.page === "item") return <ItemPage key={`${route.projectId}:${route.itemId}`} api={api} projectId={route.projectId} itemId={route.itemId} />;
   if (route.page === "session") return <ProjectSessionPage key={`${route.projectId}:${route.sessionId}`} api={api} projectId={route.projectId} sessionId={route.sessionId} />;
   if (route.page === "project") return <ProjectPage key={route.id} api={api} id={route.id} tab={route.tab} personId={me.id}
@@ -157,7 +185,6 @@ function Shell({ api, me, onSignOut }: { api: OrchestraApi; me: Me; onSignOut: (
   const registryRef = useRef<ShortcutEntry[]>([]);
   const [focusedWorkItem, setFocusedWorkItem] = useState<WorkItem | null>(null);
   const workItemShortcutRef = useRef<(action: WorkItemShortcut) => void>(() => {});
-  const [chatsVersion, setChatsVersion] = useState(0);
   const [focusedChat, setFocusedChat] = useState<RegistryFocusedChat | null>(null);
   const [chatListFocused, setChatListFocused] = useState(false);
   const [currentChat, setCurrentChat] = useState<RegistryCurrentChat | null>(null);
@@ -206,14 +233,15 @@ function Shell({ api, me, onSignOut }: { api: OrchestraApi; me: Me; onSignOut: (
     return () => window.cancelAnimationFrame(frame);
   }, [drawerOpen, desktop]);
 
-  const loadProjects = useCallback(() => api.projects("active"), [api]);
-  const { value: projects, error: projectsError, reload: reloadProjects } = useLoad(loadProjects);
-  useEffect(() => {
-    window.addEventListener("focus", reloadProjects);
-    return () => window.removeEventListener("focus", reloadProjects);
-  }, [reloadProjects]);
-  const refreshChats = useCallback(() => setChatsVersion((version) => version + 1), []);
-  const sidebarData = useOrchestraSidebarData(api, projects, me.id, chatsVersion);
+  const queryClient = useQueryClient();
+  // One cache for the sidebar and the pages: a page that was open shows at once, and reads again in the background.
+  const projectsResult = useQuery(projectsQuery(api, "active"));
+  const projects = projectsResult.data ?? null;
+  const projectsError = projectsResult.error && !projectsResult.data ? describe(projectsResult.error) : null;
+  const sidebarData = useOrchestraSidebarData(api, projects, me.id);
+  const archiveThread = useArchiveThread(api);
+  const prefetchChatRow = useCallback((thread: LeadThread) => prefetchChat(queryClient, api, thread, me.id), [queryClient, api, me.id]);
+  const prefetchProject = useCallback((projectId: string) => prefetchBoard(queryClient, api, projectId), [queryClient, api]);
   const hiddenChatKeys = useMemo(() => new Set(pendingArchives.map(chatRowKey)), [pendingArchives]);
   useEffect(() => () => {
     for (const timer of archiveTimers.current.values()) window.clearTimeout(timer);
@@ -226,17 +254,17 @@ function Shell({ api, me, onSignOut }: { api: OrchestraApi; me: Me; onSignOut: (
       archiveTimers.current.delete(key);
       // Undo has passed: the row stays hidden while the archive call runs.
       setPendingArchives((current) => current.map((candidate) => chatRowKey(candidate) === key ? { ...candidate, committing: true } : candidate));
-      void api.archiveLeadThread(chat.id).then(() => setArchiveError(null), (failure) => {
+      // The mutation takes the chat out of the cached list at once and puts it back if the server refuses.
+      void archiveThread.mutateAsync({ id: chat.id, projectId: chat.projectId }).then(() => setArchiveError(null), (failure) => {
         setArchiveError(`The chat “${chat.title}” was not archived: ${describe(failure)}`);
       }).finally(() => {
         setPendingArchives((current) => current.filter((candidate) => chatRowKey(candidate) !== key));
-        refreshChats();
       });
     }, ARCHIVE_UNDO_MS);
     archiveTimers.current.set(key, timer);
     setPendingArchives((current) => [...current.filter((candidate) => chatRowKey(candidate) !== key), chat]);
     setChatPreview((current) => current?.key === key ? null : current);
-  }, [api, refreshChats]);
+  }, [archiveThread]);
   const undoArchive = useCallback((chat: RegistryChat) => {
     const key = chatRowKey(chat);
     const timer = archiveTimers.current.get(key);
@@ -272,11 +300,12 @@ function Shell({ api, me, onSignOut }: { api: OrchestraApi; me: Me; onSignOut: (
       return;
     }
     setChatPreview({ key, text: "Loading the last message…" });
-    void loadLastChatMessage((after) => api.leadTranscript(chat.id, after)).then(
-      (item) => { if (previewRequest.current === request) setChatPreview({ key, text: chatPreviewText(item) }); },
+    // The transcript cache of the chat (the chat page reads it too): only the items after its cursor load.
+    void catchUpTranscript(queryClient, api, chat.id).then(
+      (transcript) => { if (previewRequest.current === request) setChatPreview({ key, text: chatPreviewText(lastChatMessage(transcript.items)) }); },
       (failure) => { if (previewRequest.current === request) setChatPreview({ key, text: `The last message did not load: ${describe(failure)}` }); },
     );
-  }, [api]);
+  }, [api, queryClient]);
   const chatRows = useCallback((): HTMLElement[] => {
     const active = document.activeElement;
     const list = active instanceof Element ? active.closest("[data-chat-list]") : null;
@@ -287,6 +316,7 @@ function Shell({ api, me, onSignOut }: { api: OrchestraApi; me: Me; onSignOut: (
     const keys = rows.map((row) => row.dataset.chatRow ?? "");
     const active = document.activeElement instanceof HTMLElement ? document.activeElement.dataset.chatRow ?? null : null;
     const next = moveListFocus(keys, active, direction);
+    // The row's focus prefetches its chat (OrchestraLeadThreadEntry), so Enter opens it at once.
     if (next !== null) rows[keys.indexOf(next)]?.focus();
   }, [chatRows]);
   const runChatShortcut = useCallback((action: ChatShortcut, chat: RegistryChat) => {
@@ -310,26 +340,8 @@ function Shell({ api, me, onSignOut }: { api: OrchestraApi; me: Me; onSignOut: (
     } else chatViewRef.current?.run(action);
   }, [archiveChat, archiveFromView, chatRows, focusChatRow, route, toggleChatPreview]);
   const needsYouCount = useNeedsYouCount(api, me.id);
-  const [commandWorkItems, setCommandWorkItems] = useState<WorkItem[]>([]);
-  useEffect(() => {
-    let live = true;
-    if (!currentProjectId) {
-      setCommandWorkItems([]);
-      return () => { live = false; };
-    }
-    const load = () => api.workItems(currentProjectId).then(
-      (items) => { if (live) setCommandWorkItems(items); },
-      () => { if (live) setCommandWorkItems([]); },
-    );
-    void load();
-    const timer = window.setInterval(() => void load(), 30_000);
-    window.addEventListener("focus", load);
-    return () => {
-      live = false;
-      window.clearInterval(timer);
-      window.removeEventListener("focus", load);
-    };
-  }, [api, currentProjectId]);
+  // The work items of the command menu: the board cache of the current project.
+  const commandWorkItems = useQuery({ ...workBoardQuery(api, currentProjectId ?? ""), enabled: Boolean(currentProjectId) }).data ?? [];
 
   const toggleSidebar = useCallback(() => {
     if (!desktop) {
@@ -451,7 +463,7 @@ function Shell({ api, me, onSignOut }: { api: OrchestraApi; me: Me; onSignOut: (
     };
   }, [context]);
 
-  const sessionUi = useMemo(() => makeOrchestraSessionUi(api), [api]);
+  const sessionUi = useMemo(() => makeOrchestraSessionUi(api, queryClient), [api, queryClient]);
   const focusComposerRequest = route.page === "new-chat"
     ? composerFocus?.request ?? null
     : route.page === "project" && route.tab === "chats" && composerFocus?.projectId === route.id ? composerFocus.request : null;
@@ -461,14 +473,15 @@ function Shell({ api, me, onSignOut }: { api: OrchestraApi; me: Me; onSignOut: (
     api, route, me, onSignOut, projects, projectsError, onNewChat: openNewChat,
     focusComposerRequest, onComposerFocusHandled, focusNewProjectRequest: focusProjectRequest,
     onNewProjectFocusHandled, focusWorkItemRequest, onWorkItemFocusHandled, onFocusedWorkItemChange,
-    onChatViewChange, onArchiveChat: archiveFromView, onChatsChanged: refreshChats,
+    onChatViewChange, onArchiveChat: archiveFromView,
   };
   const immersive = route.page === "home" || route.page === "new-chat" || route.page === "session" || route.page === "settings" || route.page === "lead-thread" || (route.page === "project" && route.tab === "chats");
   const closeMobile = useCallback(() => setDrawerOpen(false), []);
   const sidebar = <Sidebar api={api} me={me} route={route} projects={projects} chats={sidebarData} needsYouCount={needsYouCount}
     collapsed={sidebarCollapsed} currentProjectId={currentProjectId} firstProjectRef={firstProjectRef} closeButtonRef={drawerCloseButtonRef} onToggleCollapsed={toggleSidebar}
     onNewChat={openNewChat} onOpenSettings={() => go({ page: "settings" })} onOpenShortcuts={openShortcuts} onSignOut={onSignOut} onCloseMobile={closeMobile}
-    hiddenChatKeys={hiddenChatKeys} chatPreview={chatPreview} onChatRowFocus={onChatRowFocus} onChatRowBlur={onChatRowBlur} />;
+    hiddenChatKeys={hiddenChatKeys} chatPreview={chatPreview} onChatRowFocus={onChatRowFocus} onChatRowBlur={onChatRowBlur}
+    onPrefetchChat={prefetchChatRow} onPrefetchProject={prefetchProject} />;
 
   return (
     <SandUiProvider value={sessionUi}>
@@ -482,7 +495,8 @@ function Shell({ api, me, onSignOut }: { api: OrchestraApi; me: Me; onSignOut: (
               <Sidebar api={api} me={me} route={route} projects={projects} chats={sidebarData} needsYouCount={needsYouCount}
                 collapsed={false} currentProjectId={currentProjectId} firstProjectRef={firstProjectRef} closeButtonRef={drawerCloseButtonRef} onToggleCollapsed={toggleSidebar}
                 onNewChat={openNewChat} onOpenSettings={() => go({ page: "settings" })} onOpenShortcuts={openShortcuts} onSignOut={onSignOut} onCloseMobile={closeMobile}
-    hiddenChatKeys={hiddenChatKeys} chatPreview={chatPreview} onChatRowFocus={onChatRowFocus} onChatRowBlur={onChatRowBlur} />
+    hiddenChatKeys={hiddenChatKeys} chatPreview={chatPreview} onChatRowFocus={onChatRowFocus} onChatRowBlur={onChatRowBlur}
+    onPrefetchChat={prefetchChatRow} onPrefetchProject={prefetchProject} />
             </aside>
           </div>}
           <div className="flex min-h-0 min-w-0 flex-1 flex-col">
@@ -520,13 +534,14 @@ function Shell({ api, me, onSignOut }: { api: OrchestraApi; me: Me; onSignOut: (
   );
 }
 
-function makeOrchestraSessionUi(api: OrchestraApi): SandUi {
+function makeOrchestraSessionUi(api: OrchestraApi, queryClient: QueryClient): SandUi {
   const projectBySession = new Map<string, string>();
+  // The session lists of the cache (the sidebar reads them): a fresh list is not read again.
   const listSessions = async (filter: SessionFilter = {}): Promise<SessionSummary[]> => {
-    const projects = await api.projects("active");
+    const projects = await queryClient.fetchQuery(projectsQuery(api, "active"));
     const batches = await Promise.all(projects.map(async (project) => ({
       project,
-      sessions: await api.projectSessions(project.id),
+      sessions: await queryClient.fetchQuery(sessionsQuery(api, project.id)),
     })));
     const sessions = batches.flatMap(({ project, sessions }) => sessions.map((session) => {
       projectBySession.set(session.id, project.id);
@@ -550,7 +565,7 @@ function makeOrchestraSessionUi(api: OrchestraApi): SandUi {
     },
     searchTranscripts: (query: string) => api.searchSandTranscripts(query),
     listBackends: async () => [] as Backend[],
-    listProjects: async () => (await api.projects("active")).map(({ id, name }) => ({ id, name, kind: "shared" as const })),
+    listProjects: async () => (await queryClient.fetchQuery(projectsQuery(api, "active"))).map(({ id, name }) => ({ id, name, kind: "shared" as const })),
   } as unknown as SandApi;
   const href = (route: SandRoute): string => {
     if (route.to === "settings") return "#/settings";

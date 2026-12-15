@@ -56,8 +56,8 @@ tooltip; the current one is highlighted. Section headings become a short divider
 in the corner of its icon (never over the icon), and there is no badge or dot at 0, in either mode.
 
 **One chat state**: the sidebar row and the chat header give the same state word for a chat. Both map the thread and
-its Sand session state (status, attention) through `chatHeaderState`; the sidebar reads the session states of the
-project's session list, so it can lag the open chat by one refresh.
+its Sand session state (status, attention) through `chatHeaderState`. Both read the same cached session list
+entry, and the live stream of the open chat writes each status change into it, so they do not drift apart.
 
 **Flat containers**: one level of sections, each with a heading and a thin divider. No bordered box inside a bordered
 box, and small, consistent padding. This holds for the item page, the peek, board cards and the chat composer (one
@@ -152,6 +152,27 @@ back to the board. The sections are flat: Brief, Session, Comments, Session time
   the sidebar until it is answered.
 - The chat header: the title (click to rename), the project, the state, and a `...` with Archive and Stop.
 - Keys in the chat list (sidebar): `j`/`k`, `Enter`, `e` archive, `Space` shows the last message under the row.
+
+## Data layer
+
+Every fetch of the web app is a TanStack Query query or mutation (`src/queries.ts`), with one key builder per
+resource (`src/query-keys.ts`). This is the setup of Footing web and Agent Plane web: one `QueryClient`, data fresh
+for 30 s, a refetch on window focus, one retry (none on a 4xx). The hash router stays.
+
+- **No reload on a page switch.** A page that was open shows its cached data at once and reads again in the
+  background. A loading line shows only when there is no cached data, and only after 300 ms. Sidebar rows and project
+  links prefetch on hover and focus, and `j`/`k` on the board prefetches the item. The work board, the item page,
+  project memory and settings are lazy chunks.
+- **Transcripts are incremental.** The cache holds the items and the cursor. A read fetches only the items after the
+  cursor and merges them by ID in `seq` order. The live Sand stream writes each event into the cached session and
+  into the session lists, so a second visit resumes after the cached `lastSeq`.
+- **Mutations.** Rename, visibility, archive (with Undo), project changes, and work item moves and edits are
+  optimistic and roll back when the server refuses. Approve, reject and stop of a delegation, and answers to a
+  request, change the page only when the server accepts. Each mutation invalidates the keys of its resource.
+- **Persisted cache.** The cache is kept in IndexedDB under a key per person (`orchestra.query.<person>`). Its buster
+  is the app version plus the person, and it is kept for 24 hours at most. Only successful answers of known resources
+  are kept: never the Sand sign-in state, never mutations, and never data with a secret-named field, a JWT or a
+  Bearer value. Sign-out clears it.
 
 ## Out of scope
 
