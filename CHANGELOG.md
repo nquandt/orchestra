@@ -4,6 +4,8 @@ Orchestra releases on a tag `v<version>`, the version in the root `package.json`
 
 ## Unreleased
 
+## 5.10.1
+
 - Web: a chat with the generic title shows the person's initial request as its title, not the start of the lead role prompt.
 
 ## 5.10.0
