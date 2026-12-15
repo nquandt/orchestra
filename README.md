@@ -47,7 +47,7 @@ To run it locally, see `docs/architecture.md`, "Run it locally". To deploy it an
 | 5.7.x | 1 | 0.32.0 or later | 1 | not used |
 | 5.8.x | 1 | 0.32.0 or later | 1 | not used |
 
-Orchestra 5.5.0 to 5.8.0 need Sand 0.32.0 or later: each session that Orchestra makes sends a session policy (S7) with
+Orchestra 5.5.0 to 5.9.0 need Sand 0.32.0 or later: each session that Orchestra makes sends a session policy (S7) with
 `policy.repositories`, and Sand 0.31.0 and older refuse that field. Orchestra also sends `questions: { route: "human" }`
 (Sand 0.33.0); older Sand ignores it. It reads the event feed with `include=requests` (Sand 0.33.0) to show when an
 agent waits for an answer; Sand 0.32.0 ignores the parameter, and then Orchestra shows no open requests. A dispatch try
@@ -61,7 +61,7 @@ so that Sand is awake (`docs/architecture.md`, "Wake pings and reconcile"). `GET
 it needs from Sand:
 
 ```json
-{ "version": "5.8.0", "api": 1, "requires": { "sand": { "version": ">=0.32.0", "api": 1 } } }
+{ "version": "5.9.0", "api": 1, "requires": { "sand": { "version": ">=0.32.0", "api": 1 } } }
 ```
 
 A breaking change of Sand's API follows platform `docs/releases.md` (ADR 0008): Sand's release notes name the break, and
