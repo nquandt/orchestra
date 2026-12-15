@@ -29,6 +29,7 @@ import {
   type AvailableProjectRepoList,
   type SessionWorkLink,
   type WorkCommentList,
+  type RecordWorkItemBody,
   type ProjectMemoryList,
   type Lead,
   type LeadDelegation,
@@ -298,6 +299,9 @@ export class OrchestraApi {
     this.call<WorkItem>("POST", `/v1/projects/${encodeURIComponent(projectId)}/work/${encodeURIComponent(itemId)}/cancel`, { expectedVersion, reason: "person_cancelled" });
   completeWorkItem = (projectId: string, itemId: string, expectedVersion: number) =>
     this.call<WorkItem>("POST", `/v1/projects/${encodeURIComponent(projectId)}/work/${encodeURIComponent(itemId)}/complete`, { expectedVersion });
+  /** Record work done outside Orchestra: the item moves to done, with the pull requests (and the note as a comment). */
+  recordWorkItem = (projectId: string, itemId: string, body: RecordWorkItemBody) =>
+    this.call<WorkItem>("POST", `/v1/projects/${encodeURIComponent(projectId)}/work/${encodeURIComponent(itemId)}/record`, body);
   returnWorkItem = (projectId: string, itemId: string, expectedVersion: number) =>
     this.call<WorkItem>("POST", `/v1/projects/${encodeURIComponent(projectId)}/work/${encodeURIComponent(itemId)}/return`, { expectedVersion, reason: "review_failed" });
   workItem = (projectId: string, itemId: string) =>

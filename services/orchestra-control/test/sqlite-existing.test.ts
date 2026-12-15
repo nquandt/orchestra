@@ -30,6 +30,10 @@ function all(db: Database, sql: string): unknown[] {
   }
 }
 
+/** The table of the pull requests of recorded work (`POST .../record`), and the index of its key: new since the fixture. */
+const isRecordedWork = ({ name }: { name: string }) =>
+  name === "work_submission_pull_requests" || name === "sqlite_autoindex_work_submission_pull_requests_1";
+
 /** The schema (each table and index with its SQL) and every row of every table. */
 function snapshot(path: string): Snapshot {
   const db = new Database(path, { readonly: true });
@@ -97,9 +101,10 @@ test("an existing SQLite store adds workspace and chat visibility without changi
 
     const after = snapshot(path);
     expect(after.objects.filter(({ type, name }) =>
-      !(type === "table" && (name === "projects" || name === "lead_threads")) && !(type === "index" && name === "projects_workspace")))
+      !(type === "table" && (name === "projects" || name === "lead_threads")) && !(type === "index" && name === "projects_workspace")
+        && !isRecordedWork({ name })))
       .toEqual(before.objects.filter(({ type, name }) => !(type === "table" && (name === "projects" || name === "lead_threads"))));
-    expect(after.objects).toHaveLength(before.objects.length + 1);
+    expect(after.objects).toHaveLength(before.objects.length + 3);
     expect(after.objects.find(({ type, name }) => type === "table" && name === "projects")?.sql).toContain("kind TEXT NOT NULL DEFAULT 'project'");
     expect(after.objects.find(({ type, name }) => type === "index" && name === "projects_workspace")).toBeDefined();
     expect(after.objects.find(({ type, name }) => type === "table" && name === "lead_threads")?.sql).toContain("visibility TEXT NOT NULL DEFAULT 'private'");
@@ -107,7 +112,8 @@ test("an existing SQLite store adds workspace and chat visibility without changi
     expect(after.rows.projects?.map((row) => row && typeof row === "object" && "kind" in row ? row.kind : null)).toEqual(["project"]);
     expect(after.rows.lead_threads?.map(withoutThreadVisibility)).toEqual(before.rows.lead_threads);
     expect(after.rows.lead_threads?.map(threadVisibility)).toEqual(["private"]);
-    expect(Object.fromEntries(Object.entries(after.rows).filter(([name]) => name !== "projects" && name !== "lead_threads"))).toEqual(
+    expect(after.rows.work_submission_pull_requests).toEqual([]);
+    expect(Object.fromEntries(Object.entries(after.rows).filter(([name]) => name !== "projects" && name !== "lead_threads" && !isRecordedWork({ name })))).toEqual(
       Object.fromEntries(Object.entries(before.rows).filter(([name]) => name !== "projects" && name !== "lead_threads")),
     );
     const check = new Database(path, { readonly: true });
@@ -148,7 +154,7 @@ test("the selected store upgrades legacy projects and threads, and can migrate a
   }
 });
 
-test("a new store keeps earlier schema objects apart from the workspace and chat visibility migrations", async () => {
+test("a new store keeps earlier schema objects apart from the workspace, chat visibility and recorded work migrations", async () => {
   const isApplicationObject = ({ name }: { name: string }) => !name.startsWith("sqlite_") && !name.startsWith("_litestream_");
   const old = new Database(":memory:");
   old.run(FIXTURE);
@@ -159,10 +165,12 @@ test("a new store keeps earlier schema objects apart from the workspace and chat
   const now = (await db.all<{ type: string; name: string; sql: string | null }>("SELECT type, name, sql FROM sqlite_master ORDER BY type, name")).filter(isApplicationObject);
   await db.close();
   expect(now).toEqual(expect.arrayContaining(before.filter(({ type, name }) => !(type === "table" && (name === "projects" || name === "lead_threads")))));
-  expect(now).toHaveLength(before.length + 1);
+  // The new objects: the index projects_workspace and the table work_submission_pull_requests.
+  expect(now).toHaveLength(before.length + 2);
   expect(now.find(({ type, name }) => type === "table" && name === "projects")?.sql).toContain("kind TEXT NOT NULL DEFAULT 'project'");
   expect(now.find(({ type, name }) => type === "table" && name === "lead_threads")?.sql).toContain("visibility TEXT NOT NULL DEFAULT 'private'");
   expect(now.find(({ type, name }) => type === "index" && name === "projects_workspace")).toBeDefined();
+  expect(now.find(({ type, name }) => type === "table" && name === "work_submission_pull_requests")).toBeDefined();
 });
 
 
@@ -214,14 +222,15 @@ test("the first handover migrates workspace kind and adds handoff_position", asy
     const now = snapshot(after);
     expect(now.objects.filter(({ type, name }) =>
       !(type === "table" && (name === "projects" || name === "lead_threads")) && !(type === "index" && name === "projects_workspace")
-        && !(type === "table" && name === "handoff_position")))
+        && !(type === "table" && name === "handoff_position") && !isRecordedWork({ name })))
       .toEqual(before.objects.filter(({ type, name }) => !(type === "table" && (name === "projects" || name === "lead_threads"))));
-    expect(now.objects).toHaveLength(before.objects.length + 2);
+    expect(now.objects).toHaveLength(before.objects.length + 4);
     expect(now.rows.projects?.map(withoutProjectKind)).toEqual(before.rows.projects);
     expect(now.rows.projects?.map((row) => row && typeof row === "object" && "kind" in row ? row.kind : null)).toEqual(["project"]);
     expect(now.rows.lead_threads?.map(withoutThreadVisibility)).toEqual(before.rows.lead_threads);
     expect(now.rows.handoff_position).toEqual([{ id: 1, epoch: 7 }]);
-    expect(Object.fromEntries(Object.entries(now.rows).filter(([name]) => name !== "projects" && name !== "lead_threads" && name !== "handoff_position"))).toEqual(
+    expect(now.rows.work_submission_pull_requests).toEqual([]);
+    expect(Object.fromEntries(Object.entries(now.rows).filter(([name]) => name !== "projects" && name !== "lead_threads" && name !== "handoff_position" && !isRecordedWork({ name })))).toEqual(
       Object.fromEntries(Object.entries(before.rows).filter(([name]) => name !== "projects" && name !== "lead_threads")),
     );
   } finally {

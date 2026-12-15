@@ -8,6 +8,7 @@ Orchestra releases on a tag `v<version>`, the version in the root `package.json`
 - Web: project boards use five work columns, keep cancelled and older Done items behind per-person display options, create items inline in Proposed or Ready, and open details in a keyboard-driven peek.
 - Each person gets a Workspace at first sign-in. It appears first in the project sidebar and is the default for New chat.
 - Project chats are private by default. Owners can share them, and members can read shared chats in the sidebar.
+- `POST /v1/projects/{id}/work/{itemId}/record` records work done outside Orchestra: the item moves to done with its GitHub pull requests (a submission of kind `external`) and an optional note as a comment.
 
 ## 5.10.1
 

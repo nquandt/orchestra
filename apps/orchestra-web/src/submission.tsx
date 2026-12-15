@@ -71,7 +71,10 @@ export function PullRequestList({ pullRequests, detail = false }: { pullRequests
   );
 }
 
-/** The submission of a work item: the Sand session, and its pull requests or else the links of its branch rule. */
+/**
+ * The submission of a work item: the Sand session, and its pull requests or else the links of its branch rule. A
+ * submission of kind `external` (work done outside Orchestra) names the person who recorded it, with no Sand link.
+ */
 export function SubmissionLinks({ submission, sandLink, compact = false }: {
   submission: WorkSubmission;
   sandLink: string | null;
@@ -82,10 +85,12 @@ export function SubmissionLinks({ submission, sandLink, compact = false }: {
   const links = fallback ? pullRequestLinks(fallback) : [];
   return (
     <div className="flex flex-col gap-1 text-xs text-muted-foreground">
-      {(!compact || (pullRequests.length === 0 && !fallback)) && <p className="break-all">
-        Submitted by the Sand session{" "}
-        {sandLink ? <a className={link} href={sandLink} target="_blank" rel="noreferrer"><code>{submission.ref}</code></a> : <code>{submission.ref}</code>}.
-      </p>}
+      {(!compact || (pullRequests.length === 0 && !fallback)) && (submission.kind === "external"
+        ? <p className="break-all">Done outside Orchestra, recorded by <code>{submission.ref}</code>.</p>
+        : <p className="break-all">
+          Submitted by the Sand session{" "}
+          {sandLink ? <a className={link} href={sandLink} target="_blank" rel="noreferrer"><code>{submission.ref}</code></a> : <code>{submission.ref}</code>}.
+        </p>)}
       {pullRequests.length > 0 && <PullRequestList pullRequests={pullRequests} detail={!compact} />}
       {fallback && <>
         {!compact && <p>The session can push only to branches that start with <code>{fallback.prefix}</code>.</p>}

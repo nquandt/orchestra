@@ -25,12 +25,17 @@ export const WorkSubmissionBranch = z.object({ prefix: z.string(), repositories:
 export type WorkSubmissionBranch = z.infer<typeof WorkSubmissionBranch>;
 
 /**
- * The result of a dispatch session. `ref`: the Sand session ID. `branch`: null for a submission from 5.5.0 and earlier,
- * and for a session with no repository. `pullRequests`: the pull requests that the session opened, oldest first (see
- * `SessionPullRequest`); empty when Sand does not report them (Sand 0.35.0 and older) or when the session opened none.
+ * The result of the work of an item.
+ * - `report`: a dispatch session. `ref`: the Sand session ID. `branch`: null for a submission from 5.5.0 and earlier,
+ *   and for a session with no repository. `pullRequests`: the pull requests that the session opened, oldest first (see
+ *   `SessionPullRequest`); empty when Sand does not report them (Sand 0.35.0 and older) or when the session opened none.
+ * - `external`: work done outside Orchestra, recorded by a person (`POST .../record`). `ref`: the user ID of that
+ *   person. `branch`: null. `pullRequests`: the pull requests that the person gave, in their order (`head`, `base` and
+ *   `draft` null: not known).
  */
+export const WORK_SUBMISSION_KINDS = ["report", "external"] as const;
 export const WorkSubmission = z.object({
-  kind: z.literal("report"),
+  kind: z.enum(WORK_SUBMISSION_KINDS),
   ref: z.string(),
   submittedAt: z.string().datetime(),
   branch: WorkSubmissionBranch.nullable().default(null),
@@ -112,6 +117,30 @@ export type UpdateWorkItemBody = z.infer<typeof UpdateWorkItemBody>;
 
 export const CancelWorkItemBody = WorkVersionBody.extend({ reason: z.string().trim().min(1).max(128) });
 export type CancelWorkItemBody = z.infer<typeof CancelWorkItemBody>;
+
+/** A GitHub pull request address: `https://github.com/<owner>/<repo>/pull/<number>`. */
+const GITHUB_PULL_REQUEST = /^https:\/\/github\.com\/([A-Za-z0-9](?:[A-Za-z0-9-]{0,38}))\/([A-Za-z0-9._-]{1,100})\/pull\/([1-9][0-9]{0,9})$/;
+
+/** The repository (`owner/repo`), number and address of a GitHub pull request address, or null. */
+export function parseGitHubPullRequestUrl(url: string): { repository: string; number: number; url: string } | null {
+  const match = GITHUB_PULL_REQUEST.exec(url);
+  if (!match || match[2] === "." || match[2] === "..") return null;
+  const number = Number(match[3]);
+  if (!Number.isSafeInteger(number) || number > 2_147_483_647) return null;
+  return { repository: `${match[1]}/${match[2]}`, number, url };
+}
+
+/**
+ * `POST /v1/projects/{id}/work/{itemId}/record`: record work done outside Orchestra. The item moves to `done` with a
+ * submission of kind `external`. `note`: a comment on the item by the caller.
+ */
+export const RecordWorkItemBody = z.strictObject({
+  expectedVersion: z.number().int().positive(),
+  pullRequests: z.array(z.string().trim().refine((value) => parseGitHubPullRequestUrl(value) !== null, "not a GitHub pull request address"))
+    .min(1).max(20),
+  note: z.string().trim().max(2000).optional(),
+});
+export type RecordWorkItemBody = z.infer<typeof RecordWorkItemBody>;
 
 export const WorkDependencyBody = z.strictObject({ dependsOnId: z.string().min(1).max(128) });
 export type WorkDependencyBody = z.infer<typeof WorkDependencyBody>;

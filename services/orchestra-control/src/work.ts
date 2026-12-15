@@ -4,6 +4,7 @@ import {
   type CreateWorkItemBody,
   type NeedsYouCard,
   type PromoteCause,
+  type RecordWorkItemBody,
   type ReturnWorkItemBody,
   type UpdateWorkItemBody,
   type WorkClaimed,
@@ -14,7 +15,7 @@ import {
   type SessionPullRequest,
   type WorkSubmission,
 } from "@orchestra/orchestra-contract";
-import { allows, sessionWorkItemTitle } from "@orchestra/orchestra-contract";
+import { allows, parseGitHubPullRequestUrl, sessionWorkItemTitle } from "@orchestra/orchestra-contract";
 import type { Db, Statement, Tx } from "./db.ts";
 import { pullRequestsBySession } from "./sand-pull-requests.ts";
 import { looksLikeSecret, OrchestraError, type Caller } from "./store.ts";
@@ -83,7 +84,7 @@ function itemView(row: ItemRow): WorkItem {
 
 type SubmissionRow = {
   item_id: string;
-  output_kind: "report";
+  output_kind: "report" | "external";
   output_ref: string;
   submitted_at: string;
   branch_prefix: string | null;
@@ -92,7 +93,8 @@ type SubmissionRow = {
 
 /**
  * The submissions with the branch rule of their session (session_branches, written at dispatch). The pull requests of
- * the session come from session_pull_requests (`submissionViews`).
+ * the session come from session_pull_requests (`submissionViews`). A submission of kind `external` (`record`) has no
+ * session: its pull requests come from work_submission_pull_requests, and it has no branch rule.
  */
 const submissionSelect = `SELECT s.item_id, s.output_kind, s.output_ref, s.submitted_at, b.branch_prefix, b.repositories
   FROM work_submissions s LEFT JOIN session_branches b ON b.session_id = s.output_ref`;
@@ -102,15 +104,44 @@ function submissionView(row: SubmissionRow, pullRequests: SessionPullRequest[]):
     kind: row.output_kind,
     ref: row.output_ref,
     submittedAt: row.submitted_at,
-    branch: row.branch_prefix === null ? null : { prefix: row.branch_prefix, repositories: JSON.parse(row.repositories ?? "[]") as string[] },
+    branch: row.output_kind !== "report" || row.branch_prefix === null
+      ? null
+      : { prefix: row.branch_prefix, repositories: JSON.parse(row.repositories ?? "[]") as string[] },
     pullRequests,
   };
 }
 
-/** The submissions by item, each with the pull requests of its session. */
+/** The pull requests of the external submissions of the items, in the order the person gave them, by item. */
+async function externalPullRequests(tx: Tx, itemIds: readonly string[]): Promise<Map<string, SessionPullRequest[]>> {
+  const result = new Map<string, SessionPullRequest[]>();
+  for (let start = 0; start < itemIds.length; start += 200) {
+    const chunk = itemIds.slice(start, start + 200);
+    const rows = await tx.all<{ item_id: string; repository: string; number: number | string; url: string }>(
+      `SELECT item_id, repository, number, url FROM work_submission_pull_requests
+       WHERE item_id IN (${chunk.map(() => "?").join(", ")}) ORDER BY item_id, position`,
+      ...chunk,
+    );
+    for (const row of rows) {
+      const list = result.get(row.item_id) ?? [];
+      list.push({ url: row.url, repository: row.repository, number: Number(row.number), head: null, base: null, draft: null });
+      result.set(row.item_id, list);
+    }
+  }
+  return result;
+}
+
+/** The submissions by item, each with the pull requests of its session (or, for `external`, those the person gave). */
 async function submissionViews(tx: Tx, rows: readonly SubmissionRow[]): Promise<Map<string, WorkSubmission>> {
-  const pullRequests = await pullRequestsBySession(tx, rows.map((row) => row.output_ref));
-  return new Map(rows.map((row) => [row.item_id, submissionView(row, pullRequests.get(row.output_ref) ?? [])]));
+  const reports = rows.filter((row) => row.output_kind === "report");
+  const externals = rows.filter((row) => row.output_kind === "external");
+  const [bySession, byItem] = await Promise.all([
+    pullRequestsBySession(tx, reports.map((row) => row.output_ref)),
+    externals.length === 0 ? new Map<string, SessionPullRequest[]>() : externalPullRequests(tx, externals.map((row) => row.item_id)),
+  ]);
+  return new Map(rows.map((row) => [
+    row.item_id,
+    submissionView(row, (row.output_kind === "external" ? byItem.get(row.item_id) : bySession.get(row.output_ref)) ?? []),
+  ]));
 }
 
 function validText(title: string, description: string): void {
@@ -717,6 +748,65 @@ export class WorkStore {
       if (row.state !== "in_review") throw new OrchestraError("invalid_transition", "only an item in review can be completed");
       if (row.last_claim_holder === caller.id) throw new OrchestraError("self_complete", "the claiming session cannot complete its own item");
       return itemView(await this.transition(tx, caller.id, row, "done", "completed"));
+    });
+  }
+
+  /**
+   * Records work done outside Orchestra: the item moves to `done` (cause `recorded`) with a submission of kind
+   * `external` (the caller and the pull requests they gave). From proposed, ready or in_review, and from in_work when no
+   * claim is live; not while a dispatch of the item is open. `note`: a comment on the item by the caller. Dependents
+   * unblock as after `complete` (a dependency is open until it is `done`).
+   */
+  async record(caller: Caller, itemId: string, input: RecordWorkItemBody): Promise<WorkItem> {
+    const pullRequests: { repository: string; number: number; url: string }[] = [];
+    for (const value of input.pullRequests) {
+      const parsed = parseGitHubPullRequestUrl(value.trim());
+      if (!parsed) throw new OrchestraError("invalid_input", "a pull request is not a GitHub pull request address");
+      if (!pullRequests.some((known) => known.repository.toLowerCase() === parsed.repository.toLowerCase() && known.number === parsed.number)) {
+        pullRequests.push(parsed);
+      }
+    }
+    if (pullRequests.length === 0) throw new OrchestraError("invalid_input", "at least one pull request is required");
+    const note = input.note?.trim() ?? "";
+    if (note && looksLikeSecret(note)) throw new OrchestraError("secret_detected", "the note looks like a secret");
+    return this.db.tx(async (tx) => {
+      const row = await this.itemAccess(tx, caller, itemId, "write");
+      if (Number(row.version) !== input.expectedVersion) throw new OrchestraError("version_conflict", "the work item version changed");
+      if (FINAL[row.state]) throw new OrchestraError("invalid_transition", "a final work item cannot be recorded");
+      const liveClaim = row.state === "in_work" && row.claim_holder !== null && row.claim_until !== null && Date.parse(row.claim_until) > this.now().getTime();
+      if (liveClaim) throw new OrchestraError("invalid_transition", "the item has a live claim");
+      const dispatch = await tx.get<{ id: string }>("SELECT id FROM dispatches WHERE item_id = ? AND state <> 'settled' LIMIT 1", itemId);
+      if (dispatch) throw new OrchestraError("invalid_transition", "the item has an open dispatch; cancel it first");
+      const at = this.time();
+      const more: Statement[] = [
+        {
+          sql: `INSERT INTO work_submissions (item_id, output_kind, output_ref, submitted_at) VALUES (?, 'external', ?, ?)
+                ON CONFLICT (item_id) DO UPDATE SET output_kind = excluded.output_kind, output_ref = excluded.output_ref, submitted_at = excluded.submitted_at`,
+          params: [itemId, caller.id, at],
+        },
+        { sql: "DELETE FROM work_submission_pull_requests WHERE item_id = ?", params: [itemId] },
+        ...pullRequests.map((pullRequest, position): Statement => ({
+          sql: "INSERT INTO work_submission_pull_requests (item_id, position, repository, number, url) VALUES (?, ?, ?, ?, ?)",
+          params: [itemId, position, pullRequest.repository, pullRequest.number, pullRequest.url],
+        })),
+        this.auditStatement(caller.id, "work_item.recorded", row.project_id, itemId, {
+          pullRequests: String(pullRequests.length), ...(note ? { note: "yes" } : {}),
+        }),
+      ];
+      if (note) {
+        // A comment by the person, with no session (`session_id` is empty); the item ID keeps the client ID unique.
+        const commentId = `wcm_${crypto.randomUUID().replaceAll("-", "")}`;
+        more.push(
+          {
+            sql: `INSERT INTO work_comments (id, project_id, item_id, user_id, session_id, client_id, text, created_at)
+                  VALUES (?, ?, ?, ?, '', ?, ?, ?)`,
+            params: [commentId, row.project_id, itemId, caller.id, `record:${itemId}`, note, at],
+          },
+          this.auditStatement(caller.id, "work_comment.added", row.project_id, commentId, { itemId, sessionId: "", clientId: `record:${itemId}` }),
+        );
+      }
+      // From in_work (no live claim) the claim fields are cleared by the transition.
+      return itemView(await this.transition(tx, caller.id, row, "done", "recorded", { parkedReason: null }, more));
     });
   }
 

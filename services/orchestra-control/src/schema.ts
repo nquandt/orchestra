@@ -187,6 +187,12 @@ const STATEMENTS = [
   `CREATE UNIQUE INDEX IF NOT EXISTS projects_workspace ON projects (tenant_id, owner_user_id) WHERE kind = 'workspace'`,
   // Phase B: new lead threads are private until their owner shares them with a project.
   `ALTER TABLE lead_threads ADD COLUMN visibility TEXT NOT NULL DEFAULT 'private' CHECK (visibility IN ('private', 'project'))`,
+  // The pull requests of a submission of kind `external` (work done outside Orchestra, `POST .../record`; work.ts), as
+  // the person gave them. `position`: their order. A `report` submission reads its pull requests from
+  // session_pull_requests instead.
+  `CREATE TABLE IF NOT EXISTS work_submission_pull_requests (
+    item_id TEXT NOT NULL, position INTEGER NOT NULL, repository TEXT NOT NULL, number INTEGER NOT NULL, url TEXT NOT NULL,
+    PRIMARY KEY (item_id, position))`,
 ];
 
 /** SQLite has no ADD COLUMN IF NOT EXISTS: a repeated ALTER TABLE fails, and only that duplicate-column error is ignored. */
