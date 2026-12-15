@@ -59,7 +59,7 @@ so that Sand is awake (`docs/architecture.md`, "Wake pings and reconcile"). `GET
 it needs from Sand:
 
 ```json
-{ "version": "5.6.1", "api": 1, "requires": { "sand": { "version": ">=0.32.0", "api": 1 } } }
+{ "version": "5.7.0", "api": 1, "requires": { "sand": { "version": ">=0.32.0", "api": 1 } } }
 ```
 
 A breaking change of Sand's API follows platform `docs/releases.md` (ADR 0008): Sand's release notes name the break, and
