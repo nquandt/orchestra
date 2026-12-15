@@ -1,7 +1,7 @@
 # Projects as context: a workspace per person, shared chats, and a project that can explain itself
 
 Status: direction from the owner (2026-12-15); the decisions below are the coordinator's recommendations, which the
-owner accepts by default. Orchestra builds it in phases A to F, after the web UI parts of `web-ui.md`.
+owner accepts by default. Orchestra builds it in phases A to G, after the web UI parts of `web-ui.md`.
 
 ## The idea
 
@@ -31,8 +31,8 @@ on context entries, and a way to ask the project.
 
 1. **Workspace project.** A new column `projects.kind` (`project` or `workspace`). Orchestra creates one workspace for
    a person at the first sign-in (unique per tenant and owner; the same create-once key as `client_project_id`). A
-   workspace has one member (its owner), cannot be archived and cannot get members. It can bind repositories, so a
-   proof of concept can push code. The sidebar shows it first, as "Workspace". "New chat" uses the workspace when the
+   workspace has one member (its owner), cannot be archived and cannot get members. Its repositories live in Orchestra (decision 12),
+   so a proof of concept can keep code without a GitHub or Azure DevOps repository. The sidebar shows it first, as "Workspace". "New chat" uses the workspace when the
    person does not pick a project.
 2. **Chat visibility.** A new column `lead_threads.visibility` (`private` or `project`). The default is `private`. In
    a workspace it is always `private`. "Share with project" (one key in the chat, `Shift+S`) sets `project`; the owner
@@ -84,6 +84,25 @@ agent read through them, and which transcript led to which decision.
     checks the same privacy rule (decision 7). So "why did we do this?" leads to the decision, the chat that made it,
     and the data that the agent read through its connections at that time.
 
+## Workspace repositories
+
+12. **Workspace repositories live in Orchestra.** A workspace does not bind GitHub or Azure DevOps repositories by
+    default. "New repository" in a workspace makes an Orchestra-hosted repository: a git bundle in Azure Blob (one
+    blob for each saved state, the latest one is the head) and a row in SQLite. A session of the workspace starts
+    with the repository restored from the latest bundle, and saves a new bundle when it ends (and on the agent tool
+    `repo_save`). One person owns a workspace, so there is one writer and no merge. The repository is ephemeral: it
+    is kept while the workspace uses it, and an unused one expires after a set time (default 90 days, with a notice
+    7 days before).
+13. **Promote a repository.** "Publish repository" (a person, or an agent on the person's request) creates the
+    repository on GitHub or Azure DevOps where the person has the right, and pushes the full history from the
+    bundle. Then the Orchestra copy becomes read only with a link to the new remote, and the project that gets the
+    chat (decision 3) binds the new remote. The promotion is an audit row and a `change` context entry, so the
+    project can trace its code back to the workspace chats.
+14. **The transfer path is to confirm first.** A sandbox must get and send a bundle without a long-lived secret.
+    Check in phase G which path Sand supports: an Orchestra agent tool that streams the bundle, a short-lived
+    write URL for one blob, or Sand's file export (ADR 0013 item S6). Choose the one that needs no change to the
+    sandbox network policy if there is one.
+
 ## Phases
 
 | Phase | Scope |
@@ -94,6 +113,7 @@ agent read through them, and which transcript led to which decision.
 | D | Context entries: kinds, sources, visibility, the `change` entry on done, the lead prompt line. |
 | E | Ask the project: the Ask mode, `context_search` (FTS5 or `LIKE`), "Save to project", saved answers first. |
 | F | Connections and evidence: project connections, `session_context`, `session_tool_calls`, the transcript archive, evidence spans and `transcript_read`. |
+| G | Workspace repositories: the Orchestra-hosted repository, restore and save in a session, expiry, "Publish repository" to GitHub or Azure DevOps. |
 
 Each phase is one pull request with a store migration (SQLite only), unit tests, a test on the sqliteless job, a
 CHANGELOG line and an upgrade note. No phase drops a table or a column.
