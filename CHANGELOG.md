@@ -4,6 +4,8 @@ Orchestra releases on a tag `v<version>`, the version in the root `package.json`
 
 ## Unreleased
 
+- A second store: sqliteless over Hrana, selected by `ORCHESTRA_DB_URL` and `ORCHESTRA_DB_TOKEN` (docs/guide.md, "The two stores"); the local file stays the default. A reset connection or a 502/503 of its gateway answers 503 with `Retry-After`.
+
 ## 5.7.0
 
 - Worker sessions can open draft pull requests only; a person marks them ready after review.

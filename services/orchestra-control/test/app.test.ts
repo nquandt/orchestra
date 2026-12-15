@@ -7,12 +7,14 @@ import { createLocalJWKSet, exportJWK, generateKeyPair, SignJWT } from "jose";
 import { API_VERSION, createApp, REQUIRES, VERSION } from "../src/app.ts";
 import { AuthError, DevAuth, EntraAuth } from "../src/auth.ts";
 import { ConfigError, parseSettings, POSTGRES_UNSUPPORTED, POSTGRES_VARIABLES } from "../src/config.ts";
-import { SqliteDb } from "../src/db.ts";
+import { createServer, type Server } from "node:net";
+import { LibsqlDb } from "../src/db-libsql.ts";
+import { openTestDb } from "./test-db.ts";
 import { migrate } from "../src/schema.ts";
 import { OrchestraStore } from "../src/store.ts";
 
 async function app(webDir: string | null = null) {
-  const db = SqliteDb.open(":memory:");
+  const db = openTestDb();
   await migrate(db);
   const store = new OrchestraStore(db);
   const handle = createApp({ store, auth: new DevAuth(), webConfig: { mode: "dev" }, webDir });
@@ -33,6 +35,48 @@ describe("orchestra-control HTTP", () => {
     expect(await call("GET", "/healthz")).toMatchObject({ status: 200, body: { ok: true, db: "ok" } });
     await db.close();
     expect(await call("GET", "/healthz")).toMatchObject({ status: 503, body: { ok: false, db: "error" } });
+  });
+
+  test("on the sqliteless store, a write that meets a reset connection or a 502/503 of the gateway answers 503 with Retry-After", async () => {
+    // A server that resets each connection when the request comes, and a gateway that answers with a status.
+    const reset: Server = createServer((socket) => socket.on("data", () => socket.resetAndDestroy()));
+    await new Promise<void>((resolve) => reset.listen(0, "127.0.0.1", resolve));
+    const resetPort = (reset.address() as { port: number }).port;
+    const gateway = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch: (request) => {
+        const status = Number(new URL(request.url).pathname.split("/")[1]);
+        return status === 503 ? Response.json({ error: "draining" }, { status }) : new Response("upstream failed", { status });
+      },
+    });
+    const write = async (url: string) => {
+      const db = LibsqlDb.open({ url });
+      const handle = createApp({ store: new OrchestraStore(db), auth: new DevAuth(), webConfig: { mode: "dev" } });
+      try {
+        // A write: the request records the person (touchUser), then creates the project.
+        return await handle(new Request("http://localhost/v1/projects", {
+          method: "POST",
+          headers: { authorization: "Bearer dev:alice", "content-type": "application/json" },
+          body: JSON.stringify({ name: "Shop", clientProjectId: "c1" }),
+        }));
+      } finally {
+        await db.close();
+      }
+    };
+    try {
+      for (const url of [`http://127.0.0.1:${resetPort}/app/`, `http://127.0.0.1:${gateway.port}/502/`, `http://127.0.0.1:${gateway.port}/503/`]) {
+        const response = await write(url);
+        expect({ url, status: response.status }).toEqual({ url, status: 503 });
+        expect(response.headers.get("retry-after")).toBe("1");
+        expect(await response.json()).toMatchObject({ error: { code: "unavailable" } });
+      }
+      // Any other answer of the server is not a short absence: no 503.
+      expect((await write(`http://127.0.0.1:${gateway.port}/500/`)).status).toBe(500);
+    } finally {
+      reset.close();
+      await gateway.stop(true);
+    }
   });
 
   test("GET /v1/version needs no sign-in: the root package.json version, the API version and what it needs", async () => {
@@ -129,7 +173,7 @@ describe("orchestra-control HTTP", () => {
 });
 
 async function fetchText(webDir: string, path: string) {
-  const db = SqliteDb.open(":memory:");
+  const db = openTestDb();
   await migrate(db);
   const handle = createApp({ store: new OrchestraStore(db), auth: new DevAuth(), webConfig: { mode: "dev" }, webDir });
   const response = await handle(new Request(`http://localhost${path}`));
@@ -206,6 +250,16 @@ describe("settings", () => {
     })).toThrow("Unset ORCHESTRA_DB_HOST, ORCHESTRA_DB_USER, ORCHESTRA_DB_PASSWORD, ORCHESTRA_DB_NAME;");
     // An empty value is not set (as the other variables).
     expect(parseSettings({ ...entra, ORCHESTRA_DB_HOST: "" }).db).toEqual({ path: ":memory:", replica: null });
+  });
+
+  test("ORCHESTRA_DB_URL selects the sqliteless store; it replaces the file, and production needs its token", () => {
+    const url = "https://db.example.test/app/";
+    expect(parseSettings({ ...entra, ORCHESTRA_DB_URL: url }).db).toEqual({ path: ":memory:", replica: null, remote: { url } });
+    expect(parseSettings({ ...entra, ORCHESTRA_PRODUCTION: "1", ORCHESTRA_DB_URL: url, ORCHESTRA_DB_TOKEN: "t" }).db.remote)
+      .toEqual({ url, authToken: "t" });
+    expect(() => parseSettings({ ...entra, ORCHESTRA_PRODUCTION: "1", ORCHESTRA_DB_URL: url })).toThrow("needs ORCHESTRA_DB_TOKEN");
+    expect(() => parseSettings({ ...entra, ORCHESTRA_DB_URL: url, ORCHESTRA_DB: "/data/orchestra.db" })).toThrow("unset them");
+    expect(() => parseSettings({ ...entra, ORCHESTRA_DB_URL: "file:/data/orchestra.db" })).toThrow("HTTP(S) URL");
   });
 
   test("the store of a deploy: a SQLite file with its copy in Blob Storage", () => {

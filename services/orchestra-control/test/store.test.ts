@@ -1,6 +1,7 @@
 // The rules of projects and members (V4 docs/blocks/projects.md PC-* cases and MemberRoutes.cs), on SQLite.
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { SqliteDb, type Db } from "../src/db.ts";
+import { type Db } from "../src/db.ts";
+import { openTestDb } from "./test-db.ts";
 import { migrate } from "../src/schema.ts";
 import { LIMITS, OrchestraError, OrchestraStore, projectId, type Caller } from "../src/store.ts";
 
@@ -26,7 +27,7 @@ describe("orchestra store", () => {
   };
 
   beforeAll(async () => {
-    db = SqliteDb.open(":memory:");
+    db = openTestDb();
     await migrate(db);
     await migrate(db); // idempotent, as at each start
     store = new OrchestraStore(db, { now: () => new Date((clock += 1000)) });

@@ -3,7 +3,7 @@
 import { describe, expect, test } from "bun:test";
 import { createApp } from "../src/app.ts";
 import { DevAuth } from "../src/auth.ts";
-import { SqliteDb } from "../src/db.ts";
+import { openTestDb } from "./test-db.ts";
 import { Reconciler } from "../src/reconcile.ts";
 import { migrate } from "../src/schema.ts";
 import { OrchestraStore } from "../src/store.ts";
@@ -69,7 +69,7 @@ describe("Reconciler", () => {
 
 describe("HTTP: reconcile on read and activity", () => {
   test("the Inbox, work and dispatch reads reconcile first; other routes do not; each person request is activity", async () => {
-    const db = SqliteDb.open(":memory:");
+    const db = openTestDb();
     await migrate(db);
     const store = new OrchestraStore(db);
     const reads: string[] = [];

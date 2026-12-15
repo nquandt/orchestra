@@ -15,7 +15,7 @@ import {
   type WorkSubmission,
 } from "@orchestra/orchestra-contract";
 import { allows, sessionWorkItemTitle } from "@orchestra/orchestra-contract";
-import type { Tx, Db } from "./db.ts";
+import type { Db, Statement, Tx } from "./db.ts";
 import { pullRequestsBySession } from "./sand-pull-requests.ts";
 import { looksLikeSecret, OrchestraError, type Caller } from "./store.ts";
 
@@ -158,6 +158,20 @@ export class WorkStore {
     return row;
   }
 
+  private auditStatement(
+    actor: string,
+    action: string,
+    projectId: string,
+    target: string | null,
+    details: Record<string, string> = {},
+  ): Statement {
+    return {
+      sql: `INSERT INTO audit (id, at, actor, action, result, project_id, target, details)
+            VALUES (?, ?, ?, ?, 'ok', ?, ?, ?)`,
+      params: [crypto.randomUUID(), this.time(), actor, action, projectId, target, JSON.stringify(details)],
+    };
+  }
+
   private async audit(
     tx: Tx,
     actor: string,
@@ -166,11 +180,8 @@ export class WorkStore {
     target: string | null,
     details: Record<string, string> = {},
   ): Promise<void> {
-    await tx.run(
-      `INSERT INTO audit (id, at, actor, action, result, project_id, target, details)
-       VALUES (?, ?, ?, ?, 'ok', ?, ?, ?)`,
-      crypto.randomUUID(), this.time(), actor, action, projectId, target, JSON.stringify(details),
-    );
+    const { sql, params = [] } = this.auditStatement(actor, action, projectId, target, details);
+    await tx.run(sql, ...params);
   }
 
   private async transition(
@@ -180,6 +191,8 @@ export class WorkStore {
     to: WorkState,
     cause: string,
     options: { returns?: number; parkedReason?: string | null; claimHolder?: string | null; claimUntil?: string | null } = {},
+    /** More writes of the same change: they go in the batch of the transition (one round trip on a remote store). */
+    more: readonly Statement[] = [],
   ): Promise<ItemRow> {
     const at = this.time();
     const from = row.state;
@@ -188,19 +201,23 @@ export class WorkStore {
     const parkedReason = options.parkedReason === undefined ? null : options.parkedReason;
     const returns = options.returns ?? Number(row.returns);
     const lastHolder = options.claimHolder ? options.claimHolder : row.last_claim_holder;
-    const updated = await tx.get<{ version: number }>(
+    // RETURNING *: the new row without a second read. A transition does not change the dependencies (dependency_count).
+    const updated = await tx.get<ItemRow>(
       `UPDATE work_items SET state = ?, updated_at = ?, version = version + 1, claim_holder = ?, claim_until = ?,
-       returns = ?, parked_reason = ?, cause = ?, last_claim_holder = ? WHERE id = ? AND version = ? RETURNING version`,
+       returns = ?, parked_reason = ?, cause = ?, last_claim_holder = ? WHERE id = ? AND version = ? RETURNING *`,
       to, at, claimHolder, claimUntil, returns, parkedReason, cause, lastHolder, row.id, row.version,
     );
     if (!updated) throw new OrchestraError("version_conflict", "the work item version changed");
-    await tx.run(
-      `INSERT INTO work_transitions (id, item_id, "from", "to", cause, actor, at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-      `${row.id}:${String(Number(row.version) + 1).padStart(16, "0")}`, row.id, from, to, cause, actor, at,
-    );
-    await tx.run("DELETE FROM work_timeouts WHERE item_id = ?", row.id);
-    await this.audit(tx, actor, "work_item.moved", row.project_id, row.id, { from, to, cause });
-    return (await tx.get<ItemRow>(`${itemSelect} WHERE w.id = ?`, row.id))!;
+    await tx.batch([
+      {
+        sql: `INSERT INTO work_transitions (id, item_id, "from", "to", cause, actor, at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        params: [`${row.id}:${String(Number(row.version) + 1).padStart(16, "0")}`, row.id, from, to, cause, actor, at],
+      },
+      { sql: "DELETE FROM work_timeouts WHERE item_id = ?", params: [row.id] },
+      this.auditStatement(actor, "work_item.moved", row.project_id, row.id, { from, to, cause }),
+      ...more,
+    ]);
+    return { ...updated, dependency_count: row.dependency_count };
   }
 
   private async addTransition(
@@ -567,29 +584,44 @@ export class WorkStore {
   }
   async claimForDispatch(itemId: string, sessionId: string): Promise<WorkClaimed> {
     return this.db.tx(async (tx) => {
-      const row = await tx.get<ItemRow>(`${itemSelect} WHERE w.id = ?`, itemId);
+      // One read: the item, the state of its project and whether a dependency is open.
+      const row = await tx.get<ItemRow & { project_state: string | null; open_dependency: number }>(
+        `SELECT w.*, (SELECT COUNT(*) FROM work_deps d WHERE d.item_id = w.id) AS dependency_count,
+           (SELECT state FROM projects p WHERE p.id = w.project_id) AS project_state,
+           EXISTS (SELECT 1 FROM work_deps d JOIN work_items dep ON dep.id = d.depends_on_id
+                   WHERE d.item_id = w.id AND dep.state <> 'done') AS open_dependency
+         FROM work_items w WHERE w.id = ?`, itemId,
+      );
       if (!row) throw new OrchestraError("not_found", "no such work item");
-      const project = await tx.get<{ state: string }>("SELECT state FROM projects WHERE id = ?", row.project_id);
-      if (project?.state !== "active") throw new OrchestraError("invalid_state", "the project is archived");
+      if (row.project_state !== "active") throw new OrchestraError("invalid_state", "the project is archived");
       if (row.state === "in_work") {
         if (row.claim_holder === sessionId && row.claim_until && Date.parse(row.claim_until) > this.now().getTime()) {
           return { item: itemView(row), claimNumber: Number(row.claim_number), claimUntil: row.claim_until };
         }
         throw new OrchestraError("already_claimed", "the item already has a claim");
       }
-      if (await this.dependencyIsOpen(tx, itemId)) throw new OrchestraError("dependency_open", "the item has an open dependency");
+      if (Number(row.open_dependency)) throw new OrchestraError("dependency_open", "the item has an open dependency");
       const claimUntil = new Date(this.now().getTime() + CLAIM_LIMIT_MS).toISOString();
       const actor = "system:orchestra-dispatch";
-      const claimed = await this.transition(tx, actor, row, "in_work", "claimed", { claimHolder: sessionId, claimUntil });
       const claimNumber = Number(row.claim_number) + 1;
-      await tx.run("UPDATE work_items SET claim_number = ?, last_claim_holder = ? WHERE id = ?", claimNumber, sessionId, itemId);
-      await this.audit(tx, actor, "work_item.claimed", row.project_id, itemId, { sessionId, claimNumber: String(claimNumber) });
-      return { item: itemView((await tx.get<ItemRow>(`${itemSelect} WHERE w.id = ?`, itemId)) ?? claimed), claimNumber, claimUntil };
+      // The transition sets last_claim_holder; the claim number and its audit row go in the batch of the transition.
+      const claimed = await this.transition(tx, actor, row, "in_work", "claimed", { claimHolder: sessionId, claimUntil }, [
+        { sql: "UPDATE work_items SET claim_number = ? WHERE id = ?", params: [claimNumber, itemId] },
+        this.auditStatement(actor, "work_item.claimed", row.project_id, itemId, { sessionId, claimNumber: String(claimNumber) }),
+      ]);
+      return { item: itemView({ ...claimed, claim_number: claimNumber }), claimNumber, claimUntil };
     });
   }
 
-  private async requireDispatchClaim(tx: Tx, itemId: string, sessionId: string, claimNumber: number, allowExpired = false): Promise<ItemRow> {
-    const row = await tx.get<ItemRow>(`${itemSelect} WHERE w.id = ?`, itemId);
+  private async requireDispatchClaim(
+    tx: Tx,
+    itemId: string,
+    sessionId: string,
+    claimNumber: number,
+    allowExpired = false,
+    cached?: ItemRow,
+  ): Promise<ItemRow> {
+    const row = cached ?? await tx.get<ItemRow>(`${itemSelect} WHERE w.id = ?`, itemId);
     if (!row) throw new OrchestraError("not_found", "no such work item");
     if (row.state !== "in_work" || row.claim_holder !== sessionId || Number(row.claim_number) !== claimNumber || !row.claim_until || (!allowExpired && Date.parse(row.claim_until) <= this.now().getTime())) {
       throw new OrchestraError("claim_lost", "the dispatch no longer holds the claim");
@@ -601,8 +633,10 @@ export class WorkStore {
     await this.db.tx(async (tx) => {
       const row = await this.requireDispatchClaim(tx, itemId, sessionId, claimNumber);
       const claimUntil = new Date(this.now().getTime() + CLAIM_LIMIT_MS).toISOString();
-      await tx.run("UPDATE work_items SET claim_until = ?, updated_at = ? WHERE id = ?", claimUntil, this.time(), itemId);
-      await this.audit(tx, "system:orchestra-dispatch", "work_claim.renewed", row.project_id, itemId, { claimNumber: String(claimNumber) });
+      await tx.batch([
+        { sql: "UPDATE work_items SET claim_until = ?, updated_at = ? WHERE id = ?", params: [claimUntil, this.time(), itemId] },
+        this.auditStatement("system:orchestra-dispatch", "work_claim.renewed", row.project_id, itemId, { claimNumber: String(claimNumber) }),
+      ]);
     });
   }
 
@@ -614,7 +648,7 @@ export class WorkStore {
         await afterRelease?.(tx);
         return;
       }
-      const row = await this.requireDispatchClaim(tx, itemId, sessionId, claimNumber, true);
+      const row = await this.requireDispatchClaim(tx, itemId, sessionId, claimNumber, true, current);
       await this.transition(tx, "system:orchestra-dispatch", row, "ready", "claim_released");
       await afterRelease?.(tx);
     });

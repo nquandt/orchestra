@@ -9,7 +9,7 @@
  * open requests at the end of a turn. The reads also check the state of the dispatch, the thread or the delegation.
  */
 import type { OpenSandRequest } from "@orchestra/orchestra-contract";
-import type { Tx } from "./db.ts";
+import type { Statement, Tx } from "./db.ts";
 import type { ServiceEvent } from "./sand.ts";
 
 export type RequestRefKind = "dispatch" | "thread" | "delegation";
@@ -74,10 +74,11 @@ export async function applyRequestEvent(tx: Tx, event: ServiceEvent): Promise<vo
 }
 
 /** A prompt end or a session end closes all the open requests of the session. */
-export async function clearRequestsForEvent(tx: Tx, event: ServiceEvent): Promise<void> {
+/** The statement that deletes the open requests of a session at the end of its prompt or session, or null. */
+export function clearRequestsForEvent(event: ServiceEvent): Statement | null {
   const failedStop = event.type === "session.stopped" && event.status === "failed";
-  if (!failedStop && !Object.hasOwn(SESSION_END_EVENTS, event.type)) return;
-  await tx.run("DELETE FROM sand_requests WHERE session_id = ?", event.sessionId);
+  if (!failedStop && !Object.hasOwn(SESSION_END_EVENTS, event.type)) return null;
+  return { sql: "DELETE FROM sand_requests WHERE session_id = ?", params: [event.sessionId] };
 }
 
 export function requestView(row: RequestRow): OpenSandRequest {

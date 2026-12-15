@@ -5,7 +5,8 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { archiveName, DROPPED_TABLES, dropTable, dropUnusedTables, FolderArchive, migrationId, type ArchiveSink } from "../src/archive.ts";
-import { SqliteDb, type Db } from "../src/db.ts";
+import { type Db } from "../src/db.ts";
+import { openTestDb } from "./test-db.ts";
 import { migrate } from "../src/schema.ts";
 
 // The 5.0.0 statements of the three tables (they are no longer in schema.ts).
@@ -60,7 +61,7 @@ async function exists(db: Db, table: string): Promise<boolean> {
 
 describe("export then drop", () => {
   test("exports each table's rows as JSON lines, checks the count, drops the table and records the step", async () => {
-    const db = SqliteDb.open(":memory:");
+    const db = openTestDb();
     await oldStore(db);
     const archive = new MemoryArchive();
     const results = await dropUnusedTables(db, archive, { now: () => new Date("2026-12-05T00:00:00.000Z") });
@@ -83,7 +84,7 @@ describe("export then drop", () => {
   });
 
   test("runs once: a second run, and a later start (migrate again), change nothing", async () => {
-    const db = SqliteDb.open(":memory:");
+    const db = openTestDb();
     await oldStore(db);
     const archive = new MemoryArchive();
     await dropUnusedTables(db, archive);
@@ -97,7 +98,7 @@ describe("export then drop", () => {
   });
 
   test("a wrong count keeps the table and records nothing; the next run exports again", async () => {
-    const db = SqliteDb.open(":memory:");
+    const db = openTestDb();
     await oldStore(db);
     await expect(dropTable(db, new MemoryArchive(true), "agent_intents")).rejects.toThrow("2 lines, not 3 rows; the table is kept");
     expect(await exists(db, "agent_intents")).toBe(true);
@@ -114,14 +115,14 @@ describe("export then drop", () => {
   });
 
   test("no archive: the tables are kept and the step is not recorded; a new store records it with no export", async () => {
-    const db = SqliteDb.open(":memory:");
+    const db = openTestDb();
     await oldStore(db);
     expect((await dropUnusedTables(db, null)).map((r) => [r.outcome, r.rows])).toEqual([["kept", 3], ["kept", 0], ["kept", 1]]);
     for (const table of DROPPED_TABLES) expect(await exists(db, table)).toBe(true);
     expect(await db.get("SELECT id FROM migrations")).toBeNull();
     await db.close();
 
-    const fresh = SqliteDb.open(":memory:");
+    const fresh = openTestDb();
     await migrate(fresh);
     const archive = new MemoryArchive();
     expect((await dropUnusedTables(fresh, archive)).map((r) => r.outcome)).toEqual(["absent", "absent", "absent"]);
@@ -134,7 +135,7 @@ describe("export then drop", () => {
 test("the folder archive writes one file for each table and version", async () => {
   const dir = mkdtempSync(join(tmpdir(), "orchestra-archive-"));
   try {
-    const db = SqliteDb.open(":memory:");
+    const db = openTestDb();
     await oldStore(db);
     await dropUnusedTables(db, new FolderArchive(dir));
     expect(readFileSync(join(dir, "5.1.0", "lead_item_receipts.jsonl"), "utf8")).toBe(

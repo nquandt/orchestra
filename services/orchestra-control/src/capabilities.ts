@@ -12,7 +12,7 @@
  */
 import { createHash } from "node:crypto";
 import { agentToolsFor, type AgentCapabilityKind } from "@orchestra/orchestra-contract";
-import type { Db, Tx } from "./db.ts";
+import type { Db, Statement, Tx } from "./db.ts";
 
 export const LEAD_TTL_MS = 24 * 60 * 60_000;
 export const FIXED_TTL_MS = 12 * 60 * 60_000;
@@ -86,13 +86,16 @@ export async function issueCapability(tx: Tx, input: IssueInput, at: string): Pr
   return id;
 }
 
+const linkItemStatement = (row: CapabilityRow, itemId: string, sessionId: string, at: string): Statement => ({
+  sql: `INSERT INTO agent_work_links (project_id, item_id, person_id, session_id, linked_at)
+        VALUES (?, ?, ?, ?, ?) ON CONFLICT (session_id, item_id) DO NOTHING`,
+  params: [row.project_id, itemId, row.person_id, sessionId, at],
+});
+
 async function linkItem(tx: Tx, row: CapabilityRow, sessionId: string, at: string): Promise<void> {
   if (!row.item_id) return;
-  await tx.run(
-    `INSERT INTO agent_work_links (project_id, item_id, person_id, session_id, linked_at)
-     VALUES (?, ?, ?, ?, ?) ON CONFLICT (session_id, item_id) DO NOTHING`,
-    row.project_id, row.item_id, row.person_id, sessionId, at,
-  );
+  const { sql, params = [] } = linkItemStatement(row, row.item_id, sessionId, at);
+  await tx.run(sql, ...params);
 }
 
 /**
@@ -105,20 +108,29 @@ export async function bindCapabilitySession(db: Db, input: Pick<IssueInput, "kin
     const row = await tx.get<CapabilityRow>("SELECT * FROM agent_capabilities WHERE id = ?", id);
     if (!row) return;
     if (row.sand_session_id === null) {
-      await tx.run("UPDATE agent_capabilities SET sand_session_id = ?, updated_at = ? WHERE id = ? AND sand_session_id IS NULL", sessionId, at, id);
-      await linkItem(tx, row, sessionId, at);
+      await tx.batch([
+        { sql: "UPDATE agent_capabilities SET sand_session_id = ?, updated_at = ? WHERE id = ? AND sand_session_id IS NULL", params: [sessionId, at, id] },
+        ...(row.item_id ? [linkItemStatement(row, row.item_id, sessionId, at)] : []),
+      ]);
     } else if (row.sand_session_id !== sessionId) {
       await revokeWhere(tx, "id = ?", [id], "session_mismatch", at);
     }
   });
 }
 
+const revokeWhereStatement = (where: string, params: unknown[], reason: string, at: string): Statement => ({
+  sql: `UPDATE agent_capabilities SET revoked_at = ?, revoke_reason = ?, updated_at = ? WHERE revoked_at IS NULL AND (${where})`,
+  params: [at, reason, at, ...params],
+});
+
 async function revokeWhere(tx: Tx, where: string, params: unknown[], reason: string, at: string): Promise<void> {
-  await tx.run(
-    `UPDATE agent_capabilities SET revoked_at = ?, revoke_reason = ?, updated_at = ? WHERE revoked_at IS NULL AND (${where})`,
-    at, reason, at, ...params,
-  );
+  const { sql, params: values = [] } = revokeWhereStatement(where, params, reason, at);
+  await tx.run(sql, ...values);
 }
+
+/** The statement that revokes the capabilities of one ref (all its tries), to run in a batch (db.ts). */
+export const revokeRefStatement = (kind: AgentCapabilityKind, refId: string, reason: string, at: string): Statement =>
+  revokeWhereStatement("kind = ? AND ref_id = ?", [kind, refId], reason, at);
 
 /** Revoke the capabilities of one ref (all its tries). */
 export const revokeRef = (tx: Tx, kind: AgentCapabilityKind, refId: string, reason: string, at: string) =>
@@ -138,10 +150,16 @@ export const revokeProject = (tx: Tx, projectId: string, reason: string, at: str
  * person can continue it in the same Sand session. Only session.deleted, a thread archive, a project archive or the TTL
  * end a lead capability. A stopped or lost sandbox cannot call while it does not run.
  */
-export async function revokeForSandEvent(tx: Tx, event: { type: string; sessionId: string; status?: string }, at: string): Promise<void> {
-  if (event.type !== "session.stopped" && event.type !== "session.deleted" && event.type !== "sandbox.lost") return;
+/** The statement that revokes the capabilities a Sand event ends, or null when the event ends none. */
+export function revokeForSandEventStatement(event: { type: string; sessionId: string; status?: string }, at: string): Statement | null {
+  if (event.type !== "session.stopped" && event.type !== "session.deleted" && event.type !== "sandbox.lost") return null;
   const keepLead = event.type !== "session.deleted";
-  await revokeWhere(tx, keepLead ? "sand_session_id = ? AND kind <> 'lead'" : "sand_session_id = ?", [event.sessionId], event.type, at);
+  return revokeWhereStatement(keepLead ? "sand_session_id = ? AND kind <> 'lead'" : "sand_session_id = ?", [event.sessionId], event.type, at);
+}
+
+export async function revokeForSandEvent(tx: Tx, event: { type: string; sessionId: string; status?: string }, at: string): Promise<void> {
+  const statement = revokeForSandEventStatement(event, at);
+  if (statement) await tx.run(statement.sql, ...(statement.params ?? []));
 }
 
 /** Thread activity renews a live lead capability. */

@@ -35,6 +35,24 @@ You need:
    Sand scope for the Orchestra web app, and admin consent). It does not run them. Run them, or give them to a tenant
    administrator.
 
+### The two stores
+
+Orchestra keeps its data in SQLite, in one of two stores:
+
+- **A local file (the default, and what the deploy uses).** `ORCHESTRA_DB` is the path of the file (without it, a memory
+  database for local tests). With `ORCHESTRA_REPLICA_ACCOUNT`, the handoff library keeps a copy of the file in Blob
+  Storage with Litestream and lets one revision write at a time (architecture.md, "Deploy").
+- **sqliteless** ([nquandt/sqliteless](https://github.com/nquandt/sqliteless)), a SQLite server that Orchestra reaches
+  over Hrana (`@libsql/client`). Set `ORCHESTRA_DB_URL` to the database URL, for example `https://<host>/app/`, and
+  `ORCHESTRA_DB_TOKEN` to its bearer token. A production service needs the token; an open local server
+  (`SQLITELESS_OPEN=true`) does not. Do not set `ORCHESTRA_DB` or `ORCHESTRA_REPLICA_ACCOUNT` with it: the service
+  does not start. When sqliteless is not there for a moment (a reset connection, a 502 or 503 of its gateway), a
+  request answers 503 with `Retry-After`.
+
+The tests use a memory database. To run them on sqliteless, start it with Azurite as in the `compose.yaml` of the
+sqliteless repository, then run `ORCHESTRA_TEST_SQLITELESS_URL=http://localhost:7775/app/ bun test`
+(`ORCHESTRA_TEST_SQLITELESS_TOKEN` for a server with a token). The tests drop every table of that database first.
+
 ## 3. Connect Sand to Orchestra
 
 In the Sand deploy profile (see the Sand repository, `docs/service-callers.md`):
