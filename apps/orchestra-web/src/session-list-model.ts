@@ -1,21 +1,29 @@
 import type { LeadThread } from "@orchestra/orchestra-contract";
+import { chatHeaderState, type LeadSessionState } from "./chat-view-model.ts";
 
 export type LeadThreadStatus = "Needs you" | "Failed" | "Running" | "Idle" | "Cannot open";
 
 export const DEFAULT_LEAD_THREAD_TITLE = "Project lead thread";
 
-export function leadThreadStatus(thread: LeadThread, unavailableSessionIds?: ReadonlySet<string>): LeadThreadStatus {
-  if (thread.state === "archived") return "Idle";
-  if (thread.sessionId && unavailableSessionIds?.has(thread.sessionId)) return "Cannot open";
-  if (thread.openRequests.length > 0 || thread.children.some((child) => child.state === "proposed" || child.openRequests.length > 0)) {
-    return "Needs you";
-  }
-  if (thread.children.some((child) => child.state === "failed")) return "Failed";
-  if (thread.state === "starting" || thread.state === "open" || thread.children.some((child) => child.state === "approved" || child.state === "running")) {
-    return "Running";
-  }
-  return "Idle";
+/**
+ * The status of a chat in the sidebar. It is the state of the chat header (`chatHeaderState`), in sidebar words, so
+ * the sidebar row and the header of one chat never disagree. `sessionStates`: the Sand state of the lead sessions of
+ * the person (by session ID), as the header sees them; a chat whose session state is not known is Running while open.
+ */
+export function leadThreadStatus(thread: LeadThread, unavailableSessionIds?: ReadonlySet<string>, sessionStates?: ReadonlyMap<string, LeadSessionState>): LeadThreadStatus {
+  const cannotOpen = thread.state !== "archived" && !!thread.sessionId && !!unavailableSessionIds?.has(thread.sessionId);
+  const session = thread.sessionId ? sessionStates?.get(thread.sessionId) ?? null : null;
+  return LEAD_THREAD_STATUS_BY_WORD[chatHeaderState(thread, session, cannotOpen).word] ?? "Idle";
 }
+
+const LEAD_THREAD_STATUS_BY_WORD: Record<string, LeadThreadStatus> = {
+  "cannot open": "Cannot open",
+  "waiting for you": "Needs you",
+  failed: "Failed",
+  running: "Running",
+  idle: "Idle",
+  done: "Idle",
+};
 
 /** Use the first goal line for new and legacy threads that still have the generic title. */
 export function leadThreadTitleFromGoal(goal: string): string {
@@ -44,15 +52,15 @@ export function leadThreadDisplayTitle(title: string, firstMessage?: string | nu
 }
 
 /** 0: a question waits for an answer, 1: something else needs the person, 2: the rest. */
-function attentionRank(thread: LeadThread, unavailableSessionIds?: ReadonlySet<string>): number {
-  if (leadThreadStatus(thread, unavailableSessionIds) !== "Needs you") return 2;
+function attentionRank(thread: LeadThread, unavailableSessionIds?: ReadonlySet<string>, sessionStates?: ReadonlyMap<string, LeadSessionState>): number {
+  if (leadThreadStatus(thread, unavailableSessionIds, sessionStates) !== "Needs you") return 2;
   return thread.openRequests.length > 0 || thread.children.some((child) => child.openRequests.length > 0) ? 0 : 1;
 }
 
 /** Chats with an open question come first until it is answered, then other chats that need the person, then by last activity. */
-export function orderLeadThreads(threads: readonly LeadThread[], unavailableSessionIds?: ReadonlySet<string>): LeadThread[] {
+export function orderLeadThreads(threads: readonly LeadThread[], unavailableSessionIds?: ReadonlySet<string>, sessionStates?: ReadonlyMap<string, LeadSessionState>): LeadThread[] {
   return [...threads].sort((a, b) => {
-    const rank = attentionRank(a, unavailableSessionIds) - attentionRank(b, unavailableSessionIds);
+    const rank = attentionRank(a, unavailableSessionIds, sessionStates) - attentionRank(b, unavailableSessionIds, sessionStates);
     if (rank !== 0) return rank;
     const aActivity = Date.parse(a.lastActivityAt);
     const bActivity = Date.parse(b.lastActivityAt);

@@ -24,7 +24,7 @@ export function LeadListLayout({ children, composer }: { children: ReactNode; co
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-x-hidden">
       <div className="scrollbar-thin min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain">{children}</div>
-      <div className="shrink-0 border-t border-border bg-background pb-safe">{composer}</div>
+      <div className="shrink-0 bg-background pt-3 pb-safe">{composer}</div>
     </div>
   );
 }
@@ -75,18 +75,19 @@ function LeadComposer({ api, project, currentUserId, focusComposerRequest, onCom
   };
 
   return (
+    // One box: the title, the goal and the send button are fields of one composer, with no box inside it.
     <form onSubmit={createThread} className="mx-auto flex w-full max-w-3xl flex-col gap-2">
       {createError && <ErrorState>{createError}</ErrorState>}
-      <label className="flex flex-col gap-1 text-xs text-muted-foreground" htmlFor="lead-title">
-        Thread title (optional)
+      <div className="flex min-w-0 flex-col rounded-md border border-input bg-background focus-within:ring-2 focus-within:ring-ring">
+        <label className="sr-only" htmlFor="lead-title">Thread title (optional)</label>
         <input id="lead-title" value={title} onChange={(event) => setTitle(event.target.value)} maxLength={200} disabled={!writable || creating}
-          placeholder="Thread title (optional)" className="min-h-10 rounded-md border border-input bg-background px-3 text-sm text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring" />
-      </label>
-      <div className="flex min-w-0 flex-col gap-2">
+          placeholder="Thread title (optional)" className="min-h-10 border-b border-border bg-transparent px-3 text-sm text-foreground outline-none" />
         <label className="sr-only" htmlFor="lead-prompt">What should the lead work on?</label>
-        <textarea ref={promptRef} id="lead-prompt" value={prompt} onChange={(event) => setPrompt(event.target.value)} maxLength={16 * 1024} rows={5}
-          disabled={!writable || creating} placeholder="Give the lead a goal…" className="min-h-32 min-w-0 w-full resize-y rounded-md border border-input bg-background px-3 py-2 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring" />
-        <Button type="submit" variant="default" size="lg" className="self-end" disabled={!writable || creating || !prompt.trim()}>{creating ? "Starting…" : "Start chat"}</Button>
+        <textarea ref={promptRef} id="lead-prompt" value={prompt} onChange={(event) => setPrompt(event.target.value)} maxLength={16 * 1024} rows={4}
+          disabled={!writable || creating} placeholder="Give the lead a goal…" className="min-h-24 min-w-0 w-full resize-y bg-transparent px-3 py-2 text-sm outline-none" />
+        <div className="flex items-center justify-end gap-2 px-2 pb-2">
+          <Button type="submit" variant="default" disabled={!writable || creating || !prompt.trim()}>{creating ? "Starting…" : "Start chat"}</Button>
+        </div>
       </div>
       {!writable && <p className="text-xs text-muted-foreground">You need write access to an active project to start a chat.</p>}
     </form>
