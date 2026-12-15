@@ -43,11 +43,17 @@ export function leadThreadDisplayTitle(title: string, firstMessage?: string | nu
   return title === DEFAULT_LEAD_THREAD_TITLE && goal ? leadThreadTitleFromGoal(goal) : title;
 }
 
+/** 0: a question waits for an answer, 1: something else needs the person, 2: the rest. */
+function attentionRank(thread: LeadThread, unavailableSessionIds?: ReadonlySet<string>): number {
+  if (leadThreadStatus(thread, unavailableSessionIds) !== "Needs you") return 2;
+  return thread.openRequests.length > 0 || thread.children.some((child) => child.openRequests.length > 0) ? 0 : 1;
+}
+
+/** Chats with an open question come first until it is answered, then other chats that need the person, then by last activity. */
 export function orderLeadThreads(threads: readonly LeadThread[], unavailableSessionIds?: ReadonlySet<string>): LeadThread[] {
   return [...threads].sort((a, b) => {
-    const aNeedsYou = leadThreadStatus(a, unavailableSessionIds) === "Needs you";
-    const bNeedsYou = leadThreadStatus(b, unavailableSessionIds) === "Needs you";
-    if (aNeedsYou !== bNeedsYou) return aNeedsYou ? -1 : 1;
+    const rank = attentionRank(a, unavailableSessionIds) - attentionRank(b, unavailableSessionIds);
+    if (rank !== 0) return rank;
     const aActivity = Date.parse(a.lastActivityAt);
     const bActivity = Date.parse(b.lastActivityAt);
     return (Number.isFinite(bActivity) ? bActivity : 0) - (Number.isFinite(aActivity) ? aActivity : 0);

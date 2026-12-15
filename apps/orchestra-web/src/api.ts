@@ -277,6 +277,8 @@ export class OrchestraApi {
     this.call<LeadTranscript>("GET", `/v1/lead/delegations/${encodeURIComponent(delegationId)}/transcript?after=${after}`);
   archiveLeadThread = (threadId: string) =>
     this.call<LeadThread>("POST", `/v1/lead/threads/${encodeURIComponent(threadId)}/archive`, {});
+  renameLeadThread = (threadId: string, title: string) =>
+    this.call<LeadThread>("PATCH", `/v1/lead/threads/${encodeURIComponent(threadId)}`, { title });
   setLeadThreadVisibility = (threadId: string, input: LeadThreadVisibilityBody) =>
     this.call<LeadThread>("PUT", `/v1/lead/threads/${encodeURIComponent(threadId)}/visibility`, input);
   approveLeadDelegation = (delegationId: string) =>

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { Menu as MenuIcon } from "lucide-react";
-import { allows, type Me, type Project, type WorkItem } from "@orchestra/orchestra-contract";
+import { allows, type LeadThread, type Me, type Project, type WorkItem } from "@orchestra/orchestra-contract";
 import type { SandApi, SessionFilter } from "@orchestra/client-core/api.ts";
 import type { Backend, SessionSummary } from "@orchestra/client-core/types.ts";
 import { SandUiProvider, type SandLinkProps, type SandRoute, type SandUi } from "@orchestra/ui-session/context.tsx";
@@ -12,7 +12,7 @@ import { WebUpdateBar } from "@orchestra/ui-session/components/web-update-bar.ts
 import { describe, loadAuth, OrchestraApi, type Auth } from "./api.ts";
 import { HomePage, ItemPage, ProjectPage, ProjectsPage, SettingsPage, useLoad } from "./pages.tsx";
 import { ProjectSessionPage } from "./sessions.tsx";
-import { LeadNewChatPage, LeadThreadPage } from "./lead.tsx";
+import { LeadNewChatPage, LeadThreadPage, type ChatViewHandle } from "./lead.tsx";
 import { useOrchestraSidebarData } from "./session-list.tsx";
 import { leadThreadDisplayTitle } from "./session-list-model.ts";
 import { tagProjectSession } from "./session-groups.ts";
@@ -21,12 +21,15 @@ import { projectIdForRoute } from "./navigation.ts";
 import { OrchestraMark } from "@orchestra/ui-session/components/brand.tsx";
 import { Sidebar, useNeedsYouCount } from "./sidebar.tsx";
 import { CommandMenu, ShortcutSheet } from "./command-menu.tsx";
-import { advanceShortcut, createShortcutRegistry, shouldHandleShortcutInTarget, type KeyStroke, type RegistryContext, type ShortcutEntry, type WorkItemShortcut } from "./shortcut-registry.ts";
+import { advanceShortcut, createShortcutRegistry, shouldHandleShortcutInTarget, type ChatShortcut, type KeyStroke, type RegistryChat, type RegistryContext, type RegistryCurrentChat, type RegistryFocusedChat, type ShortcutEntry, type WorkItemShortcut } from "./shortcut-registry.ts";
+import { chatPreviewText, chatRowKey, loadLastChatMessage, moveListFocus } from "./chat-view-model.ts";
 export function Mark({ className = "size-6" }: { className?: string }) {
   return <OrchestraMark className={className} />;
 }
 
 const SIDEBAR_COLLAPSE_PREFIX = "orchestra.sidebar.collapsed.";
+/** An archive waits this long for Undo before it calls the API (an archive stops the lead and its children). */
+const ARCHIVE_UNDO_MS = 8_000;
 
 function readSidebarCollapsed(personId: string): boolean {
   try { return window.localStorage.getItem(`${SIDEBAR_COLLAPSE_PREFIX}${personId}`) === "true"; }
@@ -65,7 +68,7 @@ export function App() {
   );
 }
 
-function Pages({ api, route, me, onSignOut, projects, projectsError, onNewChat, focusComposerRequest, onComposerFocusHandled, focusNewProjectRequest, onNewProjectFocusHandled, focusWorkItemRequest, onWorkItemFocusHandled, onFocusedWorkItemChange }: {
+function Pages({ api, route, me, onSignOut, projects, projectsError, onNewChat, focusComposerRequest, onComposerFocusHandled, focusNewProjectRequest, onNewProjectFocusHandled, focusWorkItemRequest, onWorkItemFocusHandled, onFocusedWorkItemChange, onChatViewChange, onArchiveChat, onChatsChanged }: {
   api: OrchestraApi;
   route: Route;
   me: Me;
@@ -80,12 +83,16 @@ function Pages({ api, route, me, onSignOut, projects, projectsError, onNewChat, 
   focusWorkItemRequest: number | null;
   onWorkItemFocusHandled: (request: number) => void;
   onFocusedWorkItemChange: (item: WorkItem | null, run: ((action: WorkItemShortcut) => void) | null) => void;
+  onChatViewChange: (chat: RegistryCurrentChat | null, handle: ChatViewHandle | null) => void;
+  onArchiveChat: (chat: RegistryChat) => void;
+  onChatsChanged: () => void;
 }) {
   if (route.page === "settings") return <SettingsPage api={api} me={me} onSignOut={onSignOut} />;
   if (route.page === "new-chat") return <LeadNewChatPage key={route.projectId ?? "new-chat"} api={api} projects={projects} projectsError={projectsError} personId={me.id}
     preferredProjectId={route.projectId} focusComposerRequest={focusComposerRequest} onComposerFocusHandled={onComposerFocusHandled} />;
   if (route.page === "home") return <div className="scrollbar-thin h-full min-h-0 overflow-y-auto overscroll-contain"><HomePage api={api} projects={projects} projectsError={projectsError} personId={me.id} /></div>;
-  if (route.page === "lead-thread") return <LeadThreadPage key={`${route.projectId}:${route.threadId}`} api={api} projectId={route.projectId} threadId={route.threadId} />;
+  if (route.page === "lead-thread") return <LeadThreadPage key={`${route.projectId}:${route.threadId}`} api={api} projectId={route.projectId} threadId={route.threadId}
+    onChatViewChange={onChatViewChange} onArchiveChat={onArchiveChat} onChatsChanged={onChatsChanged} />;
   if (route.page === "item") return <ItemPage key={`${route.projectId}:${route.itemId}`} api={api} projectId={route.projectId} itemId={route.itemId} />;
   if (route.page === "session") return <ProjectSessionPage key={`${route.projectId}:${route.sessionId}`} api={api} projectId={route.projectId} sessionId={route.sessionId} />;
   if (route.page === "project") return <ProjectPage key={route.id} api={api} id={route.id} tab={route.tab} personId={me.id}
@@ -150,6 +157,18 @@ function Shell({ api, me, onSignOut }: { api: OrchestraApi; me: Me; onSignOut: (
   const registryRef = useRef<ShortcutEntry[]>([]);
   const [focusedWorkItem, setFocusedWorkItem] = useState<WorkItem | null>(null);
   const workItemShortcutRef = useRef<(action: WorkItemShortcut) => void>(() => {});
+  const [chatsVersion, setChatsVersion] = useState(0);
+  const [focusedChat, setFocusedChat] = useState<RegistryFocusedChat | null>(null);
+  const [chatListFocused, setChatListFocused] = useState(false);
+  const [currentChat, setCurrentChat] = useState<RegistryCurrentChat | null>(null);
+  const chatViewRef = useRef<ChatViewHandle | null>(null);
+  const [chatPreview, setChatPreview] = useState<{ key: string; text: string } | null>(null);
+  const chatPreviewRef = useRef<{ key: string; text: string } | null>(null);
+  chatPreviewRef.current = chatPreview;
+  const previewRequest = useRef(0);
+  const [pendingArchives, setPendingArchives] = useState<(RegistryChat & { committing?: boolean })[]>([]);
+  const [archiveError, setArchiveError] = useState<string | null>(null);
+  const archiveTimers = useRef(new Map<string, number>());
 
   const openNewChat = useCallback((projectId?: string) => {
     setComposerFocus((current) => ({ projectId: projectId ?? "", request: (current?.request ?? 0) + 1 }));
@@ -193,7 +212,103 @@ function Shell({ api, me, onSignOut }: { api: OrchestraApi; me: Me; onSignOut: (
     window.addEventListener("focus", reloadProjects);
     return () => window.removeEventListener("focus", reloadProjects);
   }, [reloadProjects]);
-  const sidebarData = useOrchestraSidebarData(api, projects, me.id);
+  const refreshChats = useCallback(() => setChatsVersion((version) => version + 1), []);
+  const sidebarData = useOrchestraSidebarData(api, projects, me.id, chatsVersion);
+  const hiddenChatKeys = useMemo(() => new Set(pendingArchives.map(chatRowKey)), [pendingArchives]);
+  useEffect(() => () => {
+    for (const timer of archiveTimers.current.values()) window.clearTimeout(timer);
+    archiveTimers.current.clear();
+  }, []);
+  const archiveChat = useCallback((chat: RegistryChat) => {
+    const key = chatRowKey(chat);
+    if (archiveTimers.current.has(key)) return;
+    const timer = window.setTimeout(() => {
+      archiveTimers.current.delete(key);
+      // Undo has passed: the row stays hidden while the archive call runs.
+      setPendingArchives((current) => current.map((candidate) => chatRowKey(candidate) === key ? { ...candidate, committing: true } : candidate));
+      void api.archiveLeadThread(chat.id).then(() => setArchiveError(null), (failure) => {
+        setArchiveError(`The chat “${chat.title}” was not archived: ${describe(failure)}`);
+      }).finally(() => {
+        setPendingArchives((current) => current.filter((candidate) => chatRowKey(candidate) !== key));
+        refreshChats();
+      });
+    }, ARCHIVE_UNDO_MS);
+    archiveTimers.current.set(key, timer);
+    setPendingArchives((current) => [...current.filter((candidate) => chatRowKey(candidate) !== key), chat]);
+    setChatPreview((current) => current?.key === key ? null : current);
+  }, [api, refreshChats]);
+  const undoArchive = useCallback((chat: RegistryChat) => {
+    const key = chatRowKey(chat);
+    const timer = archiveTimers.current.get(key);
+    if (timer !== undefined) window.clearTimeout(timer);
+    archiveTimers.current.delete(key);
+    setPendingArchives((current) => current.filter((candidate) => chatRowKey(candidate) !== key));
+  }, []);
+  const archiveFromView = useCallback((chat: RegistryChat) => {
+    archiveChat(chat);
+    go({ page: "home" });
+  }, [archiveChat]);
+  const onChatRowFocus = useCallback((thread: LeadThread, title: string) => {
+    setFocusedChat({ id: thread.id, projectId: thread.projectId, title, canArchive: thread.ownerUserId === me.id && thread.state !== "archived" });
+    setChatListFocused(true);
+  }, [me.id]);
+  const onChatRowBlur = useCallback((_thread: LeadThread, next: EventTarget | null) => {
+    setChatListFocused(false);
+    const element = next as { closest?: (selector: string) => Element | null } | null;
+    // Another row sets its own focus; the command menu keeps the focused chat so its actions stay listed.
+    if (element?.closest?.("[data-chat-row]") || element?.closest?.('[role="dialog"]')) return;
+    setFocusedChat(null);
+  }, []);
+  const onChatViewChange = useCallback((chat: RegistryCurrentChat | null, handle: ChatViewHandle | null) => {
+    setCurrentChat(chat);
+    chatViewRef.current = handle;
+  }, []);
+  const toggleChatPreview = useCallback((chat: RegistryChat) => {
+    const key = chatRowKey(chat);
+    const request = previewRequest.current + 1;
+    previewRequest.current = request;
+    if (chatPreviewRef.current?.key === key) {
+      setChatPreview(null);
+      return;
+    }
+    setChatPreview({ key, text: "Loading the last message…" });
+    void loadLastChatMessage((after) => api.leadTranscript(chat.id, after)).then(
+      (item) => { if (previewRequest.current === request) setChatPreview({ key, text: chatPreviewText(item) }); },
+      (failure) => { if (previewRequest.current === request) setChatPreview({ key, text: `The last message did not load: ${describe(failure)}` }); },
+    );
+  }, [api]);
+  const chatRows = useCallback((): HTMLElement[] => {
+    const active = document.activeElement;
+    const list = active instanceof Element ? active.closest("[data-chat-list]") : null;
+    return list ? [...list.querySelectorAll<HTMLElement>("[data-chat-row]")] : [];
+  }, []);
+  const focusChatRow = useCallback((direction: 1 | -1) => {
+    const rows = chatRows();
+    const keys = rows.map((row) => row.dataset.chatRow ?? "");
+    const active = document.activeElement instanceof HTMLElement ? document.activeElement.dataset.chatRow ?? null : null;
+    const next = moveListFocus(keys, active, direction);
+    if (next !== null) rows[keys.indexOf(next)]?.focus();
+  }, [chatRows]);
+  const runChatShortcut = useCallback((action: ChatShortcut, chat: RegistryChat) => {
+    if (action === "focus-next") focusChatRow(1);
+    else if (action === "focus-previous") focusChatRow(-1);
+    else if (action === "open") go({ page: "lead-thread", projectId: chat.projectId, threadId: chat.id });
+    else if (action === "preview") toggleChatPreview(chat);
+    else if (action === "archive") {
+      const key = chatRowKey(chat);
+      const rows = chatRows();
+      const keys = rows.map((row) => row.dataset.chatRow ?? "");
+      if (keys.includes(key)) {
+        // Keep the keyboard in the list: the focus moves to the next row before this one hides.
+        const rest = keys.filter((candidate) => candidate !== key);
+        const next = rest[Math.min(keys.indexOf(key), rest.length - 1)];
+        if (next) rows[keys.indexOf(next)]?.focus();
+      }
+      const viewing = route.page === "lead-thread" && route.projectId === chat.projectId && route.threadId === chat.id;
+      if (viewing) archiveFromView(chat);
+      else archiveChat(chat);
+    } else chatViewRef.current?.run(action);
+  }, [archiveChat, archiveFromView, chatRows, focusChatRow, route, toggleChatPreview]);
   const needsYouCount = useNeedsYouCount(api, me.id);
   const [commandWorkItems, setCommandWorkItems] = useState<WorkItem[]>([]);
   useEffect(() => {
@@ -248,6 +363,10 @@ function Shell({ api, me, onSignOut }: { api: OrchestraApi; me: Me; onSignOut: (
       go({ page: "project", id: route.projectId, tab: "work" });
       return;
     }
+    if (route.page === "lead-thread") {
+      chatViewRef.current?.escape();
+      return;
+    }
     workItemShortcutRef.current("close-peek");
   }, [commandMenuOpen, shortcutSheetOpen, drawerOpen, route]);
   const openProjectListing = useCallback(() => go({ page: "projects" }), []);
@@ -281,11 +400,12 @@ function Shell({ api, me, onSignOut }: { api: OrchestraApi; me: Me; onSignOut: (
     openProjectSettings: (projectId: string) => go({ page: "project", id: projectId, tab: "settings" }),
     openWorkItem: (projectId: string, itemId: string) => go({ page: "item", projectId, itemId }),
     workItemShortcut: (action: WorkItemShortcut) => workItemShortcutRef.current(action),
-  }), [openCommandMenu, openShortcuts, closeOverlays, openNewChat, openNewWorkItem, createProject, openProjectListing, focusFirstProject, toggleSidebar]);
+    chatShortcut: runChatShortcut,
+  }), [openCommandMenu, openShortcuts, closeOverlays, openNewChat, openNewWorkItem, createProject, openProjectListing, focusFirstProject, toggleSidebar, runChatShortcut]);
   const currentProject = currentProjectId ? projects?.find((project) => project.id === currentProjectId) : undefined;
   const registry = useMemo(() => createShortcutRegistry({
     projects: projects ?? [],
-    chats: sidebarData.orderedThreads.map((thread) => ({
+    chats: sidebarData.orderedThreads.filter((thread) => !hiddenChatKeys.has(chatRowKey(thread))).map((thread) => ({
       id: thread.id,
       projectId: thread.projectId,
       title: leadThreadDisplayTitle(thread.title, sidebarData.titleSummaries.get(thread.id) ?? null),
@@ -302,8 +422,11 @@ function Shell({ api, me, onSignOut }: { api: OrchestraApi; me: Me; onSignOut: (
     } : undefined,
     canWriteFocusedWorkItem: Boolean(currentProject && allows(currentProject.role, "write")),
     dispatchEnabled: api.dispatchEnabled,
+    focusedChat: focusedChat && !hiddenChatKeys.has(chatRowKey(focusedChat)) ? focusedChat : undefined,
+    chatListFocused,
+    currentChat: currentChat ?? undefined,
     actions,
-  }), [projects, sidebarData.orderedThreads, sidebarData.titleSummaries, commandWorkItems, currentProjectId, currentProject, focusedWorkItem, api.dispatchEnabled, actions]);
+  }), [projects, sidebarData.orderedThreads, sidebarData.titleSummaries, hiddenChatKeys, commandWorkItems, currentProjectId, currentProject, focusedWorkItem, api.dispatchEnabled, focusedChat, chatListFocused, currentChat, actions]);
   registryRef.current = registry;
   const context: RegistryContext = currentProjectId ? "project" : "global";
 
@@ -338,12 +461,14 @@ function Shell({ api, me, onSignOut }: { api: OrchestraApi; me: Me; onSignOut: (
     api, route, me, onSignOut, projects, projectsError, onNewChat: openNewChat,
     focusComposerRequest, onComposerFocusHandled, focusNewProjectRequest: focusProjectRequest,
     onNewProjectFocusHandled, focusWorkItemRequest, onWorkItemFocusHandled, onFocusedWorkItemChange,
+    onChatViewChange, onArchiveChat: archiveFromView, onChatsChanged: refreshChats,
   };
   const immersive = route.page === "home" || route.page === "new-chat" || route.page === "session" || route.page === "settings" || route.page === "lead-thread" || (route.page === "project" && route.tab === "chats");
   const closeMobile = useCallback(() => setDrawerOpen(false), []);
   const sidebar = <Sidebar api={api} me={me} route={route} projects={projects} chats={sidebarData} needsYouCount={needsYouCount}
     collapsed={sidebarCollapsed} currentProjectId={currentProjectId} firstProjectRef={firstProjectRef} closeButtonRef={drawerCloseButtonRef} onToggleCollapsed={toggleSidebar}
-    onNewChat={openNewChat} onOpenSettings={() => go({ page: "settings" })} onOpenShortcuts={openShortcuts} onSignOut={onSignOut} onCloseMobile={closeMobile} />;
+    onNewChat={openNewChat} onOpenSettings={() => go({ page: "settings" })} onOpenShortcuts={openShortcuts} onSignOut={onSignOut} onCloseMobile={closeMobile}
+    hiddenChatKeys={hiddenChatKeys} chatPreview={chatPreview} onChatRowFocus={onChatRowFocus} onChatRowBlur={onChatRowBlur} />;
 
   return (
     <SandUiProvider value={sessionUi}>
@@ -356,7 +481,8 @@ function Shell({ api, me, onSignOut }: { api: OrchestraApi; me: Me; onSignOut: (
             <aside className="absolute inset-y-0 left-0 w-[min(20rem,85vw)] border-r border-border bg-background pt-safe pb-safe shadow-xl">
               <Sidebar api={api} me={me} route={route} projects={projects} chats={sidebarData} needsYouCount={needsYouCount}
                 collapsed={false} currentProjectId={currentProjectId} firstProjectRef={firstProjectRef} closeButtonRef={drawerCloseButtonRef} onToggleCollapsed={toggleSidebar}
-                onNewChat={openNewChat} onOpenSettings={() => go({ page: "settings" })} onOpenShortcuts={openShortcuts} onSignOut={onSignOut} onCloseMobile={closeMobile} />
+                onNewChat={openNewChat} onOpenSettings={() => go({ page: "settings" })} onOpenShortcuts={openShortcuts} onSignOut={onSignOut} onCloseMobile={closeMobile}
+    hiddenChatKeys={hiddenChatKeys} chatPreview={chatPreview} onChatRowFocus={onChatRowFocus} onChatRowBlur={onChatRowBlur} />
             </aside>
           </div>}
           <div className="flex min-h-0 min-w-0 flex-1 flex-col">
@@ -375,6 +501,16 @@ function Shell({ api, me, onSignOut }: { api: OrchestraApi; me: Me; onSignOut: (
             </main>
           </div>
         </div>
+        {(pendingArchives.some((chat) => !chat.committing) || archiveError) && <div className="pointer-events-none fixed inset-x-0 bottom-4 z-[65] flex flex-col items-center gap-2 px-3">
+          {pendingArchives.filter((chat) => !chat.committing).map((chat) => <div key={chatRowKey(chat)} role="status" className="pointer-events-auto flex max-w-md items-center gap-3 rounded-lg border border-border bg-card px-3 py-2 text-sm shadow-lg">
+            <span className="min-w-0 flex-1 truncate">Archived “{chat.title}”</span>
+            <Button size="sm" variant="outline" onClick={() => undoArchive(chat)}>Undo</Button>
+          </div>)}
+          {archiveError && <div role="alert" className="pointer-events-auto flex max-w-md items-center gap-3 rounded-lg border border-danger/40 bg-card px-3 py-2 text-sm text-danger shadow-lg">
+            <span className="min-w-0 flex-1">{archiveError}</span>
+            <Button size="sm" variant="ghost" onClick={() => setArchiveError(null)}>Dismiss</Button>
+          </div>}
+        </div>}
         <CommandMenu open={commandMenuOpen} entries={registry} context={context} onClose={() => setCommandMenuOpen(false)} />
         <ShortcutSheet open={shortcutSheetOpen} entries={registry} context={context} onClose={() => setShortcutSheetOpen(false)} />
       </div>

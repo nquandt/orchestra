@@ -63,6 +63,18 @@ test("lead threads needing you come first, then sort by most recent activity", (
   ]);
 });
 
+test("a chat with an open request stays first until it is answered", () => {
+  const asks = thread("asks", "2026-01-01T00:00:00.000Z", { openRequests: [{ requestId: "r1", kind: "question", createdAt: "2026-01-01T00:00:00.000Z" }] as LeadThread["openRequests"] });
+  const childAsks = thread("child-asks", "2026-01-02T00:00:00.000Z", {
+    children: [{ ...child("child-asks", "running", "2026-01-02T00:00:00.000Z"), openRequests: [{ requestId: "r2", kind: "question", createdAt: "2026-01-02T00:00:00.000Z" }] as LeadThread["openRequests"] }],
+  });
+  const proposed = thread("proposed", "2026-01-05T00:00:00.000Z", { children: [child("proposed", "proposed", "2026-01-05T00:00:00.000Z")] });
+  const newest = thread("newest", "2026-01-06T00:00:00.000Z");
+  expect(orderLeadThreads([newest, proposed, asks, childAsks]).map(({ id }) => id)).toEqual(["child-asks", "asks", "proposed", "newest"]);
+  const answered = { ...asks, openRequests: [] };
+  expect(orderLeadThreads([newest, answered]).map(({ id }) => id)).toEqual(["newest", "asks"]);
+});
+
 test("a failed child gives its lead thread the Failed status", () => {
   const failed = thread("failed-thread", "2026-01-01T00:00:00.000Z", {
     children: [child("failed-thread", "failed", "2026-01-01T00:00:00.000Z")],

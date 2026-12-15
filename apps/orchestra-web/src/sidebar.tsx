@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState, type RefObject } from "react";
-import { allows, type Me, type NeedsYouCard, type Project, type WorkItem } from "@orchestra/orchestra-contract";
+import { allows, type LeadThread, type Me, type NeedsYouCard, type Project, type WorkItem } from "@orchestra/orchestra-contract";
 import { ChevronDown, Command, FolderKanban, Inbox, LogOut, MessageSquare, Monitor, Moon, PanelLeftClose, PanelLeftOpen, Plus, Settings, Sun, X } from "lucide-react";
 
 import { OrchestraMark } from "@orchestra/ui-session/components/brand.tsx";
 import { setTheme, useTheme, type ThemeChoice } from "@orchestra/ui-session/lib/theme.ts";
 import { OrchestraLeadThreadEntry, type OrchestraSidebarData } from "./session-list.tsx";
+import { chatRowKey } from "./chat-view-model.ts";
 import { needsYouCardKey, needsYouItemIsTerminal, needsYouItemKey } from "./needs-you-model.ts";
 import type { OrchestraApi } from "./api.ts";
 import type { Route } from "./route.ts";
@@ -83,6 +84,10 @@ export function Sidebar({
   onOpenShortcuts,
   onSignOut,
   onCloseMobile,
+  hiddenChatKeys,
+  chatPreview,
+  onChatRowFocus,
+  onChatRowBlur,
 }: {
   api: OrchestraApi;
   me: Me;
@@ -100,6 +105,12 @@ export function Sidebar({
   onOpenShortcuts: () => void;
   onSignOut: () => void;
   onCloseMobile: () => void;
+  /** Chats whose archive waits for its undo time: the list hides them. */
+  hiddenChatKeys: ReadonlySet<string>;
+  /** The last message of one chat row, shown after Space. */
+  chatPreview: { key: string; text: string } | null;
+  onChatRowFocus: (thread: LeadThread, title: string) => void;
+  onChatRowBlur: (thread: LeadThread, next: EventTarget | null) => void;
 }) {
   const accountName = me.login ?? "Account";
   const activeProjects = projects?.filter((project) => project.state === "active")
@@ -107,6 +118,12 @@ export function Sidebar({
   const writableProjects = activeProjects.filter((project) => allows(project.role, "write"));
   const currentProject = currentProjectId ? activeProjects.find((project) => project.id === currentProjectId) : undefined;
   const chatProjectNames = new Map(activeProjects.map((project) => [project.id, project.kind === "workspace" ? "Workspace" : project.name]));
+  const ownThreads = chats.orderedThreads.filter((thread) => !hiddenChatKeys.has(chatRowKey(thread)));
+  const rowProps = (thread: LeadThread) => ({
+    preview: chatPreview?.key === chatRowKey(thread) ? chatPreview.text : null,
+    onRowFocus: onChatRowFocus,
+    onRowBlur: onChatRowBlur,
+  });
 
   return (
     <div className="flex h-full min-h-0 flex-col bg-background">
@@ -122,7 +139,7 @@ export function Sidebar({
         <button ref={closeButtonRef} type="button" aria-label="Close sidebar" onClick={onCloseMobile} className="ml-auto rounded-md p-1.5 text-muted-foreground hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring md:hidden"><X className="size-4" /></button>
       </header>
 
-      <div className="scrollbar-thin min-h-0 flex-1 space-y-4 overflow-y-auto p-2">
+      <div data-chat-list className="scrollbar-thin min-h-0 flex-1 space-y-4 overflow-y-auto p-2">
         <div className="space-y-1">
           <button type="button" disabled={writableProjects.length === 0} onClick={() => { onNewChat(writableProjects.length === 1 ? writableProjects[0]!.id : undefined); onCloseMobile(); }} title="New chat (n)"
             className={`flex min-h-10 w-full items-center gap-3 rounded-md bg-primary px-3 text-left text-sm font-medium text-primary-foreground hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${collapsed ? "justify-center px-1" : ""}`}>
@@ -142,9 +159,9 @@ export function Sidebar({
           </a>
           {chats.loadError && <p role="status" className={`px-2 py-2 text-xs text-danger ${collapsed ? "sr-only" : ""}`}>{chats.loadError}</p>}
           {!projects && <p className={`px-2 py-2 text-xs text-muted-foreground ${collapsed ? "sr-only" : ""}`}>Loading projects…</p>}
-          {projects && chats.orderedThreads.length === 0 && chats.sharedThreadsByProject.size === 0 && !chats.loadError && <p className={`px-2 py-2 text-xs text-muted-foreground ${collapsed ? "sr-only" : ""}`}>{chats.loaded ? "No chats yet." : "Loading chats…"}</p>}
+          {projects && ownThreads.length === 0 && chats.sharedThreadsByProject.size === 0 && !chats.loadError && <p className={`px-2 py-2 text-xs text-muted-foreground ${collapsed ? "sr-only" : ""}`}>{chats.loaded ? "No chats yet." : "Loading chats…"}</p>}
           <ul className="space-y-0.5">
-            {chats.orderedThreads.map((thread) => <OrchestraLeadThreadEntry key={`${thread.projectId}:${thread.id}`} thread={thread}
+            {ownThreads.map((thread) => <OrchestraLeadThreadEntry {...rowProps(thread)} key={`${thread.projectId}:${thread.id}`} thread={thread}
               projectName={chatProjectNames.get(thread.projectId) ?? thread.projectId}
               active={route.page === "lead-thread" && route.projectId === thread.projectId && route.threadId === thread.id}
               unavailableSessionIds={chats.unavailableSessionIds}
@@ -164,7 +181,7 @@ export function Sidebar({
                 <MessageSquare className="size-4 shrink-0" />{!collapsed && <span>Shared in {label}</span>}
               </div>
               <ul className="space-y-0.5">
-                {threads.map((thread) => <OrchestraLeadThreadEntry key={`${thread.projectId}:${thread.id}`} thread={thread}
+                {threads.map((thread) => <OrchestraLeadThreadEntry {...rowProps(thread)} key={`${thread.projectId}:${thread.id}`} thread={thread}
                   projectName={label}
                   active={route.page === "lead-thread" && route.projectId === thread.projectId && route.threadId === thread.id}
                   unavailableSessionIds={chats.unavailableSessionIds}

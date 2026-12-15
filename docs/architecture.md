@@ -57,6 +57,7 @@ All bodies are JSON and are checked with the schemas of `@orchestra/orchestra-co
 | `GET /v1/projects/{id}/repos/available` | owner | List the caller's Git-host repositories from Sand without persisting the list; each has `key`, `private`, `pushedAt`, and whether it is already bound. Requires a configured Sand connection (503 `unavailable`). |
 | `POST /v1/projects/{id}/repos` | owner | `{ repo, baseBranch? }`: normalize and add a repository; 201. |
 | `DELETE /v1/projects/{id}/repos/{key...}` | owner | Remove a canonical repository key (percent-encode the key as one path value); 204. |
+| `PATCH /v1/lead/threads/{id}` | lead owner with project write access | `{ title }`: rename a chat (1 to 200 characters after trimming). |
 | `PUT /v1/lead/threads/{id}/visibility` | lead owner with project write access | `{ visibility: "private" | "project" }`; workspace chats remain private. Other members can read only project-shared threads. |
 
 ## Workspaces

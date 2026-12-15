@@ -7,12 +7,14 @@ import { Button } from "./ui/button.tsx";
 import { ModelSelect } from "./model-select.tsx";
 import { ApprovalModeSelect } from "./approval-mode-select.tsx";
 
-export function Composer({ session, queue, usage, models, above, onSend, onCancelQueued, onModel, onApprovalMode }: {
+export function Composer({ session, queue, usage, models, above, fixedHeight = false, onSend, onCancelQueued, onModel, onApprovalMode }: {
   session: SessionSummary; queue: QueuedPrompt[]; usage: Usage;
   /** The models that the account can use. Empty: the select shows the models that the harness reported. */
   models: ModelChoice[];
   /** A panel above the queue (the failure panel). */
   above?: React.ReactNode;
+  /** The prompt box keeps three lines of height and scrolls; it does not grow with the text. */
+  fixedHeight?: boolean;
   onSend: (text: string, intent: "queue" | "steer") => void;
   onCancelQueued: (id: string) => void;
   /** Select a model: the answer is "pending", and the config of the session tells the result. */
@@ -53,10 +55,10 @@ export function Composer({ session, queue, usage, models, above, onSend, onCance
 
   useLayoutEffect(() => {
     const el = ref.current;
-    if (!el) return;
+    if (!el || fixedHeight) return;
     el.style.height = "auto";
     el.style.height = Math.min(el.scrollHeight, 200) + "px";
-  }, [text]);
+  }, [text, fixedHeight]);
 
   const send = () => {
     const t = text.trim();
@@ -84,9 +86,9 @@ export function Composer({ session, queue, usage, models, above, onSend, onCance
           </div>
         )}
         <form className="rounded-xl border border-input bg-card focus-within:border-ring" onSubmit={(e) => { e.preventDefault(); send(); }}>
-          <textarea ref={ref} value={text} rows={1} onChange={(e) => setText(e.target.value)} placeholder={placeholder} aria-label="Prompt"
+          <textarea ref={ref} value={text} rows={fixedHeight ? 3 : 1} onChange={(e) => setText(e.target.value)} placeholder={placeholder} aria-label="Prompt"
             onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey && !("ontouchstart" in window)) { e.preventDefault(); send(); } }}
-            className="block max-h-[200px] w-full resize-none bg-transparent px-3 pt-2.5 pb-1 text-[14px] leading-5 placeholder:text-muted-foreground focus:outline-none" />
+            className={cn("block w-full resize-none bg-transparent", fixedHeight ? "h-[4.25rem] overflow-y-auto" : "max-h-[200px]", "px-3 pt-2.5 pb-1 text-[14px] leading-5 placeholder:text-muted-foreground focus:outline-none")} />
           <div className="flex flex-wrap items-center gap-1 px-1.5 pb-1.5">
             {caps.has("prompt.image") && <Button variant="ghost" size="iconSm" className="min-h-10 min-w-10" aria-label="Add an image" title="Add an image (mock)"><ImagePlus /></Button>}
             {caps.has("session.configure") && choices.length > 0 && (

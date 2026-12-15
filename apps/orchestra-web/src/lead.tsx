@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { allows, type Project } from "@orchestra/orchestra-contract";
-import { ArrowLeft } from "lucide-react";
-import type { ModelChoice, SessionSnapshot, SessionSummary } from "@orchestra/client-core/types.ts";
+import { ArrowLeft, MoreHorizontal, X } from "lucide-react";
+import type { ModelChoice, SessionSnapshot } from "@orchestra/client-core/types.ts";
 import { EmptyState, ErrorState, LoadingState } from "@orchestra/ui-session/components/app-state.tsx";
 import { Button } from "@orchestra/ui-session/components/ui/button.tsx";
 import { ModelSelect } from "@orchestra/ui-session/components/model-select.tsx";
@@ -10,20 +10,10 @@ import { SessionConversation, useSessionStore, type SessionChatApi } from "@orch
 import { describe, type OrchestraApi } from "./api.ts";
 import type { Lead, LeadDelegation, LeadSettingsBody, LeadThread, LeadTranscriptItem } from "@orchestra/orchestra-contract";
 import { leadThreadTitleFromGoal } from "./session-list-model.ts";
-import { go } from "./route.ts";
-import { shouldHandleShortcutInTarget } from "./shortcut-registry.ts";
+import type { RegistryChat, RegistryCurrentChat } from "./shortcut-registry.ts";
+import { chatHeaderState, delegationStepState, ESCAPE_STOP_WINDOW_MS, leadCanStop, pressEscape, renamedTitle, STATE_DOT, type LeadSessionState, type StateLabel } from "./chat-view-model.ts";
 import { requestKindText } from "./requests.tsx";
 import { PullRequestList } from "./submission.tsx";
-
-function threadStatus(thread: LeadThread, session?: SessionSummary): "needs you" | "running" | "failed" | "ended" {
-  if (thread.state === "archived" || session?.status === "archived") return "ended";
-  if (session?.status === "failed") return "failed";
-  if (session && session.attention !== "none") return "needs you";
-  if (thread.children.some((child) => child.state === "proposed")) return "needs you";
-  if (waitingForAnswer(thread)) return "needs you";
-  if (thread.children.some((child) => child.state === "failed")) return "failed";
-  return "running";
-}
 
 /** The lead or one of its running children waits for an answer in Sand (Sand 0.33.0 or later). */
 function waitingForAnswer(thread: LeadThread): boolean {
@@ -252,70 +242,48 @@ function safeResultUrl(summary: string | null): string | null {
   }
 }
 
-function DelegationCard({
-  child,
-  projectId,
-  autoStart,
-  busy,
-  onApprove,
-  onReject,
-  onStop,
-}: {
-  child: LeadDelegation;
-  projectId: string;
-  autoStart: boolean;
-  busy: boolean;
-  onApprove: () => void;
-  onReject: () => void;
-  onStop: () => void;
-}) {
-  const terminal = child.state === "ended" || child.state === "failed" || child.state === "rejected" || child.state === "cancelled";
-  const link = safeResultUrl(child.resultSummary);
-  const content = (
-    <article className="min-w-0 rounded-md border bg-background p-2">
-      <div className="flex min-w-0 flex-wrap items-center gap-2">
-        <span className="min-w-0 flex-1 break-words text-xs font-medium">{child.title}</span>
-        <span className="shrink-0 rounded-full bg-muted px-2 py-1 text-[10px] text-muted-foreground">{child.state}</span>
-      </div>
-      <div className="mt-2 flex flex-wrap items-center gap-2">
-        {!autoStart && child.state === "proposed" && <>
-          <Button size="sm" className="min-h-10" disabled={busy} onClick={onApprove}>Approve</Button>
-          <Button size="sm" className="min-h-10" disabled={busy} onClick={onReject}>Reject</Button>
-        </>}
-        {child.state === "running" && <Button size="sm" variant="danger" className="min-h-10" disabled={busy} onClick={onStop}>Stop</Button>}
-        {child.childSessionId && <a className="inline-flex min-h-10 items-center rounded-md px-2 text-xs underline underline-offset-2" href={`#/projects/${encodeURIComponent(projectId)}/sessions/${encodeURIComponent(child.childSessionId)}`}>Open session</a>}
-        {link && <a className="inline-flex min-h-10 items-center rounded-md px-2 text-xs underline underline-offset-2" href={link} target="_blank" rel="noreferrer">Open result link</a>}
-      </div>
-      {child.openRequests.length > 0 && <p role="status" className="mt-2 text-xs font-medium">Waiting for your answer: the child asks {requestKindText(child.openRequests[0]!.kind)}. Open the session to answer.</p>}
-      {child.resultSummary && <p className="mt-2 line-clamp-2 break-words text-xs text-muted-foreground">{child.resultSummary}</p>}
-      {(child.pullRequests ?? []).length > 0 && <div className="mt-2 text-xs text-muted-foreground"><PullRequestList pullRequests={child.pullRequests} /></div>}
-    </article>
+export function StateDot({ state, className = "" }: { state: StateLabel; className?: string }) {
+  return (
+    <span className={`inline-flex shrink-0 items-center gap-1.5 ${className}`}>
+      <span aria-hidden="true" className={`size-2 shrink-0 rounded-full ${STATE_DOT[state.tone]}`} />
+      <span>{state.word}</span>
+    </span>
   );
-  return terminal
-    ? <details className="min-w-0"><summary className="min-h-10 cursor-pointer break-words py-2 text-xs">{child.title} · {child.state}</summary>{content}</details>
-    : content;
 }
 
-export function LeadDelegations({ thread, projectId, autoStart, busyId, onAction }: {
+type DelegationAction = "approve" | "reject" | "stop";
+
+/** Each child session is one step: its state dot and word and its title. A click opens it in the peek panel. */
+export function DelegationSteps({ thread, autoStart, canAct, busy, selectedId, onSelect, onAction }: {
   thread: LeadThread;
-  projectId: string;
   autoStart: boolean;
-  busyId: string | null;
-  onAction: (id: string, action: "approve" | "reject" | "stop") => void;
+  canAct: boolean;
+  busy: boolean;
+  selectedId: string | null;
+  onSelect: (id: string) => void;
+  onAction: (id: string, action: DelegationAction) => void;
 }) {
+  if (thread.children.length === 0) return null;
   return (
-    <section aria-label="Child sessions" className="shrink-0 border-b border-border bg-background px-2 py-2 sm:px-4">
-      <div className="mx-auto flex max-w-[820px] min-w-0 flex-col gap-2">
-        <h2 className="text-xs font-semibold">Children · {thread.children.length}</h2>
-        {thread.children.length === 0 ? <p className="text-xs text-muted-foreground">No child sessions yet.</p> : (
-          <ul className="flex min-w-0 flex-col gap-2">
-            {thread.children.map((child) => <li key={child.id} className="min-w-0">
-              <DelegationCard child={child} projectId={projectId} autoStart={autoStart} busy={busyId !== null}
-                onApprove={() => onAction(child.id, "approve")} onReject={() => onAction(child.id, "reject")} onStop={() => onAction(child.id, "stop")} />
-            </li>)}
-          </ul>
-        )}
-      </div>
+    <section aria-label="Child sessions" className="scrollbar-thin max-h-48 shrink-0 overflow-y-auto border-b border-border bg-background px-2 py-1.5 sm:px-4">
+      <ol className="mx-auto flex max-w-[820px] min-w-0 flex-col">
+        {thread.children.map((child) => {
+          const state = delegationStepState(child);
+          return (
+            <li key={child.id} className="flex min-w-0 items-center gap-1">
+              <button type="button" onClick={() => onSelect(child.id)} aria-pressed={selectedId === child.id}
+                className={`flex min-h-9 min-w-0 flex-1 items-center gap-2 rounded-md px-2 text-left text-xs hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${selectedId === child.id ? "bg-accent" : ""}`}>
+                <StateDot state={state} className="w-32 text-muted-foreground" />
+                <span className="min-w-0 flex-1 truncate font-medium">{child.title}</span>
+              </button>
+              {canAct && !autoStart && child.state === "proposed" && <>
+                <Button size="sm" className="min-h-9" disabled={busy} onClick={() => onAction(child.id, "approve")}>Approve</Button>
+                <Button size="sm" variant="ghost" className="min-h-9" disabled={busy} onClick={() => onAction(child.id, "reject")}>Reject</Button>
+              </>}
+            </li>
+          );
+        })}
+      </ol>
     </section>
   );
 }
@@ -323,23 +291,30 @@ export function LeadDelegations({ thread, projectId, autoStart, busyId, onAction
 export function LeadReadOnlyTranscript({ items, speaker = "Lead" }: { items: LeadTranscriptItem[]; speaker?: string }) {
   if (items.length === 0) return <EmptyState>No transcript messages yet.</EmptyState>;
   return (
-    <ol aria-label="Read-only transcript" className="flex min-w-0 flex-col gap-3">
-      {items.map((item) => (
-        <li key={item.id} className="min-w-0 rounded-md border bg-background p-3">
-          <div className="flex items-center justify-between gap-2 text-[11px] text-muted-foreground">
-            <span className="font-medium">{item.kind === "assistant" ? speaker : item.kind === "user" ? "User" : item.toolName ?? "Tool"}</span>
-            <time dateTime={String(item.seq)}>#{item.seq}</time>
-          </div>
-          {item.kind === "tool"
-            ? <p className="mt-1 break-words text-sm">{item.summary ?? "Tool activity"}</p>
-            : item.text && <p className="mt-1 whitespace-pre-wrap break-words text-sm">{item.text}</p>}
-        </li>
-      ))}
+    <ol aria-label="Read-only transcript" className="flex min-w-0 flex-col gap-2">
+      {items.map((item) => item.kind === "tool"
+        ? <li key={item.id} className="min-w-0 truncate px-1 text-xs text-muted-foreground">{item.toolName ?? "Tool"} · {item.summary ?? "Tool activity"}</li>
+        : (
+          <li key={item.id} className={`min-w-0 rounded-md p-2.5 ${item.kind === "user" ? "self-end bg-user" : "border bg-background"}`}>
+            <div className="text-[11px] font-medium text-muted-foreground">{item.kind === "assistant" ? speaker : "User"}</div>
+            {item.text && <p className="mt-1 whitespace-pre-wrap break-words text-sm">{item.text}</p>}
+          </li>
+        ))}
     </ol>
   );
 }
 
-function ReadOnlyDelegationCard({ api, child }: { api: OrchestraApi; child: LeadDelegation }) {
+/** The peek panel of one child session: state, actions, result, pull requests and its transcript. */
+export function DelegationPeek({ api, child, projectId, canAct, autoStart, busy, onAction, onClose }: {
+  api: OrchestraApi;
+  child: LeadDelegation;
+  projectId: string;
+  canAct: boolean;
+  autoStart: boolean;
+  busy: boolean;
+  onAction: (id: string, action: DelegationAction) => void;
+  onClose: () => void;
+}) {
   const [items, setItems] = useState<LeadTranscriptItem[]>([]);
   const [cursor, setCursor] = useState<number | null>(null);
   const [loading, setLoading] = useState(false);
@@ -357,52 +332,141 @@ function ReadOnlyDelegationCard({ api, child }: { api: OrchestraApi; child: Lead
       setLoading(false);
     }
   }, [api, child.id]);
-  const [loaded, setLoaded] = useState(false);
+  useEffect(() => { if (child.childSessionId) void load(); }, [child.childSessionId, load]);
   const link = safeResultUrl(child.resultSummary);
+  const state = delegationStepState(child);
   return (
-    <details className="min-w-0" onToggle={(event) => {
-      if (event.currentTarget.open && !loaded && !loading) { setLoaded(true); void load(); }
-    }}>
-      <summary className="min-h-10 cursor-pointer break-words py-2 text-xs">{child.title} · {child.state}</summary>
-      <div className="flex min-w-0 flex-col gap-2 rounded-md border p-2">
-        <h3 className="text-[11px] font-semibold">Child session transcript</h3>
+    <aside aria-label="Child session" className="absolute inset-0 z-20 flex min-h-0 flex-col border-l border-border bg-background shadow-xl lg:static lg:w-[26rem] lg:shrink-0 lg:shadow-none">
+      <header className="flex min-h-12 shrink-0 items-center gap-2 border-b border-border px-3">
+        <div className="min-w-0 flex-1">
+          <h2 className="truncate text-sm font-semibold">{child.title}</h2>
+          <StateDot state={state} className="text-[11px] text-muted-foreground" />
+        </div>
+        <button type="button" onClick={onClose} aria-label="Close child session" title="Close (Esc)" className="rounded-md p-2 text-muted-foreground hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"><X className="size-4" /></button>
+      </header>
+      <div className="scrollbar-thin flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-3">
+        {canAct && <div className="flex flex-wrap items-center gap-2">
+          {!autoStart && child.state === "proposed" && <>
+            <Button size="sm" className="min-h-10" disabled={busy} onClick={() => onAction(child.id, "approve")}>Approve</Button>
+            <Button size="sm" className="min-h-10" disabled={busy} onClick={() => onAction(child.id, "reject")}>Reject</Button>
+          </>}
+          {child.state === "running" && <Button size="sm" variant="danger" className="min-h-10" disabled={busy} onClick={() => onAction(child.id, "stop")}>Stop</Button>}
+          {child.childSessionId && <a className="inline-flex min-h-10 items-center rounded-md px-2 text-xs underline underline-offset-2" href={`#/projects/${encodeURIComponent(projectId)}/sessions/${encodeURIComponent(child.childSessionId)}`}>Open session</a>}
+        </div>}
+        {child.openRequests.length > 0 && <p role="status" className="rounded-md border border-amber-500/40 bg-amber-500/10 p-2 text-xs font-medium">The child asks {requestKindText(child.openRequests[0]!.kind)}.{canAct ? " Open the session to answer." : ""}</p>}
         {child.resultSummary && <p className="break-words text-xs text-muted-foreground">{child.resultSummary}</p>}
-        {link && <a className="inline-flex min-h-10 items-center text-xs underline underline-offset-2" href={link} target="_blank" rel="noreferrer">Open result link</a>}
-        {error && <ErrorState>{error}</ErrorState>}
-        {loading && <LoadingState label="Loading child transcript…" />}
-        <LeadReadOnlyTranscript items={items} speaker="Child" />
-        {loaded && <Button className="min-h-10 self-start" disabled={loading} onClick={() => void load(cursor ?? undefined)}>Refresh child transcript</Button>}
+        {link && <a className="inline-flex min-h-10 items-center self-start text-xs underline underline-offset-2" href={link} target="_blank" rel="noreferrer">Open result link</a>}
+        {(child.pullRequests ?? []).length > 0 && <div className="text-xs text-muted-foreground"><PullRequestList pullRequests={child.pullRequests} /></div>}
+        <section aria-label="Child session transcript" className="flex min-w-0 flex-col gap-2">
+          <h3 className="text-[11px] font-semibold">Transcript</h3>
+          {error && <ErrorState>{error}</ErrorState>}
+          {loading && items.length === 0 && <LoadingState label="Loading the child transcript…" />}
+          {child.childSessionId ? <LeadReadOnlyTranscript items={items} speaker="Child" /> : <p className="text-xs text-muted-foreground">The child session has not started.</p>}
+          {child.childSessionId && <Button className="min-h-10 self-start" disabled={loading} onClick={() => void load(cursor ?? undefined)}>Load newer messages</Button>}
+        </section>
       </div>
-    </details>
+    </aside>
   );
 }
 
-export function LeadReadOnlyContent({ api, thread, items, loading, error }: {
-  api: OrchestraApi;
+export function LeadReadOnlyContent({ thread, items, loading, error, selectedChildId, onSelectChild }: {
   thread: LeadThread;
   items: LeadTranscriptItem[];
   loading: boolean;
   error: string | null;
+  selectedChildId?: string | null;
+  onSelectChild?: (id: string) => void;
 }) {
   return (
-    <div className="mx-auto flex w-full max-w-[820px] min-w-0 flex-col gap-4 p-3 sm:px-4">
-      <p className="rounded-md border bg-muted/40 p-3 text-sm">Read-only: this lead uses {thread.ownerName}’s inference.</p>
-      {waitingForAnswer(thread) && <p role="status" className="rounded-md border p-3 text-sm">Waiting for an answer from {thread.ownerName} in Sand.</p>}
-      <section aria-label="Lead transcript" className="flex min-w-0 flex-col gap-2">
-        <h2 className="text-xs font-semibold">Lead transcript</h2>
-        {error && <ErrorState>{error}</ErrorState>}
-        {loading && items.length === 0 && <LoadingState label="Loading transcript…" />}
-        <LeadReadOnlyTranscript items={items} />
-      </section>
-      <section aria-label="Child sessions" className="flex min-w-0 flex-col gap-2">
-        <h2 className="text-xs font-semibold">Children · {thread.children.length}</h2>
-        {thread.children.length === 0 ? <p className="text-xs text-muted-foreground">No child sessions.</p> : (
-          <ul className="flex min-w-0 flex-col gap-1 divide-y rounded-md border px-3">
-            {thread.children.map((child) => <li key={child.id} className="min-w-0"><ReadOnlyDelegationCard api={api} child={child} /></li>)}
-          </ul>
-        )}
-      </section>
+    <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+      <DelegationSteps thread={thread} autoStart canAct={false} busy={false} selectedId={selectedChildId ?? null}
+        onSelect={(id) => onSelectChild?.(id)} onAction={() => {}} />
+      <div className="scrollbar-thin min-h-0 flex-1 overflow-y-auto overscroll-contain">
+        <div className="mx-auto flex w-full max-w-[820px] min-w-0 flex-col gap-4 p-3 sm:px-4">
+          <p className="rounded-md border bg-muted/40 p-3 text-sm">Read-only: this lead uses {thread.ownerName}’s inference.</p>
+          {waitingForAnswer(thread) && <p role="status" className="rounded-md border p-3 text-sm">Waiting for an answer from {thread.ownerName} in Sand.</p>}
+          <section aria-label="Lead transcript" className="flex min-w-0 flex-col gap-2">
+            {error && <ErrorState>{error}</ErrorState>}
+            {loading && items.length === 0 && <LoadingState label="Loading transcript…" />}
+            <LeadReadOnlyTranscript items={items} />
+          </section>
+        </div>
+      </div>
     </div>
+  );
+}
+
+/** What the chat view gives the shell: the current chat for the command menu, and its actions. */
+export interface ChatViewHandle {
+  run: (action: "stop" | "rename" | "toggle-visibility") => void;
+  /** Esc: close the peek panel, else the first press arms and the second stops the lead. */
+  escape: () => void;
+}
+
+interface MenuItem { label: string; onSelect: () => void; disabled?: boolean; danger?: boolean; hint?: string }
+
+function ChatMenu({ items }: { items: MenuItem[] }) {
+  const [open, setOpen] = useState(false);
+  const wrapper = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const onPointerDown = (event: PointerEvent) => {
+      if (!wrapper.current?.contains(event.target as Node)) setOpen(false);
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      event.stopPropagation();
+      setOpen(false);
+    };
+    document.addEventListener("pointerdown", onPointerDown);
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown);
+      window.removeEventListener("keydown", onKeyDown, true);
+    };
+  }, [open]);
+  if (items.length === 0) return null;
+  return (
+    <div ref={wrapper} className="relative">
+      <Button variant="ghost" className="min-h-10 min-w-10" aria-haspopup="menu" aria-expanded={open} aria-label="Chat actions" title="Chat actions" onClick={() => setOpen((value) => !value)}>
+        <MoreHorizontal />
+      </Button>
+      {open && <div role="menu" aria-label="Chat actions" className="absolute right-0 top-full z-30 mt-1 w-56 rounded-lg border border-border bg-card p-1.5 shadow-xl">
+        {items.map((item) => (
+          <button key={item.label} type="button" role="menuitem" disabled={item.disabled} onClick={() => { setOpen(false); item.onSelect(); }}
+            className={`flex min-h-10 w-full items-center gap-3 rounded-md px-2.5 text-left text-sm hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50 ${item.danger ? "text-danger" : ""}`}>
+            <span className="flex-1">{item.label}</span>
+            {item.hint && <kbd className="text-[11px] text-muted-foreground">{item.hint}</kbd>}
+          </button>
+        ))}
+      </div>}
+    </div>
+  );
+}
+
+function ChatTitle({ title, canRename, renaming, onStartRename, onRename, onCancel }: {
+  title: string;
+  canRename: boolean;
+  renaming: boolean;
+  onStartRename: () => void;
+  onRename: (draft: string) => void;
+  onCancel: () => void;
+}) {
+  const [draft, setDraft] = useState(title);
+  useEffect(() => { if (renaming) setDraft(title); }, [renaming, title]);
+  if (renaming) return (
+    <input autoFocus aria-label="Chat title" value={draft} maxLength={200} onChange={(event) => setDraft(event.target.value)}
+      onFocus={(event) => event.currentTarget.select()}
+      onBlur={() => onRename(draft)}
+      onKeyDown={(event) => {
+        if (event.key === "Enter") { event.preventDefault(); onRename(draft); }
+        else if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); onCancel(); }
+      }}
+      className="h-7 w-full max-w-xl rounded-md border border-input bg-background px-2 text-sm font-semibold outline-none focus-visible:ring-2 focus-visible:ring-ring" />
+  );
+  if (!canRename) return <span className="truncate">{title}</span>;
+  return (
+    <button type="button" onClick={onStartRename} title="Rename chat" className="max-w-full truncate rounded px-1 -mx-1 text-left hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">{title}</button>
   );
 }
 
@@ -413,7 +477,14 @@ interface ThreadData {
   currentUserId: string;
 }
 
-export function LeadThreadPage({ api, projectId, threadId }: { api: OrchestraApi; projectId: string; threadId: string }) {
+export function LeadThreadPage({ api, projectId, threadId, onChatViewChange, onArchiveChat, onChatsChanged }: {
+  api: OrchestraApi;
+  projectId: string;
+  threadId: string;
+  onChatViewChange?: (chat: RegistryCurrentChat | null, handle: ChatViewHandle | null) => void;
+  onArchiveChat?: (chat: RegistryChat) => void;
+  onChatsChanged?: () => void;
+}) {
   const [data, setData] = useState<ThreadData | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -427,6 +498,11 @@ export function LeadThreadPage({ api, projectId, threadId }: { api: OrchestraApi
   const [readOnlyCursor, setReadOnlyCursor] = useState<number | null>(null);
   const [readOnlyLoading, setReadOnlyLoading] = useState(false);
   const [readOnlyError, setReadOnlyError] = useState<string | null>(null);
+  const [sessionState, setSessionState] = useState<LeadSessionState | null>(null);
+  const [peekChildId, setPeekChildId] = useState<string | null>(null);
+  const [renaming, setRenaming] = useState(false);
+  const [stopArmedAt, setStopArmedAt] = useState<number | null>(null);
+  const stopArmedRef = useRef<number | null>(null);
 
   const reload = useCallback(async () => {
     setLoading(true);
@@ -514,7 +590,7 @@ export function LeadThreadPage({ api, projectId, threadId }: { api: OrchestraApi
     void loadReadOnlyTranscript(readOnlyCursor ?? undefined);
   }, [loadReadOnlyTranscript, readOnlyCursor]);
 
-  const runChildAction = async (id: string, action: "approve" | "reject" | "stop") => {
+  const runChildAction = async (id: string, action: DelegationAction) => {
     if (!mine || busyId) return;
     setBusyId(id);
     try {
@@ -530,20 +606,22 @@ export function LeadThreadPage({ api, projectId, threadId }: { api: OrchestraApi
     }
   };
 
-  const stopThread = async () => {
-    if (!mine || !data || busyId) return;
-    setBusyId("thread");
+  const canStop = mine && access !== "missing" && data?.thread.state === "open" && leadCanStop(sessionState);
+  const stopLead = useCallback(async () => {
+    if (!canStop || !sessionId) return;
+    setStopArmedAt(null);
+    stopArmedRef.current = null;
     try {
-      await api.archiveLeadThread(data.thread.id);
+      await api.sandInterrupt(sessionId);
       setActionError(null);
-      if (access === "missing") go({ page: "project", id: projectId, tab: "chats" });
-      else await reload();
     } catch (failure) {
       setActionError(describe(failure));
-    } finally {
-      setBusyId(null);
     }
-  };
+  }, [api, canStop, sessionId]);
+  const archive = useCallback(() => {
+    if (!mine || !data || data.thread.state === "archived") return;
+    onArchiveChat?.({ id: data.thread.id, projectId: data.thread.projectId, title: data.thread.title });
+  }, [data, mine, onArchiveChat]);
   const changeVisibility = useCallback(async () => {
     if (!canChangeVisibility || !data || busyId) return;
     setBusyId("visibility");
@@ -551,50 +629,113 @@ export function LeadThreadPage({ api, projectId, threadId }: { api: OrchestraApi
       await api.setLeadThreadVisibility(data.thread.id, { visibility: data.thread.visibility === "project" ? "private" : "project" });
       setActionError(null);
       await reload();
+      onChatsChanged?.();
     } catch (failure) {
       setActionError(describe(failure));
     } finally {
       setBusyId(null);
     }
-  }, [api, busyId, canChangeVisibility, data, reload]);
+  }, [api, busyId, canChangeVisibility, data, onChatsChanged, reload]);
+  const rename = useCallback(async (draft: string) => {
+    setRenaming(false);
+    if (!data) return;
+    const title = renamedTitle(data.thread.title, draft);
+    if (title === null) return;
+    try {
+      await api.renameLeadThread(data.thread.id, title);
+      setActionError(null);
+      await reload();
+      onChatsChanged?.();
+    } catch (failure) {
+      setActionError(describe(failure));
+    }
+  }, [api, data, onChatsChanged, reload]);
+  const canRename = mine && data?.thread.state !== "archived";
 
+  // The second Esc must come within the window; after it the page forgets the first one.
   useEffect(() => {
-    if (!canChangeVisibility) return;
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key.toLowerCase() !== "s" || !event.shiftKey || event.altKey || event.ctrlKey || event.metaKey || event.repeat
-        || event.isComposing || !shouldHandleShortcutInTarget(event, event.target)) return;
-      event.preventDefault();
-      void changeVisibility();
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [canChangeVisibility, changeVisibility]);
+    if (stopArmedAt === null) return;
+    const timer = setTimeout(() => { stopArmedRef.current = null; setStopArmedAt(null); }, ESCAPE_STOP_WINDOW_MS);
+    return () => clearTimeout(timer);
+  }, [stopArmedAt]);
+
+  const handleRef = useRef<ChatViewHandle>({ run: () => {}, escape: () => {} });
+  handleRef.current = {
+    run: (action) => {
+      if (action === "stop") void stopLead();
+      else if (action === "rename") { if (canRename) setRenaming(true); }
+      else void changeVisibility();
+    },
+    escape: () => {
+      if (peekChildId) { setPeekChildId(null); return; }
+      if (!canStop) return;
+      const step = pressEscape(stopArmedRef.current, Date.now());
+      stopArmedRef.current = step.armedAt;
+      setStopArmedAt(step.armedAt);
+      if (step.stop) void stopLead();
+    },
+  };
+  const chatInfo = data ? {
+    id: data.thread.id,
+    projectId: data.thread.projectId,
+    title: data.thread.title,
+    canArchive: mine && data.thread.state !== "archived",
+    canRename: Boolean(canRename),
+    canStop: Boolean(canStop),
+    visibility: canChangeVisibility ? data.thread.visibility : null,
+  } satisfies RegistryCurrentChat : null;
+  const chatKey = chatInfo ? JSON.stringify(chatInfo) : "";
+  useEffect(() => {
+    if (!onChatViewChange) return;
+    onChatViewChange(chatKey ? JSON.parse(chatKey) as RegistryCurrentChat : null, {
+      run: (action) => handleRef.current.run(action),
+      escape: () => handleRef.current.escape(),
+    });
+  }, [chatKey, onChatViewChange]);
+  useEffect(() => () => onChatViewChange?.(null, null), [onChatViewChange]);
 
   const back = <a href={`#/projects/${encodeURIComponent(projectId)}/chats`} aria-label="Back to chats" className="flex size-10 items-center justify-center rounded-md hover:bg-accent"><ArrowLeft className="size-5" /></a>;
-  if (loading && !data) return <div className="flex h-full min-h-0 flex-col"><PageHeader title="Lead thread" back={back} /><LoadingState label="Loading lead thread…" className="m-4" /></div>;
-  if (error || !data) return <div className="flex h-full min-h-0 flex-col"><PageHeader title="Lead thread" back={back} /><ErrorState className="m-4">{error ?? "Lead thread not found."}</ErrorState></div>;
+  if (loading && !data) return <div className="flex h-full min-h-0 flex-col"><PageHeader title="Chat" back={back} /><LoadingState label="Loading the chat…" className="m-4" /></div>;
+  if (error || !data) return <div className="flex h-full min-h-0 flex-col"><PageHeader title="Chat" back={back} /><ErrorState className="m-4">{error ?? "Chat not found."}</ErrorState></div>;
 
   const { project, lead, thread } = data;
-  const status = threadStatus(thread, mine ? snapshot?.session : undefined);
-  const statusLabel = access === "missing" ? "Cannot open" : status === "needs you" ? (waitingForAnswer(thread) ? (mine ? "Waiting for your answer" : "Waiting for an answer") : "Needs you") : status === "ended" ? "Ended" : status === "failed" ? "Failed" : "Running";
+  const state = chatHeaderState(thread, mine ? sessionState : null, access === "missing");
+  const projectName = project.kind === "workspace" ? "Workspace" : project.name;
+  const menuItems: MenuItem[] = mine ? [
+    ...(canRename ? [{ label: "Rename", onSelect: () => setRenaming(true) }] : []),
+    ...(access !== "missing" && thread.state === "open" ? [{ label: "Stop the lead", onSelect: () => void stopLead(), disabled: !canStop, hint: "Esc Esc" }] : []),
+    ...(thread.state !== "archived" ? [{ label: "Archive", onSelect: archive, danger: true }] : []),
+  ] : [];
   const pageHeader = (
-    <PageHeader title={thread.title} sub={`${project.name} · Lead · ${statusLabel}`} back={back}
+    <PageHeader back={back}
+      title={<ChatTitle title={thread.title} canRename={Boolean(canRename)} renaming={renaming} onStartRename={() => setRenaming(true)}
+        onRename={(draft) => void rename(draft)} onCancel={() => setRenaming(false)} />}
+      sub={<span className="inline-flex min-w-0 items-center gap-2"><span className="truncate">{projectName}</span><span aria-hidden="true">·</span><StateDot state={state} /></span>}
       actions={mine
-        ? <div className="flex items-center gap-2">
+        ? <div className="flex items-center gap-1">
           {canChangeVisibility && <Button variant="outline" className="min-h-10" disabled={busyId !== null}
             aria-keyshortcuts="Shift+S" title={thread.visibility === "project" ? "Make private (Shift+S)" : "Share with project (Shift+S)"}
             onClick={() => void changeVisibility()}>{thread.visibility === "project" ? "Make private" : "Share with project"}</Button>}
-          {access !== "missing" && thread.state !== "archived" && <Button variant="danger" className="min-h-10" disabled={busyId !== null} onClick={() => void stopThread()}>Stop thread</Button>}
+          <ChatMenu items={menuItems} />
         </div>
         : <Button variant="outline" className="min-h-10" disabled={readOnlyLoading} onClick={refreshReadOnlyTranscript}>Refresh transcript</Button>} />
+  );
+  const peekChild = peekChildId ? thread.children.find((child) => child.id === peekChildId) ?? null : null;
+  const peek = peekChild && <DelegationPeek key={peekChild.id} api={api} child={peekChild} projectId={project.id} canAct={mine}
+    autoStart={lead?.autoStart ?? true} busy={busyId !== null} onAction={(id, action) => void runChildAction(id, action)} onClose={() => setPeekChildId(null)} />;
+  const selectChild = (id: string) => setPeekChildId((current) => current === id ? null : id);
+  const withPeek = (content: ReactNode) => (
+    <div className="relative flex min-h-0 min-w-0 flex-1 overflow-hidden">
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">{content}</div>
+      {peek}
+    </div>
   );
 
   if (!mine) return (
     <div className="flex h-full min-h-0 min-w-0 flex-col overflow-hidden">
       {pageHeader}
-      <div className="scrollbar-thin min-h-0 flex-1 overflow-y-auto overscroll-contain">
-        <LeadReadOnlyContent api={api} thread={thread} items={readOnlyItems} loading={readOnlyLoading} error={readOnlyError} />
-      </div>
+      {withPeek(<LeadReadOnlyContent thread={thread} items={readOnlyItems} loading={readOnlyLoading} error={readOnlyError}
+        selectedChildId={peekChildId} onSelectChild={selectChild} />)}
     </div>
   );
   if (thread.state === "starting" || !thread.sessionId) return <div className="flex h-full min-h-0 flex-col">{pageHeader}<LoadingState label="Starting lead session…" className="m-4" /></div>;
@@ -616,28 +757,36 @@ export function LeadThreadPage({ api, projectId, threadId }: { api: OrchestraApi
           <p className="mt-1 text-sm text-muted-foreground">Its lead session is not in your Sand sessions for this project. Check that your Sand grant is active and ask an operator to make the Orchestra-created session visible to you.</p>
         </div>
         {actionError && <ErrorState>{actionError}</ErrorState>}
-        {thread.state !== "archived" && <Button variant="danger" className="w-fit min-h-10" disabled={busyId !== null} onClick={() => void stopThread()}>Archive chat</Button>}
+        {thread.state !== "archived" && <Button variant="danger" className="w-fit min-h-10" onClick={archive}>Archive chat</Button>}
       </section>
     </div>
   );
   if (snapshotError) return <div className="flex h-full min-h-0 flex-col">{pageHeader}<ErrorState className="m-4">{snapshotError}</ErrorState></div>;
   if (!snapshot) return <div className="flex h-full min-h-0 flex-col">{pageHeader}<LoadingState label="Loading lead session…" className="m-4" /></div>;
 
+  const notices = <>
+    {stopArmedAt !== null && canStop && <p role="status" className="shrink-0 border-t border-border bg-background px-3 py-1.5 text-center text-xs text-muted-foreground">Press Esc again to stop the lead.</p>}
+  </>;
   return (
     <div className="flex h-full min-h-0 min-w-0 flex-col overflow-hidden">
       {pageHeader}
       {actionError && <ErrorState className="mx-3 my-1 shrink-0">{actionError}</ErrorState>}
-      {thread.openRequests.length > 0 && <p role="status" className="mx-3 my-1 shrink-0 rounded-md border border-amber-500/40 bg-amber-500/10 p-2 text-xs">Waiting for your answer: the lead asks {requestKindText(thread.openRequests[0]!.kind)}. Answer it in the conversation below.</p>}
-      <LeadChat api={api} snapshot={snapshot} onResync={resync}
-        beforeTranscript={<LeadDelegations thread={thread} projectId={project.id} autoStart={lead?.autoStart ?? true} busyId={busyId} onAction={(id, action) => void runChildAction(id, action)} />} />
+      {withPeek(<LeadChat api={api} snapshot={snapshot} onResync={resync} onSessionState={setSessionState}
+        leadQuestion={thread.openRequests[0]?.kind ?? null} notices={notices}
+        beforeTranscript={<DelegationSteps thread={thread} autoStart={lead?.autoStart ?? true} canAct busy={busyId !== null}
+          selectedId={peekChildId} onSelect={selectChild} onAction={(id, action) => void runChildAction(id, action)} />} />)}
     </div>
   );
 }
 
-function LeadChat({ api, snapshot, onResync, beforeTranscript }: {
+function LeadChat({ api, snapshot, onResync, onSessionState, leadQuestion, notices, beforeTranscript }: {
   api: OrchestraApi;
   snapshot: SessionSnapshot;
   onResync: () => void;
+  onSessionState: (state: LeadSessionState) => void;
+  /** The kind of the open request of the lead in Orchestra, shown when the live session has not delivered it yet. */
+  leadQuestion: string | null;
+  notices: ReactNode;
   beforeTranscript: ReactNode;
 }) {
   const chatApi = useMemo<SessionChatApi>(() => ({
@@ -660,11 +809,18 @@ function LeadChat({ api, snapshot, onResync, beforeTranscript }: {
     });
     return () => { live = false; };
   }, [api, store.session.harness]);
+  const { status, attention } = store.session;
+  useEffect(() => { onSessionState({ status, attention }); }, [attention, onSessionState, status]);
 
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
       {modelError && <ErrorState className="shrink-0 px-3 py-1">{modelError}</ErrorState>}
-      <SessionConversation store={store} api={chatApi} models={models} beforeTranscript={beforeTranscript} />
+      <SessionConversation store={store} api={chatApi} models={models} beforeTranscript={beforeTranscript}
+        requestsAboveComposer composerFixedHeight
+        aboveComposer={<>
+          {leadQuestion && store.requests.length === 0 && status !== "archived" && <p role="status" className="shrink-0 border-t border-amber-500/40 bg-amber-500/10 px-3 py-2 text-center text-xs">The lead asks {requestKindText(leadQuestion)}. It shows here when the session delivers it.</p>}
+          {notices}
+        </>} />
     </div>
   );
 }

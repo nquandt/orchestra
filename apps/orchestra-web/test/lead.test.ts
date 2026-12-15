@@ -14,7 +14,7 @@ if (windowDescriptor) Object.defineProperty(globalThis, "window", windowDescript
 else Reflect.deleteProperty(globalThis, "window");
 if (documentDescriptor) Object.defineProperty(globalThis, "document", documentDescriptor);
 else Reflect.deleteProperty(globalThis, "document");
-const { defaultNewChatProjectId, LeadDelegations, LeadProjectPage, LeadReadOnlyContent } = leadUi;
+const { defaultNewChatProjectId, DelegationPeek, DelegationSteps, LeadProjectPage, LeadReadOnlyContent } = leadUi;
 const { OrchestraLeadThreadEntry } = sessionListUi;
 
 
@@ -80,35 +80,57 @@ test("project Chats keeps the composer and points to the single chat list", () =
   expect(html).not.toContain("All");
 });
 
-test("proposed child controls precede summaries and only render when auto start is off", () => {
-  const off = renderToStaticMarkup(createElement(LeadDelegations, {
-    thread,
-    projectId: "project-1",
-    autoStart: false,
-    busyId: null,
-    onAction: () => {},
-  }));
-  expect(off.indexOf("Approve")).toBeGreaterThanOrEqual(0);
-  expect(off.indexOf("Approve")).toBeLessThan(off.indexOf("Long results"));
+test("each child is one step with a state word, and Approve shows only when auto start is off", () => {
+  const props = { thread, canAct: true, busy: false, selectedId: null, onSelect: () => {}, onAction: () => {} };
+  const off = renderToStaticMarkup(createElement(DelegationSteps, { ...props, autoStart: false }));
+  expect(off).toContain("Implement chart");
+  expect(off).toContain("waiting for you");
+  expect(off).toContain("bg-amber-500");
+  expect(off).toContain("Approve");
   expect(off).toContain("Reject");
-  expect(off).toContain("Open result link");
-  expect(off).toContain("https://github.com/acme/demo/pull/12");
+  // The step is one line; the summary is in the peek panel.
+  expect(off).not.toContain("Long results");
 
-  const on = renderToStaticMarkup(createElement(LeadDelegations, {
-    thread,
-    projectId: "project-1",
-    autoStart: true,
-    busyId: null,
-    onAction: () => {},
-  }));
+  const on = renderToStaticMarkup(createElement(DelegationSteps, { ...props, autoStart: true }));
   expect(on).not.toContain("Approve");
   expect(on).not.toContain("Reject");
+  const readOnly = renderToStaticMarkup(createElement(DelegationSteps, { ...props, autoStart: false, canAct: false }));
+  expect(readOnly).not.toContain("Approve");
+});
+
+test("the child peek puts the controls before the summary and links only a safe result", () => {
+  const html = renderToStaticMarkup(createElement(DelegationPeek, {
+    api: {} as unknown as OrchestraApi,
+    child: thread.children[0]!,
+    projectId: "project-1",
+    canAct: true,
+    autoStart: false,
+    busy: false,
+    onAction: () => {},
+    onClose: () => {},
+  }));
+  expect(html.indexOf("Approve")).toBeGreaterThanOrEqual(0);
+  expect(html.indexOf("Approve")).toBeLessThan(html.indexOf("Long results"));
+  expect(html).toContain("Open result link");
+  expect(html).toContain("https://github.com/acme/demo/pull/12");
+  expect(html).toContain("The child session has not started.");
+  const readOnly = renderToStaticMarkup(createElement(DelegationPeek, {
+    api: {} as unknown as OrchestraApi,
+    child: { ...thread.children[0]!, state: "running", childSessionId: "child-1" },
+    projectId: "project-1",
+    canAct: false,
+    autoStart: false,
+    busy: false,
+    onAction: () => {},
+    onClose: () => {},
+  }));
+  expect(readOnly).not.toContain("Stop");
+  expect(readOnly).not.toContain("Open session");
 });
 
 
 test("other members get an inference notice and sanitized read-only transcript without write controls", () => {
   const html = renderToStaticMarkup(createElement(LeadReadOnlyContent, {
-    api: { delegationTranscript: async () => ({ items: [], nextAfter: 0, hasMore: false }) } as unknown as OrchestraApi,
     thread,
     items: [
       { seq: 1, id: "user-1", kind: "user", text: "Review the chart" },
@@ -122,6 +144,7 @@ test("other members get an inference notice and sanitized read-only transcript w
   expect(html).toContain("Review the chart");
   expect(html).toContain("I delegated the chart review.");
   expect(html).toContain("Read package metadata");
+  expect(html).toContain("Implement chart");
   expect(html).not.toContain("raw output omitted");
   expect(html).not.toContain("Approve");
   expect(html).not.toContain("Reject");

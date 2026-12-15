@@ -39,6 +39,9 @@ export function SessionConversation({
   onOpenPane,
   onShowItem,
   beforeTranscript,
+  requestsAboveComposer = false,
+  aboveComposer,
+  composerFixedHeight = false,
 }: {
   store: SessionStore;
   api: SessionChatApi;
@@ -47,24 +50,33 @@ export function SessionConversation({
   onOpenPane?: (paneId: string) => void;
   onShowItem?: (itemId?: string) => void;
   beforeTranscript?: ReactNode;
+  /** Show the open requests between the transcript and the composer, next to the answer box, not above the transcript. */
+  requestsAboveComposer?: boolean;
+  /** A notice between the transcript and the composer. */
+  aboveComposer?: ReactNode;
+  /** The prompt box keeps one height and scrolls, so the composer does not grow while typing. */
+  composerFixedHeight?: boolean;
 }) {
   const id = store.session.id;
   const ended = store.session.status === "archived";
+  const requests = store.requests.length > 0 && !ended && (
+    <div className={`scrollbar-thin max-h-[55%] shrink-0 space-y-2 overflow-y-auto ${requestsAboveComposer ? "border-t" : "border-b"} border-border bg-background p-2 sm:px-4`} aria-label="Open requests">
+      <div className="mx-auto max-w-[820px] space-y-2">
+        {store.requests.map((request) => (
+          <RequestCard key={request.id} req={request} onAnswer={(decision) => void api.answerRequest(id, request.id, decision)}
+            onShow={request.toolCallItemId ? () => onShowItem?.(request.toolCallItemId) : undefined} />
+        ))}
+      </div>
+    </div>
+  );
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-      {store.requests.length > 0 && !ended && (
-        <div className="scrollbar-thin max-h-[55%] shrink-0 space-y-2 overflow-y-auto border-b border-border bg-background p-2 sm:px-4" aria-label="Open requests">
-          <div className="mx-auto max-w-[820px] space-y-2">
-            {store.requests.map((request) => (
-              <RequestCard key={request.id} req={request} onAnswer={(decision) => void api.answerRequest(id, request.id, decision)}
-                onShow={request.toolCallItemId ? () => onShowItem?.(request.toolCallItemId) : undefined} />
-            ))}
-          </div>
-        </div>
-      )}
+      {!requestsAboveComposer && requests}
       <Transcript store={store} focusId={focusId} onOpenPane={onOpenPane} before={beforeTranscript} />
+      {requestsAboveComposer && requests}
+      {aboveComposer}
       {!ended && (
-        <Composer session={store.session} queue={store.queue} usage={store.usage} models={models}
+        <Composer session={store.session} queue={store.queue} usage={store.usage} models={models} fixedHeight={composerFixedHeight}
           above={store.failure && <FailurePanel key={store.failure.promptId} failure={store.failure} models={models}
             onRetry={(promptId, model) => api.retryPrompt(id, promptId, model)} />}
           onModel={(model) => api.configure(id, { model })}
