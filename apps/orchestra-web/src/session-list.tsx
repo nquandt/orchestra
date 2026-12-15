@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import type { LeadThread, Project } from "@orchestra/orchestra-contract";
 import { relTime } from "@orchestra/ui-session/lib/utils.ts";
 import type { OrchestraApi } from "./api.ts";
+import { chatRowKey } from "./chat-view-model.ts";
 import { DEFAULT_LEAD_THREAD_TITLE, groupSharedLeadThreads, leadThreadDisplayTitle, leadThreadStatus, orderLeadThreads, type LeadThreadStatus } from "./session-list-model.ts";
 
 const STATUS_DOT: Record<LeadThreadStatus, string> = {
@@ -22,7 +23,8 @@ export interface OrchestraSidebarData {
   loadError: string | null;
 }
 
-export function useOrchestraSidebarData(api: OrchestraApi, projects: Project[] | null, currentUserId: string): OrchestraSidebarData {
+/** A change of `refreshKey` loads the chat list again (after a rename, a visibility change or an archive). */
+export function useOrchestraSidebarData(api: OrchestraApi, projects: Project[] | null, currentUserId: string, refreshKey = 0): OrchestraSidebarData {
   const [leadThreads, setLeadThreads] = useState<Map<string, LeadThread[]>>(new Map());
   const [unavailableSessionIds, setUnavailableSessionIds] = useState<ReadonlySet<string>>(new Set());
   const [titleSummaries, setTitleSummaries] = useState<Map<string, string>>(new Map());
@@ -98,23 +100,28 @@ export function useOrchestraSidebarData(api: OrchestraApi, projects: Project[] |
       window.clearInterval(timer);
       window.removeEventListener("focus", load);
     };
-  }, [api, currentUserId, projects]);
+  }, [api, currentUserId, projects, refreshKey]);
 
   const activeProjects = projects?.filter((project) => project.state === "active") ?? [];
-  const allThreads = activeProjects.flatMap((project) => leadThreads.get(project.id) ?? []);
+  // An archived chat leaves the sidebar; its page still opens from a link.
+  const allThreads = activeProjects.flatMap((project) => leadThreads.get(project.id) ?? []).filter((thread) => thread.state !== "archived");
   const orderedThreads = orderLeadThreads(allThreads.filter((thread) => thread.ownerUserId === currentUserId), unavailableSessionIds);
   const sharedThreadsByProject = groupSharedLeadThreads(allThreads, currentUserId);
   return { orderedThreads, sharedThreadsByProject, unavailableSessionIds, titleSummaries, runningSessionCounts, loaded, loadError };
 }
 
-export function OrchestraLeadThreadEntry({ thread, projectName, active, unavailableSessionIds, firstMessage, collapsed = false, onNavigate }: {
+export function OrchestraLeadThreadEntry({ thread, projectName, active, unavailableSessionIds, firstMessage, collapsed = false, preview = null, onNavigate, onRowFocus, onRowBlur }: {
   thread: LeadThread;
   projectName: string;
   active: boolean;
   unavailableSessionIds: ReadonlySet<string>;
   firstMessage: string | null;
   collapsed?: boolean;
+  /** The last message, shown under the row after Space. */
+  preview?: string | null;
   onNavigate?: () => void;
+  onRowFocus?: (thread: LeadThread, title: string) => void;
+  onRowBlur?: (thread: LeadThread, next: EventTarget | null) => void;
 }) {
   const status = leadThreadStatus(thread, unavailableSessionIds);
   const timestamp = Date.parse(thread.lastActivityAt);
@@ -126,7 +133,10 @@ export function OrchestraLeadThreadEntry({ thread, projectName, active, unavaila
         aria-current={active ? "page" : undefined}
         aria-label={`${title}, ${status}, ${projectName}`}
         title={`${title} · ${status}`}
+        data-chat-row={chatRowKey(thread)}
         onClick={onNavigate}
+        onFocus={() => onRowFocus?.(thread, title)}
+        onBlur={(event) => onRowBlur?.(thread, event.relatedTarget)}
         className={`block min-w-0 rounded-lg px-2.5 py-2 hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${active ? "bg-accent" : ""} ${collapsed ? "px-1" : ""}`}>
         <div className={`flex min-w-0 items-center gap-2 ${collapsed ? "justify-center" : ""}`}>
           <span aria-hidden="true" className={`size-2 shrink-0 rounded-full ${STATUS_DOT[status]}`} />
@@ -138,6 +148,7 @@ export function OrchestraLeadThreadEntry({ thread, projectName, active, unavaila
           <span className="min-w-0 truncate text-muted-foreground">{projectName}</span>
         </div>
         {status === "Cannot open" && !collapsed && <p className="mt-1 truncate pl-4 text-[11px] text-danger">This chat cannot be opened</p>}
+        {preview !== null && !collapsed && <p aria-live="polite" className="mt-1 line-clamp-3 break-words pl-4 text-[11px] text-muted-foreground">{preview}</p>}
       </a>
     </li>
   );

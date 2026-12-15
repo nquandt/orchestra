@@ -331,6 +331,13 @@ describe("project leads", () => {
       const workspaceThread = LeadThread.parse(workspaceResponse.body);
       expect((await e.call("PUT", `/v1/lead/threads/${workspaceThread.id}/visibility`, "alice", { visibility: "project" })).status).toBe(409);
       expect(LeadThread.parse((await e.call("GET", `/v1/lead/threads/${workspaceThread.id}`, "alice")).body).visibility).toBe("private");
+
+      const renamed = await e.call("PATCH", `/v1/lead/threads/${workspaceThread.id}`, "alice", { title: "  Plan the release  " });
+      expect(renamed.status).toBe(200);
+      expect(LeadThread.parse(renamed.body).title).toBe("Plan the release");
+      expect((await e.call("PATCH", `/v1/lead/threads/${workspaceThread.id}`, "alice", { title: "   " })).status).toBe(400);
+      expect((await e.call("PATCH", `/v1/lead/threads/${workspaceThread.id}`, "alice", { title: "x", extra: 1 })).status).toBe(400);
+      expect((await e.call("PATCH", `/v1/lead/threads/${thread.id}`, "carol", { title: "Not mine" })).status).toBe(404);
     } finally {
       await e.close();
     }

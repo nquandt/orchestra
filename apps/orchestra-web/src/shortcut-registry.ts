@@ -2,6 +2,7 @@ export type RegistryContext = "global" | "project";
 export type RegistryGroup = "Focused item" | "Create" | "Go to";
 export type RegistryCategory = "command" | "project" | "chat" | "work";
 export type WorkItemShortcut = "focus-next" | "focus-previous" | "peek" | "close-peek" | "open" | "promote" | "start" | "done" | "return" | "open-pull-request" | "cancel" | "edit";
+export type ChatShortcut = "focus-next" | "focus-previous" | "open" | "preview" | "archive" | "stop" | "rename" | "toggle-visibility";
 
 export interface ShortcutEntry {
   id: string;
@@ -18,6 +19,16 @@ export interface ShortcutEntry {
 export interface RegistryProject { id: string; name: string }
 export interface RegistryChat { id: string; projectId: string; title: string }
 export interface RegistryWorkItem { id: string; projectId: string; title: string; state?: string; hasPullRequest?: boolean }
+/** A chat row of the sidebar that has the keyboard focus. */
+export interface RegistryFocusedChat extends RegistryChat { canArchive: boolean }
+/** The chat that the chat view shows. */
+export interface RegistryCurrentChat extends RegistryChat {
+  canArchive: boolean;
+  canRename: boolean;
+  canStop: boolean;
+  /** The current visibility when the person may change it, else null. */
+  visibility: "private" | "project" | null;
+}
 export interface RegistryActions {
   openCommandMenu: () => void;
   openShortcutSheet: () => void;
@@ -36,6 +47,7 @@ export interface RegistryActions {
   openProjectSettings: (projectId: string) => void;
   openWorkItem: (projectId: string, itemId: string) => void;
   workItemShortcut: (action: WorkItemShortcut) => void;
+  chatShortcut: (action: ChatShortcut, chat: RegistryChat) => void;
 }
 
 export interface RegistryInput {
@@ -47,6 +59,10 @@ export interface RegistryInput {
   focusedWorkItem?: RegistryWorkItem;
   canWriteFocusedWorkItem?: boolean;
   dispatchEnabled?: boolean;
+  focusedChat?: RegistryFocusedChat;
+  /** The keyboard focus is on a chat row of the sidebar: the list keys apply. */
+  chatListFocused?: boolean;
+  currentChat?: RegistryCurrentChat;
   actions: RegistryActions;
 }
 
@@ -76,8 +92,38 @@ function entry(
 }
 
 /** Build the shell's complete action registry from app data and injected actions. */
-export function createShortcutRegistry({ projects, chats, workItems, currentProjectId, canCreateWorkItem, focusedWorkItem, canWriteFocusedWorkItem, dispatchEnabled, actions }: RegistryInput): ShortcutEntry[] {
+export function createShortcutRegistry({ projects, chats, workItems, currentProjectId, canCreateWorkItem, focusedWorkItem, canWriteFocusedWorkItem, dispatchEnabled, focusedChat, chatListFocused, currentChat, actions }: RegistryInput): ShortcutEntry[] {
   const focusedEntries: ShortcutEntry[] = [];
+  if (focusedChat) {
+    const listKeys = Boolean(chatListFocused);
+    const chat = { id: focusedChat.id, projectId: focusedChat.projectId, title: focusedChat.title };
+    const addChat = (id: string, label: string, keys: readonly string[], action: ChatShortcut, menu = true) => {
+      focusedEntries.push(entry(`chat-list:${id}`, label, keys, "Focused item", "chat", () => actions.chatShortcut(action, chat), {
+        menu, globalShortcut: listKeys,
+      }));
+    };
+    addChat("next", "Focus next chat", ["j", "ArrowDown"], "focus-next", false);
+    addChat("previous", "Focus previous chat", ["k", "ArrowUp"], "focus-previous", false);
+    addChat("open", "Open chat", ["Enter"], "open");
+    addChat("preview", "Show the last message", ["Space"], "preview");
+    if (focusedChat.canArchive) addChat("archive", "Archive chat", ["e"], "archive");
+  }
+  if (currentChat) {
+    const chat = { id: currentChat.id, projectId: currentChat.projectId, title: currentChat.title };
+    const addCurrent = (id: string, label: string, keys: readonly string[], action: ChatShortcut, globalShortcut = false) => {
+      focusedEntries.push(entry(`current-chat:${id}`, label, keys, "Focused item", "chat", () => actions.chatShortcut(action, chat), {
+        menu: true, globalShortcut,
+      }));
+    };
+    if (currentChat.canStop) addCurrent("stop", "Stop the lead", ["Esc Esc"], "stop");
+    if (currentChat.canRename) addCurrent("rename", "Rename chat", [], "rename");
+    if (currentChat.visibility !== null) {
+      addCurrent("visibility", currentChat.visibility === "project" ? "Make chat private" : "Share chat with project", ["Shift+S"], "toggle-visibility", true);
+    }
+    if (currentChat.canArchive && !(focusedChat?.id === currentChat.id && focusedChat.projectId === currentChat.projectId && focusedChat.canArchive)) {
+      addCurrent("archive", "Archive chat", [], "archive");
+    }
+  }
   if (focusedWorkItem) {
     const addFocused = (id: string, label: string, keys: readonly string[], action: WorkItemShortcut, menu = true) => {
       focusedEntries.push(entry(`focused-work:${id}`, label, keys, "Focused item", "work", () => actions.workItemShortcut(action), {
@@ -202,24 +248,26 @@ export function isTextEntryTarget(target: unknown): boolean {
   return tagName === "textarea" || tagName === "select" || role === "textbox" || role === "searchbox" || role === "combobox";
 }
 
-function isNativeActivationTarget(target: unknown): boolean {
+/** Buttons and similar controls act on Enter and Space; a link acts only on Enter. */
+function isNativeActivationTarget(target: unknown, key: string): boolean {
   if (!target || typeof target !== "object") return false;
   const element = target as { tagName?: unknown; type?: unknown; getAttribute?: (name: string) => string | null };
   const tagName = typeof element.tagName === "string" ? element.tagName.toLowerCase() : "";
   const role = element.getAttribute?.("role");
-  if (tagName === "button" || tagName === "a" || tagName === "summary") return true;
+  if (tagName === "a" || role === "link") return key === "enter";
+  if (tagName === "button" || tagName === "summary") return true;
   if (tagName === "input") {
     const type = typeof element.type === "string" ? element.type.toLowerCase() : "text";
     return NON_TEXT_INPUT_TYPES[type] === true;
   }
-  return role === "button" || role === "link" || role === "checkbox" || role === "radio" || role === "menuitem" || role === "option";
+  return role === "button" || role === "checkbox" || role === "radio" || role === "menuitem" || role === "option";
 }
 
-/** Cmd/Ctrl+K and Escape remain available while typing; native controls keep Enter and Space. */
+/** Cmd/Ctrl+K and Escape remain available while typing; native controls keep Enter and Space (links keep only Enter). */
 export function shouldHandleShortcutInTarget(event: ShortcutKeyEvent, target: unknown): boolean {
   const key = normalizeKey(event.key);
   if (isTextEntryTarget(target)) return key === "escape" || (key === "k" && Boolean(event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey);
-  if ((key === "enter" || key === "space") && isNativeActivationTarget(target)
+  if ((key === "enter" || key === "space") && isNativeActivationTarget(target, key)
     && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey) return false;
   return true;
 }

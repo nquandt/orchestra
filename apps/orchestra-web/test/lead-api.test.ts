@@ -36,6 +36,7 @@ test("Lead methods use the fixed project, thread and delegation routes", async (
   await api.delegationTranscript("delegation/1", 9);
   await api.archiveLeadThread("thread/1");
   await api.setLeadThreadVisibility("thread/1", { visibility: "project" });
+  await api.renameLeadThread("thread/1", "Plan the release");
   await api.leadDelegation("delegation/1");
   await api.approveLeadDelegation("delegation/1");
   await api.rejectLeadDelegation("delegation/1");
@@ -53,6 +54,7 @@ test("Lead methods use the fixed project, thread and delegation routes", async (
     { method: "GET", path: "/v1/lead/delegations/delegation%2F1/transcript?after=9", body: undefined },
     { method: "POST", path: "/v1/lead/threads/thread%2F1/archive", body: {} },
     { method: "PUT", path: "/v1/lead/threads/thread%2F1/visibility", body: { visibility: "project" } },
+    { method: "PATCH", path: "/v1/lead/threads/thread%2F1", body: { title: "Plan the release" } },
     { method: "GET", path: "/v1/lead/delegations/delegation%2F1", body: undefined },
     { method: "POST", path: "/v1/lead/delegations/delegation%2F1/approve", body: {} },
     { method: "POST", path: "/v1/lead/delegations/delegation%2F1/reject", body: {} },

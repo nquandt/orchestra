@@ -14,6 +14,7 @@ const actions = {
   newWorkItem: () => {}, createProject: () => {}, openProjectsListing: () => {}, openNeedsYou: () => {}, openChats: () => {},
   focusFirstProject: () => {}, openSettings: () => {}, toggleSidebar: () => {}, openProject: () => {},
   openChat: () => {}, openProjectSettings: () => {}, openWorkItem: () => {}, workItemShortcut: () => {},
+  chatShortcut: () => {},
 };
 
 const entries = createShortcutRegistry({
@@ -56,6 +57,12 @@ test("only command menu and Escape keys pass through text fields", () => {
   const button = { tagName: "BUTTON", type: "button", getAttribute: () => null };
   expect(shouldHandleShortcutInTarget({ key: "Enter" }, button)).toBe(false);
   expect(shouldHandleShortcutInTarget({ key: " " }, button)).toBe(false);
+  // A focused sidebar link opens on Enter by itself; Space reaches the chat list shortcut.
+  const link = { tagName: "A", getAttribute: () => null };
+  expect(shouldHandleShortcutInTarget({ key: "Enter" }, link)).toBe(false);
+  expect(shouldHandleShortcutInTarget({ key: " " }, link)).toBe(true);
+  expect(shouldHandleShortcutInTarget({ key: "j" }, input)).toBe(false);
+  expect(shouldHandleShortcutInTarget({ key: "e" }, { tagName: "TEXTAREA" })).toBe(false);
   expect(shouldHandleShortcutInTarget({ key: "k", metaKey: true }, input)).toBe(true);
   expect(shouldHandleShortcutInTarget({ key: "Escape" }, input)).toBe(true);
   expect(shouldHandleShortcutInTarget({ key: "n" }, input)).toBe(false);
@@ -92,4 +99,62 @@ test("focused work item shortcuts target only actions that apply", () => {
   expect(arrow).toMatchObject({ kind: "matched", entry: { id: "focused-work:next" } });
   if (arrow.kind === "matched") arrow.entry.run();
   expect(calls).toEqual(["start", "focus-next"]);
+});
+
+test("chat list keys act on the focused row only while the list has focus", () => {
+  const calls: string[] = [];
+  const input = {
+    projects: [], chats: [], workItems: [], currentProjectId: null,
+    focusedChat: { id: "c1", projectId: "p1", title: "Need review", canArchive: true },
+    actions: { ...actions, chatShortcut: (action: string, chat: { id: string }) => calls.push(`${action}:${chat.id}`) },
+  };
+  const focused = createShortcutRegistry({ ...input, chatListFocused: true });
+  for (const key of ["j", "ArrowDown", "k", "Enter", " ", "e"]) {
+    const match = advanceShortcut(focused, { key }, "global");
+    expect(match.kind).toBe("matched");
+    if (match.kind === "matched") match.entry.run();
+  }
+  expect(calls).toEqual(["focus-next:c1", "focus-next:c1", "focus-previous:c1", "open:c1", "preview:c1", "archive:c1"]);
+  // The command menu lists the row actions with their keys, but not the movement keys.
+  const listed = filterCommandEntries(focused, "", "global").filter(({ group }) => group === "Focused item");
+  expect(listed.map(({ id, keys }) => [id, keys])).toEqual([
+    ["chat-list:open", ["Enter"]], ["chat-list:preview", ["Space"]], ["chat-list:archive", ["e"]],
+  ]);
+
+  const unfocused = createShortcutRegistry({ ...input, chatListFocused: false });
+  expect(advanceShortcut(unfocused, { key: "j" }, "global").kind).toBe("none");
+  expect(advanceShortcut(unfocused, { key: "e" }, "global").kind).toBe("none");
+  const notMine = createShortcutRegistry({ ...input, chatListFocused: true, focusedChat: { ...input.focusedChat, canArchive: false } });
+  expect(notMine.some(({ id }) => id === "chat-list:archive")).toBe(false);
+  expect(advanceShortcut(notMine, { key: "e" }, "global").kind).toBe("none");
+});
+
+test("the open chat lists Stop, Rename, Archive and Shift+S in the command menu", () => {
+  const calls: string[] = [];
+  const registry = createShortcutRegistry({
+    projects: [], chats: [], workItems: [], currentProjectId: "p1",
+    currentChat: { id: "c1", projectId: "p1", title: "Need review", canArchive: true, canRename: true, canStop: true, visibility: "private" },
+    actions: { ...actions, chatShortcut: (action: string) => calls.push(action) },
+  });
+  const listed = filterCommandEntries(registry, "", "project").filter(({ group }) => group === "Focused item");
+  expect(listed.map(({ id, label, keys }) => [id, label, keys])).toEqual([
+    ["current-chat:stop", "Stop the lead", ["Esc Esc"]],
+    ["current-chat:rename", "Rename chat", []],
+    ["current-chat:visibility", "Share chat with project", ["Shift+S"]],
+    ["current-chat:archive", "Archive chat", []],
+  ]);
+  const share = advanceShortcut(registry, { key: "S", shiftKey: true }, "project");
+  expect(share).toMatchObject({ kind: "matched", entry: { id: "current-chat:visibility" } });
+  if (share.kind === "matched") share.entry.run();
+  expect(calls).toEqual(["toggle-visibility"]);
+  // Esc goes to the shell's Escape entry, which hands it to the chat view; "Esc Esc" is only listed.
+  expect(advanceShortcut(registry, { key: "Escape" }, "project")).toMatchObject({ kind: "matched", entry: { id: "escape" } });
+
+  const shared = createShortcutRegistry({
+    projects: [], chats: [], workItems: [], currentProjectId: "p1",
+    currentChat: { id: "c1", projectId: "p1", title: "Need review", canArchive: false, canRename: false, canStop: false, visibility: null },
+    actions,
+  });
+  expect(shared.filter(({ id }) => id.startsWith("current-chat:"))).toEqual([]);
+  expect(advanceShortcut(shared, { key: "S", shiftKey: true }, "project").kind).toBe("none");
 });
