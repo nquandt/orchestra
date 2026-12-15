@@ -4,8 +4,11 @@ Orchestra releases on a tag `v<version>`, the version in the root `package.json`
 
 ## Unreleased
 
+## 5.7.0
+
 - Worker sessions can open draft pull requests only; a person marks them ready after review.
-- A project member can submit a held dispatch for review when its current Sand session has a recorded pull request.
+- A project member can submit a held dispatch for review when its current Sand session has a recorded pull request (`POST .../dispatch/submit`).
+- Chore: Dependabot watches the Bun workspaces, the Dockerfile of `images/orchestra` and the GitHub Actions; the major version of TypeScript is held.
 
 ## 5.6.1
 
