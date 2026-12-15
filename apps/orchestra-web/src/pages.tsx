@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, useSyncExternalStore, type FormEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type FormEvent } from "react";
 import { ArrowLeft, LogIn, Trash2 } from "lucide-react";
 import { allows, ROLES, WORK_STATES, type AvailableProjectRepoList, type DispatchSettingsBody, type Me, type Member, type NeedsYouCard, type Project, type Role, type WorkItem, type WorkItemDetail } from "@orchestra/orchestra-contract";
 import { needsYouCardKey, needsYouItemIsTerminal, needsYouItemKey, orderNeedsYouCards } from "./needs-you-model.ts";
@@ -46,13 +46,23 @@ export function HomePage({ api, projects, projectsError, personId }: { api: Orch
   );
 }
 
-export function ProjectsPage({ api }: { api: OrchestraApi }) {
-  const [state, setState] = useState<"active" | "archived">("active");
-  const load = useCallback(() => api.projects(state), [api, state]);
+export function ProjectsPage({ api, focusNewProjectRequest = null, onNewProjectFocusHandled }: {
+  api: OrchestraApi;
+  focusNewProjectRequest?: number | null;
+  onNewProjectFocusHandled?: (request: number) => void;
+}) {
+  const load = useCallback(() => api.projects("archived"), [api]);
   const { value: projects, error, reload } = useLoad(load);
   const [name, setName] = useState("");
   const [busy, setBusy] = useState(false);
   const [createError, setCreateError] = useState<string | null>(null);
+  const projectNameRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (focusNewProjectRequest === null) return;
+    projectNameRef.current?.focus();
+    onNewProjectFocusHandled?.(focusNewProjectRequest);
+  }, [focusNewProjectRequest, onNewProjectFocusHandled]);
 
   const create = async (event: FormEvent) => {
     event.preventDefault();
@@ -72,54 +82,48 @@ export function ProjectsPage({ api }: { api: OrchestraApi }) {
 
   return (
     <div className="flex flex-col gap-6">
-      <PageHeader title="Projects" back={<a href="#/" aria-label="Back to Home" className="flex size-10 items-center justify-center rounded-md hover:bg-accent"><ArrowLeft className="size-5" /></a>} />
+      <PageHeader title="Projects" back={<a href="#/" aria-label="Back to Chats" className="flex size-10 items-center justify-center rounded-md hover:bg-accent"><ArrowLeft className="size-5" /></a>} />
       <section className="flex flex-col gap-2">
+        <h2 className="text-sm font-semibold">New project</h2>
         <form onSubmit={create} className="flex gap-2">
-          <Input aria-label="Project name" placeholder="New project name" maxLength={80} value={name} onChange={(e) => setName(e.target.value)} />
+          <Input ref={projectNameRef} aria-label="Project name" placeholder="New project name" maxLength={80} value={name} onChange={(e) => setName(e.target.value)} />
           <Button type="submit" variant="default" disabled={busy || !name.trim()}>Create</Button>
         </form>
         <Problem message={createError} />
       </section>
       <section className="flex flex-col gap-2">
-        <div className="flex gap-1" role="tablist">
-          {(["active", "archived"] as const).map((s) => (
-            <Button key={s} role="tab" aria-selected={state === s} size="sm" variant={state === s ? "subtle" : "ghost"} onClick={() => setState(s)}>
-              {s === "active" ? "Active" : "Archived"}
-            </Button>
-          ))}
-        </div>
+        <h2 className="text-sm font-semibold">Archived projects</h2>
         <Problem message={error} />
-        {projects && projects.length === 0 && (
-          <EmptyState>{state === "active" ? "No projects yet. Create one above." : "No archived projects."}</EmptyState>
-        )}
+        {projects && projects.length === 0 && <EmptyState>No archived projects.</EmptyState>}
         <ul className="divide-y rounded-md border">
-          {projects?.map((p) => (
-            <li key={p.id}>
-              <a href={`#/projects/${encodeURIComponent(p.id)}`} className="flex items-center gap-3 px-3 py-2.5 hover:bg-accent">
-                <span className="min-w-0 flex-1 truncate font-medium">{p.name}</span>
-                <Badge tone={p.role === "owner" ? "info" : "outline"}>{p.role}</Badge>
-                <span className="w-24 text-right text-xs text-muted-foreground">{relTime(Date.parse(p.updatedAt))}</span>
-              </a>
-            </li>
-          ))}
+          {projects?.map((project) => <li key={project.id}>
+            <a href={`#/projects/${encodeURIComponent(project.id)}`} className="flex min-h-11 items-center gap-3 px-3 py-2.5 hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+              <span className="min-w-0 flex-1 truncate font-medium">{project.name}</span>
+              <Badge tone={project.role === "owner" ? "info" : "outline"}>{project.role}</Badge>
+              <span className="w-24 text-right text-xs text-muted-foreground">{relTime(Date.parse(project.updatedAt))}</span>
+            </a>
+          </li>)}
         </ul>
       </section>
     </div>
   );
 }
 
-export function ProjectPage({ api, id, tab = "work", focusComposerRequest = null, onComposerFocusHandled }: {
+export function ProjectPage({ api, id, tab = "work", focusComposerRequest = null, onComposerFocusHandled, focusWorkItemRequest = null, onWorkItemFocusHandled }: {
   api: OrchestraApi;
   id: string;
   tab?: ProjectTabId;
   focusComposerRequest?: number | null;
   onComposerFocusHandled?: (request: number) => void;
+  focusWorkItemRequest?: number | null;
+  onWorkItemFocusHandled?: (request: number) => void;
 }) {
   const loadProject = useCallback(() => api.project(id), [api, id]);
   const loadMembers = useCallback(() => api.members(id), [api, id]);
   const project = useLoad(loadProject);
   const members = useLoad(loadMembers, tab === "settings");
   const [problem, setProblem] = useState<string | null>(null);
+  const [confirmArchive, setConfirmArchive] = useState(false);
 
   const run = async (work: () => Promise<unknown>) => {
     try {
@@ -146,7 +150,7 @@ export function ProjectPage({ api, id, tab = "work", focusComposerRequest = null
   const open = p.state === "active";
   const content = {
     chats: <LeadProjectPage api={api} project={p} focusComposerRequest={focusComposerRequest} onComposerFocusHandled={onComposerFocusHandled} />,
-    work: <WorkBoard api={api} project={p} />,
+    work: <WorkBoard api={api} project={p} createFocusRequest={focusWorkItemRequest} onCreateFocusHandled={onWorkItemFocusHandled} />,
     settings: (
       <div className="flex w-full max-w-3xl flex-col gap-6">
         <section className="flex flex-col gap-2">
@@ -173,11 +177,11 @@ export function ProjectPage({ api, id, tab = "work", focusComposerRequest = null
           <section className="flex flex-col gap-2 rounded-md border border-danger/40 p-3">
             <h2 className="text-sm font-semibold">Archive</h2>
             <p className="text-xs text-muted-foreground">An archived project is read only. It cannot be opened again in this version.</p>
-            <div>
-              <Button variant="danger" size="sm" onClick={() => { if (confirm(`Archive "${p.name}"?`)) void run(() => api.archive(id)); }}>
-                Archive project
-              </Button>
-            </div>
+            {confirmArchive ? <div role="group" aria-label="Confirm project archive" className="flex flex-wrap items-center gap-2">
+              <span className="mr-auto text-xs">Archive {p.name}?</span>
+              <Button size="sm" variant="outline" onClick={() => setConfirmArchive(false)}>Keep project</Button>
+              <Button variant="danger" size="sm" onClick={() => void run(() => api.archive(id))}>Confirm archive</Button>
+            </div> : <Button variant="danger" size="sm" onClick={() => setConfirmArchive(true)}>Archive project</Button>}
           </section>
         )}
       </div>
@@ -453,13 +457,25 @@ function NeedsYou({ api, projects, personId }: { api: OrchestraApi; projects: Pr
   );
 }
 
-function WorkBoard({ api, project }: { api: OrchestraApi; project: Project }) {
+function WorkBoard({ api, project, createFocusRequest, onCreateFocusHandled }: {
+  api: OrchestraApi;
+  project: Project;
+  createFocusRequest?: number | null;
+  onCreateFocusHandled?: (request: number) => void;
+}) {
   const load = useCallback(() => api.workItems(project.id), [api, project.id]);
   const { value: items, error, reload } = useLoad(load);
   const [title, setTitle] = useState("");
+  const titleInputRef = useRef<HTMLInputElement>(null);
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
   const writable = project.state === "active" && allows(project.role, "write");
+
+  useEffect(() => {
+    if (createFocusRequest === null || createFocusRequest === undefined) return;
+    titleInputRef.current?.focus();
+    onCreateFocusHandled?.(createFocusRequest);
+  }, [createFocusRequest, onCreateFocusHandled]);
 
   const run = async (action: () => Promise<unknown>) => {
     setBusy(true);
@@ -497,7 +513,7 @@ function WorkBoard({ api, project }: { api: OrchestraApi; project: Project }) {
         <Badge tone="outline">{items?.length ?? 0} items</Badge>
       </div>
       {writable && <form onSubmit={create} className="flex gap-2">
-        <Input aria-label="Work item title" placeholder="Add a work item" maxLength={200} value={title} onChange={(event) => setTitle(event.target.value)} />
+        <Input ref={titleInputRef} aria-label="Work item title" placeholder="Add a work item" maxLength={200} value={title} onChange={(event) => setTitle(event.target.value)} />
         <Button type="submit" size="sm" disabled={busy || !title.trim()}>Add</Button>
       </form>}
       <Problem message={error ?? problem} />
