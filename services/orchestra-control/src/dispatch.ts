@@ -8,11 +8,11 @@ import {
   type WorkItem,
 } from "@orchestra/orchestra-contract";
 import { allows } from "@orchestra/orchestra-contract";
-import type { Db, Tx } from "./db.ts";
+import type { Db, Statement, Tx } from "./db.ts";
 import { OrchestraError, type Caller, type OrchestraStore } from "./store.ts";
 import { WorkStore } from "./work.ts";
 import { type SandApi, type SandPromptState, type SandSessionPolicy, type SandSessionState, type ServiceEvent, SandApiError, sessionLimitCode, workerPolicy, workerPrompt } from "./sand.ts";
-import { bindCapabilitySession, issueCapability, revokeForSandEvent, revokeRef, WORKER_TIMEOUT_SECONDS } from "./capabilities.ts";
+import { bindCapabilitySession, issueCapability, revokeForSandEventStatement, revokeRef, revokeRefStatement, WORKER_TIMEOUT_SECONDS } from "./capabilities.ts";
 import { applyRequestEvent, clearRequestsForEvent, isRequestEvent, openRequests } from "./sand-requests.ts";
 import { applyPullRequestEvent, isPullRequestEvent, pullRequestsBySession, pullRequestsOf, savePullRequests } from "./sand-pull-requests.ts";
 
@@ -103,6 +103,20 @@ function sleepFor(milliseconds: number): Promise<void> {
   setTimeout(resolve, milliseconds);
   return promise;
 }
+
+/** A dispatch with its current run (the run of its last try), for the checks of a Sand event. */
+type EventRunRow = DispatchRow & { run_session_id: string | null; run_ended_at: string | null };
+const EVENT_RUN_SELECT = `SELECT d.*, r.session_id AS run_session_id, r.ended_at AS run_ended_at
+  FROM dispatches d LEFT JOIN dispatch_runs r ON r.dispatch_id = d.id AND r.try_number = d.tries`;
+
+/** The event is about the open run of the active try of the dispatch (and its prompt, when required). */
+function isCurrentEventRun(row: EventRunRow, event: ServiceEvent, promptRequired: boolean): boolean {
+  return row.state === "active" && row.session_id === event.sessionId && Number(row.tries) >= 1 &&
+    (!promptRequired || row.prompt_id === event.promptId) &&
+    row.run_session_id === event.sessionId && row.run_ended_at === null;
+}
+
+type RetryPolicy = Pick<DispatchSettings, "retryLimit" | "backoffStartMs">;
 
 function settingsView(row: SettingsRow | null): DispatchSettings {
   return row ? {
@@ -208,12 +222,17 @@ export class DispatchStore {
     return project;
   }
 
+  private auditStatement(actor: string, action: string, projectId: string, target: string | null, details: Record<string, string> = {}): Statement {
+    return {
+      sql: `INSERT INTO audit (id, at, actor, action, result, project_id, target, details)
+            VALUES (?, ?, ?, ?, 'ok', ?, ?, ?)`,
+      params: [crypto.randomUUID(), this.time(), actor, action, projectId, target, JSON.stringify(details)],
+    };
+  }
+
   private async audit(tx: Tx, actor: string, action: string, projectId: string, target: string | null, details: Record<string, string> = {}): Promise<void> {
-    await tx.run(
-      `INSERT INTO audit (id, at, actor, action, result, project_id, target, details)
-       VALUES (?, ?, ?, ?, 'ok', ?, ?, ?)`,
-      crypto.randomUUID(), this.time(), actor, action, projectId, target, JSON.stringify(details),
-    );
+    const { sql, params = [] } = this.auditStatement(actor, action, projectId, target, details);
+    await tx.run(sql, ...params);
   }
 
   private async getRow(tx: Tx, dispatchId: string): Promise<DispatchRow> {
@@ -222,37 +241,49 @@ export class DispatchStore {
     return row;
   }
 
-  private async move(tx: Tx, row: DispatchRow, change: Change, actor: string): Promise<DispatchRow> {
+  /**
+   * Two round trips on a remote store (db-libsql.ts): the guarded UPDATE (RETURNING the new row, no second read), then
+   * one batch with the revoke, the transition, the audit row and `more`, the other writes of the same change.
+   */
+  private async move(tx: Tx, row: DispatchRow, change: Change, actor: string, more: readonly Statement[] = []): Promise<DispatchRow> {
     const at = this.time();
     const value = <K extends keyof Change, T>(key: K, current: T): T => Object.hasOwn(change, key) ? change[key] as T : current;
-    const updated = await tx.get<{ version: number }>(
+    const updated = await tx.get<DispatchRow>(
       `UPDATE dispatches SET state = ?, result = ?, next_at = ?, session_id = ?, prompt_id = ?, claim_number = ?,
-       requested_by = ?, start_limit_ms = ?, updated_at = ?, version = version + 1 WHERE id = ? AND version = ? RETURNING version`,
+       requested_by = ?, start_limit_ms = ?, updated_at = ?, version = version + 1 WHERE id = ? AND version = ? RETURNING *`,
       change.state, value("result", row.result), value("nextAt", row.next_at), value("sessionId", row.session_id),
       value("promptId", row.prompt_id), value("claimNumber", row.claim_number), value("requestedBy", row.requested_by),
       value("startLimitMs", Number(row.start_limit_ms)), at, row.id, row.version,
     );
     if (!updated) throw new OrchestraError("version_conflict", "the dispatch changed");
-    // A dispatch try that is no longer requested or active ends the agent tool capability of its session.
-    if (change.state !== "requested" && change.state !== "active") await revokeRef(tx, "dispatch", row.id, `dispatch_${change.state}`, at);
-    await tx.run(
-      `INSERT INTO dispatch_transitions (id, dispatch_id, "from", "to", cause, actor, at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-      crypto.randomUUID(), row.id, row.state, change.state, change.cause, actor, at,
-    );
-    await this.audit(tx, actor, "dispatch.moved", row.project_id, row.id, {
-      from: row.state,
-      to: change.state,
-      cause: change.cause,
-      ...(change.result ? { result: change.result } : {}),
-    });
-    return (await tx.get<DispatchRow>("SELECT * FROM dispatches WHERE id = ?", row.id))!;
+    await tx.batch([
+      // A dispatch try that is no longer requested or active ends the agent tool capability of its session.
+      ...(change.state !== "requested" && change.state !== "active" ? [revokeRefStatement("dispatch", row.id, `dispatch_${change.state}`, at)] : []),
+      {
+        sql: `INSERT INTO dispatch_transitions (id, dispatch_id, "from", "to", cause, actor, at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        params: [crypto.randomUUID(), row.id, row.state, change.state, change.cause, actor, at],
+      },
+      this.auditStatement(actor, "dispatch.moved", row.project_id, row.id, {
+        from: row.state,
+        to: change.state,
+        cause: change.cause,
+        ...(change.result ? { result: change.result } : {}),
+      }),
+      ...more,
+    ]);
+    return updated;
+  }
+
+  private finishRunStatement(dispatchId: string, tryNumber: number, endCode: string): Statement {
+    return {
+      sql: "UPDATE dispatch_runs SET ended_at = COALESCE(ended_at, ?), end_code = ? WHERE dispatch_id = ? AND try_number = ?",
+      params: [this.time(), endCode, dispatchId, tryNumber],
+    };
   }
 
   private async finishRunIn(tx: Tx, dispatchId: string, tryNumber: number, endCode: string): Promise<void> {
-    await tx.run(
-      "UPDATE dispatch_runs SET ended_at = COALESCE(ended_at, ?), end_code = ? WHERE dispatch_id = ? AND try_number = ?",
-      this.time(), endCode, dispatchId, tryNumber,
-    );
+    const { sql, params = [] } = this.finishRunStatement(dispatchId, tryNumber, endCode);
+    await tx.run(sql, ...params);
   }
 
   private async finishRun(dispatchId: string, tryNumber: number, endCode: string): Promise<void> {
@@ -319,25 +350,25 @@ export class DispatchStore {
         return false;
       }
       const at = this.time();
-      await tx.run(
-        `INSERT INTO dispatch_runs (dispatch_id, try_number, session_id, started_at, ended_at, end_code)
-         VALUES (?, ?, ?, ?, NULL, NULL) ON CONFLICT (dispatch_id, try_number) DO NOTHING`,
-        dispatchId, tryNumber, sessionId, at,
-      );
-      await tx.run(
-        `UPDATE dispatches SET tries = ?, session_id = ?, prompt_id = ?, updated_at = ?, version = version + 1
-         WHERE id = ? AND version = ?`,
-        tryNumber, sessionId, promptId, at, dispatchId, expectedVersion,
-      );
-      if (policy.git === "push-branch" && policy.branchPrefix) {
+      await tx.batch([
+        {
+          sql: `INSERT INTO dispatch_runs (dispatch_id, try_number, session_id, started_at, ended_at, end_code)
+                VALUES (?, ?, ?, ?, NULL, NULL) ON CONFLICT (dispatch_id, try_number) DO NOTHING`,
+          params: [dispatchId, tryNumber, sessionId, at],
+        },
+        {
+          sql: `UPDATE dispatches SET tries = ?, session_id = ?, prompt_id = ?, updated_at = ?, version = version + 1
+                WHERE id = ? AND version = ?`,
+          params: [tryNumber, sessionId, promptId, at, dispatchId, expectedVersion],
+        },
         // The branch rule of the session, for the submission (Sand does not report the branch or the pull request).
-        await tx.run(
-          `INSERT INTO session_branches (session_id, item_id, branch_prefix, repositories, created_at) VALUES (?, ?, ?, ?, ?)
-           ON CONFLICT (session_id) DO NOTHING`,
-          sessionId, row.item_id, policy.branchPrefix, JSON.stringify(policy.repositories), at,
-        );
-      }
-      await this.audit(tx, row.requested_by, "dispatch.session_started", row.project_id, row.id, { sessionId, try: String(tryNumber) });
+        ...(policy.git === "push-branch" && policy.branchPrefix ? [{
+          sql: `INSERT INTO session_branches (session_id, item_id, branch_prefix, repositories, created_at) VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT (session_id) DO NOTHING`,
+          params: [sessionId, row.item_id, policy.branchPrefix, JSON.stringify(policy.repositories), at],
+        }] : []),
+        this.auditStatement(row.requested_by, "dispatch.session_started", row.project_id, row.id, { sessionId, try: String(tryNumber) }),
+      ]);
       return true;
     });
   }
@@ -345,32 +376,38 @@ export class DispatchStore {
   private async startRecord(caller: Caller, projectId: string, itemId: string): Promise<string> {
     return this.db.tx(async (tx) => {
       await this.projectAccess(tx, caller, projectId, "write");
-      const item = await tx.get<ItemRow>(`${ITEM_SELECT} WHERE w.id = ? AND w.project_id = ?`, itemId, projectId);
-      if (!item) throw new OrchestraError("not_found", "no such work item");
-      const existing = await tx.get<{ id: string }>("SELECT id FROM dispatches WHERE item_id = ? AND state <> 'settled'", itemId);
-      if (existing) throw new OrchestraError("conflict", "the work item already has an open dispatch");
-      if (item.state !== "ready") throw new OrchestraError("invalid_transition", "only a ready work item can be dispatched");
-      const dep = await tx.get<{ present: number }>(
-        `SELECT 1 AS present FROM work_deps d JOIN work_items dep ON dep.id = d.depends_on_id
-         WHERE d.item_id = ? AND dep.state <> 'done' LIMIT 1`, itemId,
+      // One read for the item and every check, one batch for the writes.
+      const item = await tx.get<{ state: string; open_dispatch: string | null; open_dependency: number; running: number; has_settings: number } & SettingsRow>(
+        `SELECT w.state,
+           (SELECT id FROM dispatches WHERE item_id = w.id AND state <> 'settled' LIMIT 1) AS open_dispatch,
+           EXISTS (SELECT 1 FROM work_deps d JOIN work_items dep ON dep.id = d.depends_on_id
+                   WHERE d.item_id = w.id AND dep.state <> 'done') AS open_dependency,
+           (SELECT COUNT(*) FROM dispatches WHERE project_id = w.project_id AND state IN ('requested', 'active')) AS running,
+           s.project_id IS NOT NULL AS has_settings, s.pickup, s.cap, s.retry_limit, s.backoff_start_ms, s.start_limit_ms, s.version
+         FROM work_items w LEFT JOIN dispatch_settings s ON s.project_id = w.project_id
+         WHERE w.id = ? AND w.project_id = ?`, itemId, projectId,
       );
-      if (dep) throw new OrchestraError("dependency_open", "the item has an open dependency");
-      const settings = settingsView(await tx.get<SettingsRow>("SELECT * FROM dispatch_settings WHERE project_id = ?", projectId));
-      const count = await tx.get<{ n: number }>("SELECT COUNT(*) AS n FROM dispatches WHERE project_id = ? AND state IN ('requested', 'active')", projectId);
-      if (Number(count?.n ?? 0) >= settings.cap) throw new OrchestraError("limit_reached", "the project dispatch cap is full");
+      if (!item) throw new OrchestraError("not_found", "no such work item");
+      if (item.open_dispatch) throw new OrchestraError("conflict", "the work item already has an open dispatch");
+      if (item.state !== "ready") throw new OrchestraError("invalid_transition", "only a ready work item can be dispatched");
+      if (Number(item.open_dependency)) throw new OrchestraError("dependency_open", "the item has an open dependency");
+      const settings = settingsView(Number(item.has_settings) ? item : null);
+      if (Number(item.running) >= settings.cap) throw new OrchestraError("limit_reached", "the project dispatch cap is full");
       const id = `dsp_${crypto.randomUUID()}`;
       const at = this.time();
-      await tx.run(
-        `INSERT INTO dispatches (id, project_id, item_id, state, result, tries, next_at, session_id, prompt_id, claim_number,
-         requested_by, start_limit_ms, created_at, updated_at, version)
-         VALUES (?, ?, ?, 'requested', NULL, 0, NULL, NULL, NULL, NULL, ?, ?, ?, ?, 1)`,
-        id, projectId, itemId, caller.id, settings.startLimitMs, at, at,
-      );
-      await tx.run(
-        `INSERT INTO dispatch_transitions (id, dispatch_id, "from", "to", cause, actor, at) VALUES (?, ?, NULL, 'requested', 'manual', ?, ?)`,
-        crypto.randomUUID(), id, caller.id, at,
-      );
-      await this.audit(tx, caller.id, "dispatch.created", projectId, id, { itemId, cause: "manual" });
+      await tx.batch([
+        {
+          sql: `INSERT INTO dispatches (id, project_id, item_id, state, result, tries, next_at, session_id, prompt_id, claim_number,
+                requested_by, start_limit_ms, created_at, updated_at, version)
+                VALUES (?, ?, ?, 'requested', NULL, 0, NULL, NULL, NULL, NULL, ?, ?, ?, ?, 1)`,
+          params: [id, projectId, itemId, caller.id, settings.startLimitMs, at, at],
+        },
+        {
+          sql: `INSERT INTO dispatch_transitions (id, dispatch_id, "from", "to", cause, actor, at) VALUES (?, ?, NULL, 'requested', 'manual', ?, ?)`,
+          params: [crypto.randomUUID(), id, caller.id, at],
+        },
+        this.auditStatement(caller.id, "dispatch.created", projectId, id, { itemId, cause: "manual" }),
+      ]);
       return id;
     });
   }
@@ -615,20 +652,23 @@ export class DispatchStore {
     return this.pollAllActive();
   }
 
-  private async stateStartedAt(row: DispatchRow): Promise<number> {
-    const transition = await this.db.get<{ at: string }>(
-      `SELECT at FROM dispatch_transitions WHERE dispatch_id = ? AND "to" = 'requested' ORDER BY at DESC, id DESC LIMIT 1`, row.id,
+  /** The dispatch and the time its requested state began (its last transition to requested), in one read. */
+  private async requestedRow(dispatchId: string): Promise<(DispatchRow & { requested_at: number }) | null> {
+    const row = await this.db.get<DispatchRow & { requested_since: string | null }>(
+      `SELECT d.*, (SELECT at FROM dispatch_transitions t WHERE t.dispatch_id = d.id AND t."to" = 'requested'
+                    ORDER BY t.at DESC, t.id DESC LIMIT 1) AS requested_since
+       FROM dispatches d WHERE d.id = ?`, dispatchId,
     );
-    return Date.parse(transition?.at ?? row.created_at);
+    return row ? { ...row, requested_at: Date.parse(row.requested_since ?? row.created_at) } : null;
   }
 
   private async driveRequested(dispatchId: string, now = this.now()): Promise<void> {
     if (!this.sand || this.driving.has(dispatchId)) return;
     this.driving.add(dispatchId);
     try {
-      let row = await this.db.get<DispatchRow>("SELECT * FROM dispatches WHERE id = ?", dispatchId);
+      let row = await this.requestedRow(dispatchId);
       if (!row || row.state !== "requested") return;
-      const expired = now.getTime() - await this.stateStartedAt(row) >= Number(row.start_limit_ms);
+      const expired = now.getTime() - row.requested_at >= Number(row.start_limit_ms);
       if (!row.session_id && expired) {
         await this.settleStartFailed(row, "start_failed");
         return;
@@ -681,11 +721,12 @@ export class DispatchStore {
           return;
         }
         await bindCapabilitySession(this.db, capability, session.sessionId, this.time());
-        row = await this.db.get<DispatchRow>("SELECT * FROM dispatches WHERE id = ?", dispatchId);
+        row = await this.requestedRow(dispatchId);
         if (!row || row.state !== "requested") return;
       }
       const claim = await this.work.claimForDispatch(row.item_id, row.session_id!);
-      if (now.getTime() - await this.stateStartedAt(row) >= Number(row.start_limit_ms)) {
+      // The time of the requested state cannot change while the state stays requested (the move below checks it).
+      if (now.getTime() - row.requested_at >= Number(row.start_limit_ms)) {
         await this.work.releaseForDispatch(row.item_id, row.session_id!, claim.claimNumber);
         await this.sand.stopSession(row.requested_by, row.session_id!, `orchestra-stop-${row.id}`);
         await this.settleStartFailed(row, "start_failed");
@@ -814,22 +855,22 @@ export class DispatchStore {
     return Number(row?.cursor ?? 0);
   }
 
+  private eventCursorStatement(cursor: number): Statement {
+    return {
+      sql: `INSERT INTO dispatch_event_cursor (id, cursor) VALUES (?, ?)
+            ON CONFLICT (id) DO UPDATE SET cursor = excluded.cursor WHERE dispatch_event_cursor.cursor < excluded.cursor`,
+      params: [EVENT_CURSOR_ID, cursor],
+    };
+  }
+
   private async advanceEventCursorIn(tx: Tx, cursor: number): Promise<void> {
-    await tx.run(
-      `INSERT INTO dispatch_event_cursor (id, cursor) VALUES (?, ?)
-       ON CONFLICT (id) DO UPDATE SET cursor = excluded.cursor WHERE dispatch_event_cursor.cursor < excluded.cursor`,
-      EVENT_CURSOR_ID, cursor,
-    );
+    const { sql, params = [] } = this.eventCursorStatement(cursor);
+    await tx.run(sql, ...params);
   }
 
   private async currentEventRun(tx: Tx, dispatchId: string, event: ServiceEvent, promptRequired: boolean): Promise<DispatchRow | null> {
-    const row = await tx.get<DispatchRow>("SELECT * FROM dispatches WHERE id = ?", dispatchId);
-    if (!row || row.state !== "active" || row.session_id !== event.sessionId || Number(row.tries) < 1 ||
-      (promptRequired && row.prompt_id !== event.promptId)) return null;
-    const run = await tx.get<{ session_id: string; ended_at: string | null }>(
-      "SELECT session_id, ended_at FROM dispatch_runs WHERE dispatch_id = ? AND try_number = ?", dispatchId, row.tries,
-    );
-    return run && run.session_id === event.sessionId && run.ended_at === null ? row : null;
+    const row = await tx.get<EventRunRow>(`${EVENT_RUN_SELECT} WHERE d.id = ?`, dispatchId);
+    return row && isCurrentEventRun(row, event, promptRequired) ? row : null;
   }
 
   private async readEventPages(after: number, label: string, wait: number): Promise<ServiceEvent[]> {
@@ -875,10 +916,9 @@ export class DispatchStore {
     if (event.cursor <= await this.getEventCursor()) return;
     // A stopped, deleted or lost Sand session ends the agent tool capability pinned to it (idempotent on replay). The end
     // of a prompt or of a session closes the open requests of the session.
-    await this.db.tx(async (tx) => {
-      await revokeForSandEvent(tx, event, this.time());
-      await clearRequestsForEvent(tx, event);
-    });
+    // One batch (its own transaction), and none for an event that ends nothing.
+    const ends = [revokeForSandEventStatement(event, this.time()), clearRequestsForEvent(event)].filter((statement) => statement !== null);
+    if (ends.length > 0) await this.db.batch(ends);
     if (isRequestEvent(event)) {
       await this.db.tx(async (tx) => {
         await applyRequestEvent(tx, event);
@@ -900,27 +940,30 @@ export class DispatchStore {
       await this.db.tx((tx) => this.advanceEventCursorIn(tx, event.cursor));
       return;
     }
-    const row = await this.db.get<DispatchRow>("SELECT * FROM dispatches WHERE id = ?", dispatchId);
-    const promptEvent = event.type.startsWith("prompt.");
-    if (!row || row.state !== "active" || row.session_id !== event.sessionId ||
-      (promptEvent && row.prompt_id !== event.promptId)) {
-      await this.db.tx((tx) => this.advanceEventCursorIn(tx, event.cursor));
-      return;
-    }
-    const run = await this.db.get<{ session_id: string; ended_at: string | null }>(
-      "SELECT session_id, ended_at FROM dispatch_runs WHERE dispatch_id = ? AND try_number = ?", row.id, row.tries,
+    // One read: the dispatch, its current run and the retry settings of its project.
+    const row = await this.db.get<EventRunRow & { settings_retry_limit: number | null; settings_backoff_start_ms: number | null }>(
+      `SELECT d.*, r.session_id AS run_session_id, r.ended_at AS run_ended_at,
+         s.retry_limit AS settings_retry_limit, s.backoff_start_ms AS settings_backoff_start_ms
+       FROM dispatches d
+       LEFT JOIN dispatch_runs r ON r.dispatch_id = d.id AND r.try_number = d.tries
+       LEFT JOIN dispatch_settings s ON s.project_id = d.project_id
+       WHERE d.id = ?`,
+      dispatchId,
     );
-    if (!run || run.session_id !== event.sessionId || run.ended_at !== null) {
+    if (!row || !isCurrentEventRun(row, event, event.type.startsWith("prompt."))) {
       await this.db.tx((tx) => this.advanceEventCursorIn(tx, event.cursor));
       return;
     }
+    const retry: RetryPolicy = row.settings_retry_limit === null || row.settings_backoff_start_ms === null ? DEFAULT_SETTINGS : {
+      retryLimit: Number(row.settings_retry_limit), backoffStartMs: Number(row.settings_backoff_start_ms),
+    };
 
     switch (event.type) {
       case "prompt.done":
         await this.settleEventSubmitted(row, event);
         break;
       case "session.stopped":
-        await this.handleStoppedEvent(row, event);
+        await this.handleStoppedEvent(row, event, retry);
         break;
       case "prompt.interrupted":
       case "prompt.canceled": {
@@ -949,7 +992,7 @@ export class DispatchStore {
           }, "cancelled");
           break;
         }
-        await this.failEventRun(row, event, code);
+        await this.failEventRun(row, event, code, retry);
         break;
       }
       case "session.deleted":
@@ -958,7 +1001,7 @@ export class DispatchStore {
         }, "cancelled");
         break;
       case "sandbox.lost":
-        await this.failEventRun(row, event, "sandbox_lost");
+        await this.failEventRun(row, event, "sandbox_lost", retry, false);
         break;
       default:
         await this.db.tx((tx) => this.advanceEventCursorIn(tx, event.cursor));
@@ -980,9 +1023,9 @@ export class DispatchStore {
     this.fallbackPollAt.delete(sessionId);
   }
 
-  private async handleStoppedEvent(row: DispatchRow, event: ServiceEvent): Promise<void> {
+  private async handleStoppedEvent(row: DispatchRow, event: ServiceEvent, retry: RetryPolicy): Promise<void> {
     if (event.status === "failed") {
-      await this.failEventRun(row, event, "unknown", false);
+      await this.failEventRun(row, event, "unknown", retry, false);
       return;
     }
     await this.db.tx((tx) => this.advanceEventCursorIn(tx, event.cursor));
@@ -990,18 +1033,30 @@ export class DispatchStore {
 
   private async settleEventSubmitted(row: DispatchRow, event: ServiceEvent, promptRequired = true): Promise<void> {
     try {
-      await this.work.submitForDispatch(row.item_id, event.sessionId, Number(row.claim_number), async (tx) => {
-        const current = await this.currentEventRun(tx, row.id, event, promptRequired);
-        if (current) {
-          await this.finishRunIn(tx, row.id, Number(current.tries), "submitted");
-          await this.move(tx, current, { state: "settled", cause: "submitted", result: "submitted", nextAt: null, claimNumber: null }, DISPATCH_ACTOR);
-        }
-        await this.advanceEventCursorIn(tx, event.cursor);
-      });
+      await this.work.submitForDispatch(row.item_id, event.sessionId, Number(row.claim_number), (tx) =>
+        this.endEventRun(tx, row.id, event, promptRequired, {
+          state: "settled", cause: "submitted", result: "submitted", nextAt: null, claimNumber: null,
+        }, "submitted"));
     } catch (error) {
       if (!(error instanceof OrchestraError && error.code === "claim_lost")) throw error;
       await this.settleEventClaimLost(row.id, event, promptRequired);
     }
+  }
+
+  /**
+   * In the transaction of the work item change: end the run of the event and move the dispatch, then advance the event
+   * cursor. Two reads and one batch (the end of the run and the cursor go in the batch of the move).
+   */
+  private async endEventRun(tx: Tx, dispatchId: string, event: ServiceEvent, promptRequired: boolean, change: Change, endCode: string): Promise<void> {
+    const current = await this.currentEventRun(tx, dispatchId, event, promptRequired);
+    if (!current) {
+      await this.advanceEventCursorIn(tx, event.cursor);
+      return;
+    }
+    await this.move(tx, current, change, DISPATCH_ACTOR, [
+      this.finishRunStatement(dispatchId, Number(current.tries), endCode),
+      this.eventCursorStatement(event.cursor),
+    ]);
   }
 
   private async releaseForEvent(
@@ -1012,14 +1067,8 @@ export class DispatchStore {
     promptRequired = event.type.startsWith("prompt."),
   ): Promise<void> {
     try {
-      await this.work.releaseForDispatch(row.item_id, event.sessionId, Number(row.claim_number), async (tx) => {
-        const current = await this.currentEventRun(tx, row.id, event, promptRequired);
-        if (current) {
-          await this.finishRunIn(tx, row.id, Number(current.tries), endCode);
-          await this.move(tx, current, change, DISPATCH_ACTOR);
-        }
-        await this.advanceEventCursorIn(tx, event.cursor);
-      });
+      await this.work.releaseForDispatch(row.item_id, event.sessionId, Number(row.claim_number), (tx) =>
+        this.endEventRun(tx, row.id, event, promptRequired, change, endCode));
     } catch (error) {
       if (!(error instanceof OrchestraError && error.code === "claim_lost")) throw error;
       await this.settleEventClaimLost(row.id, event, promptRequired);
@@ -1041,10 +1090,15 @@ export class DispatchStore {
     await this.processPendingStops();
   }
 
-  private async failEventRun(row: DispatchRow, event: ServiceEvent, code: string, promptRequired = event.type.startsWith("prompt.")): Promise<void> {
-    const settings = settingsView(await this.db.get<SettingsRow>("SELECT * FROM dispatch_settings WHERE project_id = ?", row.project_id));
-    const retry = Object.hasOwn(RETRYABLE_FAILURES, code) && Number(row.tries) <= settings.retryLimit;
-    const nextAt = retry ? new Date(this.now().getTime() + settings.backoffStartMs * 2 ** Math.max(0, Number(row.tries) - 1)).toISOString() : null;
+  private async failEventRun(
+    row: DispatchRow,
+    event: ServiceEvent,
+    code: string,
+    { retryLimit, backoffStartMs }: RetryPolicy,
+    promptRequired = event.type.startsWith("prompt."),
+  ): Promise<void> {
+    const retry = Object.hasOwn(RETRYABLE_FAILURES, code) && Number(row.tries) <= retryLimit;
+    const nextAt = retry ? new Date(this.now().getTime() + backoffStartMs * 2 ** Math.max(0, Number(row.tries) - 1)).toISOString() : null;
     await this.releaseForEvent(row, event, {
       state: retry ? "retry_wait" : "held", cause: code, result: code, nextAt, claimNumber: null,
     }, code, promptRequired);

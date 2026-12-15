@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { DevAuth } from "../src/auth.ts";
-import { SqliteDb } from "../src/db.ts";
+import { openTestDb } from "./test-db.ts";
 import { migrate } from "../src/schema.ts";
 import { OrchestraError, OrchestraStore, type Caller } from "../src/store.ts";
 import { createApp } from "../src/app.ts";
@@ -12,7 +12,7 @@ const START = Date.parse("2026-11-27T10:00:00.000Z");
 
 async function environment() {
   let clock = START;
-  const db = SqliteDb.open(":memory:");
+  const db = openTestDb();
   await migrate(db);
   const store = new OrchestraStore(db, { now: () => new Date(clock) });
   const work = new WorkStore(db, { now: () => new Date(clock) });
@@ -290,7 +290,7 @@ describe("work items on SQLite (V4 WRK conformance port)", () => {
 describe("work routes and needs-you", () => {
   test("members read and write, viewers read only, and nonmembers get 404", async () => {
     let clock = START;
-    const db = SqliteDb.open(":memory:");
+    const db = openTestDb();
     await migrate(db);
     const store = new OrchestraStore(db, { now: () => new Date(clock) });
     const work = new WorkStore(db, { now: () => new Date(clock) });
@@ -345,7 +345,7 @@ describe("work routes and needs-you", () => {
 
   test("needs-you includes parked and timed-out work for project members only", async () => {
     let clock = START;
-    const db = SqliteDb.open(":memory:");
+    const db = openTestDb();
     await migrate(db);
     const store = new OrchestraStore(db, { now: () => new Date(clock) });
     const work = new WorkStore(db, { now: () => new Date(clock) });

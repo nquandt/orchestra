@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { sessionWorkItemTitle, WorkItem as WorkItemSchema } from "@orchestra/orchestra-contract";
 import { DevAuth } from "../src/auth.ts";
-import { SqliteDb } from "../src/db.ts";
+import { openTestDb } from "./test-db.ts";
 import { migrate } from "../src/schema.ts";
 import { SessionWorkStore } from "../src/session-work.ts";
 import { OrchestraError, OrchestraStore, type Caller } from "../src/store.ts";
@@ -12,7 +12,7 @@ const alice: Caller = { id: "alice", tenant: "dev", login: "alice@dev.local" };
 const bob: Caller = { id: "bob", tenant: "dev", login: "bob@dev.local" };
 
 async function setup() {
-  const db = SqliteDb.open(":memory:");
+  const db = openTestDb();
   await migrate(db);
   const store = new OrchestraStore(db);
   const work = new WorkStore(db);

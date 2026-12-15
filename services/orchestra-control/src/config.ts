@@ -10,7 +10,7 @@
  *   - ORCHESTRA_ENTRA_SCOPE: the scope that a token must have (default "user_impersonation", the scope of the registration).
  *   - ORCHESTRA_WEB_CLIENT_ID: the client of the web sign-in (default: the API client ID, as a SPA registration).
  *   - ORCHESTRA_ALLOWED_USERS: required non-empty JSON array of admitted Entra object IDs.
- * - Database, a SQLite file (the only store): ORCHESTRA_DB is its path (default ":memory:", for local tests only).
+ * - Database, a SQLite file by default: ORCHESTRA_DB is its path (default ":memory:", for local tests only).
  *   - ORCHESTRA_REPLICA_ACCOUNT (a deploy): the storage account that holds the copy of the file.
  *     With it, the service uses the handoff library (@orchestra/handoff), as sand's control plane does: Litestream sends the
  *     file to Blob Storage, and a blob lease selects the one writer, also while two revisions run during a deploy.
@@ -22,6 +22,9 @@
  *     file is behind the handover record; the log gives the number. This variable with that number accepts the older
  *     copy one time (docs/architecture.md, "The handover record"). Remove it after the start. A value that is not a
  *     positive integer stops the start.
+ * - ORCHESTRA_DB_URL (http(s)://host/<db>/) selects the remote SQLite database over Hrana (sqliteless) instead of the
+ *   file and replica. ORCHESTRA_DB_TOKEN is its bearer token; required for a production remote store, optional for an
+ *   open local server.
  * - The archive of dropped tables (archive.ts): with a replica, the container ORCHESTRA_ARCHIVE_CONTAINER (default
  *   "archive") of the same storage account; with a local SQLite file and no replica, the folder ORCHESTRA_ARCHIVE_DIR
  *   (default "archive" next to the file). A memory database has none (unless ORCHESTRA_ARCHIVE_DIR).
@@ -47,6 +50,8 @@ import { wakeSettings, type WakeSettings } from "./wake.ts";
 export interface DbSettings {
   path: string;
   replica: ReplicaSettings | null;
+  /** A remote database over Hrana (db-libsql.ts) instead of the file; null: the file. */
+  remote?: { url: string; authToken?: string } | null;
 }
 
 /** The variables of the removed PostgreSQL store. A service with one of them set refuses to start. */
@@ -136,7 +141,20 @@ export function parseSettings(env: Record<string, string | undefined>, defaults:
     throw new ConfigError(`${POSTGRES_UNSUPPORTED} Unset ${postgres.join(", ")}; there is no migration tool (CHANGELOG.md, "Remove: the PostgreSQL store").`);
   }
   const path = env.ORCHESTRA_DB || ":memory:";
-  if (production && path === ":memory:") throw new ConfigError("a production service needs a database: give ORCHESTRA_DB");
+  // ORCHESTRA_DB_URL and ORCHESTRA_DB_TOKEN select the remote store (db-libsql.ts).
+  const remoteUrl = env.ORCHESTRA_DB_URL?.trim() || null;
+  if (remoteUrl) {
+    if (env.ORCHESTRA_DB || env.ORCHESTRA_REPLICA_ACCOUNT) throw new ConfigError("ORCHESTRA_DB_URL replaces ORCHESTRA_DB and ORCHESTRA_REPLICA_ACCOUNT: unset them");
+    let parsed: URL;
+    try {
+      parsed = new URL(remoteUrl);
+    } catch {
+      throw new ConfigError("ORCHESTRA_DB_URL must be an HTTP(S) URL");
+    }
+    if (!(parsed.protocol === "https:" || parsed.protocol === "http:") || parsed.username || parsed.password) throw new ConfigError("ORCHESTRA_DB_URL must be an HTTP(S) URL without credentials");
+    const authToken = env.ORCHESTRA_DB_TOKEN?.trim();
+    if (production && !authToken) throw new ConfigError("a production service needs ORCHESTRA_DB_TOKEN with ORCHESTRA_DB_URL");
+  } else if (production && path === ":memory:") throw new ConfigError("a production service needs a database: give ORCHESTRA_DB");
   let replica: ReplicaSettings | null = null;
   if (env.ORCHESTRA_REPLICA_ACCOUNT) {
     if (path === ":memory:") throw new ConfigError("ORCHESTRA_REPLICA_ACCOUNT needs ORCHESTRA_DB, the path of the local file");
@@ -156,7 +174,9 @@ export function parseSettings(env: Record<string, string | undefined>, defaults:
       replica.acceptBehind = epoch;
     }
   }
-  const db: DbSettings = { path, replica };
+  const db: DbSettings = remoteUrl
+    ? { path, replica, remote: { url: remoteUrl, ...(env.ORCHESTRA_DB_TOKEN?.trim() ? { authToken: env.ORCHESTRA_DB_TOKEN.trim() } : {}) } }
+    : { path, replica };
 
   const port = Number(env.PORT || 8090);
   if (!Number.isInteger(port) || port <= 0 || port > 65535) throw new ConfigError("PORT is not a port number");

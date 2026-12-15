@@ -12,6 +12,7 @@ import { ConfigError, parseSettings, type Settings } from "./config.ts";
 import type { Database } from "bun:sqlite";
 import { BlobLock, Handoff, LitestreamReplica, type HandoffOptions } from "@orchestra/handoff";
 import { openSqliteFile, SqliteDb, type Db } from "./db.ts";
+import { LibsqlDb } from "./db-libsql.ts";
 import { migrate, migrateSqlite } from "./schema.ts";
 import { OrchestraStore } from "./store.ts";
 import { WorkStore } from "./work.ts";
@@ -35,6 +36,12 @@ export interface OpenedDb {
  * control plane (sand: src/control/serve.ts); else `migrate` runs here.
  */
 export async function openDb(settings: Settings["db"]): Promise<OpenedDb> {
+  if (settings.remote) {
+    // The database service owns durability; the schema runs here as it does for a plain file.
+    const db = LibsqlDb.open(settings.remote);
+    await migrate(db);
+    return { db };
+  }
   if (settings.path !== ":memory:") mkdirSync(dirname(settings.path), { recursive: true });
   if (!settings.replica) {
     const db = SqliteDb.open(settings.path);
@@ -186,8 +193,8 @@ if (import.meta.main) {
   }, 1_000);
   const server = Bun.serve({ port: settings.port, fetch: handle });
   if (settings.auth.mode === "dev") console.warn("orchestra-control: DEV SIGN-IN IS ON (ORCHESTRA_DEV_AUTH). For a local test only.");
-  if (settings.db.path === ":memory:") console.warn("orchestra-control: the database is in memory; it is lost at exit");
-  console.log(`orchestra-control ${VERSION} on http://localhost:${server.port} (database: ${handoff ? "sqlite, copy in Blob Storage" : "sqlite"}, sign-in: ${auth.mode})`);
+  if (settings.db.path === ":memory:" && !settings.db.remote) console.warn("orchestra-control: the database is in memory; it is lost at exit");
+  console.log(`orchestra-control ${VERSION} on http://localhost:${server.port} (database: ${handoff ? "sqlite, copy in Blob Storage" : settings.db.remote ? "remote sqlite (libSQL)" : "sqlite"}, sign-in: ${auth.mode})`);
   void waker?.start();
   void reconciler.start();
   void dropStep();

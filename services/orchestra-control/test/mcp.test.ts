@@ -3,7 +3,7 @@ import { createLocalJWKSet, exportJWK, generateKeyPair, SignJWT } from "jose";
 import { EntraAuth, SAND_RELAY_ROLE } from "../src/auth.ts";
 import { createApp } from "../src/app.ts";
 import { parseSettings } from "../src/config.ts";
-import { SqliteDb } from "../src/db.ts";
+import { openTestDb } from "./test-db.ts";
 import { migrate } from "../src/schema.ts";
 import { OrchestraStore } from "../src/store.ts";
 import { environment, RELAY_AUDIENCE, SAND_APP, TENANT } from "./relay-fixture.ts";
@@ -324,7 +324,7 @@ describe("agent tools over the Sand relay", () => {
     const jwk = { ...(await exportJWK(publicKey)), kid: "k", alg: "RS256" };
     const orchestraApp = "66666666-6666-6666-6666-666666666666";
     const person = "77777777-7777-7777-7777-777777777777";
-    const db = SqliteDb.open(":memory:");
+    const db = openTestDb();
     await migrate(db);
     const auth = new EntraAuth({ tenantId: TENANT, clientId: orchestraApp, scope: "user_impersonation" }, new Set([person]), createLocalJWKSet({ keys: [jwk] }));
     const handle = createApp({ store: new OrchestraStore(db), auth, webConfig: { mode: "dev" } });

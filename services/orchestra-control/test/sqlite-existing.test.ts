@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openDb, openReplicatedDb } from "../src/main.ts";
 import type { Lock, Replica } from "@orchestra/handoff/handoff.ts";
-import { SqliteDb } from "../src/db.ts";
+import { openTestDb } from "./test-db.ts";
 import { migrate } from "../src/schema.ts";
 import { OrchestraStore } from "../src/store.ts";
 import { pullRequestsOf } from "../src/sand-pull-requests.ts";
@@ -82,7 +82,7 @@ test("a new store has each table and index of the store before the removal, with
   old.run(FIXTURE);
   const before = all(old, "SELECT type, name, sql FROM sqlite_master ORDER BY type, name");
   old.close();
-  const db = SqliteDb.open(":memory:");
+  const db = openTestDb();
   await migrate(db);
   const now = await db.all("SELECT type, name, sql FROM sqlite_master ORDER BY type, name");
   await db.close();

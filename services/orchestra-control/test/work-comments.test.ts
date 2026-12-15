@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { ProjectMemoryEntry, WorkCommentList } from "@orchestra/orchestra-contract";
 import { AgentMemoryStore } from "../src/agent-memory.ts";
 import { DevAuth } from "../src/auth.ts";
-import { SqliteDb } from "../src/db.ts";
+import { openTestDb } from "./test-db.ts";
 import { createApp } from "../src/app.ts";
 import { migrate } from "../src/schema.ts";
 import { OrchestraError, OrchestraStore, type Caller } from "../src/store.ts";
@@ -14,7 +14,7 @@ const OTHER_SESSION = "session-agent-002";
 const alice: Caller = { id: "alice", tenant: "dev", login: "alice@dev.local" };
 
 async function environment() {
-  const db = SqliteDb.open(":memory:");
+  const db = openTestDb();
   await migrate(db);
   const store = new OrchestraStore(db);
   const work = new WorkStore(db);

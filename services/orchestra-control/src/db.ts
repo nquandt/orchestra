@@ -1,6 +1,6 @@
 /**
- * A small SQL layer on SQLite (bun:sqlite), the only store of Orchestra. The PostgreSQL store was removed (CHANGELOG,
- * "Unreleased"): the platform uses SQLite with Litestream.
+ * A small SQL layer on SQLite (bun:sqlite), the default store of Orchestra. The second store, LibsqlDb (db-libsql.ts),
+ * has the same interface on a remote SQLite database (sqliteless, over Hrana). The PostgreSQL store was removed.
  *
  * A copy of the pattern of sand's store (sand: src/control/store.ts), not an import: Orchestra code must not import
  * sand's src/ (test/boundary.test.ts). The rules:
@@ -12,14 +12,24 @@ import { UnavailableError } from "@orchestra/handoff/handoff.ts";
 
 export type Row = Record<string, unknown>;
 
+export interface Statement {
+  sql: string;
+  params?: readonly unknown[];
+}
+
 export interface Tx {
   all<T = Row>(sql: string, ...params: unknown[]): Promise<T[]>;
   get<T = Row>(sql: string, ...params: unknown[]): Promise<T | null>;
   run(sql: string, ...params: unknown[]): Promise<void>;
+  /**
+   * Run write statements in order, in this transaction (Db: in a transaction of their own). On a remote store this is
+   * one round trip for all of them; use it where a change has more than one write and no read between them.
+   */
+  batch(statements: readonly Statement[]): Promise<void>;
 }
 
 export interface Db extends Tx {
-  /** Run `work` in one transaction. A throw rolls back all its changes. The writes go one at a time. */
+  /** Run `work` in one transaction. A throw rolls back all its changes. */
   tx<T>(work: (tx: Tx) => Promise<T>): Promise<T>;
   /** Run a statement with no parameters (the schema). */
   exec(statement: string): Promise<void>;
@@ -54,6 +64,11 @@ function sqliteTx(db: Database): Tx {
     },
     async run(sql: string, ...params: unknown[]) {
       db.query(sql).run(...(params.map(sqliteValue) as never[]));
+    },
+    async batch(statements) {
+      // `run`, not the statement cache of `query`: a batch holds one-time statements, as the schema (schema.ts). With the
+      // cache, the file stayed open after close on Windows (EBUSY on its removal, test/sqlite-existing.test.ts).
+      for (const { sql, params = [] } of statements) db.run(sql, params.map(sqliteValue) as never[]);
     },
   };
 }
@@ -119,6 +134,9 @@ export class SqliteDb implements Db {
   }
   run(sql: string, ...params: unknown[]) {
     return this.tx((tx) => tx.run(sql, ...params));
+  }
+  batch(statements: readonly Statement[]): Promise<void> {
+    return this.tx((tx) => tx.batch(statements));
   }
 
   tx<T>(work: (tx: Tx) => Promise<T>): Promise<T> {

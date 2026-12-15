@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import type { CreateSandSessionInput, RepositoryCheck, SandApi, SandPromptState, SandSessionState, SandTranscriptItem, ServiceEvent } from "../src/sand.ts";
 import { HttpSandApi, safePullRequestUrl, SandApiError, workerPolicy } from "../src/sand.ts";
-import { SqliteDb } from "../src/db.ts";
+import { openTestDb } from "./test-db.ts";
 import { migrate } from "../src/schema.ts";
 import { DispatchStore } from "../src/dispatch.ts";
 import { createApp } from "../src/app.ts";
@@ -115,7 +115,7 @@ class FakeSandApi implements SandApi {
 async function environment() {
   let clock = START;
   const now = () => new Date(clock);
-  const db = SqliteDb.open(":memory:");
+  const db = openTestDb();
   await migrate(db);
   const store = new OrchestraStore(db, { now });
   const work = new WorkStore(db, { now });

@@ -8,7 +8,7 @@ import {
   WorkItem,
 } from "@orchestra/orchestra-contract";
 import { DevAuth } from "../src/auth.ts";
-import { SqliteDb } from "../src/db.ts";
+import { openTestDb } from "./test-db.ts";
 import { DispatchStore } from "../src/dispatch.ts";
 import { LeadStore } from "../src/lead.ts";
 import { migrate } from "../src/schema.ts";
@@ -130,7 +130,7 @@ class FakeSand implements SandApi {
 async function environment() {
   let clock = START;
   const now = () => new Date(clock);
-  const db = SqliteDb.open(":memory:");
+  const db = openTestDb();
   await migrate(db);
   const store = new OrchestraStore(db, { now });
   const work = new WorkStore(db, { now });

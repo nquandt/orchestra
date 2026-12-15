@@ -1,5 +1,5 @@
 /**
- * The tables of orchestra-control, on SQLite (the only store; the PostgreSQL store was removed), as in sand: a list of
+ * The tables of orchestra-control, on SQLite (a file, db.ts, or sqliteless, db-libsql.ts), as in sand: a list of
  * idempotent statements that runs at each start. A later version adds statements at the end (a new table rather than an
  * ALTER TABLE where it can); it never edits one that a deploy has run. The one exception is a table that
  * a version drops: its statements leave this list, and a numbered step exports its rows, then drops it (archive.ts).
@@ -192,26 +192,32 @@ function isDuplicateProjectRepoColumn(error: unknown, column: string): boolean {
   return typeof message === "string" && message.toLowerCase().includes(`duplicate column name: ${column}`);
 }
 
-async function apply(db: Db, statement: string): Promise<void> {
-  try {
-    await db.exec(statement);
-  } catch (error) {
-    const column = /^ALTER TABLE project_repos ADD COLUMN (default_branch|verified)\b/.exec(statement)?.[1] ?? null;
-    if (!column || !isDuplicateProjectRepoColumn(error, column)) throw error;
-  }
-}
+/** The column that an ALTER TABLE statement of the list adds, or null. */
+const addedColumn = (statement: string): string | null =>
+  /^ALTER TABLE project_repos ADD COLUMN (default_branch|verified)\b/.exec(statement)?.[1] ?? null;
 
 function applySqlite(db: { exec(statement: string): unknown }, statement: string): void {
   try {
     db.exec(statement);
   } catch (error) {
-    const column = /^ALTER TABLE project_repos ADD COLUMN (default_branch|verified)\b/.exec(statement)?.[1] ?? null;
+    const column = addedColumn(statement);
     if (!column || !isDuplicateProjectRepoColumn(error, column)) throw error;
   }
 }
 
+/**
+ * All the statements in one transaction and one batch: on a remote store (db-libsql.ts) that is a few round trips, not
+ * one for each statement. The columns of project_repos are read in the same transaction, thus an ALTER TABLE that an
+ * earlier start ran is left out, also when two instances start at the same time.
+ */
 export async function migrate(db: Db): Promise<void> {
-  for (const statement of STATEMENTS) await apply(db, statement);
+  await db.tx(async (tx) => {
+    const present = new Set((await tx.all<{ name: string }>("SELECT name FROM pragma_table_info('project_repos')")).map((row) => row.name));
+    await tx.batch(STATEMENTS.filter((statement) => {
+      const column = addedColumn(statement);
+      return column === null || !present.has(column);
+    }).map((sql) => ({ sql })));
+  });
 }
 
 /** The same statements on a plain SQLite database: the handoff runs it when this copy becomes the writer (main.ts). */

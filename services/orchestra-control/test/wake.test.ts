@@ -1,7 +1,7 @@
 // The wake pings to Sand (wake.ts) on a fake clock: at start, on activity after a quiet time, every interval while a
 // person is active or a run is live, and nothing when idle (so the products scale to zero).
 import { describe, expect, test } from "bun:test";
-import { SqliteDb } from "../src/db.ts";
+import { openTestDb } from "./test-db.ts";
 import { migrate } from "../src/schema.ts";
 import { hasLiveDispatch, recordWake, Waker, wakeSettings } from "../src/wake.ts";
 
@@ -112,7 +112,7 @@ describe("wake settings", () => {
 
 describe("wake state and live runs in the store", () => {
   test("wake_state keeps the last ping and the last answer; a live dispatch is requested or active and recent", async () => {
-    const db = SqliteDb.open(":memory:");
+    const db = openTestDb();
     await migrate(db);
     await recordWake(db, [{ name: "sand", status: 200, ms: 5, error: null }], new Date("2026-12-05T10:00:00.000Z"));
     await recordWake(db, [{ name: "sand", status: null, ms: 5, error: "timeout" }], new Date("2026-12-05T10:04:00.000Z"));

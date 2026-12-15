@@ -4,7 +4,7 @@ import { HttpSandApi, SandApiError } from "../src/sand.ts";
 import { MAX_REPOS } from "@orchestra/repo-key";
 import { createApp } from "../src/app.ts";
 import { DevAuth } from "../src/auth.ts";
-import { SqliteDb } from "../src/db.ts";
+import { openTestDb } from "./test-db.ts";
 import { migrate } from "../src/schema.ts";
 import { OrchestraStore } from "../src/store.ts";
 
@@ -37,7 +37,7 @@ class FakeSandApi implements Pick<SandApi, "checkRepo" | "listRepositories"> {
 }
 
 async function environment(sand?: Pick<SandApi, "checkRepo" | "listRepositories">) {
-  const db = SqliteDb.open(":memory:");
+  const db = openTestDb();
   await migrate(db);
   const store = new OrchestraStore(db);
   const handle = createApp({ store, auth: new DevAuth(), webConfig: { mode: "dev" }, sand });
