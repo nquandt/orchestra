@@ -2,52 +2,56 @@ import { useEffect, useMemo, useState } from "react";
 import type { ProjectTabId } from "./project-tabs.tsx";
 
 /** Hash routes keep project and session IDs in the URL rather than application state. */
-export type Route = { page: "home" } | { page: "sessions" } | { page: "sandboxes" } | { page: "projects" } | { page: "session-new-select" } | { page: "project"; id: string; tab?: ProjectTabId } | { page: "item"; projectId: string; itemId: string } | { page: "session"; projectId: string; sessionId: string } | { page: "session-new"; projectId: string } | { page: "lead-thread"; projectId: string; threadId: string } | { page: "settings" };
+export type Route =
+  | { page: "home" }
+  | { page: "projects" }
+  | { page: "project"; id: string; tab?: ProjectTabId }
+  | { page: "item"; projectId: string; itemId: string }
+  | { page: "session"; projectId: string; sessionId: string }
+  | { page: "lead-thread"; projectId: string; threadId: string }
+  | { page: "settings" };
 
 export function parseRoute(hash: string): Route {
   if (hash === "#/settings") return { page: "settings" };
-  if (hash === "#/" || hash === "#/home" || hash === "") return { page: "home" };
-  if (hash === "#/sessions") return { page: "sessions" };
+  if (hash === "#/" || hash === "#/home" || hash === "" || hash === "#/sessions" || hash === "#/sessions/new" || hash === "#/sandboxes") {
+    return { page: "home" };
+  }
   if (hash === "#/projects" || hash === "#/projects/") return { page: "projects" };
-  if (hash === "#/sandboxes") return { page: "sandboxes" };
-  if (hash === "#/sessions/new") return { page: "session-new-select" };
-  const sessionNew = /^#\/projects\/([^/]+)\/sessions\/new$/.exec(hash);
-  if (sessionNew) return { page: "session-new", projectId: decodeURIComponent(sessionNew[1]!) };
+
   const leadThread = /^#\/projects\/([^/]+)\/lead\/([^/]+)$/.exec(hash);
   if (leadThread) return { page: "lead-thread", projectId: decodeURIComponent(leadThread[1]!), threadId: decodeURIComponent(leadThread[2]!) };
+  const sessionNew = /^#\/projects\/([^/]+)\/sessions\/new$/.exec(hash);
+  if (sessionNew) return { page: "project", id: decodeURIComponent(sessionNew[1]!), tab: "work" };
   const session = /^#\/projects\/([^/]+)\/sessions\/([^/]+)$/.exec(hash);
   if (session) return { page: "session", projectId: decodeURIComponent(session[1]!), sessionId: decodeURIComponent(session[2]!) };
   const item = /^#\/projects\/([^/]+)\/work\/([^/]+)$/.exec(hash);
   if (item) return { page: "item", projectId: decodeURIComponent(item[1]!), itemId: decodeURIComponent(item[2]!) };
-  const projectTab = /^#\/projects\/([^/]+)\/(overview|lead|work|sessions|leads|settings)$/.exec(hash);
-  if (projectTab) return { page: "project", id: decodeURIComponent(projectTab[1]!), tab: projectTab[2] as ProjectTabId };
-  // The Knowledge and Code placeholder tabs were removed in 5.1.0: an old link opens the project.
+
+  const projectTab = /^#\/projects\/([^/]+)\/(overview|chats|lead|work|sessions|leads|settings)$/.exec(hash);
+  if (projectTab) {
+    const oldTab = projectTab[2]!;
+    const tab: ProjectTabId = oldTab === "lead" || oldTab === "leads" ? "chats" : oldTab === "overview" || oldTab === "sessions" ? "work" : oldTab as ProjectTabId;
+    return { page: "project", id: decodeURIComponent(projectTab[1]!), tab };
+  }
+  // The removed Knowledge and Code tabs were project overview links; they now open Work.
   const project = /^#\/projects\/([^/]+)(?:\/(?:knowledge|code))?$/.exec(hash);
-  return project ? { page: "project", id: decodeURIComponent(project[1]!) } : { page: "projects" };
+  return project ? { page: "project", id: decodeURIComponent(project[1]!), tab: "work" } : { page: "projects" };
 }
 
 export const go = (route: Route) => {
   location.hash = route.page === "home"
     ? "#/"
-    : route.page === "sessions"
-      ? "#/sessions"
-      : route.page === "projects"
-        ? "#/projects"
-        : route.page === "sandboxes"
-          ? "#/sandboxes"
-          : route.page === "session-new-select"
-            ? "#/sessions/new"
-            : route.page === "settings"
-              ? "#/settings"
-              : route.page === "project"
-                ? `#/projects/${encodeURIComponent(route.id)}${route.tab ? `/${route.tab}` : ""}`
-                : route.page === "item"
-                  ? `#/projects/${encodeURIComponent(route.projectId)}/work/${encodeURIComponent(route.itemId)}`
-                  : route.page === "session"
-                    ? `#/projects/${encodeURIComponent(route.projectId)}/sessions/${encodeURIComponent(route.sessionId)}`
-                    : route.page === "lead-thread"
-                      ? `#/projects/${encodeURIComponent(route.projectId)}/lead/${encodeURIComponent(route.threadId)}`
-                    : `#/projects/${encodeURIComponent(route.projectId)}/sessions/new`;
+    : route.page === "projects"
+      ? "#/projects"
+      : route.page === "settings"
+        ? "#/settings"
+        : route.page === "project"
+          ? `#/projects/${encodeURIComponent(route.id)}/${route.tab ?? "work"}`
+          : route.page === "item"
+            ? `#/projects/${encodeURIComponent(route.projectId)}/work/${encodeURIComponent(route.itemId)}`
+            : route.page === "session"
+              ? `#/projects/${encodeURIComponent(route.projectId)}/sessions/${encodeURIComponent(route.sessionId)}`
+              : `#/projects/${encodeURIComponent(route.projectId)}/lead/${encodeURIComponent(route.threadId)}`;
 };
 
 export function useRoute(): Route {
