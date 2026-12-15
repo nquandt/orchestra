@@ -9,7 +9,7 @@ Orchestra releases on a tag `v<version>`, the version in the root `package.json`
 - Each person gets a Workspace at first sign-in. It appears first in the project sidebar and is the default for New chat.
 - Project chats are private by default. Owners can share them, and members can read shared chats in the sidebar.
 - `POST /v1/projects/{id}/work/{itemId}/record` records work done outside Orchestra: the item moves to done with its GitHub pull requests (a submission of kind `external`) and an optional note as a comment.
-- Web: the chat view shows each child session as one step with a state word, and a click opens the child in a peek panel. The composer keeps a fixed height, with open requests just above it. Esc twice stops the lead. The header renames the chat on click and has a `...` menu with Archive and Stop. The chat list takes j/k, Enter, Space (last message) and e (archive, with Undo), and a chat with an open request stays first. API: `PATCH /v1/lead/threads/{id}` renames a chat.
+- Web: the chat view shows each child session as one step with a state word, and a click opens the child in a peek panel. The composer keeps a fixed height, with open requests just above it. Esc twice stops the lead. The header renames the chat on click and has a `...` menu with Archive and Stop. The chat list takes j/k, Enter, Space (last message) and e (archive, with Undo; an archived chat leaves the list), and a chat with an open request stays first. API: `PATCH /v1/lead/threads/{id}` renames a chat.
 
 ## 5.10.1
 

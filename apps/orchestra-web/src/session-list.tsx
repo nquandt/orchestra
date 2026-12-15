@@ -103,7 +103,8 @@ export function useOrchestraSidebarData(api: OrchestraApi, projects: Project[] |
   }, [api, currentUserId, projects, refreshKey]);
 
   const activeProjects = projects?.filter((project) => project.state === "active") ?? [];
-  const allThreads = activeProjects.flatMap((project) => leadThreads.get(project.id) ?? []);
+  // An archived chat leaves the sidebar; its page still opens from a link.
+  const allThreads = activeProjects.flatMap((project) => leadThreads.get(project.id) ?? []).filter((thread) => thread.state !== "archived");
   const orderedThreads = orderLeadThreads(allThreads.filter((thread) => thread.ownerUserId === currentUserId), unavailableSessionIds);
   const sharedThreadsByProject = groupSharedLeadThreads(allThreads, currentUserId);
   return { orderedThreads, sharedThreadsByProject, unavailableSessionIds, titleSummaries, runningSessionCounts, loaded, loadError };
