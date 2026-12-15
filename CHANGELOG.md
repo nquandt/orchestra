@@ -3,6 +3,9 @@
 Orchestra releases on a tag `v<version>`, the version in the root `package.json` (platform ADR 0008).
 
 ## Unreleased
+
+## 5.9.0
+
 - The web app now centers on Chats and Projects. Work, Chats, and Settings replace the old project tabs; the session and sandbox pages are gone.
 - The Chats list now shows one row per lead thread, ordered by attention and recent activity.
 
