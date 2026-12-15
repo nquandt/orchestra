@@ -4,6 +4,8 @@ Orchestra releases on a tag `v<version>`, the version in the root `package.json`
 
 ## Unreleased
 
+## 5.12.0
+
 - Web: the work item peek is a flyout over the board, cards size to their content with fewer chips, column headers stay visible, item pages use flat sections, recorded items show who recorded them, and the collapsed sidebar rail and chat states are consistent.
 
 ## 5.11.0
