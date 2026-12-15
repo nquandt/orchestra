@@ -1,7 +1,7 @@
 # Projects as context: a workspace per person, shared chats, and a project that can explain itself
 
 Status: direction from the owner (2026-12-15); the decisions below are the coordinator's recommendations, which the
-owner accepts by default. Orchestra builds it in phases A to E, after the web UI parts of `web-ui.md`.
+owner accepts by default. Orchestra builds it in phases A to F, after the web UI parts of `web-ui.md`.
 
 ## The idea
 
@@ -61,6 +61,29 @@ on context entries, and a way to ask the project.
 7. **Privacy rule.** A search, an Ask answer and the project context never include a private chat or a private entry.
    The Ask agent runs as the person who asks and sees only what that person may see.
 
+## Connections and evidence
+
+Agents and projects use connections: MCP servers (through Switchboard or a profile), connectors, repositories, models.
+A decision is only as good as the data behind it, so Orchestra records which connections a session had, what the
+agent read through them, and which transcript led to which decision.
+
+8. **Project connections.** A project lists its connections: each MCP server (name, gateway and path, never a secret),
+   connector and repository that its sessions get, with who added it and when (in the audit). A session of the project
+   gets exactly that list in its session policy; a change to the list is an audit row.
+9. **Session record.** When Orchestra starts a session, it stores a snapshot of what the session had: the
+   connections, the repositories, the harness, the model and the policy (`session_context` table). When the session
+   ends, Orchestra stores its tool calls as rows (`session_tool_calls`: tool, MCP server, a short summary of the
+   arguments, the transcript sequence number, the time). The rows have no secret values and no full results.
+10. **Transcript archive.** Sand deletes a transcript when its retention time ends. So Orchestra archives the
+    transcript of each session of a project (lead chats and delegations) when the session ends: JSONL in Azure Blob,
+    one blob per session, with its index row in SQLite. A transcript keeps the visibility of its chat: private stays
+    private. Moving a chat (decision 3) moves the visibility check, not the blob.
+11. **Evidence links.** A context entry (decision 4) can point to a transcript span: `source_ref` is the session id
+    plus a sequence range. The lead and the Ask agent record a `decision` entry with its span. An Ask answer cites
+    entries and spans, and a new tool `transcript_read` (session id and range) lets it read the evidence. The tool
+    checks the same privacy rule (decision 7). So "why did we do this?" leads to the decision, the chat that made it,
+    and the data that the agent read through its connections at that time.
+
 ## Phases
 
 | Phase | Scope |
@@ -70,6 +93,7 @@ on context entries, and a way to ask the project.
 | C | Move a chat and "New project from this chat", with `context_moves` and the provenance line. |
 | D | Context entries: kinds, sources, visibility, the `change` entry on done, the lead prompt line. |
 | E | Ask the project: the Ask mode, `context_search` (FTS5 or `LIKE`), "Save to project", saved answers first. |
+| F | Connections and evidence: project connections, `session_context`, `session_tool_calls`, the transcript archive, evidence spans and `transcript_read`. |
 
 Each phase is one pull request with a store migration (SQLite only), unit tests, a test on the sqliteless job, a
 CHANGELOG line and an upgrade note. No phase drops a table or a column.
