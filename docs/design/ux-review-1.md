@@ -32,14 +32,17 @@ Priority: P0 breaks the main idea of the product, P1 costs time or trust each da
 
 ## New chat is the home page
 
-The owner compared New chat with the Claude app and opencode: their start page is one centered composer, and everything else is secondary. Orchestra's New chat today is a page title, a wide project select, a separate title field and a small box with "Start chat". Findings 8 and 11 come from the same cause. One design fixes all three:
+The owner compared New chat with the Claude app, opencode and Linear: their start page is one centered composer, and everything else is secondary. Orchestra's New chat today is a page title, a wide project select, a separate title field and a small box with "Start chat". Findings 8 and 11 come from the same cause. One design fixes all three. The layout follows Linear most closely.
 
 - **One page.** The app root, New chat (`N`) and a project's Chats tab open the same start page. Only the project preset changes.
-- **Center.** A short greeting with the person's first name, then one composer, about 720 px wide, in the vertical middle third of the page. The placeholder is "Describe a task or ask a question". The composer has focus on load.
-- **Under the composer, one row.** The project picker (folder icon, the current project, Workspace only at the app root). No title field: the lead names the chat (`thread_rename`), and the person can rename it later.
-- **Below the row, a short list.** First the chats that wait for the person (state word in color, then the title), then the three newest chats. Each row opens the chat. Nothing else: no headings and no empty states.
+- **Center.** A short greeting with the person's first name, then one composer, about 720 px wide, in the upper middle of the page. The composer has focus on load. No title field: the lead names the chat (`thread_rename`), and the person can rename it later.
+- **The composer's bottom row holds the choices** (as in Linear). On the left: the project (folder icon and name; Workspace only at the app root), then the model and thinking level ("GPT-6 Luna · High"). On the right: attach (`+`) and send. Nothing sits outside the box except the base branch, in muted text, when the project has one repository.
 - **`/` and `@` in the composer** (as in opencode). `/` opens commands: `/new`, `/project`, `/model`, `/detail` (compact, detailed, verbose), `/rename`. `@` adds context: a work item (`@` then its title), a repository, or a file path in a repository of the project. Each mention shows as a chip and goes to the lead as a reference, not as pasted text. The placeholder names both: "Describe a task or ask a question. / for commands, @ for context".
-- **Model inside the composer, context under it.** The model and thinking level sit in the composer's bottom row next to send, as in both reference tools. The row under the composer is the context: project, then the base branch when the project has one repository.
+- **Below the composer: what waits, then starters.** First the chats that wait for the person (state word in color, then the title, as in the Claude app), then the three newest chats. Each row opens the chat. A person with few chats sees three starter cards instead (as in Linear), which the person can close for good:
+  - "Plan a feature": the lead splits a goal into proposed work items.
+  - "Ask about the board": what is ready, what is blocked, what to do first.
+  - "Review open pull requests": the lead reads the open pull requests of the project and reports.
+  A card fills the composer with a prompt to edit; it does not send.
 - **Keys.** Enter sends, Shift+Enter makes a new line, `Ctrl+K` opens the project picker, Esc leaves the field.
 - **Send.** The page changes at once to the chat view with the person's message and the setup step. It does not wait for the server.
 
