@@ -92,9 +92,9 @@ test("the service boots as in production: health, version, web app, a wake ping 
     expect(readFileSync(join(dir, "data", "archive", "5.1.0", "lead_item_receipts.jsonl"), "utf8")).toContain('"item_id":"i1"');
     expect(output).toContain("orchestra-control: reconcile (start)");
   } finally {
+    // Open the store only after the child is gone: a child that still holds a write lock gives SQLITE_BUSY.
     child.kill("SIGTERM");
-    await Promise.race([child.exited, Bun.sleep(5_000)]);
-    child.kill("SIGKILL");
+    await child.exited;
     sand.stop(true);
     const db = new Database(join(dir, "data", "orchestra.db"));
     const left = db.query("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'lead_item_receipts'").get();
