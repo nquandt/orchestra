@@ -1,0 +1,75 @@
+# Projects as context: a workspace per person, shared chats, and a project that can explain itself
+
+Status: direction from the owner (2026-12-15); the decisions below are the coordinator's recommendations, which the
+owner accepts by default. Orchestra builds it in phases A to E, after the web UI parts of `web-ui.md`.
+
+## The idea
+
+A project is a **context bucket**. It holds what the team learned and decided during research, decisions,
+implementation, review and the ongoing development loop. A person can open a project and ask an agent "why did we do
+this?" or "how does this work?" and get an answer that cites that context. A good answer can become context too, so
+the next person with a similar question finds it.
+
+Work often starts before a project exists: an idea, a chat with an agent, a proof of concept. Each person has a
+**workspace**: a personal project for that work. When a proof of concept becomes a project, its chats move into the
+project with their history, so the team can trace the project back to the conversations that grew it.
+
+Chats are **private** (a person's own bubble) or **shared with the project**. Only shared chats and promoted context
+become project context.
+
+## What exists today
+
+- `projects`, `project_members` (roles), `project_repos`: a project has members and bound repositories.
+- `leads` and `lead_threads`: each person has a private lead in each project; a chat is a lead thread.
+- `project_memory_entries`: short notes that agents add with `memory_add` and read with `memory_list`.
+- `work_items`, `work_submissions`, `session_pull_requests`: the work and its pull requests.
+
+What is missing: a personal project, a visibility on a chat, a way to move a chat with its history, kinds and sources
+on context entries, and a way to ask the project.
+
+## Decisions
+
+1. **Workspace project.** A new column `projects.kind` (`project` or `workspace`). Orchestra creates one workspace for
+   a person at the first sign-in (unique per tenant and owner; the same create-once key as `client_project_id`). A
+   workspace has one member (its owner), cannot be archived and cannot get members. It can bind repositories, so a
+   proof of concept can push code. The sidebar shows it first, as "Workspace". "New chat" uses the workspace when the
+   person does not pick a project.
+2. **Chat visibility.** A new column `lead_threads.visibility` (`private` or `project`). The default is `private`. In
+   a workspace it is always `private`. "Share with project" (one key in the chat, `Shift+S`) sets `project`; the owner
+   can set it back to `private`, which removes it from the project context again. Project members read a shared chat
+   through Orchestra (the transcript that Orchestra already serves for a lead thread), read only. They do not need to
+   see the Sand session.
+3. **Move a chat.** "Move to project" moves a thread, its delegations, the work items that it created and the memory
+   entries that it added into another project where the person has the write role. "New project from this chat"
+   creates the project, then moves the chat. A new table `context_moves` (thread id, from project, to project, person,
+   time) keeps the provenance, and the chat header shows "Started in Workspace on <date>". The Sand session does not
+   move; only Orchestra's records change. A move into a project whose repositories differ from the old ones starts
+   the next turn of the lead with the new repository list in its role prompt.
+4. **Context entries.** `project_memory_entries` gets `kind` (`note`, `decision`, `change`, `answer`), `source_kind`
+   and `source_ref` (a thread, a work item or a pull request URL) and `visibility` (`project`, or `private` for an entry
+   from a private chat). `memory_add` takes an optional kind. When a person marks a work item done, Orchestra adds a
+   `change` entry: the title, the brief, the pull request URLs and the last agent result. The lead role prompt tells
+   the lead to record decisions with kind `decision`.
+5. **Ask the project.** A chat mode "Ask" (key `?` is taken; the command menu entry "Ask the project", key `a`) starts
+   a read-only lead thread with a short role prompt: answer from the project context, cite the sources, and do not
+   delegate or push. It gets one new tool, `context_search`, which searches the context entries, the shared chats'
+   titles and summaries, and the work items of the project. The search uses SQLite FTS5. Check FTS5 on sqliteless
+   (Hrana) first; if it is not there, use a plain `LIKE` search for phase E and open an issue in nquandt/sqliteless.
+6. **Save an answer.** Under an answer of an Ask chat, "Save to project" (one key, `Shift+S`) adds an `answer` entry
+   with the question and the answer and a link to the chat. `context_search` ranks saved answers first, so the next
+   similar question shows the earlier answer.
+7. **Privacy rule.** A search, an Ask answer and the project context never include a private chat or a private entry.
+   The Ask agent runs as the person who asks and sees only what that person may see.
+
+## Phases
+
+| Phase | Scope |
+|---|---|
+| A | The workspace project: `projects.kind`, create at first sign-in, the sidebar entry, "New chat" default. |
+| B | Chat visibility: the column, "Share with project", read-only shared chats for members, the sidebar section "Shared in <project>". |
+| C | Move a chat and "New project from this chat", with `context_moves` and the provenance line. |
+| D | Context entries: kinds, sources, visibility, the `change` entry on done, the lead prompt line. |
+| E | Ask the project: the Ask mode, `context_search` (FTS5 or `LIKE`), "Save to project", saved answers first. |
+
+Each phase is one pull request with a store migration (SQLite only), unit tests, a test on the sqliteless job, a
+CHANGELOG line and an upgrade note. No phase drops a table or a column.
