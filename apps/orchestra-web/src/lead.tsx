@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState, type FormEvent, type ReactNode } from "react";
-import type { Project } from "@orchestra/orchestra-contract";
+import { allows, type Project } from "@orchestra/orchestra-contract";
 import { ArrowLeft } from "lucide-react";
 import type { ModelChoice, SessionSnapshot, SessionSummary } from "@orchestra/client-core/types.ts";
 import { EmptyState, ErrorState, LoadingState } from "@orchestra/ui-session/components/app-state.tsx";
@@ -75,10 +75,16 @@ export function LeadThreadRows({ projectId, threads, previews, currentUserId }: 
   previews: ReadonlyMap<string, LeadPreview>;
   currentUserId: string | null;
 }) {
+  const orderedThreads = [...threads].sort((a, b) => {
+    const aWaiting = (previews.get(a.id)?.status ?? threadStatus(a)) === "needs you";
+    const bWaiting = (previews.get(b.id)?.status ?? threadStatus(b)) === "needs you";
+    if (aWaiting !== bWaiting) return aWaiting ? -1 : 1;
+    return Date.parse(b.lastActivityAt) - Date.parse(a.lastActivityAt);
+  });
   if (threads.length === 0) return <EmptyState>Start a thread to give your lead a goal.</EmptyState>;
   return (
     <ul className="divide-y rounded-md border">
-      {threads.map((thread) => {
+      {orderedThreads.map((thread) => {
         const preview = previews.get(thread.id) ?? { status: threadStatus(thread), line: "No lead message yet" };
         const timestamp = Date.parse(thread.lastActivityAt);
         const activityTime = Number.isFinite(timestamp) ? relTime(timestamp) : thread.lastActivityAt;
@@ -117,7 +123,7 @@ export function LeadProjectPage({ api, project }: { api: OrchestraApi; project: 
   const [prompt, setPrompt] = useState("");
   const [creating, setCreating] = useState(false);
   const [createError, setCreateError] = useState<string | null>(null);
-  const writable = project.state === "active" && currentUserId !== null;
+  const writable = project.state === "active" && allows(project.role, "write") && currentUserId !== null;
 
   const reload = useCallback(async () => {
     setLoading(true);
@@ -584,7 +590,7 @@ export function LeadThreadPage({ api, projectId, threadId }: { api: OrchestraApi
     }
   };
 
-  const back = <a href={`#/projects/${encodeURIComponent(projectId)}/lead`} aria-label="Back to lead threads" className="flex size-10 items-center justify-center rounded-md hover:bg-accent"><ArrowLeft className="size-5" /></a>;
+  const back = <a href={`#/projects/${encodeURIComponent(projectId)}/chats`} aria-label="Back to chats" className="flex size-10 items-center justify-center rounded-md hover:bg-accent"><ArrowLeft className="size-5" /></a>;
   if (loading && !data) return <div className="flex h-full min-h-0 flex-col"><PageHeader title="Lead thread" back={back} /><LoadingState label="Loading lead thread…" className="m-4" /></div>;
   if (error || !data) return <div className="flex h-full min-h-0 flex-col"><PageHeader title="Lead thread" back={back} /><ErrorState className="m-4">{error ?? "Lead thread not found."}</ErrorState></div>;
 

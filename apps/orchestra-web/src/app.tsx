@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useMemo, useState, type FormEvent, type ReactNode } from "react";
-import { LayoutList } from "lucide-react";
-import { allows, type Me, type Project } from "@orchestra/orchestra-contract";
+import { type Me, type Project } from "@orchestra/orchestra-contract";
 import type { SandApi, SessionFilter } from "@orchestra/client-core/api.ts";
 import type { Backend, SessionSummary } from "@orchestra/client-core/types.ts";
 import { SandUiProvider, type SandLinkProps, type SandRoute, type SandUi } from "@orchestra/ui-session/context.tsx";
@@ -12,13 +11,12 @@ import { Button } from "@orchestra/ui-session/components/ui/button.tsx";
 import { Input, Label } from "@orchestra/ui-session/components/ui/input.tsx";
 import { describe, loadAuth, OrchestraApi, type Auth } from "./api.ts";
 import { HomePage, ItemPage, ProjectPage, ProjectsPage, SettingsPage, useLoad } from "./pages.tsx";
-import { ProjectSessionNewPage, ProjectSessionPage, SessionProjectChooser } from "./sessions.tsx";
+import { ProjectSessionPage } from "./sessions.tsx";
 import { LeadThreadPage } from "./lead.tsx";
-import { SandboxesPage } from "./sandboxes.tsx";
 import { OrchestraSessionList } from "./session-list.tsx";
 import { tagProjectSession } from "./session-groups.ts";
 import { go, useRoute, type Route } from "./route.ts";
-import { orchestraNavigationItems } from "./navigation.ts";
+import { orchestraNavigationItems, sidebarFor } from "./navigation.ts";
 import { OrchestraMark } from "@orchestra/ui-session/components/brand.tsx";
 
 export function Mark({ className = "size-6" }: { className?: string }) {
@@ -69,17 +67,11 @@ function Pages({ api, route, me, onSignOut, projects, projectsError, wide }: {
   if (route.page === "settings") return <SettingsPage api={api} me={me} onSignOut={onSignOut} />;
   if (route.page === "home") return wide
     ? <div className="scrollbar-thin h-full min-h-0 overflow-y-auto overscroll-contain"><HomePage api={api} projects={projects} projectsError={projectsError} /></div>
-    : <OrchestraSessionList api={api} projects={projects} wide={false} showLeadEntries mobileBrand={<Mark className="size-7" />} />;
-  if (route.page === "sessions") return wide
-    ? <div className="flex h-full flex-col items-center justify-center gap-2 text-center text-muted-foreground"><LayoutList className="size-8 opacity-40" /><p className="text-sm">Select a session, or start a new one.</p><p className="text-xs opacity-70">Waiting sessions are at the top of the list.</p></div>
     : <OrchestraSessionList api={api} projects={projects} wide={false} mobileBrand={<Mark className="size-7" />} />;
-  if (route.page === "sandboxes") return <SandboxesPage api={api} />;
-  if (route.page === "session-new-select") return <SessionProjectChooser projects={projects} error={projectsError} />;
   if (route.page === "lead-thread") return <LeadThreadPage key={`${route.projectId}:${route.threadId}`} api={api} projectId={route.projectId} threadId={route.threadId} />;
   if (route.page === "item") return <ItemPage key={`${route.projectId}:${route.itemId}`} api={api} projectId={route.projectId} itemId={route.itemId} />;
   if (route.page === "session") return <ProjectSessionPage key={`${route.projectId}:${route.sessionId}`} api={api} projectId={route.projectId} sessionId={route.sessionId} />;
-  if (route.page === "session-new") return <ProjectSessionNewPage key={route.projectId} api={api} projectId={route.projectId} />;
-  if (route.page === "project") return <ProjectPage key={route.id} api={api} id={route.id} tab={route.tab} me={me} />;
+  if (route.page === "project") return <ProjectPage key={route.id} api={api} id={route.id} tab={route.tab} />;
   return <ProjectsPage api={api} />;
 }
 
@@ -130,25 +122,17 @@ function Shell({ api, me, onSignOut }: { api: OrchestraApi; me: Me; onSignOut: (
     window.addEventListener("focus", reloadProjects);
     return () => window.removeEventListener("focus", reloadProjects);
   }, [reloadProjects]);
-  const writable = useMemo(() => projects?.filter((project) => project.state === "active" && allows(project.role, "write")) ?? [], [projects]);
-  const startNewSession = useCallback(() => {
-    if (writable.length === 1) go({ page: "session-new", projectId: writable[0]!.id });
-    else go({ page: "session-new-select" });
-  }, [writable]);
-  const sessionUi = useMemo(() => makeOrchestraSessionUi(api, startNewSession), [api, startNewSession]);
-  const navigationItems: AppFrameNavigationItem[] = orchestraNavigationItems(route, writable.length > 0, api.sandConsoleUrl).map(({ label, active, href, icon: Icon, action, external }) => ({
+  const sessionUi = useMemo(() => makeOrchestraSessionUi(api), [api]);
+  const navigationItems: AppFrameNavigationItem[] = orchestraNavigationItems(route).map(({ label, active, href, icon: Icon }) => ({
     label,
     active,
-    content: action === "new-session"
-      ? <button type="button" title={label} aria-label={label} onClick={startNewSession} className="flex size-full items-center justify-center rounded-md hover:bg-accent hover:text-foreground"><Icon /></button>
-      : <a href={href ?? "#/"} title={label} aria-label={label} {...(external ? { target: "_blank", rel: "noreferrer" } : {})} className="flex size-full items-center justify-center rounded-md hover:bg-accent hover:text-foreground"><Icon /></a>,
+    content: <a href={href} title={label} aria-label={label} className="flex size-full items-center justify-center rounded-md hover:bg-accent hover:text-foreground"><Icon /></a>,
   }));
-  const homeLeadList = route.page === "home" || route.page === "session" || route.page === "lead-thread" || (route.page === "project" && route.tab === "lead");
-  const withList = wide && (route.page === "sessions" || homeLeadList);
-  const activeId = route.page === "session" ? route.sessionId : undefined;
-  const activeLeadProjectId = route.page === "lead-thread" ? route.projectId : route.page === "project" && route.tab === "lead" ? route.id : undefined;
-  const sidebar = withList ? <OrchestraSessionList api={api} projects={projects} activeId={activeId} wide showLeadEntries={homeLeadList} activeLeadProjectId={activeLeadProjectId} /> : null;
-  const immersive = route.page === "home" || route.page === "sessions" || route.page === "session" || route.page === "session-new" || route.page === "session-new-select" || route.page === "settings" || route.page === "lead-thread" || (route.page === "project" && route.tab === "lead");
+  const activeLeadProjectId = route.page === "lead-thread" ? route.projectId : route.page === "project" && route.tab === "chats" ? route.id : undefined;
+  const sidebar = wide && sidebarFor(route) === "chats"
+    ? <OrchestraSessionList api={api} projects={projects} wide activeLeadProjectId={activeLeadProjectId} />
+    : null;
+  const immersive = route.page === "home" || route.page === "session" || route.page === "settings" || route.page === "lead-thread" || (route.page === "project" && route.tab === "chats");
 
   return (
     <SandUiProvider value={sessionUi}>
@@ -172,7 +156,7 @@ function Shell({ api, me, onSignOut }: { api: OrchestraApi; me: Me; onSignOut: (
   );
 }
 
-function makeOrchestraSessionUi(api: OrchestraApi, onNewSession: () => void): SandUi {
+function makeOrchestraSessionUi(api: OrchestraApi): SandUi {
   const projectBySession = new Map<string, string>();
   const listSessions = async (filter: SessionFilter = {}): Promise<SessionSummary[]> => {
     const projects = await api.projects("active");
@@ -206,7 +190,7 @@ function makeOrchestraSessionUi(api: OrchestraApi, onNewSession: () => void): Sa
   } as unknown as SandApi;
   const href = (route: SandRoute): string => {
     if (route.to === "settings") return "#/settings";
-    if (route.to === "new") return "#/sessions/new";
+    if (route.to === "new") return "#/";
     if (route.to === "session") {
       const projectId = route.projectId ?? projectBySession.get(route.id);
       return projectId ? `#/projects/${encodeURIComponent(projectId)}/sessions/${encodeURIComponent(route.id)}` : "#/";
@@ -216,8 +200,11 @@ function makeOrchestraSessionUi(api: OrchestraApi, onNewSession: () => void): Sa
   };
   const Link = ({ route, className, title, children }: SandLinkProps) => <a href={href(route)} className={className} title={title}>{children}</a>;
   const navigate = (route: SandRoute) => {
-    if (route.to === "new") onNewSession();
-    else location.hash = href(route);
+    if (route.to === "new") {
+      location.hash = "#/";
+      return;
+    }
+    location.hash = href(route);
   };
   return { api: sandApi, Link, navigate };
 }

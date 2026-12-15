@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useState, useSyncExternalStore, type F
 import { ArrowLeft, LogIn, Trash2 } from "lucide-react";
 import { allows, ROLES, WORK_STATES, type AvailableProjectRepoList, type DispatchSettingsBody, type Me, type Member, type NeedsYouCard, type Project, type Role, type WorkItem, type WorkItemDetail } from "@orchestra/orchestra-contract";
 import { SessionStore } from "@orchestra/client-core/store.ts";
-import type { SessionSnapshot, SessionSummary, StreamEvent } from "@orchestra/client-core/types.ts";
+import type { SessionSnapshot, StreamEvent } from "@orchestra/client-core/types.ts";
 import type { SessionWorkLink } from "@orchestra/orchestra-contract";
 import { Badge } from "@orchestra/ui-session/components/ui/badge.tsx";
 import { EmptyState, ErrorState, LoadingState } from "@orchestra/ui-session/components/app-state.tsx";
@@ -15,11 +15,8 @@ import { relTime } from "@orchestra/ui-session/lib/utils.ts";
 import { ApiFailure, describe, type OrchestraApi } from "./api.ts";
 import { go } from "./route.ts";
 import { ProjectMemory } from "./memory.tsx";
-import { StatusBadge } from "@orchestra/ui-session/components/status.tsx";
-import { tagProjectSession } from "./session-groups.ts";
 import { PROJECT_TABS, WORK_STATE_LABELS, workCauseText, type ProjectTabId } from "./project-tabs.tsx";
 import { LeadProjectPage } from "./lead.tsx";
-import { ProjectLeadsTab } from "./project-leads.tsx";
 import { heldReasonText, requestKindText, WaitingForAnswer } from "./requests.tsx";
 import { PullRequestList, SubmissionLinks } from "./submission.tsx";
 
@@ -38,73 +35,13 @@ export function useLoad<T>(load: () => Promise<T>, enabled = true) {
 }
 
 export function HomePage({ api, projects, projectsError }: { api: OrchestraApi; projects: Project[] | null; projectsError: string | null }) {
-  const loadSessions = useCallback(async () => {
-    if (!projects) return [];
-    const batches = await Promise.all(projects.map(async (project) => {
-      const sessions = await api.projectSessions(project.id);
-      return sessions.map((session) => tagProjectSession(session, project.id, project.name));
-    }));
-    return batches.flat().filter((session) => session.status !== "archived" && session.status !== "failed")
-      .sort((a, b) => b.updatedAt - a.updatedAt);
-  }, [api, projects]);
-  const { value: sessions, error, reload } = useLoad(loadSessions, projects !== null);
-  useEffect(() => {
-    if (projects === null) return;
-    const refresh = () => reload();
-    const unsubscribe = api.sandSessionConfigured ? api.subscribeSandSessions(refresh) : undefined;
-    window.addEventListener("focus", refresh);
-    document.addEventListener("visibilitychange", refresh);
-    return () => {
-      unsubscribe?.();
-      window.removeEventListener("focus", refresh);
-      document.removeEventListener("visibilitychange", refresh);
-    };
-  }, [api, projects, reload]);
-
   return (
-    <div className="flex flex-col gap-6">
-      <PageHeader title="Home" actions={<a href="#/sessions/new" className="flex min-h-11 items-center rounded-md bg-primary px-3 text-sm font-medium text-primary-foreground">New session</a>} />
+    <div className="mx-auto flex w-full max-w-3xl flex-col gap-6 p-4 sm:px-6">
+      <PageHeader title="Chats" />
+      <Problem message={projectsError} />
       <NeedsYou api={api} projects={projects} />
-      <section className="flex flex-col gap-2">
-        <h2 className="text-sm font-semibold">Running sessions</h2>
-        <Problem message={projectsError ?? error} />
-        {sessions && <SessionCards sessions={sessions} emptyText="No running sessions." />}
-      </section>
+      <EmptyState>Select a chat from the list to open it.</EmptyState>
     </div>
-  );
-}
-
-function SessionCards({ sessions, emptyText }: { sessions: SessionSummary[]; emptyText: string }) {
-  if (sessions.length === 0) return <EmptyState>{emptyText}</EmptyState>;
-  return (
-    <ul className="divide-y rounded-md border">
-      {sessions.map((session) => (
-        <li key={session.id}>
-          <a href={`#/projects/${encodeURIComponent(session.project.id)}/sessions/${encodeURIComponent(session.id)}`} className="flex min-h-14 items-center gap-3 px-3 py-2 hover:bg-accent">
-            <span className="min-w-0 flex-1">
-              <span className="block truncate text-sm font-medium">{session.title}</span>
-              <span className="block truncate text-xs text-muted-foreground">{session.project.name}</span>
-            </span>
-            <StatusBadge status={session.status} attention={session.attention} className="shrink-0" />
-          </a>
-        </li>
-      ))}
-    </ul>
-  );
-}
-
-function ProjectSessionsTab({ api, project }: { api: OrchestraApi; project: Project }) {
-  const load = useCallback(async () => {
-    const sessions = await api.projectSessions(project.id);
-    return sessions.map((session) => tagProjectSession(session, project.id, project.name)).sort((a, b) => b.updatedAt - a.updatedAt);
-  }, [api, project.id, project.name]);
-  const { value: sessions, error } = useLoad(load);
-  return (
-    <section className="flex flex-col gap-2">
-      <h2 className="text-sm font-semibold">Your sessions</h2>
-      <Problem message={error} />
-      {sessions && <SessionCards sessions={sessions} emptyText="No sessions in this project yet." />}
-    </section>
   );
 }
 
@@ -170,7 +107,7 @@ export function ProjectsPage({ api }: { api: OrchestraApi }) {
   );
 }
 
-export function ProjectPage({ api, id, tab = "overview", me }: { api: OrchestraApi; id: string; tab?: ProjectTabId; me: Me }) {
+export function ProjectPage({ api, id, tab = "work" }: { api: OrchestraApi; id: string; tab?: ProjectTabId }) {
   const loadProject = useCallback(() => api.project(id), [api, id]);
   const loadMembers = useCallback(() => api.members(id), [api, id]);
   const project = useLoad(loadProject);
@@ -192,7 +129,7 @@ export function ProjectPage({ api, id, tab = "overview", me }: { api: OrchestraA
   if (project.error) {
     return (
       <div className="flex flex-col gap-3">
-        <PageHeader title="Project" back={<a href={tab === "lead" ? "#/" : "#/projects"} aria-label={tab === "lead" ? "Back to home" : "Back to projects"} className="flex size-10 items-center justify-center rounded-md hover:bg-accent"><ArrowLeft className="size-5" /></a>} />
+        <PageHeader title="Project" back={<a href={tab === "chats" ? "#/" : "#/projects"} aria-label={tab === "chats" ? "Back to chats" : "Back to projects"} className="flex size-10 items-center justify-center rounded-md hover:bg-accent"><ArrowLeft className="size-5" /></a>} />
         <Problem message={project.error} />
       </div>
     );
@@ -201,25 +138,8 @@ export function ProjectPage({ api, id, tab = "overview", me }: { api: OrchestraA
   const owner = allows(p.role, "admin");
   const open = p.state === "active";
   const content = {
-    overview: (
-      <div className="flex flex-col gap-6">
-      <section className="flex flex-col gap-3 rounded-md border p-4">
-        <div className="flex flex-wrap items-center gap-2">
-          <Badge tone={open ? "ok" : "neutral"}>{p.state}</Badge>
-          <Badge tone="outline">you: {p.role}</Badge>
-        </div>
-        <p className="text-xs text-muted-foreground">
-          Created {relTime(Date.parse(p.createdAt))} · version {p.version} · <span className="font-mono">{p.id}</span>
-        </p>
-        {open && allows(p.role, "write") && <a href={`#/projects/${encodeURIComponent(id)}/sessions/new`} className="flex min-h-11 w-fit items-center rounded-md bg-primary px-3 text-sm font-medium text-primary-foreground">Start session</a>}
-      </section>
-      <ProjectMemory api={api} projectId={id} />
-      </div>
-    ),
-    lead: <LeadProjectPage api={api} project={p} />,
+    chats: <LeadProjectPage api={api} project={p} />,
     work: <WorkBoard api={api} project={p} />,
-    sessions: <ProjectSessionsTab api={api} project={p} />,
-    leads: <ProjectLeadsTab api={api} project={p} me={me} />,
     settings: (
       <div className="flex flex-col gap-6">
         <section className="flex flex-col gap-2">
@@ -227,6 +147,7 @@ export function ProjectPage({ api, id, tab = "overview", me }: { api: OrchestraA
           <Problem message={problem} />
           {owner && open && <Rename project={p} onRename={(name) => run(() => api.rename(id, name))} />}
         </section>
+        <ProjectMemory api={api} projectId={id} />
         {owner && open && <DispatchSettingsPanel api={api} projectId={id} />}
         <ProjectRepositories api={api} projectId={id} editable={owner && open} />
         <section className="flex flex-col gap-2">
@@ -258,8 +179,8 @@ export function ProjectPage({ api, id, tab = "overview", me }: { api: OrchestraA
   const activeTab = PROJECT_TABS.find((candidate) => candidate.id === tab) ?? PROJECT_TABS[0]!;
 
   return (
-    <div className={tab === "lead" ? "flex h-full min-h-0 flex-col gap-4" : "flex flex-col gap-4"}>
-      <PageHeader title={p.name} sub={`${p.state} · you: ${p.role}`} back={<a href={tab === "lead" ? "#/" : "#/projects"} aria-label={tab === "lead" ? "Back to home" : "Back to projects"} className="flex size-10 items-center justify-center rounded-md hover:bg-accent"><ArrowLeft className="size-5" /></a>} />
+    <div className={tab === "chats" ? "flex h-full min-h-0 flex-col gap-4" : "flex flex-col gap-4"}>
+      <PageHeader title={p.name} sub={`${p.state} · you: ${p.role}`} back={<a href={tab === "chats" ? "#/" : "#/projects"} aria-label={tab === "chats" ? "Back to chats" : "Back to projects"} className="flex size-10 items-center justify-center rounded-md hover:bg-accent"><ArrowLeft className="size-5" /></a>} />
       <nav aria-label={`${p.name} project sections`} role="tablist" className="flex min-w-0 gap-1 overflow-x-auto border-b">
         {PROJECT_TABS.map((projectTab) => (
           <a key={projectTab.id} href={`#/projects/${encodeURIComponent(id)}/${projectTab.id}`} role="tab" aria-selected={projectTab.id === activeTab.id}

@@ -126,15 +126,15 @@ test("other members get an inference notice and sanitized read-only transcript w
   expect(html).not.toContain("Open session");
 });
 
-test("project Lead entry is pinned by owner-level status and need count", () => {
+test("project Chats entry shows the current owner's attention count", () => {
   const html = renderToStaticMarkup(createElement(OrchestraProjectLeadEntry, {
-    project: { id: "project-1", name: "Project One", canCreate: true },
+    project: { id: "project-1", name: "Project One" },
     threads: [thread, { ...thread, id: "thread-other", ownerUserId: "owner-2", ownerName: "Other Owner" }],
     active: true,
     currentUserId: "owner-1",
   }));
-  expect(html).toContain("Project One · Lead");
+  expect(html).toContain("Project One · Chats");
   expect(html).toContain("1 need you");
-  expect(html).toContain('aria-label="Project One Lead, 1 need you"');
+  expect(html).toContain('aria-label="Project One Chats, 1 need you"');
   expect(html).toContain('aria-current="page"');
 });
