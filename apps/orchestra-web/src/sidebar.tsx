@@ -4,6 +4,7 @@ import { ChevronDown, Command, FolderKanban, Inbox, LogOut, MessageSquare, Monit
 
 import { OrchestraMark } from "@orchestra/ui-session/components/brand.tsx";
 import { setTheme, useTheme, type ThemeChoice } from "@orchestra/ui-session/lib/theme.ts";
+import { RAIL_DOT, RAIL_MARK } from "./rail.ts";
 import { OrchestraLeadThreadEntry, type OrchestraSidebarData } from "./session-list.tsx";
 import { chatRowKey } from "./chat-view-model.ts";
 import { needsYouCardKey, needsYouItemIsTerminal, needsYouItemKey } from "./needs-you-model.ts";
@@ -144,16 +145,22 @@ export function Sidebar({
       <div data-chat-list className={`scrollbar-thin min-h-0 flex-1 overflow-y-auto p-2 ${collapsed ? "space-y-2" : "space-y-4"}`}>
         <div className="space-y-1">
           <button type="button" disabled={writableProjects.length === 0} onClick={() => { onNewChat(writableProjects.length === 1 ? writableProjects[0]!.id : undefined); onCloseMobile(); }} title="New chat (n)"
-            className={`flex items-center rounded-md bg-primary text-left text-sm font-medium text-primary-foreground hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${collapsed ? RAIL_ROW : "min-h-10 w-full gap-3 px-3"}`}>
-            <Plus className="size-4 shrink-0" /><span className={collapsed ? "sr-only" : "flex-1"}>New chat</span>
+            className={`group/new flex items-center rounded-md text-left text-sm font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${collapsed ? RAIL_ROW : "min-h-10 w-full gap-3 bg-primary px-3 text-primary-foreground hover:opacity-90"}`}>
+            {/* On the rail the mark is a 32 px square like every other rail row; the 40 px row is the hit area. */}
+            {collapsed
+              ? <span aria-hidden="true" className={RAIL_MARK + " bg-primary text-primary-foreground group-hover/new:opacity-90"}><Plus className="size-4" /></span>
+              : <Plus className="size-4 shrink-0" />}<span className={collapsed ? "sr-only" : "flex-1"}>New chat</span>
             {!collapsed && <kbd className="rounded border border-primary-foreground/30 px-1.5 py-0.5 text-[10px]">N</kbd>}
           </button>
           <a href="#/" aria-current={route.page === "home" ? "page" : undefined} onClick={onCloseMobile} title={`Needs you (${needsYouCount})`}
             className={`relative flex items-center rounded-md text-sm hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${route.page === "home" ? "bg-accent font-medium" : ""} ${collapsed ? RAIL_ROW : "min-h-10 gap-3 px-3"}`}>
-            <Inbox className="size-4 shrink-0" /><span className={collapsed ? "sr-only" : "flex-1"}>Needs you</span>
+            {collapsed
+              ? <span aria-hidden="true" className={RAIL_MARK + " relative"}><Inbox className="size-4" />{needsYouCount > 0 && <span className={RAIL_DOT + " bg-warn"} />}</span>
+              : <Inbox className="size-4 shrink-0" />}
+            <span className={collapsed ? "sr-only" : "flex-1"}>Needs you</span>
             {/* No badge at 0. On the rail the badge is a corner dot, so it never covers the icon. */}
             {needsYouCount > 0 && (collapsed
-              ? <span aria-label={`${needsYouCount} items need you`} className="absolute top-1.5 right-1.5 size-2 rounded-full bg-warn ring-2 ring-background" />
+              ? <span className="sr-only">{needsYouCount} items need you</span>
               : <span aria-label={`${needsYouCount} items need you`} className="rounded-full bg-warn-bg px-2 py-0.5 text-[11px] font-medium text-warn">{needsYouCount}</span>)}
           </a>
         </div>
@@ -220,7 +227,7 @@ export function Sidebar({
                 <a ref={index === 0 ? firstProjectRef : undefined} href={`#/projects/${encodeURIComponent(project.id)}/work`} onClick={onCloseMobile} title={label} aria-current={isCurrent ? "page" : undefined}
 
                   className={`flex items-center rounded-md text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${isCurrent ? "bg-accent font-medium" : ""} ${collapsed ? `${RAIL_ROW} hover:bg-accent` : "min-h-9 min-w-0 flex-1 gap-2 px-2 pr-9"}`}>
-                  <span className={`flex shrink-0 items-center justify-center rounded font-semibold ${collapsed ? "size-6 text-[11px]" : "size-5 text-[10px]"} ${isCurrent && collapsed ? "bg-background text-foreground" : "bg-muted text-muted-foreground"}`}>{label.trim().slice(0, 1).toUpperCase() || "P"}</span>
+                  <span className={`flex shrink-0 items-center justify-center font-semibold ${collapsed ? `${RAIL_MARK} text-xs` : "size-5 rounded text-[10px]"} ${isCurrent && collapsed ? "bg-background text-foreground" : "bg-muted text-muted-foreground"}`}>{label.trim().slice(0, 1).toUpperCase() || "P"}</span>
                   <span className={collapsed ? "sr-only" : "min-w-0 flex-1 truncate"}>{label}</span>
 
                   {!collapsed && <span className="shrink-0 text-[10px] text-muted-foreground">{chats.runningSessionCounts.get(project.id) ?? 0} running</span>}

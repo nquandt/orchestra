@@ -4,6 +4,9 @@ Orchestra releases on a tag `v<version>`, the version in the root `package.json`
 
 ## Unreleased
 
+- Web: every row of the collapsed sidebar shows one 32 px mark on one center line (New chat, Needs you, chats, projects); state dots sit on the mark.
+- Docs: `docs/design/ux-review-1.md`, a UX review of 5.12.0 with a vocabulary for the UI.
+
 ## 5.12.0
 
 - Web: the work item peek is a flyout over the board, cards size to their content with fewer chips, column headers stay visible, item pages use flat sections, recorded items show who recorded them, and the collapsed sidebar rail and chat states are consistent.
