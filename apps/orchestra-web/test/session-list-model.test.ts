@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import type { LeadThread } from "@orchestra/orchestra-contract";
 import { DEFAULT_LEAD_THREAD_TITLE, leadThreadDisplayTitle, leadThreadStatus, leadThreadTitleFromGoal, orderLeadThreads } from "../src/session-list-model.ts";
+import { leadRolePrompt } from "@orchestra/orchestra-contract/lead-prompt.ts";
 
 function thread(id: string, lastActivityAt: string, patch: Partial<LeadThread> = {}): LeadThread {
   return {
@@ -84,4 +85,12 @@ test("new thread titles use the first goal line and stop at a word within 60 cha
 test("legacy generic thread titles use the first message when available", () => {
   expect(leadThreadDisplayTitle(DEFAULT_LEAD_THREAD_TITLE, "Rebuild the sidebar\nKeep one chat list.")).toBe("Rebuild the sidebar");
   expect(leadThreadDisplayTitle(DEFAULT_LEAD_THREAD_TITLE)).toBe(DEFAULT_LEAD_THREAD_TITLE);
+});
+
+test("a legacy title skips the lead role prompt and uses the person's initial request", () => {
+  // The first message of a lead session, as services/orchestra-control/src/lead.ts builds it.
+  const role = leadRolePrompt({ projectName: "factory", repos: ["acme/api"], tools: true });
+  const first = `${role}\n\nCurrent thread: ${DEFAULT_LEAD_THREAD_TITLE}\n\nInitial request:\nShip the billing page\nWith tests.`;
+  expect(leadThreadDisplayTitle(DEFAULT_LEAD_THREAD_TITLE, first)).toBe("Ship the billing page");
+  expect(leadThreadDisplayTitle(DEFAULT_LEAD_THREAD_TITLE, `${role}\n\nInitial request:\n   `)).toBe(DEFAULT_LEAD_THREAD_TITLE);
 });

@@ -30,10 +30,17 @@ export function leadThreadTitleFromGoal(goal: string): string {
   return title;
 }
 
+const INITIAL_REQUEST_MARKER = "\n\nInitial request:\n";
+
+/** The first message of a lead session is the role prompt; the person's goal follows its "Initial request:" line. */
+export function leadGoalFromFirstMessage(firstMessage: string): string {
+  const at = firstMessage.lastIndexOf(INITIAL_REQUEST_MARKER);
+  return at === -1 ? firstMessage : firstMessage.slice(at + INITIAL_REQUEST_MARKER.length);
+}
+
 export function leadThreadDisplayTitle(title: string, firstMessage?: string | null): string {
-  return title === DEFAULT_LEAD_THREAD_TITLE && firstMessage?.trim()
-    ? leadThreadTitleFromGoal(firstMessage)
-    : title;
+  const goal = firstMessage ? leadGoalFromFirstMessage(firstMessage).trim() : "";
+  return title === DEFAULT_LEAD_THREAD_TITLE && goal ? leadThreadTitleFromGoal(goal) : title;
 }
 
 export function orderLeadThreads(threads: readonly LeadThread[], unavailableSessionIds?: ReadonlySet<string>): LeadThread[] {
