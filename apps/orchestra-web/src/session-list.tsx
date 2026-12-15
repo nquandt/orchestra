@@ -103,7 +103,7 @@ export function OrchestraSessionList({ api, projects, wide, mobileBrand, activeL
         {loadError && <ErrorState>{loadError}</ErrorState>}
         {!projects && !loadError && <LoadingState label="Loading projects…" />}
         {projects && activeProjects.length === 0 && <EmptyState>No active projects yet.</EmptyState>}
-        {projects && activeProjects.length > 0 && !loaded && !loadError && <LoadingState label="Loading chats…" />}
+        {projects && activeProjects.length > 0 && !loaded && !loadError && orderedThreads.length === 0 && <LoadingState label="Loading chats…" />}
         {projects && activeProjects.length > 0 && loaded && orderedThreads.length === 0 && !loadError && <EmptyState>No chats yet.</EmptyState>}
         {orderedThreads.length > 0 && (
           <ul className="space-y-1">
