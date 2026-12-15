@@ -1,6 +1,7 @@
 // The profile parsing of the Orchestra deploy (scripts/deploy-orchestra.ts). No Azure call.
 import { expect, test } from "bun:test";
-import { appSpec, buildxArgs, checkDeploymentHealth, environmentTemplate, IMAGE_REPOSITORY, imageName, imagePlan, parseDeployment, platformStatusFromEnv, POSTGRES_REMOVED, redactSpec, resourceNames, sandEntraCommands } from "../scripts/deploy-orchestra.ts";
+import fileStoreBaseline from "./fixtures/deploy-orchestra-file-store.json";
+import { appSpec, buildxArgs, checkDeploymentHealth, dbTokenFromEnv, environmentTemplate, IMAGE_REPOSITORY, imageName, imagePlan, parseDeployment, platformStatusFromEnv, POSTGRES_REMOVED, redactSpec, resourceNames, sandEntraCommands } from "../scripts/deploy-orchestra.ts";
 
 const API = "22222222-2222-2222-2222-222222222222";
 const USER = "33333333-3333-3333-3333-33333333AAAA";
@@ -37,7 +38,7 @@ test("the profile is checked before any Azure call", () => {
   expect(bad({ prefix: "Bad_Prefix" })).toThrow("prefix");
   expect(bad({ minReplicas: 9 })).toThrow("minReplicas");
   expect(bad({ minReplicas: 2 })).toThrow("0 or 1");
-  expect(bad({ store: "cosmos" })).toThrow("store must be sqlite (the only store)");
+  expect(bad({ store: "cosmos" })).toThrow("store must be sqlite (the file store)");
   expect(bad({ syncInterval: "soon" })).toThrow("syncInterval");
   // The field registry (Azure) is gone: an old profile that still has it is accepted, and it changes nothing.
   expect(parseDeployment(["--config", "p.json"], JSON.stringify({ ...JSON.parse(profile), registry: "orchestraacr" })).resourceGroup).toBe("orchestra-rg");
@@ -292,4 +293,96 @@ test("no path runs az acr build (an ACR Task, billed) and no path uses an Azure 
     expect(text).not.toMatch(/["']acr["']\s*,\s*["']build["']/);
     expect(text).not.toMatch(/\["acr"|"acr",|azurecr\.io|AcrPull|az acr login|az acr repository/);
   }
+});
+
+// A profile without store: the deployment and the app spec are the same as before the sqliteless store. The fixture was
+// written by the deploy of 5.7.0 (before this change), for a minimal profile and one with every field.
+test("without store the deploy is unchanged: the deployment and the spec equal the baseline", () => {
+  const { ids: baseIds, status } = fileStoreBaseline;
+  for (const name of ["minimal", "full"] as const) {
+    const before = fileStoreBaseline[name];
+    const d = parseDeployment(["--config", "p.json"], JSON.stringify(before.profile));
+    expect(JSON.parse(JSON.stringify(d))).toEqual(before.deployment);
+    expect("storeUrl" in d).toBe(false);
+    expect(dbTokenFromEnv(d, { ORCHESTRA_DB_TOKEN: "ignored" })).toBeNull();
+    // Byte for byte: the spec file that the deploy writes.
+    expect(JSON.stringify(appSpec(d, baseIds))).toBe(JSON.stringify(before.spec));
+    expect(JSON.stringify(appSpec(d, baseIds, status))).toBe(JSON.stringify(before.specWithStatus));
+    expect(JSON.stringify(appSpec(d, baseIds, status, null))).toBe(JSON.stringify(before.specWithStatus));
+  }
+});
+
+const DB_URL = "https://sqliteless.example.test/orchestra/";
+const withStore = (store: unknown, argv: string[] = []) =>
+  parseDeployment(["--config", "p.json", ...argv], JSON.stringify({ ...JSON.parse(profile), store }));
+
+test("the profile field store.url selects sqliteless; it is checked before any Azure call", () => {
+  expect(withStore({ url: DB_URL })).toMatchObject({ store: "sqliteless", storeUrl: DB_URL });
+  expect(withStore("sqlite")).toMatchObject({ store: "sqlite" });
+  expect("storeUrl" in withStore("sqlite")).toBe(false);
+  // The flag wins over the profile, as for every field: --store sqlite deploys the file store.
+  const flag = withStore({ url: DB_URL }, ["--store", "sqlite"]);
+  expect(flag.store).toBe("sqlite");
+  expect("storeUrl" in flag).toBe(false);
+  expect(() => parseDeployment(["--config", "p.json", "--store", "sqliteless"], profile)).toThrow("store must be sqlite");
+  expect(() => withStore({ url: "http://sqliteless.example.test/orchestra/" })).toThrow("HTTPS");
+  expect(() => withStore({ url: "https://sqliteless.example.test/orchestra" })).toThrow('ends with "/"');
+  expect(() => withStore({ url: "https://sqliteless.example.test/" })).toThrow('ends with "/"');
+  expect(() => withStore({ url: "https://sqliteless.example.test" })).toThrow('ends with "/"');
+  expect(() => withStore({ url: `${DB_URL}?x=1` })).toThrow("without credentials, query, or fragment");
+  expect(() => withStore({ url: "https://u:p@sqliteless.example.test/orchestra/" })).toThrow("without credentials");
+  expect(() => withStore({ url: "not a url" })).toThrow("store.url must be the HTTPS URL");
+  expect(() => withStore({})).toThrow("store.url must be the HTTPS URL");
+  expect(() => withStore({ url: DB_URL, token: "never" })).toThrow("ORCHESTRA_DB_TOKEN");
+  expect(() => withStore({ url: DB_URL, authToken: "never" })).toThrow("not in the profile");
+  expect(() => withStore({ url: DB_URL, region: "x" })).toThrow('store has an unknown field "region"');
+  expect(() => withStore([DB_URL])).toThrow("store must be");
+  expect(() => withStore("postgres")).toThrow(POSTGRES_REMOVED);
+});
+
+test("the token of the sqliteless store comes from ORCHESTRA_DB_TOKEN, never from the profile", () => {
+  const d = withStore({ url: DB_URL });
+  expect(dbTokenFromEnv(d, { ORCHESTRA_DB_TOKEN: " tok-123 " })).toBe("tok-123");
+  expect(() => dbTokenFromEnv(d, {})).toThrow("the environment variable ORCHESTRA_DB_TOKEN is missing or empty");
+  expect(() => dbTokenFromEnv(d, { ORCHESTRA_DB_TOKEN: "  " })).toThrow("ORCHESTRA_DB_TOKEN");
+  expect(() => appSpec(d, ids)).toThrow("needs store.url and the token");
+});
+
+test("the spec with sqliteless: the token is a secret, no part of the file store, the old disk is taken off", () => {
+  const token = "sqliteless-token-value";
+  const d = withStore({ url: DB_URL });
+  const spec = appSpec(d, ids, null, token);
+  expect(spec.properties.configuration.secrets).toEqual([{ name: "orchestra-db-token", value: token }]);
+  const env = envOf(spec);
+  expect(env).toEqual(expect.arrayContaining([
+    { name: "ORCHESTRA_DB_URL", value: DB_URL },
+    { name: "ORCHESTRA_DB_TOKEN", secretRef: "orchestra-db-token" },
+    { name: "AZURE_CLIENT_ID", value: "client" },
+  ]));
+  // The token is only in the secret, never as a plain value.
+  expect(env.some((item) => "value" in item && item.value === token)).toBe(false);
+  // Nothing of the file store: no file, no replica or Litestream variables, no archive container, no disk.
+  const names = env.map((item) => item.name);
+  for (const name of ["ORCHESTRA_DB", "ORCHESTRA_ARCHIVE_CONTAINER", "LITESTREAM_REPLICA_URL"]) expect(names).not.toContain(name);
+  expect(names.filter((name) => name.startsWith("ORCHESTRA_REPLICA_") || name.startsWith("LITESTREAM_"))).toEqual([]);
+  expect(JSON.stringify(spec)).not.toContain(resourceNames(d).storage);
+  // `az containerapp update --yaml` sends the containers and the volumes of the spec as they are (lists are replaced,
+  // not merged): the empty lists take the EmptyDir disk of the file store off an app that had it.
+  expect(spec.properties.template.containers).toHaveLength(1);
+  expect(spec.properties.template.containers[0]!.volumeMounts).toEqual([]);
+  expect(spec.properties.template.volumes).toEqual([]);
+  // The rest as with the file store (the scale is written down in the change, not changed).
+  const file = appSpec(parseDeployment(["--config", "p.json"], profile), ids);
+  expect(spec.properties.template.scale).toEqual(file.properties.template.scale);
+  expect(spec.properties.configuration.activeRevisionsMode).toBe("Single");
+  expect(spec.properties.template.containers[0]!.probes).toEqual(file.properties.template.containers[0]!.probes);
+
+  // With the platform status: both secrets; the dry run shows neither value.
+  const status = { key: "ab".repeat(32), dashboardIds: "cd".repeat(32) };
+  const both = appSpec(d, ids, status, token);
+  expect(both.properties.configuration.secrets.map((secret) => secret.name)).toEqual(["orchestra-db-token", "platform-status-key"]);
+  const shown = JSON.stringify(redactSpec(both));
+  expect(shown).not.toContain(token);
+  expect(shown).not.toContain(status.key);
+  expect(shown).toContain(DB_URL);
 });

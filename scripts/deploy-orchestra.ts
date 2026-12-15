@@ -17,6 +17,12 @@
  * and releases the lease, then the new revision restores the file and writes. SQLite is the only store: the PostgreSQL
  * store is removed, and `--store postgres`, `store: "postgres"`, `--db-sku` and `dbSku` stop the deploy (POSTGRES_REMOVED).
  *
+ * The other store, sqliteless (docs/guide.md, "The two stores"): the profile field `store: { "url": "https://<host>/<db>/" }`.
+ * The token of the database is never in the profile: the deploy reads it from the variable ORCHESTRA_DB_TOKEN and gives
+ * it to the app as a secret. With it, the app gets ORCHESTRA_DB_URL and ORCHESTRA_DB_TOKEN and none of the file store:
+ * no ORCHESTRA_DB, no replica or Litestream variables, no archive container, no disk. Step 3 is skipped: the storage
+ * account of the file store is not changed and not deleted (a rollback to the file store uses it again).
+ *
  * Orchestra deploys alone (platform ADR 0008): every resource is in its own resource group (rg-orchestra). The image
  * is in the GitHub Container Registry (ghcr.io/nquandt/orchestra-control, public: the app pulls it with no credential).
  * Orchestra uses Sand only through Sand's public API (the profile field "sand").
@@ -26,9 +32,9 @@
  *    checks that the registration exposes the scope (default "user_impersonation") and the identifier api://<client ID>.
  * 2. The base resources: the resource group, a user-assigned identity, a Log Analytics workspace and a Container Apps
  *    environment.
- * 3. The store: a storage account (no shared keys, no public blobs), the container "sqlite", the container "archive"
- *    (the rows of dropped tables, services/orchestra-control/src/archive.ts), and the role "Storage Blob Data
- *    Contributor" of the identity on the account. No secret exists.
+ * 3. The store (the file store only): a storage account (no shared keys, no public blobs), the container "sqlite",
+ *    the container "archive" (the rows of dropped tables, services/orchestra-control/src/archive.ts), and the role
+ *    "Storage Blob Data Contributor" of the identity on the account. No secret exists.
  * 4. The image ghcr.io/nquandt/orchestra-control:<tag>. The release workflow builds and pushes it first
  *    (Docker buildx on the GitHub-hosted runner) and runs the deploy with --build none. A tag in GHCR is used as it is.
  *    A tag that is not there (or no --image-tag: the git short SHA) is built on this machine with
@@ -36,7 +42,8 @@
  *    `docker login ghcr.io`; without Docker buildx the deploy stops and names the release workflow. --build none never
  *    builds: a missing image is an error.
  * 5. The container app, from a spec file (appSpec): the image, the variables of
- *    services/orchestra-control/src/config.ts, the disk for the SQLite file, the probes, the scale (max 1 replica).
+ *    services/orchestra-control/src/config.ts, the disk for the SQLite file (none with sqliteless), the probes, the
+ *    scale (max 1 replica).
  * 6. Entra again: the SPA redirect address https://<app address>/app/ is added to the web client (additive only).
  * 7. A check of GET /healthz.
  *
@@ -44,8 +51,9 @@
  * Entra permission; the redirect address does not change between deploys). The role assignments of steps 2 and 3 need
  * Owner (or a role administrator); without that right an existing assignment is kept and a missing one is reported.
  *
- * Secrets: no secret is on a command line, in a variable, in the output or in the profile. The output of each az call
- * is captured, not shown.
+ * Secrets: no secret is on a command line, in the output or in the profile. The secrets of the app (the token of the
+ * sqliteless database, the platform status key) come from the environment of the deploy and go to Azure in the spec
+ * file. The output of each az call is captured, not shown.
  *
  * It needs the Azure CLI with a sign-in that can change the resource group and the web client registration.
  */
@@ -163,6 +171,29 @@ function parseSand(value: unknown): OrchestraSandConnection {
   };
 }
 
+/** The URL of a sqliteless database: HTTPS, no credentials, query or fragment, a path that ends with "/". */
+function parseStore(value: unknown): string {
+  if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error('store must be "sqlite" or an object { "url": "https://<host>/<db>/" }');
+  const raw = value as Record<string, unknown>;
+  for (const key of Object.keys(raw)) {
+    if (key === "token" || key === "authToken") throw new Error(`store.${key} is refused: the token is not in the profile; give it in the environment variable ORCHESTRA_DB_TOKEN`);
+    if (key !== "url") throw new Error(`store has an unknown field "${key}"`);
+  }
+  const text = raw.url;
+  let url: URL;
+  try {
+    if (typeof text !== "string") throw new Error();
+    url = new URL(text);
+  } catch {
+    throw new Error('store.url must be the HTTPS URL of the sqliteless database, for example "https://<host>/orchestra/"');
+  }
+  if (url.protocol !== "https:" || !url.hostname || url.username || url.password || url.search || url.hash) {
+    throw new Error("store.url must be an HTTPS URL without credentials, query, or fragment");
+  }
+  if (url.pathname === "/" || !url.pathname.endsWith("/")) throw new Error('store.url must name the database with a path that ends with "/", for example "https://<host>/orchestra/"');
+  return text as string;
+}
+
 export interface OrchestraDeployment {
   subscription: string;
   resourceGroup: string;
@@ -173,7 +204,10 @@ export interface OrchestraDeployment {
   entraScope: string;
   webClientId: string;
   allowedUsers: string[];
-  store: "sqlite";
+  /** "sqlite": the file with Litestream (the default); "sqliteless": the database at storeUrl. */
+  store: "sqlite" | "sqliteless";
+  /** The sqliteless database (profile field store.url); only with store "sqliteless". */
+  storeUrl?: string;
   syncInterval: string;
   minReplicas: number;
   imageTag: string | null;
@@ -273,6 +307,7 @@ export function parseDeployment(argv: string[], profileText?: string): Orchestra
   const { values: flags } = parseArgs({ args: argv, options: OPTIONS, strict: true, allowPositionals: false });
   const explicit = new Set(argv.filter((a) => a.startsWith("--")).map((a) => a.slice(2).split("=")[0]));
   const merged: Record<string, string | boolean | undefined> = { ...flags };
+  let storeUrl: string | undefined;
   if (profileText !== undefined) {
     const profile = JSON.parse(profileText) as Record<string, unknown>;
     if (typeof profile !== "object" || profile === null || Array.isArray(profile)) throw new Error("the profile must be a JSON object");
@@ -283,6 +318,11 @@ export function parseDeployment(argv: string[], profileText?: string): Orchestra
       const flag = (FIELDS as Record<string, string>)[key];
       if (!flag) throw new Error(`the profile has an unknown field "${key}"`);
       if (explicit.has(flag)) continue;
+      if (key === "store" && typeof value === "object") {
+        storeUrl = parseStore(value);
+        merged[flag] = "sqliteless";
+        continue;
+      }
       merged[flag] = key === "sand" ? JSON.stringify(parseSand(value)) : key === "allowedUsers" ? JSON.stringify(value) : String(value);
     }
   }
@@ -320,7 +360,9 @@ export function parseDeployment(argv: string[], profileText?: string): Orchestra
   }
   const store = need("store");
   if (store === "postgres") throw new Error(POSTGRES_REMOVED);
-  if (store !== "sqlite") throw new Error("store must be sqlite (the only store)");
+  if (store !== "sqlite" && !(store === "sqliteless" && storeUrl)) {
+    throw new Error('store must be sqlite (the file store), or in the profile an object { "url": "https://<host>/<db>/" } (sqliteless)');
+  }
   // One replica at most (the blob lease, and the one-writer mutex of the store in db.ts): min 0 (sleep) or 1.
   const minReplicas = Number(need("min-replicas"));
   if (minReplicas !== 0 && minReplicas !== 1) throw new Error("minReplicas must be 0 or 1");
@@ -342,7 +384,8 @@ export function parseDeployment(argv: string[], profileText?: string): Orchestra
     entraScope: scope,
     webClientId: webClientId.toLowerCase(),
     allowedUsers: [...new Set((users as string[]).map((u) => u.toLowerCase()))],
-    store,
+    store: storeUrl ? "sqliteless" : "sqlite",
+    ...(storeUrl ? { storeUrl } : {}),
     syncInterval,
     minReplicas,
     imageTag: typeof merged["image-tag"] === "string" && merged["image-tag"] ? merged["image-tag"] : null,
@@ -411,6 +454,20 @@ export function platformStatusFromEnv(env: Record<string, string | undefined>): 
   return { key: key.toLowerCase(), dashboardIds: dashboardIds.replace(/\s+/g, "").toLowerCase() };
 }
 
+/**
+ * The bearer token of the sqliteless database, from the environment of the deploy (the release workflow gives the
+ * secret ORCHESTRA_DB_TOKEN). Null for the file store. Never in a message: the token is a secret.
+ */
+export function dbTokenFromEnv(d: Pick<OrchestraDeployment, "store">, env: Record<string, string | undefined>): string | null {
+  if (d.store !== "sqliteless") return null;
+  const token = env.ORCHESTRA_DB_TOKEN?.trim() ?? "";
+  if (!token) {
+    throw new Error("the profile sets store.url (sqliteless), but the environment variable ORCHESTRA_DB_TOKEN is missing or empty: " +
+      "set it to the bearer token of the database (it is never in the profile)");
+  }
+  return token;
+}
+
 /** The spec for the screen (--dry-run): the value of each secret replaced. */
 export function redactSpec<T extends { properties: { configuration: { secrets: Secret[] } } }>(spec: T): T {
   const copy = structuredClone(spec);
@@ -424,8 +481,10 @@ export function redactSpec<T extends { properties: { configuration: { secrets: S
  * The container app, as the spec of `az containerapp create|update --yaml` (JSON is YAML). With the platform status,
  * the spec has one secret value, the status key: it goes to Azure through a temporary file and is never printed (redactSpec).
  */
-export function appSpec(d: OrchestraDeployment, ids: AppIds, status: PlatformStatus | null = null) {
+export function appSpec(d: OrchestraDeployment, ids: AppIds, status: PlatformStatus | null = null, dbToken: string | null = null) {
   const n = resourceNames(d);
+  const sqliteless = d.store === "sqliteless";
+  if (sqliteless && (!d.storeUrl || !dbToken)) throw new Error("the sqliteless store needs store.url and the token (ORCHESTRA_DB_TOKEN)");
   const env: EnvVar[] = [
     { name: "ORCHESTRA_ENTRA_TENANT_ID", value: ids.tenantId },
     { name: "ORCHESTRA_ENTRA_CLIENT_ID", value: d.entraApiClientId },
@@ -452,16 +511,25 @@ export function appSpec(d: OrchestraDeployment, ids: AppIds, status: PlatformSta
     }
   }
   const secrets: Secret[] = [];
-  env.push(
-    { name: "ORCHESTRA_DB", value: `${DATA_PATH}/orchestra.db` },
-    { name: "ORCHESTRA_REPLICA_ACCOUNT", value: n.storage },
-    { name: "ORCHESTRA_REPLICA_CONTAINER", value: n.replicaContainer },
-    { name: "ORCHESTRA_ARCHIVE_CONTAINER", value: n.archiveContainer },
-    { name: "ORCHESTRA_REPLICA_PATH", value: n.replicaPath },
-    { name: "ORCHESTRA_REPLICA_SYNC_INTERVAL", value: d.syncInterval },
-    // The read extension of Litestream reads this value when it loads.
-    { name: "LITESTREAM_REPLICA_URL", value: `abs://${n.storage}@${n.replicaContainer}/${n.replicaPath}` },
-  );
+  if (sqliteless) {
+    // The database is on the sqliteless service: the lease, the restore and Litestream run there, not in this app.
+    secrets.push({ name: "orchestra-db-token", value: dbToken! });
+    env.push(
+      { name: "ORCHESTRA_DB_URL", value: d.storeUrl! },
+      { name: "ORCHESTRA_DB_TOKEN", secretRef: "orchestra-db-token" },
+    );
+  } else {
+    env.push(
+      { name: "ORCHESTRA_DB", value: `${DATA_PATH}/orchestra.db` },
+      { name: "ORCHESTRA_REPLICA_ACCOUNT", value: n.storage },
+      { name: "ORCHESTRA_REPLICA_CONTAINER", value: n.replicaContainer },
+      { name: "ORCHESTRA_ARCHIVE_CONTAINER", value: n.archiveContainer },
+      { name: "ORCHESTRA_REPLICA_PATH", value: n.replicaPath },
+      { name: "ORCHESTRA_REPLICA_SYNC_INTERVAL", value: d.syncInterval },
+      // The read extension of Litestream reads this value when it loads.
+      { name: "LITESTREAM_REPLICA_URL", value: `abs://${n.storage}@${n.replicaContainer}/${n.replicaPath}` },
+    );
+  }
   if (status) {
     secrets.push({ name: "platform-status-key", value: status.key });
     env.push(
@@ -486,7 +554,8 @@ export function appSpec(d: OrchestraDeployment, ids: AppIds, status: PlatformSta
             image: ids.image,
             resources: { cpu: 0.25, memory: "0.5Gi" },
             env,
-            volumeMounts: [{ volumeName: "data", mountPath: DATA_PATH }],
+            // With sqliteless no disk: the empty lists also take the disk of the file store off an app that had it.
+            volumeMounts: sqliteless ? [] : [{ volumeName: "data", mountPath: DATA_PATH }],
             probes: [
               // Ready: reads work. A new revision gets traffic before it is the writer, and holds the writes.
               { type: "Startup", httpGet: { path: "/ready", port: 8080 }, periodSeconds: 3, failureThreshold: 40 },
@@ -495,7 +564,7 @@ export function appSpec(d: OrchestraDeployment, ids: AppIds, status: PlatformSta
             ],
           },
         ],
-        volumes: [{ name: "data", storageType: "EmptyDir" }],
+        volumes: sqliteless ? [] : [{ name: "data", storageType: "EmptyDir" }],
         // Time for the last sync to Blob Storage and for the release of the lease.
         terminationGracePeriodSeconds: 30,
         // One replica at most. During a deploy two revisions run together: the blob lease selects the writer.
@@ -661,6 +730,14 @@ async function main(): Promise<void> {
   } catch (error) {
     console.warn(`deploy-orchestra: warning: platform dashboard skipped: ${(error as Error).message}`);
   }
+  let dbToken: string | null;
+  try {
+    dbToken = dbTokenFromEnv(d, process.env);
+  } catch (error) {
+    // "error" in the line: the release workflow prints only the lines with "error" or "fail" of the deploy log.
+    console.error(`deploy-orchestra: error: ${(error as Error).message}`);
+    process.exit(2);
+  }
   const n = resourceNames(d);
   const sub = ["--subscription", d.subscription];
   const rg = [...sub, "--resource-group", d.resourceGroup];
@@ -762,20 +839,26 @@ async function main(): Promise<void> {
   );
   const environmentId = await read(["containerapp", "env", "show", ...rg, "--name", n.environment, "--query", "id", "-o", "tsv"], "<environment id>");
 
-  step("Store: SQLite with Litestream in Blob Storage (no secret)");
-  if (!(await exists(["storage", "account", "show", ...rg, "--name", n.storage]))) {
-    // Only the identity of the service reads the copy: shared keys and public blobs are off.
-    await az([
-      "storage", "account", "create", ...rg, "--name", n.storage, "--location", d.location, "--sku", "Standard_LRS",
-      "--kind", "StorageV2", "--allow-shared-key-access", "false", "--allow-blob-public-access", "false",
-      "--min-tls-version", "TLS1_2", "--https-only", "true", "-o", "none",
-    ]);
+  if (d.store === "sqliteless") {
+    step(`Store: sqliteless at ${d.storeUrl} (the token is a secret of the app)`);
+    // Not deleted: a rollback to the file store (a profile without store) uses the storage account again.
+    console.log(`  the storage account ${n.storage} of the file store is not changed and the app does not use it (kept for a rollback)`);
+  } else {
+    step("Store: SQLite with Litestream in Blob Storage (no secret)");
+    if (!(await exists(["storage", "account", "show", ...rg, "--name", n.storage]))) {
+      // Only the identity of the service reads the copy: shared keys and public blobs are off.
+      await az([
+        "storage", "account", "create", ...rg, "--name", n.storage, "--location", d.location, "--sku", "Standard_LRS",
+        "--kind", "StorageV2", "--allow-shared-key-access", "false", "--allow-blob-public-access", "false",
+        "--min-tls-version", "TLS1_2", "--https-only", "true", "-o", "none",
+      ]);
+    }
+    await az(["storage", "container-rm", "create", ...rg, "--storage-account", n.storage, "--name", n.replicaContainer, "-o", "none"], { allowFailure: true });
+    await az(["storage", "container-rm", "create", ...rg, "--storage-account", n.storage, "--name", n.archiveContainer, "-o", "none"], { allowFailure: true });
+    const storageId = await read(["storage", "account", "show", ...rg, "--name", n.storage, "--query", "id", "-o", "tsv"], "<storage id>");
+    // The writer needs "Contributor": Litestream writes the copy, the handoff writes the lease blob.
+    await ensureRole(principalId, "Storage Blob Data Contributor", storageId);
   }
-  await az(["storage", "container-rm", "create", ...rg, "--storage-account", n.storage, "--name", n.replicaContainer, "-o", "none"], { allowFailure: true });
-  await az(["storage", "container-rm", "create", ...rg, "--storage-account", n.storage, "--name", n.archiveContainer, "-o", "none"], { allowFailure: true });
-  const storageId = await read(["storage", "account", "show", ...rg, "--name", n.storage, "--query", "id", "-o", "tsv"], "<storage id>");
-  // The writer needs "Contributor": Litestream writes the copy, the handoff writes the lease blob.
-  await ensureRole(principalId, "Storage Blob Data Contributor", storageId);
 
   step("Service image");
   const tag = d.imageTag ?? (d.dryRun ? "<git short sha>" : (await Bun.$`git rev-parse --short HEAD`.text()).trim());
@@ -802,7 +885,7 @@ async function main(): Promise<void> {
 
   step("Service");
   console.log(status ? "  platform dashboard: status key and dashboard IDs set" : "  platform dashboard: off");
-  const spec = appSpec(d, { environmentId, identityId, identityClientId, tenantId, image }, status);
+  const spec = appSpec(d, { environmentId, identityId, identityClientId, tenantId, image }, status, dbToken);
   if (d.dryRun) console.log(`  the spec (no secret values):\n${JSON.stringify(redactSpec(spec), null, 2).replace(/^/gm, "    ")}`);
   const verb = (await exists(["containerapp", "show", ...rg, "--name", d.appName])) ? "update" : "create";
   await withFile("app.yaml", JSON.stringify(spec), (file) => az(["containerapp", verb, ...rg, "--name", d.appName, "--yaml", file, "-o", "none"]));

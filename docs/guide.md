@@ -18,7 +18,9 @@ You need:
 
 1. Write a profile outside the repository (architecture.md, "Deploy", has all the fields). For the Sand connection,
    give `sand.url`, `sand.scope` (`api://<Sand API client ID>/.default`) and `sand.userScope`
-   (`api://<Sand API client ID>/sand.use`). Without `sand`, Orchestra runs, but it cannot start sessions.
+   (`api://<Sand API client ID>/sand.use`). Without `sand`, Orchestra runs, but it cannot start sessions. Without
+   `store`, the data is a SQLite file that Litestream keeps in Blob Storage; with `store.url` (and the token in the
+   environment variable `ORCHESTRA_DB_TOKEN`), it is a sqliteless database ("The two stores", below).
 2. Do a dry run. It prints the plan and calls nothing:
 
    ```sh
@@ -39,7 +41,7 @@ You need:
 
 Orchestra keeps its data in SQLite, in one of two stores:
 
-- **A local file (the default, and what the deploy uses).** `ORCHESTRA_DB` is the path of the file (without it, a memory
+- **A local file (the default, and what the deploy uses without `store`).** `ORCHESTRA_DB` is the path of the file (without it, a memory
   database for local tests). With `ORCHESTRA_REPLICA_ACCOUNT`, the handoff library keeps a copy of the file in Blob
   Storage with Litestream and lets one revision write at a time (architecture.md, "Deploy").
 - **sqliteless** ([nquandt/sqliteless](https://github.com/nquandt/sqliteless)), a SQLite server that Orchestra reaches
@@ -47,7 +49,10 @@ Orchestra keeps its data in SQLite, in one of two stores:
   `ORCHESTRA_DB_TOKEN` to its bearer token. A production service needs the token; an open local server
   (`SQLITELESS_OPEN=true`) does not. Do not set `ORCHESTRA_DB` or `ORCHESTRA_REPLICA_ACCOUNT` with it: the service
   does not start. When sqliteless is not there for a moment (a reset connection, a 502 or 503 of its gateway), a
-  request answers 503 with `Retry-After`.
+  request answers 503 with `Retry-After`. The deploy uses it when the profile has
+  `"store": { "url": "https://<host>/<db>/" }`; it reads the token from the environment variable `ORCHESTRA_DB_TOKEN`
+  (never from the profile) and gives it to the app as a secret (architecture.md, "Deploy"). To move a deployment from
+  the file to sqliteless, see CHANGELOG.md, "Unreleased".
 
 The tests use a memory database. To run them on sqliteless, start it with Azurite as in the `compose.yaml` of the
 sqliteless repository, then run `ORCHESTRA_TEST_SQLITELESS_URL=http://localhost:7775/app/ bun test`

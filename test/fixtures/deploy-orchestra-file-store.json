@@ -1,0 +1,737 @@
+{
+  "minimal": {
+    "profile": {
+      "subscription": "sub",
+      "resourceGroup": "orchestra-rg",
+      "entraApiClientId": "22222222-2222-2222-2222-222222222222",
+      "allowedUsers": [
+        "33333333-3333-3333-3333-33333333AAAA"
+      ]
+    },
+    "deployment": {
+      "subscription": "sub",
+      "resourceGroup": "orchestra-rg",
+      "location": "eastus2",
+      "prefix": "orchestra",
+      "appName": "orchestra-control",
+      "entraApiClientId": "22222222-2222-2222-2222-222222222222",
+      "entraScope": "user_impersonation",
+      "webClientId": "22222222-2222-2222-2222-222222222222",
+      "allowedUsers": [
+        "33333333-3333-3333-3333-33333333aaaa"
+      ],
+      "store": "sqlite",
+      "syncInterval": "1s",
+      "minReplicas": 0,
+      "imageTag": null,
+      "build": "local",
+      "skipEntra": false,
+      "dryRun": false
+    },
+    "spec": {
+      "location": "eastus2",
+      "identity": {
+        "type": "UserAssigned",
+        "userAssignedIdentities": {
+          "/id": {}
+        }
+      },
+      "properties": {
+        "managedEnvironmentId": "/env",
+        "configuration": {
+          "activeRevisionsMode": "Single",
+          "ingress": {
+            "external": true,
+            "targetPort": 8080,
+            "transport": "auto",
+            "allowInsecure": false
+          },
+          "secrets": []
+        },
+        "template": {
+          "containers": [
+            {
+              "name": "orchestra-control",
+              "image": "ghcr.io/nquandt/orchestra-control:t",
+              "resources": {
+                "cpu": 0.25,
+                "memory": "0.5Gi"
+              },
+              "env": [
+                {
+                  "name": "ORCHESTRA_ENTRA_TENANT_ID",
+                  "value": "tenant"
+                },
+                {
+                  "name": "ORCHESTRA_ENTRA_CLIENT_ID",
+                  "value": "22222222-2222-2222-2222-222222222222"
+                },
+                {
+                  "name": "ORCHESTRA_ENTRA_SCOPE",
+                  "value": "user_impersonation"
+                },
+                {
+                  "name": "ORCHESTRA_WEB_CLIENT_ID",
+                  "value": "22222222-2222-2222-2222-222222222222"
+                },
+                {
+                  "name": "ORCHESTRA_ALLOWED_USERS",
+                  "value": "[\"33333333-3333-3333-3333-33333333aaaa\"]"
+                },
+                {
+                  "name": "AZURE_CLIENT_ID",
+                  "value": "client"
+                },
+                {
+                  "name": "ORCHESTRA_DB",
+                  "value": "/data/orchestra.db"
+                },
+                {
+                  "name": "ORCHESTRA_REPLICA_ACCOUNT",
+                  "value": "orchestrast526feee2"
+                },
+                {
+                  "name": "ORCHESTRA_REPLICA_CONTAINER",
+                  "value": "sqlite"
+                },
+                {
+                  "name": "ORCHESTRA_ARCHIVE_CONTAINER",
+                  "value": "archive"
+                },
+                {
+                  "name": "ORCHESTRA_REPLICA_PATH",
+                  "value": "orchestra"
+                },
+                {
+                  "name": "ORCHESTRA_REPLICA_SYNC_INTERVAL",
+                  "value": "1s"
+                },
+                {
+                  "name": "LITESTREAM_REPLICA_URL",
+                  "value": "abs://orchestrast526feee2@sqlite/orchestra"
+                }
+              ],
+              "volumeMounts": [
+                {
+                  "volumeName": "data",
+                  "mountPath": "/data"
+                }
+              ],
+              "probes": [
+                {
+                  "type": "Startup",
+                  "httpGet": {
+                    "path": "/ready",
+                    "port": 8080
+                  },
+                  "periodSeconds": 3,
+                  "failureThreshold": 40
+                },
+                {
+                  "type": "Liveness",
+                  "tcpSocket": {
+                    "port": 8080
+                  },
+                  "periodSeconds": 30
+                },
+                {
+                  "type": "Readiness",
+                  "httpGet": {
+                    "path": "/ready",
+                    "port": 8080
+                  },
+                  "periodSeconds": 5
+                }
+              ]
+            }
+          ],
+          "volumes": [
+            {
+              "name": "data",
+              "storageType": "EmptyDir"
+            }
+          ],
+          "terminationGracePeriodSeconds": 30,
+          "scale": {
+            "minReplicas": 0,
+            "maxReplicas": 1,
+            "rules": [
+              {
+                "name": "http",
+                "http": {
+                  "metadata": {
+                    "concurrentRequests": "50"
+                  }
+                }
+              }
+            ]
+          }
+        }
+      }
+    },
+    "specWithStatus": {
+      "location": "eastus2",
+      "identity": {
+        "type": "UserAssigned",
+        "userAssignedIdentities": {
+          "/id": {}
+        }
+      },
+      "properties": {
+        "managedEnvironmentId": "/env",
+        "configuration": {
+          "activeRevisionsMode": "Single",
+          "ingress": {
+            "external": true,
+            "targetPort": 8080,
+            "transport": "auto",
+            "allowInsecure": false
+          },
+          "secrets": [
+            {
+              "name": "platform-status-key",
+              "value": "abababababababababababababababababababababababababababababababab"
+            }
+          ]
+        },
+        "template": {
+          "containers": [
+            {
+              "name": "orchestra-control",
+              "image": "ghcr.io/nquandt/orchestra-control:t",
+              "resources": {
+                "cpu": 0.25,
+                "memory": "0.5Gi"
+              },
+              "env": [
+                {
+                  "name": "ORCHESTRA_ENTRA_TENANT_ID",
+                  "value": "tenant"
+                },
+                {
+                  "name": "ORCHESTRA_ENTRA_CLIENT_ID",
+                  "value": "22222222-2222-2222-2222-222222222222"
+                },
+                {
+                  "name": "ORCHESTRA_ENTRA_SCOPE",
+                  "value": "user_impersonation"
+                },
+                {
+                  "name": "ORCHESTRA_WEB_CLIENT_ID",
+                  "value": "22222222-2222-2222-2222-222222222222"
+                },
+                {
+                  "name": "ORCHESTRA_ALLOWED_USERS",
+                  "value": "[\"33333333-3333-3333-3333-33333333aaaa\"]"
+                },
+                {
+                  "name": "AZURE_CLIENT_ID",
+                  "value": "client"
+                },
+                {
+                  "name": "ORCHESTRA_DB",
+                  "value": "/data/orchestra.db"
+                },
+                {
+                  "name": "ORCHESTRA_REPLICA_ACCOUNT",
+                  "value": "orchestrast526feee2"
+                },
+                {
+                  "name": "ORCHESTRA_REPLICA_CONTAINER",
+                  "value": "sqlite"
+                },
+                {
+                  "name": "ORCHESTRA_ARCHIVE_CONTAINER",
+                  "value": "archive"
+                },
+                {
+                  "name": "ORCHESTRA_REPLICA_PATH",
+                  "value": "orchestra"
+                },
+                {
+                  "name": "ORCHESTRA_REPLICA_SYNC_INTERVAL",
+                  "value": "1s"
+                },
+                {
+                  "name": "LITESTREAM_REPLICA_URL",
+                  "value": "abs://orchestrast526feee2@sqlite/orchestra"
+                },
+                {
+                  "name": "PLATFORM_STATUS_KEY",
+                  "secretRef": "platform-status-key"
+                },
+                {
+                  "name": "PLATFORM_DASHBOARD_IDS",
+                  "value": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"
+                }
+              ],
+              "volumeMounts": [
+                {
+                  "volumeName": "data",
+                  "mountPath": "/data"
+                }
+              ],
+              "probes": [
+                {
+                  "type": "Startup",
+                  "httpGet": {
+                    "path": "/ready",
+                    "port": 8080
+                  },
+                  "periodSeconds": 3,
+                  "failureThreshold": 40
+                },
+                {
+                  "type": "Liveness",
+                  "tcpSocket": {
+                    "port": 8080
+                  },
+                  "periodSeconds": 30
+                },
+                {
+                  "type": "Readiness",
+                  "httpGet": {
+                    "path": "/ready",
+                    "port": 8080
+                  },
+                  "periodSeconds": 5
+                }
+              ]
+            }
+          ],
+          "volumes": [
+            {
+              "name": "data",
+              "storageType": "EmptyDir"
+            }
+          ],
+          "terminationGracePeriodSeconds": 30,
+          "scale": {
+            "minReplicas": 0,
+            "maxReplicas": 1,
+            "rules": [
+              {
+                "name": "http",
+                "http": {
+                  "metadata": {
+                    "concurrentRequests": "50"
+                  }
+                }
+              }
+            ]
+          }
+        }
+      }
+    }
+  },
+  "full": {
+    "profile": {
+      "subscription": "sub",
+      "resourceGroup": "orchestra-rg",
+      "entraApiClientId": "22222222-2222-2222-2222-222222222222",
+      "allowedUsers": [
+        "33333333-3333-3333-3333-33333333AAAA"
+      ],
+      "webClientId": "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb",
+      "minReplicas": 1,
+      "syncInterval": "10s",
+      "store": "sqlite",
+      "sand": {
+        "url": "https://sand.example.test",
+        "scope": "api://aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa/.default",
+        "userScope": "api://aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa/sand.use",
+        "relayAudience": "api://22222222-2222-2222-2222-222222222222",
+        "relayCaller": "dddddddd-dddd-dddd-dddd-dddddddddddd"
+      }
+    },
+    "deployment": {
+      "subscription": "sub",
+      "resourceGroup": "orchestra-rg",
+      "location": "eastus2",
+      "prefix": "orchestra",
+      "appName": "orchestra-control",
+      "entraApiClientId": "22222222-2222-2222-2222-222222222222",
+      "entraScope": "user_impersonation",
+      "webClientId": "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb",
+      "allowedUsers": [
+        "33333333-3333-3333-3333-33333333aaaa"
+      ],
+      "store": "sqlite",
+      "syncInterval": "10s",
+      "minReplicas": 1,
+      "imageTag": null,
+      "build": "local",
+      "skipEntra": false,
+      "dryRun": false,
+      "sand": {
+        "url": "https://sand.example.test",
+        "scope": "api://aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa/.default",
+        "userScope": "api://aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa/sand.use",
+        "relayAudience": "api://22222222-2222-2222-2222-222222222222",
+        "relayCaller": "dddddddd-dddd-dddd-dddd-dddddddddddd"
+      }
+    },
+    "spec": {
+      "location": "eastus2",
+      "identity": {
+        "type": "UserAssigned",
+        "userAssignedIdentities": {
+          "/id": {}
+        }
+      },
+      "properties": {
+        "managedEnvironmentId": "/env",
+        "configuration": {
+          "activeRevisionsMode": "Single",
+          "ingress": {
+            "external": true,
+            "targetPort": 8080,
+            "transport": "auto",
+            "allowInsecure": false
+          },
+          "secrets": []
+        },
+        "template": {
+          "containers": [
+            {
+              "name": "orchestra-control",
+              "image": "ghcr.io/nquandt/orchestra-control:t",
+              "resources": {
+                "cpu": 0.25,
+                "memory": "0.5Gi"
+              },
+              "env": [
+                {
+                  "name": "ORCHESTRA_ENTRA_TENANT_ID",
+                  "value": "tenant"
+                },
+                {
+                  "name": "ORCHESTRA_ENTRA_CLIENT_ID",
+                  "value": "22222222-2222-2222-2222-222222222222"
+                },
+                {
+                  "name": "ORCHESTRA_ENTRA_SCOPE",
+                  "value": "user_impersonation"
+                },
+                {
+                  "name": "ORCHESTRA_WEB_CLIENT_ID",
+                  "value": "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
+                },
+                {
+                  "name": "ORCHESTRA_ALLOWED_USERS",
+                  "value": "[\"33333333-3333-3333-3333-33333333aaaa\"]"
+                },
+                {
+                  "name": "AZURE_CLIENT_ID",
+                  "value": "client"
+                },
+                {
+                  "name": "ORCHESTRA_SAND_URL",
+                  "value": "https://sand.example.test"
+                },
+                {
+                  "name": "ORCHESTRA_SAND_SCOPE",
+                  "value": "api://aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa/.default"
+                },
+                {
+                  "name": "ORCHESTRA_SAND_USER_SCOPE",
+                  "value": "api://aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa/sand.use"
+                },
+                {
+                  "name": "ORCHESTRA_SAND_WEB_URL",
+                  "value": "https://sand.example.test"
+                },
+                {
+                  "name": "ORCHESTRA_SAND_MANAGED_IDENTITY_CLIENT_ID",
+                  "value": "client"
+                },
+                {
+                  "name": "ORCHESTRA_SAND_RELAY_AUDIENCE",
+                  "value": "api://22222222-2222-2222-2222-222222222222"
+                },
+                {
+                  "name": "ORCHESTRA_SAND_RELAY_CALLER",
+                  "value": "dddddddd-dddd-dddd-dddd-dddddddddddd"
+                },
+                {
+                  "name": "ORCHESTRA_DB",
+                  "value": "/data/orchestra.db"
+                },
+                {
+                  "name": "ORCHESTRA_REPLICA_ACCOUNT",
+                  "value": "orchestrast526feee2"
+                },
+                {
+                  "name": "ORCHESTRA_REPLICA_CONTAINER",
+                  "value": "sqlite"
+                },
+                {
+                  "name": "ORCHESTRA_ARCHIVE_CONTAINER",
+                  "value": "archive"
+                },
+                {
+                  "name": "ORCHESTRA_REPLICA_PATH",
+                  "value": "orchestra"
+                },
+                {
+                  "name": "ORCHESTRA_REPLICA_SYNC_INTERVAL",
+                  "value": "10s"
+                },
+                {
+                  "name": "LITESTREAM_REPLICA_URL",
+                  "value": "abs://orchestrast526feee2@sqlite/orchestra"
+                }
+              ],
+              "volumeMounts": [
+                {
+                  "volumeName": "data",
+                  "mountPath": "/data"
+                }
+              ],
+              "probes": [
+                {
+                  "type": "Startup",
+                  "httpGet": {
+                    "path": "/ready",
+                    "port": 8080
+                  },
+                  "periodSeconds": 3,
+                  "failureThreshold": 40
+                },
+                {
+                  "type": "Liveness",
+                  "tcpSocket": {
+                    "port": 8080
+                  },
+                  "periodSeconds": 30
+                },
+                {
+                  "type": "Readiness",
+                  "httpGet": {
+                    "path": "/ready",
+                    "port": 8080
+                  },
+                  "periodSeconds": 5
+                }
+              ]
+            }
+          ],
+          "volumes": [
+            {
+              "name": "data",
+              "storageType": "EmptyDir"
+            }
+          ],
+          "terminationGracePeriodSeconds": 30,
+          "scale": {
+            "minReplicas": 1,
+            "maxReplicas": 1,
+            "rules": [
+              {
+                "name": "http",
+                "http": {
+                  "metadata": {
+                    "concurrentRequests": "50"
+                  }
+                }
+              }
+            ]
+          }
+        }
+      }
+    },
+    "specWithStatus": {
+      "location": "eastus2",
+      "identity": {
+        "type": "UserAssigned",
+        "userAssignedIdentities": {
+          "/id": {}
+        }
+      },
+      "properties": {
+        "managedEnvironmentId": "/env",
+        "configuration": {
+          "activeRevisionsMode": "Single",
+          "ingress": {
+            "external": true,
+            "targetPort": 8080,
+            "transport": "auto",
+            "allowInsecure": false
+          },
+          "secrets": [
+            {
+              "name": "platform-status-key",
+              "value": "abababababababababababababababababababababababababababababababab"
+            }
+          ]
+        },
+        "template": {
+          "containers": [
+            {
+              "name": "orchestra-control",
+              "image": "ghcr.io/nquandt/orchestra-control:t",
+              "resources": {
+                "cpu": 0.25,
+                "memory": "0.5Gi"
+              },
+              "env": [
+                {
+                  "name": "ORCHESTRA_ENTRA_TENANT_ID",
+                  "value": "tenant"
+                },
+                {
+                  "name": "ORCHESTRA_ENTRA_CLIENT_ID",
+                  "value": "22222222-2222-2222-2222-222222222222"
+                },
+                {
+                  "name": "ORCHESTRA_ENTRA_SCOPE",
+                  "value": "user_impersonation"
+                },
+                {
+                  "name": "ORCHESTRA_WEB_CLIENT_ID",
+                  "value": "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
+                },
+                {
+                  "name": "ORCHESTRA_ALLOWED_USERS",
+                  "value": "[\"33333333-3333-3333-3333-33333333aaaa\"]"
+                },
+                {
+                  "name": "AZURE_CLIENT_ID",
+                  "value": "client"
+                },
+                {
+                  "name": "ORCHESTRA_SAND_URL",
+                  "value": "https://sand.example.test"
+                },
+                {
+                  "name": "ORCHESTRA_SAND_SCOPE",
+                  "value": "api://aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa/.default"
+                },
+                {
+                  "name": "ORCHESTRA_SAND_USER_SCOPE",
+                  "value": "api://aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa/sand.use"
+                },
+                {
+                  "name": "ORCHESTRA_SAND_WEB_URL",
+                  "value": "https://sand.example.test"
+                },
+                {
+                  "name": "ORCHESTRA_SAND_MANAGED_IDENTITY_CLIENT_ID",
+                  "value": "client"
+                },
+                {
+                  "name": "ORCHESTRA_SAND_RELAY_AUDIENCE",
+                  "value": "api://22222222-2222-2222-2222-222222222222"
+                },
+                {
+                  "name": "ORCHESTRA_SAND_RELAY_CALLER",
+                  "value": "dddddddd-dddd-dddd-dddd-dddddddddddd"
+                },
+                {
+                  "name": "ORCHESTRA_DB",
+                  "value": "/data/orchestra.db"
+                },
+                {
+                  "name": "ORCHESTRA_REPLICA_ACCOUNT",
+                  "value": "orchestrast526feee2"
+                },
+                {
+                  "name": "ORCHESTRA_REPLICA_CONTAINER",
+                  "value": "sqlite"
+                },
+                {
+                  "name": "ORCHESTRA_ARCHIVE_CONTAINER",
+                  "value": "archive"
+                },
+                {
+                  "name": "ORCHESTRA_REPLICA_PATH",
+                  "value": "orchestra"
+                },
+                {
+                  "name": "ORCHESTRA_REPLICA_SYNC_INTERVAL",
+                  "value": "10s"
+                },
+                {
+                  "name": "LITESTREAM_REPLICA_URL",
+                  "value": "abs://orchestrast526feee2@sqlite/orchestra"
+                },
+                {
+                  "name": "PLATFORM_STATUS_KEY",
+                  "secretRef": "platform-status-key"
+                },
+                {
+                  "name": "PLATFORM_DASHBOARD_IDS",
+                  "value": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"
+                }
+              ],
+              "volumeMounts": [
+                {
+                  "volumeName": "data",
+                  "mountPath": "/data"
+                }
+              ],
+              "probes": [
+                {
+                  "type": "Startup",
+                  "httpGet": {
+                    "path": "/ready",
+                    "port": 8080
+                  },
+                  "periodSeconds": 3,
+                  "failureThreshold": 40
+                },
+                {
+                  "type": "Liveness",
+                  "tcpSocket": {
+                    "port": 8080
+                  },
+                  "periodSeconds": 30
+                },
+                {
+                  "type": "Readiness",
+                  "httpGet": {
+                    "path": "/ready",
+                    "port": 8080
+                  },
+                  "periodSeconds": 5
+                }
+              ]
+            }
+          ],
+          "volumes": [
+            {
+              "name": "data",
+              "storageType": "EmptyDir"
+            }
+          ],
+          "terminationGracePeriodSeconds": 30,
+          "scale": {
+            "minReplicas": 1,
+            "maxReplicas": 1,
+            "rules": [
+              {
+                "name": "http",
+                "http": {
+                  "metadata": {
+                    "concurrentRequests": "50"
+                  }
+                }
+              }
+            ]
+          }
+        }
+      }
+    }
+  },
+  "ids": {
+    "environmentId": "/env",
+    "identityId": "/id",
+    "identityClientId": "client",
+    "tenantId": "tenant",
+    "image": "ghcr.io/nquandt/orchestra-control:t"
+  },
+  "status": {
+    "key": "abababababababababababababababababababababababababababababababab",
+    "dashboardIds": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"
+  }
+}
