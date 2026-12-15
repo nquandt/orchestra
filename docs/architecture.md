@@ -43,8 +43,8 @@ All bodies are JSON and are checked with the schemas of `@orchestra/orchestra-co
 | `GET /healthz` | anyone | `{ ok, db: "ok" \| "error", version }`; 503 when the database does not answer |
 | `GET /v1/version` | anyone | `{ version, api, requires }`: the deployed version, the API version and what it needs from Sand (README, "Compatibility") |
 | `GET /v1/config` | anyone | the version and the sign-in mode of the web app (`entra` with the public ids, or `dev`) |
-| `GET /v1/me` | signed in | the caller |
-| `GET /v1/projects?state=active\|archived\|all` | signed in | the projects where the caller has a role, oldest first |
+| `GET /v1/me` | signed in | the caller; creates the caller's workspace when it is missing |
+| `GET /v1/projects?state=active\|archived\|all` | signed in | the projects where the caller has a role, workspace first |
 | `POST /v1/projects` | signed in | `{ name, clientProjectId? }`: 201 new, 200 the same project again (same client id and name), 409 `conflict` (same client id, other name) |
 | `GET /v1/projects/{id}` | viewer | the project with the caller's role |
 | `PATCH /v1/projects/{id}` | owner | `{ name }`: rename |
@@ -57,6 +57,16 @@ All bodies are JSON and are checked with the schemas of `@orchestra/orchestra-co
 | `GET /v1/projects/{id}/repos/available` | owner | List the caller's Git-host repositories from Sand without persisting the list; each has `key`, `private`, `pushedAt`, and whether it is already bound. Requires a configured Sand connection (503 `unavailable`). |
 | `POST /v1/projects/{id}/repos` | owner | `{ repo, baseBranch? }`: normalize and add a repository; 201. |
 | `DELETE /v1/projects/{id}/repos/{key...}` | owner | Remove a canonical repository key (percent-encode the key as one path value); 204. |
+
+## Workspaces
+
+Each person gets one Workspace after the first successful `GET /v1/me`. Its kind is `workspace`. Existing project rows stay
+`project`. The sidebar puts Workspace first. New chat selects it when no project is chosen. It has one owner.
+No one can rename or archive it, add members to it, or bind an external repository to it.
+
+Upgrade note: startup adds `projects.kind` with the default `project`. Existing rows keep that kind. The first
+`GET /v1/me` after upgrade creates the workspace. No manual data migration is needed. The same migration runs on the file
+store and sqliteless.
 
 ## The rules (ported from V4)
 

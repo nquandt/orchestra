@@ -1,5 +1,5 @@
 -- An Orchestra SQLite store, made by the code of main before the removal of the PostgreSQL store (the schema, then
--- the rows). sqlite-existing.test.ts opens it with this release and checks that nothing changes.
+-- the rows). sqlite-existing.test.ts checks its additive migration to this release.
 CREATE TABLE users (
     id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, login TEXT NOT NULL, first_seen_at TEXT NOT NULL, last_seen_at TEXT NOT NULL);
 CREATE TABLE projects (

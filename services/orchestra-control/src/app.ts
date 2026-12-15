@@ -146,7 +146,10 @@ export function createApp(options: AppOptions): (request: Request) => Promise<Re
   const routes: Route[] = [
     {
       method: "GET", pattern: /^\/v1\/me$/,
-      handler: async (_r, caller) => json({ id: caller.id, login: caller.login, tenant: caller.tenant }),
+      handler: async (_r, caller) => {
+        await store.ensureWorkspace(caller);
+        return json({ id: caller.id, login: caller.login, tenant: caller.tenant });
+      },
     },
     {
       method: "GET", pattern: /^\/v1\/needs-you$/,

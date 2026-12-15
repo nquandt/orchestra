@@ -182,40 +182,48 @@ const STATEMENTS = [
     session_id TEXT NOT NULL, repository TEXT NOT NULL, number INTEGER NOT NULL, host TEXT NOT NULL, url TEXT NOT NULL,
     head TEXT, base TEXT, draft INTEGER, ref_kind TEXT, ref_id TEXT, opened_at TEXT NOT NULL, updated_at TEXT NOT NULL,
     PRIMARY KEY (session_id, repository, number))`,
+  // Phase A: old projects stay projects; a partial index enforces one workspace per tenant and owner.
+  `ALTER TABLE projects ADD COLUMN kind TEXT NOT NULL DEFAULT 'project' CHECK (kind IN ('project', 'workspace'))`,
+  `CREATE UNIQUE INDEX IF NOT EXISTS projects_workspace ON projects (tenant_id, owner_user_id) WHERE kind = 'workspace'`,
 ];
 
-
-/** SQLite has no ADD COLUMN IF NOT EXISTS: the second run of an ALTER TABLE fails with this error, and it is ignored. */
-function isDuplicateProjectRepoColumn(error: unknown, column: string): boolean {
+/** SQLite has no ADD COLUMN IF NOT EXISTS: a repeated ALTER TABLE fails, and only that duplicate-column error is ignored. */
+function isDuplicateColumn(error: unknown, column: string): boolean {
   if (typeof error !== "object" || error === null) return false;
   const message = (error as { message?: unknown }).message;
   return typeof message === "string" && message.toLowerCase().includes(`duplicate column name: ${column}`);
 }
 
-/** The column that an ALTER TABLE statement of the list adds, or null. */
-const addedColumn = (statement: string): string | null =>
-  /^ALTER TABLE project_repos ADD COLUMN (default_branch|verified)\b/.exec(statement)?.[1] ?? null;
+/** The table and column that an ALTER TABLE statement adds, or null. */
+const addedColumn = (statement: string): { table: string; column: string } | null => {
+  const match = /^ALTER TABLE ([a-z_]+) ADD COLUMN ([a-z_]+)\b/.exec(statement);
+  return match ? { table: match[1]!, column: match[2]! } : null;
+};
+
 
 function applySqlite(db: { exec(statement: string): unknown }, statement: string): void {
   try {
     db.exec(statement);
   } catch (error) {
     const column = addedColumn(statement);
-    if (!column || !isDuplicateProjectRepoColumn(error, column)) throw error;
+    if (!column || !isDuplicateColumn(error, column.column)) throw error;
   }
 }
 
 /**
- * All the statements in one transaction and one batch: on a remote store (db-libsql.ts) that is a few round trips, not
- * one for each statement. The columns of project_repos are read in the same transaction, thus an ALTER TABLE that an
- * earlier start ran is left out, also when two instances start at the same time.
+ * All statements in one transaction and one batch: on a remote store (db-libsql.ts) that is a few round trips, not one
+ * for each statement. The columns of the altered tables are read in the same transaction, so an earlier start's ALTER
+ * TABLE is left out, also when two instances start at the same time.
  */
 export async function migrate(db: Db): Promise<void> {
   await db.tx(async (tx) => {
-    const present = new Set((await tx.all<{ name: string }>("SELECT name FROM pragma_table_info('project_repos')")).map((row) => row.name));
+    const present = new Set((await tx.all<{ table_name: string; name: string }>(
+      `SELECT 'project_repos' AS table_name, name FROM pragma_table_info('project_repos')
+       UNION ALL SELECT 'projects' AS table_name, name FROM pragma_table_info('projects')`,
+    )).map((row) => `${row.table_name}.${row.name}`));
     await tx.batch(STATEMENTS.filter((statement) => {
       const column = addedColumn(statement);
-      return column === null || !present.has(column);
+      return column === null || !present.has(`${column.table}.${column.column}`);
     }).map((sql) => ({ sql })));
   });
 }

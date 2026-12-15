@@ -38,6 +38,31 @@ describe("orchestra store", () => {
     expect(await store.ping()).toBe(true);
   });
 
+  test("a first sign-in creates one private workspace that stays outside project limits", async () => {
+    const { alice, bob, carol } = people();
+    expect(await code(store.createProject(carol, { name: "Reserved key", clientProjectId: "" }))).toBe("conflict");
+    expect((await store.ensureWorkspace(carol)).kind).toBe("workspace");
+    const workspace = await store.ensureWorkspace(alice);
+    const again = await store.ensureWorkspace(alice);
+    expect(workspace).toMatchObject({ name: "Workspace", kind: "workspace", state: "active", role: "owner" });
+    expect(again.id).toBe(workspace.id);
+    expect(await store.listMembers(alice, workspace.id)).toEqual([
+      expect.objectContaining({ userId: alice.id, role: "owner", you: true, creator: true }),
+    ]);
+    expect(await code(store.archiveProject(alice, workspace.id, "owner_request"))).toBe("invalid_state");
+    expect(await code(store.renameProject(alice, workspace.id, "Renamed"))).toBe("invalid_state");
+    expect(await code(store.setMember(alice, workspace.id, bob.id, "member"))).toBe("invalid_state");
+    expect(await code(store.removeMember(alice, workspace.id, bob.id))).toBe("invalid_state");
+    expect(await code(store.addProjectRepo(alice, workspace.id, { repo: "owner/repo" }))).toBe("invalid_state");
+
+    const project = await store.createProject(alice, { name: "Shop", clientProjectId: "workspace-order" });
+    expect((await store.listProjects(alice)).map(({ kind }) => kind)).toEqual(["workspace", "project"]);
+    expect((await store.ensureWorkspace(bob)).id).not.toBe(workspace.id);
+    expect((await store.listProjects(bob)).map(({ kind }) => kind)).toEqual(["workspace"]);
+    expect(project.project.kind).toBe("project");
+  });
+
+
   test("PC-10/PRJ-3: create makes an active project and the creator is its owner", async () => {
     const { alice } = people();
     const { project, created } = await store.createProject(alice, { name: "Shop", clientProjectId: "c1" });
@@ -76,9 +101,11 @@ describe("orchestra store", () => {
 
   test("PC-22/PRJ-11: at most 50 active projects; archived ones do not count", async () => {
     const { alice } = people();
+    await store.ensureWorkspace(alice);
     for (let i = 0; i < LIMITS.maxActivePerAccount; i++) await store.createProject(alice, { name: `P${i}` });
     expect(await code(store.createProject(alice, { name: "one more" }))).toBe("limit_reached");
-    const [first] = await store.listProjects(alice);
+    const projects = await store.listProjects(alice);
+    const first = projects.find((project) => project.kind === "project");
     await store.archiveProject(alice, first!.id, "owner_request");
     expect(await code(store.createProject(alice, { name: "one more" }))).toBe("ok");
   });

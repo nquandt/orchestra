@@ -26,9 +26,14 @@ export function allows(role: Role | null | undefined, level: Level): boolean {
   return level === "read" ? rank >= 1 : level === "write" ? rank >= 2 : rank >= 3;
 }
 
+/** A personal workspace or a shared project. */
+export const ProjectKind = z.enum(["project", "workspace"]);
+export type ProjectKind = z.infer<typeof ProjectKind>;
+
 /** The project states (PRJ-5). The only move is active to archived. */
 export const ProjectState = z.enum(["active", "archived"]);
 export type ProjectState = z.infer<typeof ProjectState>;
+
 
 /** The closed list of archive reasons (PRJ-7). V4 also reserves "account_closed" for a later account close. */
 export const ArchiveReason = z.enum(["owner_request"]);
@@ -75,6 +80,7 @@ export type ArchiveProjectBody = z.infer<typeof ArchiveProjectBody>;
 export const Project = z.object({
   id: z.string(),
   name: z.string(),
+  kind: ProjectKind,
   state: ProjectState,
   /** Grows by one with each change (V4 `Project.Version`). */
   version: z.number().int(),
