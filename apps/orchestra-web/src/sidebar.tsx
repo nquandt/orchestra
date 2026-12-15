@@ -92,6 +92,7 @@ export function Sidebar({
   needsYouCount: number;
   collapsed: boolean;
   currentProjectId?: string;
+  firstProjectRef: RefObject<HTMLAnchorElement | null>;
   closeButtonRef: RefObject<HTMLButtonElement | null>;
   onToggleCollapsed: () => void;
   onNewChat: (projectId?: string) => void;
