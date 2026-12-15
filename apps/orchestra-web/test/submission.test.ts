@@ -64,3 +64,16 @@ test("an address that is not https shows as text, not as a link", () => {
   expect(html).not.toContain("<a");
   expect(html).not.toContain("javascript:");
 });
+
+test("work done outside Orchestra names the person who recorded it and links its pull requests, with no Sand session", () => {
+  const recorded = submission({
+    kind: "external", ref: "alice", branch: null,
+    pullRequests: [{ url: "https://github.com/acme/api/pull/9", repository: "acme/api", number: 9, head: null, base: null, draft: null }],
+  });
+  const html = renderToStaticMarkup(createElement(SubmissionLinks, { submission: recorded, sandLink: "https://sand.example/s/alice" }));
+  expect(html).toContain("Done outside Orchestra, recorded by <code>alice</code>.");
+  expect(html).toContain('href="https://github.com/acme/api/pull/9"');
+  expect(html).not.toContain("Sand session");
+  expect(html).not.toContain("sand.example");
+  expect(render(recorded, true)).toContain('href="https://github.com/acme/api/pull/9"');
+});

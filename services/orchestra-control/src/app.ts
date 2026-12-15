@@ -21,6 +21,7 @@ import {
   ClaimWorkItemBody,
   CancelWorkItemBody,
   CreateWorkItemBody,
+  RecordWorkItemBody,
   ReturnWorkItemBody,
   UpdateWorkItemBody,
   WorkDependencyBody,
@@ -331,6 +332,10 @@ export function createApp(options: AppOptions): (request: Request) => Promise<Re
     {
       method: "POST", pattern: new RegExp(`^/v1/projects/${P}/work/${P}/complete$`),
       handler: async (request, caller, [id, itemId]) => (await work.inProject(id!, itemId!), json(await work.complete(caller, itemId!, (await body(request, WorkVersionBody)).expectedVersion))),
+    },
+    {
+      method: "POST", pattern: new RegExp(`^/v1/projects/${P}/work/${P}/record$`),
+      handler: async (request, caller, [id, itemId]) => (await work.inProject(id!, itemId!), json(await work.record(caller, itemId!, await body(request, RecordWorkItemBody)))),
     },
     {
       method: "POST", pattern: new RegExp(`^/v1/projects/${P}/work/${P}/return$`),

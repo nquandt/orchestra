@@ -200,6 +200,7 @@ Owners and members can read, create, update, manage dependencies, promote, cance
 | `POST /v1/projects/{id}/work` | Create; `clientItemId` makes a retry idempotent |
 | `GET` / `PATCH /v1/projects/{id}/work/{itemId}` | Read details / update title, description, priority by expected version |
 | `POST .../{itemId}/promote`, `/cancel`, `/complete`, `/return`, `/review` | Explicit person moves; `/review` requires a linked session and `expectedVersion` |
+| `POST .../{itemId}/record` | Record work done outside Orchestra: `{ expectedVersion, pullRequests, note? }` (1–20 GitHub pull request addresses `https://github.com/<owner>/<repo>/pull/<n>`, note up to 2000 characters). From `proposed`, `ready`, `in_review`, or `in_work` with no live claim; not while a dispatch of the item is open (`409 invalid_transition`). The item moves to `done` (cause `recorded`) with `submission.kind: "external"`, `ref` the caller, and the pull requests (table `work_submission_pull_requests`); dependents unblock as after `/complete`. The note becomes a comment of the caller |
 | `POST .../{itemId}/dependencies`, `DELETE .../{itemId}/dependencies/{dependsOnId}` | Add or remove a same-project dependency (50 maximum, no cycles) |
 | `POST .../{itemId}/claim`, `/claim/renew`, `/claim/release`, `/submit` | Claim lifecycle; claim calls include session id and claim number |
 | `GET /v1/projects/{id}/queue/next?count=...` | Return ready, unblocked items in queue order |
