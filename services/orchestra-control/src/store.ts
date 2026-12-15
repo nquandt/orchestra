@@ -115,6 +115,7 @@ interface ProjectRow {
   name: string;
   owner_user_id: string;
   client_project_id: string;
+  kind: string;
   state: string;
   version: number;
   created_at: string;
@@ -122,6 +123,10 @@ interface ProjectRow {
   archived_at: string | null;
   role?: string | null;
 }
+
+// ClientProjectId rejects an empty value, so this stable create-once key cannot collide with an API-created project.
+const WORKSPACE_CLIENT_PROJECT_ID = "";
+
 
 interface MemberRow {
   user_id: string;
@@ -144,6 +149,7 @@ interface ProjectRepoRow {
 const view = (row: ProjectRow, role: Role): Project => ({
   id: row.id,
   name: row.name,
+  kind: row.kind as Project["kind"],
   state: row.state as ProjectState,
   version: Number(row.version),
   ownerId: row.owner_user_id,
@@ -152,6 +158,7 @@ const view = (row: ProjectRow, role: Role): Project => ({
   archivedAt: row.archived_at,
   role,
 });
+
 
 const repoView = (row: ProjectRepoRow): ProjectRepo => ({
   repo: row.repo_key,
@@ -250,16 +257,17 @@ export class OrchestraStore {
   async createProject(caller: Caller, input: { name: string; clientProjectId?: string }): Promise<{ project: Project; created: boolean }> {
     this.checkName(input.name);
     const client = input.clientProjectId ?? crypto.randomUUID();
+    if (client === WORKSPACE_CLIENT_PROJECT_ID) throw new OrchestraError("conflict", "the client project id is reserved for the workspace");
     const id = projectId(caller.tenant, caller.id, client);
     return this.db.tx(async (tx) => {
       const existing = await tx.get<ProjectRow>("SELECT * FROM projects WHERE tenant_id = ? AND owner_user_id = ? AND client_project_id = ?", caller.tenant, caller.id, client);
       if (existing) {
-        if (existing.name !== input.name) throw new OrchestraError("conflict", "the client project id is in use with another name");
+        if (existing.kind !== "project" || existing.name !== input.name) throw new OrchestraError("conflict", "the client project id is in use with another name");
         const { role } = await this.access(tx, caller, existing.id);
         return { project: view(existing, role), created: false };
       }
       const active = await tx.get<{ n: number }>(
-        "SELECT COUNT(*) AS n FROM projects WHERE tenant_id = ? AND owner_user_id = ? AND state = 'active'",
+        "SELECT COUNT(*) AS n FROM projects WHERE tenant_id = ? AND owner_user_id = ? AND state = 'active' AND kind = 'project'",
         caller.tenant,
         caller.id,
       );
@@ -268,11 +276,10 @@ export class OrchestraStore {
       }
       const now = this.time();
       await tx.run(
-        `INSERT INTO projects (id, tenant_id, name, owner_user_id, client_project_id, state, version, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, 'active', 1, ?, ?)`,
+        `INSERT INTO projects (id, tenant_id, name, owner_user_id, client_project_id, kind, state, version, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, 'project', 'active', 1, ?, ?)`,
         id, caller.tenant, input.name, caller.id, client, now, now,
       );
-      // PRJ-3: the owner role in the same unit as the record.
       await tx.run(
         "INSERT INTO project_members (project_id, user_id, role, added_by, added_at, updated_at) VALUES (?, ?, 'owner', ?, ?, ?)",
         id, caller.id, caller.id, now, now,
@@ -284,14 +291,50 @@ export class OrchestraStore {
     });
   }
 
+  /** Create the caller's private, create-once workspace when they first sign in. */
+  async ensureWorkspace(caller: Caller): Promise<Project> {
+    const id = projectId(caller.tenant, caller.id, WORKSPACE_CLIENT_PROJECT_ID);
+    return this.db.tx(async (tx) => {
+      const existing = await tx.get<ProjectRow>(
+        "SELECT * FROM projects WHERE tenant_id = ? AND owner_user_id = ? AND kind = 'workspace'",
+        caller.tenant, caller.id,
+      );
+      if (existing) {
+        const { role } = await this.access(tx, caller, existing.id);
+        return view(existing, role);
+      }
+      const keyCollision = await tx.get<{ id: string }>(
+        "SELECT id FROM projects WHERE tenant_id = ? AND owner_user_id = ? AND client_project_id = ?",
+        caller.tenant, caller.id, WORKSPACE_CLIENT_PROJECT_ID,
+      );
+      if (keyCollision) throw new OrchestraError("conflict", "the workspace create-once key is already in use");
+      const now = this.time();
+      await tx.run(
+        `INSERT INTO projects (id, tenant_id, name, owner_user_id, client_project_id, kind, state, version, created_at, updated_at)
+         VALUES (?, ?, 'Workspace', ?, ?, 'workspace', 'active', 1, ?, ?)`,
+        id, caller.tenant, caller.id, WORKSPACE_CLIENT_PROJECT_ID, now, now,
+      );
+      await tx.run(
+        "INSERT INTO project_members (project_id, user_id, role, added_by, added_at, updated_at) VALUES (?, ?, 'owner', ?, ?, ?)",
+        id, caller.id, caller.id, now, now,
+      );
+      await tx.run("INSERT INTO project_settings (project_id, work_return_limit) VALUES (?, 3)", id);
+      await this.audit(tx, caller, "project.created", "ok", id, null);
+      const row = (await tx.get<ProjectRow>("SELECT * FROM projects WHERE id = ?", id))!;
+      return view(row, "owner");
+    });
+  }
+
+
   async listProjects(caller: Caller, state: "active" | "archived" | "all" = "active"): Promise<Project[]> {
     const rows = await this.db.all<ProjectRow>(
       `SELECT p.*, m.role AS role FROM projects p JOIN project_members m ON m.project_id = p.id AND m.user_id = ?
-       WHERE p.tenant_id = ? AND (? = 'all' OR p.state = ?) ORDER BY p.created_at, p.id LIMIT ${LIMITS.maxList}`,
+       WHERE p.tenant_id = ? AND (? = 'all' OR p.state = ?) ORDER BY CASE p.kind WHEN 'workspace' THEN 0 ELSE 1 END, p.created_at, p.id LIMIT ${LIMITS.maxList}`,
       caller.id, caller.tenant, state, state,
     );
     return rows.map((row) => view(row, row.role as Role));
   }
+
 
   async getProject(caller: Caller, id: string): Promise<Project> {
     const { row, role } = await this.access(this.db, caller, id);
@@ -317,7 +360,8 @@ export class OrchestraStore {
     input: { repo: string; baseBranch?: string },
     checkRepo?: (repo: string) => Promise<{ login: "ok" | "missing"; reachable: boolean; defaultBranch: string | null }>,
   ): Promise<ProjectRepo> {
-    await this.require(this.db, caller, id, "admin", "add a repository");
+    const { row: project } = await this.require(this.db, caller, id, "admin", "add a repository");
+    if (project.kind === "workspace") return this.deny(caller, new OrchestraError("invalid_state", "a workspace cannot bind an external repository"), "repo.bind", id, null);
     const repo = cleanRepoKey(input.repo);
     if (!repo) return this.deny(caller, new OrchestraError("invalid_input", "repo must be a key or a supported git URL"), "repo.bind", id, null);
     const baseBranch = input.baseBranch === undefined || input.baseBranch === "" ? null : input.baseBranch;
@@ -394,12 +438,14 @@ export class OrchestraStore {
   }
 
   /** PRJ-15. Error order (V4 P-B6): not_found, forbidden, invalid_input, secret_detected, invalid_state, then the no-op. */
+  /** Workspace names stay fixed so every view calls it Workspace. */
   async renameProject(caller: Caller, id: string, name: string): Promise<Project> {
     await this.require(this.db, caller, id, "admin", "rename the project");
     this.checkName(name);
     return this.db.tx(async (tx) => {
       const { row, role } = await this.access(tx, caller, id);
       if (row.state !== "active") throw new OrchestraError("invalid_state", "the project is archived");
+      if (row.kind === "workspace") throw new OrchestraError("invalid_state", "a workspace is always named Workspace");
       if (row.name === name) return view(row, role);
       const now = this.time();
       await tx.run("UPDATE projects SET name = ?, version = version + 1, updated_at = ? WHERE id = ?", name, now, id);
@@ -408,11 +454,13 @@ export class OrchestraStore {
     });
   }
 
+
   /** PRJ-5, PRJ-6, PRJ-7. */
   async archiveProject(caller: Caller, id: string, reason: ArchiveReason): Promise<Project> {
     await this.require(this.db, caller, id, "admin", "archive the project");
     return this.db.tx(async (tx) => {
       const { row, role } = await this.access(tx, caller, id);
+      if (row.kind === "workspace") throw new OrchestraError("invalid_state", "a workspace cannot be archived");
       if (row.state !== "active") throw new OrchestraError("invalid_state", "the project is archived");
       const now = this.time();
       await tx.run(
@@ -465,6 +513,8 @@ export class OrchestraStore {
     const result = await this.db.tx(async (tx) => {
       const { row } = await this.access(tx, caller, id);
       if (row.state !== "active") throw new OrchestraError("invalid_state", "the project is archived");
+      if (row.kind === "workspace") return new OrchestraError("invalid_state", "a workspace cannot have additional members");
+
       const current = await tx.get<{ role: string; added_at: string }>(
         "SELECT role, added_at FROM project_members WHERE project_id = ? AND user_id = ?",
         id, userId,
@@ -504,6 +554,8 @@ export class OrchestraStore {
     const refusal = await this.db.tx(async (tx) => {
       const { row } = await this.access(tx, caller, id);
       if (row.state !== "active") throw new OrchestraError("invalid_state", "the project is archived");
+      if (row.kind === "workspace") return new OrchestraError("invalid_state", "a workspace cannot have additional members");
+
       if (userId === row.owner_user_id) return new OrchestraError("last_owner", "the creator of the project cannot be removed");
       const current = await tx.get<{ role: string }>("SELECT role FROM project_members WHERE project_id = ? AND user_id = ?", id, userId);
       if (!current) throw new OrchestraError("not_found", "no such member");

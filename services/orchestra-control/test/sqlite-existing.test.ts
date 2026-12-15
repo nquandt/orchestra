@@ -1,5 +1,6 @@
-// An existing SQLite store opens unchanged after the removal of the PostgreSQL store: the same tables, indexes and rows.
-// The fixture is a store that the code of main made before the removal (fixtures/store-before-postgres-removal.sql).
+// An existing SQLite store migrates additively: projects.kind defaults old rows to `project` and keeps the existing data.
+// The fixture is a store that the code of main made before the PostgreSQL store was removed.
+
 import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -42,7 +43,16 @@ function snapshot(path: string): Snapshot {
   }
 }
 
-test("a store made before the removal opens with this release with no change to its schema or rows", async () => {
+function withoutProjectKind(row: unknown): unknown {
+  if (!row || typeof row !== "object" || Array.isArray(row) || !("kind" in row)) return row;
+  const copy: Record<string, unknown> = { ...row };
+  delete copy.kind;
+  return copy;
+}
+
+
+
+test("an existing SQLite store adds project.kind without changing legacy rows", async () => {
   const dir = mkdtempSync(join(tmpdir(), "orchestra-existing-"));
   try {
     const path = join(dir, "orchestra.db");
@@ -53,13 +63,11 @@ test("a store made before the removal opens with this release with no change to 
     expect(before.objects.length).toBeGreaterThan(50);
     expect(before.rows.projects).toHaveLength(1);
 
-    // The start of the service (main.ts) on the file: the pragmas and the schema statements of each start.
     const { db } = await openDb({ path, replica: null });
     const alice = { id: "alice", tenant: "t1", login: "alice@example.com" };
     const store = new OrchestraStore(db);
     const [project] = await store.listProjects(alice);
-    expect(project).toMatchObject({ name: "Shop", role: "owner", version: 1 });
-    // The INTEGER booleans read as before: a verified repository, a draft pull request, a draft that is not known.
+    expect(project).toMatchObject({ name: "Shop", kind: "project", role: "owner", version: 1 });
     expect((await store.listProjectRepos(alice, project!.id)).map((repo) => [repo.repo, repo.verified, repo.defaultBranch])).toEqual([
       ["octo/shop", true, "main"],
       ["octo/docs", false, null],
@@ -68,7 +76,17 @@ test("a store made before the removal opens with this release with no change to 
     expect((await db.get<{ cursor: number }>("SELECT cursor FROM dispatch_event_cursor WHERE id = 1"))!.cursor).toBe(9007199254740991);
     await db.close();
 
-    expect(snapshot(path)).toEqual(before);
+    const after = snapshot(path);
+    expect(after.objects.filter(({ type, name }) => !(type === "table" && name === "projects") && !(type === "index" && name === "projects_workspace")))
+      .toEqual(before.objects.filter(({ type, name }) => !(type === "table" && name === "projects")));
+    expect(after.objects).toHaveLength(before.objects.length + 1);
+    expect(after.objects.find(({ type, name }) => type === "table" && name === "projects")?.sql).toContain("kind TEXT NOT NULL DEFAULT 'project'");
+    expect(after.objects.find(({ type, name }) => type === "index" && name === "projects_workspace")).toBeDefined();
+    expect(after.rows.projects?.map(withoutProjectKind)).toEqual(before.rows.projects);
+    expect(after.rows.projects?.map((row) => row && typeof row === "object" && "kind" in row ? row.kind : null)).toEqual(["project"]);
+    expect(Object.fromEntries(Object.entries(after.rows).filter(([name]) => name !== "projects"))).toEqual(
+      Object.fromEntries(Object.entries(before.rows).filter(([name]) => name !== "projects")),
+    );
     const check = new Database(path, { readonly: true });
     expect(all(check, "PRAGMA integrity_check")).toEqual([{ integrity_check: "ok" }]);
     check.close();
@@ -77,19 +95,44 @@ test("a store made before the removal opens with this release with no change to 
   }
 });
 
-test("a new store has each table and index of the store before the removal, with the same SQL", async () => {
+
+test("the selected store upgrades legacy projects and can migrate again", async () => {
+  const db = openTestDb();
+  try {
+    await db.batch([
+      { sql: `CREATE TABLE projects (
+        id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, name TEXT NOT NULL, owner_user_id TEXT NOT NULL,
+        client_project_id TEXT NOT NULL, state TEXT NOT NULL, version INTEGER NOT NULL,
+        created_at TEXT NOT NULL, updated_at TEXT NOT NULL, archived_at TEXT, archive_reason TEXT)` },
+      { sql: `INSERT INTO projects (id, tenant_id, name, owner_user_id, client_project_id, state, version, created_at, updated_at)
+        VALUES ('legacy', 'test-tenant', 'Legacy', 'owner', 'legacy-client', 'active', 1, '2026-01-01', '2026-01-01')` },
+    ]);
+    await migrate(db);
+    await migrate(db);
+    expect(await db.get<{ kind: string; name: string }>("SELECT kind, name FROM projects WHERE id = 'legacy'")).toEqual({ kind: "project", name: "Legacy" });
+    expect(await db.all<{ name: string }>("SELECT name FROM pragma_table_info('projects')")).toContainEqual({ name: "kind" });
+  } finally {
+    await db.close();
+  }
+});
+
+test("a new store keeps earlier schema objects apart from the additive projects migration", async () => {
   const old = new Database(":memory:");
   old.run(FIXTURE);
-  const before = all(old, "SELECT type, name, sql FROM sqlite_master ORDER BY type, name");
+  const before = all(old, "SELECT type, name, sql FROM sqlite_master ORDER BY type, name") as Snapshot["objects"];
   old.close();
   const db = openTestDb();
   await migrate(db);
-  const now = await db.all("SELECT type, name, sql FROM sqlite_master ORDER BY type, name");
+  const now = await db.all<{ type: string; name: string; sql: string | null }>("SELECT type, name, sql FROM sqlite_master ORDER BY type, name");
   await db.close();
-  expect(now).toEqual(expect.arrayContaining(before));
+  expect(now).toEqual(expect.arrayContaining(before.filter(({ type, name }) => !(type === "table" && name === "projects"))));
+  expect(now).toHaveLength(before.length + 1);
+  expect(now.find(({ type, name }) => type === "table" && name === "projects")?.sql).toContain("kind TEXT NOT NULL DEFAULT 'project'");
+  expect(now.find(({ type, name }) => type === "index" && name === "projects_workspace")).toBeDefined();
 });
 
-test("with the handoff, the first handover of an existing store adds only the table handoff_position, with one row", async () => {
+
+test("the first handover migrates workspace kind and adds handoff_position", async () => {
   const dir = mkdtempSync(join(tmpdir(), "orchestra-existing-handoff-"));
   try {
     const source = join(dir, "before.db");
@@ -97,7 +140,6 @@ test("with the handoff, the first handover of an existing store adds only the ta
     old.run(FIXTURE);
     old.close();
     const before = snapshot(source);
-    // The blob store has the existing store, and no handover record (a lock of an older version, no record methods).
     let remote: Uint8Array = readFileSync(source);
     let holder: string | null = null;
     const lock: Lock = {
@@ -115,11 +157,9 @@ test("with the handoff, the first handover of an existing store adds only the ta
       openReader: async () => new Database(":memory:"),
       restore: async (path) => writeFileSync(path, remote),
       replicate: (path) => {
-        let done!: () => void;
-        const exited = new Promise<void>((resolve) => (done = resolve));
+        const { promise: exited, resolve: done } = Promise.withResolvers<void>();
         return {
           exited,
-          // The last sync sends the committed state of the file.
           stop: async () => {
             done();
             const db = new Database(path, { readonly: true });
@@ -137,11 +177,17 @@ test("with the handoff, the first handover of an existing store adds only the ta
     const after = join(dir, "after.db");
     writeFileSync(after, remote);
     const now = snapshot(after);
-    expect(now.objects).toEqual(
-      [...before.objects, { type: "table", name: "handoff_position", sql: "CREATE TABLE handoff_position (id INTEGER PRIMARY KEY CHECK (id = 1), epoch INTEGER NOT NULL)" }]
-        .sort((x, y) => (x.type === y.type ? (x.name < y.name ? -1 : 1) : x.type < y.type ? -1 : 1)),
+    expect(now.objects.filter(({ type, name }) =>
+      !(type === "table" && name === "projects") && !(type === "index" && name === "projects_workspace")
+        && !(type === "table" && name === "handoff_position")))
+      .toEqual(before.objects.filter(({ type, name }) => !(type === "table" && name === "projects")));
+    expect(now.objects).toHaveLength(before.objects.length + 2);
+    expect(now.rows.projects?.map(withoutProjectKind)).toEqual(before.rows.projects);
+    expect(now.rows.projects?.map((row) => row && typeof row === "object" && "kind" in row ? row.kind : null)).toEqual(["project"]);
+    expect(now.rows.handoff_position).toEqual([{ id: 1, epoch: 7 }]);
+    expect(Object.fromEntries(Object.entries(now.rows).filter(([name]) => name !== "projects" && name !== "handoff_position"))).toEqual(
+      Object.fromEntries(Object.entries(before.rows).filter(([name]) => name !== "projects")),
     );
-    expect(now.rows).toEqual({ ...before.rows, handoff_position: [{ id: 1, epoch: 7 }] });
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

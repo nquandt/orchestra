@@ -154,26 +154,26 @@ export function ProjectPage({ api, id, tab = "work", focusComposerRequest = null
     settings: (
       <div className="flex w-full max-w-3xl flex-col gap-6">
         <section className="flex flex-col gap-2">
-          <h2 className="text-sm font-semibold">Project settings</h2>
+          <h2 className="text-sm font-semibold">{p.kind === "workspace" ? "Workspace settings" : "Project settings"}</h2>
           <Problem message={problem} />
-          {owner && open && <Rename project={p} onRename={(name) => run(() => api.rename(id, name))} />}
+          {owner && open && p.kind !== "workspace" && <Rename project={p} onRename={(name) => run(() => api.rename(id, name))} />}
         </section>
         <ProjectMemory api={api} projectId={id} />
         {owner && open && <DispatchSettingsPanel api={api} projectId={id} />}
-        <ProjectRepositories api={api} projectId={id} editable={owner && open} />
+        {p.kind !== "workspace" && <ProjectRepositories api={api} projectId={id} editable={owner && open} />}
         <section className="flex flex-col gap-2">
           <h2 className="text-sm font-semibold">Members</h2>
           <Problem message={members.error} />
           <ul className="divide-y rounded-md border">
             {members.value?.map((member) => (
-              <MemberRow key={member.userId} member={member} editable={owner && open}
+              <MemberRow key={member.userId} member={member} editable={owner && open && p.kind !== "workspace"}
                 onRole={(role) => run(() => api.setMember(id, member.userId, role))}
                 onRemove={() => run(() => api.removeMember(id, member.userId))} />
             ))}
           </ul>
-          {owner && open && <AddMember onAdd={(ref, role) => run(() => api.setMember(id, ref, role))} />}
+          {owner && open && p.kind !== "workspace" && <AddMember onAdd={(ref, role) => run(() => api.setMember(id, ref, role))} />}
         </section>
-        {owner && open && (
+        {owner && open && p.kind !== "workspace" && (
           <section className="flex flex-col gap-2 rounded-md border border-danger/40 p-3">
             <h2 className="text-sm font-semibold">Archive</h2>
             <p className="text-xs text-muted-foreground">An archived project is read only. It cannot be opened again in this version.</p>
