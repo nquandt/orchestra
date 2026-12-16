@@ -4,6 +4,10 @@ Orchestra releases on a tag `v<version>`, the version in the root `package.json`
 
 ## Unreleased
 
+## 5.17.0
+
+The v4.4 screen design (docs/design/screens/2026-12-16-v4.4/) on all pages. No API change.
+
 - Web: the v4.4 command menu groups commands and navigation results with 16 px icons and shared per-key shortcut caps; shortcut sequences show a cap for each key, with “then” between steps.
 - Web UI: v4.4 shared tokens now match the locked dark/light palette; shared Status, segmented/filter controls, key caps, tags, avatars and metadata components provide the common screen primitives. Inputs and composers use the field fill and control border, and buttons use 28 px controls.
 - Web: the v4.4 shell uses the 240 px v2 sidebar, a field-filled New thread action with a shared [N] key cap, amber Inbox count, project tiles and settings access at the foot. Project headers show compact metadata, My threads reports its thread and project counts with middle-dot separators, and project tabs use the fixed 48 px header / 36 px tab chrome; Automations stays visible as a disabled proposal tab.
