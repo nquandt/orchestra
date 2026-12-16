@@ -2,14 +2,18 @@ import {
   type ClaimActionBody,
   type ClaimWorkItemBody,
   type CreateWorkItemBody,
+  type CreateWorkLabelBody,
   type NeedsYouCard,
   type PromoteCause,
   type RecordWorkItemBody,
   type ReturnWorkItemBody,
   type UpdateWorkItemBody,
+  type UpdateWorkLabelBody,
   type WorkClaimed,
   type WorkItem,
   type WorkItemDetail,
+  type WorkLabel,
+  type WorkLabelColor,
   type WorkReturnLimit,
   type WorkState,
   type SessionPullRequest,
@@ -38,12 +42,17 @@ type ItemRow = {
   cause: string;
   client_item_id: string;
   last_claim_holder: string | null;
+  sponsor_user_id: string | null;
+  agent_assignee: string | null;
   dependency_count?: number;
 };
 
 type ProjectRow = { state: string; role: string };
 type TransitionRow = { from_state: string | null; to_state: string; cause: string; actor: string; at: string };
 type TimeoutRow = { reason: "pickup" | "review"; since: string };
+
+type LabelRow = { id: string; project_id: string; name: string; color: WorkLabelColor };
+type ItemLabelRow = LabelRow & { item_id: string };
 
 const DEFAULT_RETURN_LIMIT = 3;
 const CLAIM_LIMIT_MS = 30 * 60_000;
@@ -60,7 +69,7 @@ const itemSelect = `SELECT w.*,
   (SELECT COUNT(*) FROM work_deps d WHERE d.item_id = w.id) AS dependency_count
   FROM work_items w`;
 
-function itemView(row: ItemRow): WorkItem {
+function itemView(row: ItemRow, labels: WorkLabel[] = []): WorkItem {
   return {
     id: row.id,
     projectId: row.project_id,
@@ -79,8 +88,37 @@ function itemView(row: ItemRow): WorkItem {
     cause: row.cause,
     clientItemId: row.client_item_id,
     dependencyCount: Number(row.dependency_count ?? 0),
+    labels,
+    sponsorUserId: row.sponsor_user_id,
+    agentAssignee: row.agent_assignee,
   };
 }
+
+/** Load the project labels attached to a set of items without one query per row. */
+async function labelsForItems(tx: Tx, itemIds: readonly string[]): Promise<Map<string, WorkLabel[]>> {
+  const result = new Map<string, WorkLabel[]>();
+  for (let start = 0; start < itemIds.length; start += 200) {
+    const chunk = itemIds.slice(start, start + 200);
+    const rows = await tx.all<ItemLabelRow>(
+      `SELECT wil.item_id, l.id, l.project_id, l.name, l.color FROM work_item_labels wil
+       JOIN work_labels l ON l.id = wil.label_id
+       WHERE wil.item_id IN (${chunk.map(() => "?").join(", ")}) ORDER BY l.name, l.id`,
+      ...chunk,
+    );
+    for (const row of rows) {
+      const labels = result.get(row.item_id) ?? [];
+      labels.push({ id: row.id, projectId: row.project_id, name: row.name, color: row.color });
+      result.set(row.item_id, labels);
+    }
+  }
+  return result;
+}
+
+async function itemViewWithLabels(tx: Tx, row: ItemRow): Promise<WorkItem> {
+  const labels = await labelsForItems(tx, [row.id]);
+  return itemView(row, labels.get(row.id) ?? []);
+}
+
 
 export type SubmissionRow = {
   item_id: string;
@@ -187,6 +225,93 @@ export class WorkStore {
     if (!row) throw new OrchestraError("not_found", "no such work item");
     await this.projectAccess(tx, caller, row.project_id, level);
     return row;
+  }
+  private validateLabel(name: string): void {
+    if (!name.trim() || name.trim().length > 48 || /[\u0000-\u001f\u007f-\u009f]/.test(name)) {
+      throw new OrchestraError("invalid_input", "a label name must be 1 to 48 characters without controls");
+    }
+    if (looksLikeSecret(name)) throw new OrchestraError("secret_detected", "label name looks like a secret");
+  }
+
+  private async validateMetadata(tx: Tx, projectId: string, input: {
+    labelIds?: string[];
+    sponsorUserId?: string | null;
+    agentAssignee?: string | null;
+  }): Promise<void> {
+    if (input.labelIds !== undefined) {
+      if (input.labelIds.length > 20 || new Set(input.labelIds).size !== input.labelIds.length || input.labelIds.some(looksLikeSecret)) {
+        throw new OrchestraError("invalid_input", "labels must be unique and limited to 20");
+      }
+      if (input.labelIds.length > 0) {
+        const found = await tx.all<{ id: string }>(
+          `SELECT id FROM work_labels WHERE project_id = ? AND id IN (${input.labelIds.map(() => "?").join(", ")})`,
+          projectId, ...input.labelIds,
+        );
+        if (found.length !== input.labelIds.length) throw new OrchestraError("invalid_input", "each label must belong to this project");
+      }
+    }
+    if (input.sponsorUserId) {
+      if (looksLikeSecret(input.sponsorUserId)) throw new OrchestraError("secret_detected", "sponsor id looks like a secret");
+      const member = await tx.get<{ user_id: string }>(
+        "SELECT user_id FROM project_members WHERE project_id = ? AND user_id = ?", projectId, input.sponsorUserId,
+      );
+      if (!member) throw new OrchestraError("invalid_input", "the sponsor must be a project member");
+    }
+    if (input.agentAssignee) {
+      if (/[\u0000-\u001f\u007f-\u009f]/.test(input.agentAssignee)) throw new OrchestraError("invalid_input", "agent assignee has a control character");
+      if (looksLikeSecret(input.agentAssignee)) throw new OrchestraError("secret_detected", "agent assignee looks like a secret");
+    }
+  }
+
+  private async setItemLabels(tx: Tx, itemId: string, labelIds: readonly string[]): Promise<void> {
+    await tx.run("DELETE FROM work_item_labels WHERE item_id = ?", itemId);
+    for (const labelId of labelIds) await tx.run("INSERT INTO work_item_labels (item_id, label_id) VALUES (?, ?)", itemId, labelId);
+  }
+
+  async listLabels(caller: Caller, projectId: string): Promise<WorkLabel[]> {
+    return this.db.tx(async (tx) => {
+      await this.projectAccess(tx, caller, projectId, "read");
+      const rows = await tx.all<LabelRow>("SELECT id, project_id, name, color FROM work_labels WHERE project_id = ? ORDER BY name, id", projectId);
+      return rows.map((row) => ({ id: row.id, projectId: row.project_id, name: row.name, color: row.color }));
+    });
+  }
+
+  async createLabel(caller: Caller, projectId: string, input: CreateWorkLabelBody): Promise<WorkLabel> {
+    return this.db.tx(async (tx) => {
+      await this.projectAccess(tx, caller, projectId, "write");
+      this.validateLabel(input.name);
+      const duplicate = await tx.get<{ id: string }>("SELECT id FROM work_labels WHERE project_id = ? AND name = ?", projectId, input.name);
+      if (duplicate) throw new OrchestraError("conflict", "a project label already has that name");
+      const label = { id: `wl_${crypto.randomUUID()}`, projectId, name: input.name.trim(), color: input.color };
+      await tx.run("INSERT INTO work_labels (id, project_id, name, color) VALUES (?, ?, ?, ?)", label.id, projectId, label.name, label.color);
+      await this.audit(tx, caller.id, "work_label.created", projectId, label.id, { color: label.color });
+      return label;
+    });
+  }
+
+  async updateLabel(caller: Caller, projectId: string, labelId: string, input: UpdateWorkLabelBody): Promise<WorkLabel> {
+    return this.db.tx(async (tx) => {
+      await this.projectAccess(tx, caller, projectId, "write");
+      this.validateLabel(input.name);
+      const existing = await tx.get<LabelRow>("SELECT id, project_id, name, color FROM work_labels WHERE project_id = ? AND id = ?", projectId, labelId);
+      if (!existing) throw new OrchestraError("not_found", "no such project label");
+      const duplicate = await tx.get<{ id: string }>("SELECT id FROM work_labels WHERE project_id = ? AND name = ? AND id <> ?", projectId, input.name, labelId);
+      if (duplicate) throw new OrchestraError("conflict", "a project label already has that name");
+      await tx.run("UPDATE work_labels SET name = ?, color = ? WHERE project_id = ? AND id = ?", input.name.trim(), input.color, projectId, labelId);
+      await this.audit(tx, caller.id, "work_label.updated", projectId, labelId, { fields: "name,color" });
+      return { id: labelId, projectId, name: input.name.trim(), color: input.color };
+    });
+  }
+
+  async deleteLabel(caller: Caller, projectId: string, labelId: string): Promise<void> {
+    await this.db.tx(async (tx) => {
+      await this.projectAccess(tx, caller, projectId, "write");
+      const existing = await tx.get<{ id: string }>("SELECT id FROM work_labels WHERE project_id = ? AND id = ?", projectId, labelId);
+      if (!existing) throw new OrchestraError("not_found", "no such project label");
+      await tx.run("DELETE FROM work_item_labels WHERE label_id = ?", labelId);
+      await tx.run("DELETE FROM work_labels WHERE project_id = ? AND id = ?", projectId, labelId);
+      await this.audit(tx, caller.id, "work_label.deleted", projectId, labelId);
+    });
   }
 
   private auditStatement(
@@ -302,8 +427,8 @@ export class WorkStore {
     return this.db.tx(async (tx) => {
       await this.projectAccess(tx, caller, projectId, "write");
       const existing = await tx.get<ItemRow>(`${itemSelect} WHERE w.project_id = ? AND w.client_item_id = ?`, projectId, input.clientItemId);
-      if (existing) return itemView(existing);
-      validText(input.title, input.description);
+      if (existing) return itemViewWithLabels(tx, existing);
+      await this.validateMetadata(tx, projectId, input);
       const dependencyIds = [...new Set(input.dependencies)];
       if (dependencyIds.length > MAX_DEPENDENCIES) throw new OrchestraError("limit_reached", "an item may have at most 50 dependencies");
       const openCount = await tx.get<{ n: number }>(
@@ -327,20 +452,22 @@ export class WorkStore {
       const at = this.time();
       const inserted = await tx.get<{ id: string }>(
         `INSERT INTO work_items (id, project_id, title, description, state, priority, created_at, updated_at, version,
-         claim_holder, claim_number, claim_until, returns, parked_reason, cause, client_item_id, last_claim_holder)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, 0, NULL, ?, ?, ?)
+         claim_holder, claim_number, claim_until, returns, parked_reason, cause, client_item_id, last_claim_holder,
+         sponsor_user_id, agent_assignee)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, 0, NULL, ?, ?, ?, ?, ?)
          ON CONFLICT (project_id, client_item_id) DO NOTHING RETURNING id`,
         id, projectId, input.title, input.description, initialState, input.priority, at, at,
-        claimHolder, claimNumber, claimUntil, cause, input.clientItemId, claimHolder,
+        claimHolder, claimNumber, claimUntil, cause, input.clientItemId, claimHolder, input.sponsorUserId ?? null, input.agentAssignee ?? null,
       );
       if (!inserted) {
         const duplicate = await tx.get<ItemRow>(`${itemSelect} WHERE w.project_id = ? AND w.client_item_id = ?`, projectId, input.clientItemId);
-        if (duplicate) return itemView(duplicate);
+        if (duplicate) return itemViewWithLabels(tx, duplicate);
         throw new OrchestraError("conflict", "the work item could not be created");
       }
       for (const dependencyId of dependencyIds) {
         await tx.run("INSERT INTO work_deps (item_id, depends_on_id) VALUES (?, ?)", id, dependencyId);
       }
+      if (input.labelIds !== undefined) await this.setItemLabels(tx, id, input.labelIds);
       await this.addTransition(tx, caller.id, id, null, initialState, cause, at);
       await tx.run("INSERT INTO work_dispatch_requesters (item_id, user_id, updated_at) VALUES (?, ?, ?)", id, caller.id, at);
       await this.audit(tx, caller.id, "work_item.created", projectId, id, { cause: "created" });
@@ -354,7 +481,7 @@ export class WorkStore {
           projectId, id, caller.id, sessionId, at,
         );
       }
-      const item = itemView((await tx.get<ItemRow>(`${itemSelect} WHERE w.id = ?`, id))!);
+      const item = await itemViewWithLabels(tx, (await tx.get<ItemRow>(`${itemSelect} WHERE w.id = ?`, id))!);
       if (inWork) return { item, claimNumber, claimUntil: claimUntil! };
       return item;
     });
@@ -365,7 +492,7 @@ export class WorkStore {
     return this.db.tx(async (tx) => {
       await this.projectAccess(tx, caller, projectId, "write");
       const existing = await tx.get<ItemRow>(`${itemSelect} WHERE w.project_id = ? AND w.client_item_id = ?`, projectId, input.clientItemId);
-      if (existing) return itemView(existing);
+      if (existing) return itemViewWithLabels(tx, existing);
       const title = input.title ?? sessionWorkItemTitle(input.prompt, input.sandboxName);
       validText(title, input.prompt);
       const openCount = await tx.get<{ n: number }>(
@@ -383,12 +510,12 @@ export class WorkStore {
       );
       if (!inserted) {
         const duplicate = await tx.get<ItemRow>(`${itemSelect} WHERE w.project_id = ? AND w.client_item_id = ?`, projectId, input.clientItemId);
-        if (duplicate) return itemView(duplicate);
+        if (duplicate) return itemViewWithLabels(tx, duplicate);
         throw new OrchestraError("conflict", "the work item could not be created");
       }
       await this.addTransition(tx, caller.id, id, null, "in_work", "session_created", at);
       await this.audit(tx, caller.id, "work_item.created", projectId, id, { cause: "session_created" });
-      return itemView((await tx.get<ItemRow>(`${itemSelect} WHERE w.id = ?`, id))!);
+      return itemViewWithLabels(tx, (await tx.get<ItemRow>(`${itemSelect} WHERE w.id = ?`, id))!);
     });
   }
 
@@ -402,7 +529,7 @@ export class WorkStore {
       }
       const linked = await tx.get<{ present: number }>("SELECT 1 AS present FROM work_sessions WHERE item_id = ? LIMIT 1", itemId);
       if (!linked) throw new OrchestraError("invalid_transition", "the work item has no linked person session");
-      return itemView(await this.transition(tx, caller.id, row, "in_review", "person_reviewed_session"));
+      return itemViewWithLabels(tx, await this.transition(tx, caller.id, row, "in_review", "person_reviewed_session"));
     });
   }
 
@@ -436,7 +563,7 @@ export class WorkStore {
         itemId, dispatch.session_id, this.time(),
       );
       await settle(tx, dispatch.id, dispatch.session_id);
-      return itemView(submitted);
+      return itemViewWithLabels(tx, submitted);
     });
   }
 
@@ -444,16 +571,17 @@ export class WorkStore {
     return this.db.tx(async (tx) => {
       const row = await this.itemAccess(tx, caller, itemId, "read");
       if (row.project_id !== projectId) throw new OrchestraError("not_found", "no such work item");
-      const [dependencies, transitions, submission] = await Promise.all([
+      const [dependencies, transitions, submission, labels] = await Promise.all([
         tx.all<{ depends_on_id: string }>("SELECT depends_on_id FROM work_deps WHERE item_id = ? ORDER BY depends_on_id", itemId),
         tx.all<TransitionRow>(`SELECT "from" AS from_state, "to" AS to_state, cause, actor, at FROM work_transitions WHERE item_id = ? ORDER BY at, id`, itemId),
         tx.get<SubmissionRow>(`${submissionSelect} WHERE s.item_id = ?`, itemId),
+        labelsForItems(tx, [itemId]),
       ]);
       const claim = row.state === "in_work" && row.claim_holder && row.claim_until
         ? { holder: row.claim_holder, number: Number(row.claim_number), until: row.claim_until }
         : null;
       return {
-        ...itemView(row),
+        ...itemView(row, labels.get(itemId) ?? []),
         dependencies: dependencies.map((dependency) => dependency.depends_on_id),
         claim,
         submission: submission ? (await submissionViews(tx, [submission])).get(submission.item_id) ?? null : null,
@@ -474,10 +602,13 @@ export class WorkStore {
       const rows = state
         ? await tx.all<ItemRow>(`${itemSelect} WHERE w.project_id = ? AND w.state = ? ORDER BY w.created_at, w.id`, projectId, state)
         : await tx.all<ItemRow>(`${itemSelect} WHERE w.project_id = ? ORDER BY w.created_at, w.id`, projectId);
-      const submissions = await submissionViews(tx, await tx.all<SubmissionRow>(
-        `${submissionSelect} JOIN work_items w ON w.id = s.item_id WHERE w.project_id = ?`, projectId,
-      ));
-      return rows.map((row) => ({ ...itemView(row), submission: submissions.get(row.id) ?? null }));
+      const [submissions, labels] = await Promise.all([
+        submissionViews(tx, await tx.all<SubmissionRow>(
+          `${submissionSelect} JOIN work_items w ON w.id = s.item_id WHERE w.project_id = ?`, projectId,
+        )),
+        labelsForItems(tx, rows.map((row) => row.id)),
+      ]);
+      return rows.map((row) => ({ ...itemView(row, labels.get(row.id) ?? []), submission: submissions.get(row.id) ?? null }));
     });
   }
 
@@ -487,14 +618,22 @@ export class WorkStore {
       if (FINAL[row.state]) throw new OrchestraError("invalid_state", "a final work item cannot change");
       if (Number(row.version) !== input.expectedVersion) throw new OrchestraError("version_conflict", "the work item version changed");
       validText(input.title, input.description);
+      await this.validateMetadata(tx, row.project_id, input);
+      const sponsorUserId = input.sponsorUserId === undefined ? row.sponsor_user_id : input.sponsorUserId;
+      const agentAssignee = input.agentAssignee === undefined ? row.agent_assignee : input.agentAssignee;
       const at = this.time();
       const updated = await tx.get<{ version: number }>(
-        "UPDATE work_items SET title = ?, description = ?, priority = ?, updated_at = ?, version = version + 1 WHERE id = ? AND version = ? RETURNING version",
-        input.title, input.description, input.priority, at, itemId, input.expectedVersion,
+        "UPDATE work_items SET title = ?, description = ?, priority = ?, sponsor_user_id = ?, agent_assignee = ?, updated_at = ?, version = version + 1 WHERE id = ? AND version = ? RETURNING version",
+        input.title, input.description, input.priority, sponsorUserId, agentAssignee, at, itemId, input.expectedVersion,
       );
       if (!updated) throw new OrchestraError("version_conflict", "the work item version changed");
-      await this.audit(tx, caller.id, "work_item.updated", row.project_id, itemId, { fields: "title,description,priority" });
-      return itemView((await tx.get<ItemRow>(`${itemSelect} WHERE w.id = ?`, itemId))!);
+      if (input.labelIds !== undefined) await this.setItemLabels(tx, itemId, input.labelIds);
+      const fields = ["title", "description", "priority"];
+      if (input.labelIds !== undefined) fields.push("labels");
+      if (input.sponsorUserId !== undefined) fields.push("sponsor");
+      if (input.agentAssignee !== undefined) fields.push("agentAssignee");
+      await this.audit(tx, caller.id, "work_item.updated", row.project_id, itemId, { fields: fields.join(",") });
+      return itemViewWithLabels(tx, (await tx.get<ItemRow>(`${itemSelect} WHERE w.id = ?`, itemId))!);
     });
   }
 
@@ -506,7 +645,7 @@ export class WorkStore {
       if (row.state !== "proposed") throw new OrchestraError("invalid_transition", "only a proposed item can be promoted");
       const promoted = await this.transition(tx, caller.id, row, "ready", cause, { returns: 0, parkedReason: null });
       await tx.run("INSERT INTO work_dispatch_requesters (item_id, user_id, updated_at) VALUES (?, ?, ?) ON CONFLICT (item_id) DO UPDATE SET user_id = excluded.user_id, updated_at = excluded.updated_at", row.id, caller.id, this.time());
-      return itemView(promoted);
+      return itemViewWithLabels(tx, promoted);
     });
   }
 
@@ -529,7 +668,7 @@ export class WorkStore {
         await tx.run("UPDATE dispatch_runs SET end_code = 'stop_requested' WHERE dispatch_id = ? AND ended_at IS NULL", dispatch.id);
         await this.audit(tx, caller.id, "dispatch.moved", row.project_id, dispatch.id, { from: dispatch.state, to: "settled", result: "cancelled" });
       }
-      return itemView(cancelled);
+      return itemViewWithLabels(tx, cancelled);
     });
   }
 
@@ -547,7 +686,7 @@ export class WorkStore {
       if (!dependency) throw new OrchestraError("not_found", "no such dependency");
       if (dependency.project_id !== row.project_id) throw new OrchestraError("cross_project", "dependencies must belong to this project");
       const existing = await tx.get<{ present: number }>("SELECT 1 AS present FROM work_deps WHERE item_id = ? AND depends_on_id = ?", itemId, dependsOnId);
-      if (existing) return itemView(row);
+      if (existing) return itemViewWithLabels(tx, row);
       if (FINAL[dependency.state]) throw new OrchestraError("invalid_state", "a dependency cannot refer to a final item");
       const count = await tx.get<{ n: number }>("SELECT COUNT(*) AS n FROM work_deps WHERE item_id = ?", itemId);
       if (Number(count?.n ?? 0) >= MAX_DEPENDENCIES) throw new OrchestraError("limit_reached", "an item may have at most 50 dependencies");
@@ -567,7 +706,7 @@ export class WorkStore {
       }
       await tx.run("INSERT INTO work_deps (item_id, depends_on_id) VALUES (?, ?)", itemId, dependsOnId);
       await this.audit(tx, caller.id, "work_item_dependency.added", row.project_id, itemId, { dependsOnId });
-      return itemView((await tx.get<ItemRow>(`${itemSelect} WHERE w.id = ?`, itemId))!);
+      return itemViewWithLabels(tx, (await tx.get<ItemRow>(`${itemSelect} WHERE w.id = ?`, itemId))!);
     });
   }
 
@@ -576,10 +715,10 @@ export class WorkStore {
       const row = await this.itemAccess(tx, caller, itemId, "write");
       if (FINAL[row.state]) throw new OrchestraError("invalid_state", "a final work item cannot change");
       const result = await tx.get<{ present: number }>("SELECT 1 AS present FROM work_deps WHERE item_id = ? AND depends_on_id = ?", itemId, dependsOnId);
-      if (!result) return itemView(row);
+      if (!result) return itemViewWithLabels(tx, row);
       await tx.run("DELETE FROM work_deps WHERE item_id = ? AND depends_on_id = ?", itemId, dependsOnId);
       await this.audit(tx, caller.id, "work_item_dependency.removed", row.project_id, itemId, { dependsOnId });
-      return itemView((await tx.get<ItemRow>(`${itemSelect} WHERE w.id = ?`, itemId))!);
+      return itemViewWithLabels(tx, (await tx.get<ItemRow>(`${itemSelect} WHERE w.id = ?`, itemId))!);
     });
   }
 
@@ -594,7 +733,8 @@ export class WorkStore {
          ) ORDER BY w.priority, w.created_at, w.id LIMIT ?`,
         projectId, count,
       );
-      return rows.map(itemView);
+      const labels = await labelsForItems(tx, rows.map((row) => row.id));
+      return rows.map((row) => itemView(row, labels.get(row.id) ?? []));
     });
   }
 
@@ -609,7 +749,7 @@ export class WorkStore {
       await this.transition(tx, caller.id, row, "in_work", "claimed", { claimHolder: input.sessionId, claimUntil });
       await tx.run("UPDATE work_items SET claim_number = ?, last_claim_holder = ? WHERE id = ?", Number(row.claim_number) + 1, input.sessionId, itemId);
       await this.audit(tx, caller.id, "work_item.claimed", row.project_id, itemId, { sessionId: input.sessionId, claimNumber: String(Number(row.claim_number) + 1) });
-      const item = itemView((await tx.get<ItemRow>(`${itemSelect} WHERE w.id = ?`, itemId))!);
+      const item = await itemViewWithLabels(tx, (await tx.get<ItemRow>(`${itemSelect} WHERE w.id = ?`, itemId))!);
       return { item, claimNumber: Number(row.claim_number) + 1, claimUntil };
     });
   }
@@ -627,7 +767,7 @@ export class WorkStore {
       if (row.project_state !== "active") throw new OrchestraError("invalid_state", "the project is archived");
       if (row.state === "in_work") {
         if (row.claim_holder === sessionId && row.claim_until && Date.parse(row.claim_until) > this.now().getTime()) {
-          return { item: itemView(row), claimNumber: Number(row.claim_number), claimUntil: row.claim_until };
+          return { item: await itemViewWithLabels(tx, row), claimNumber: Number(row.claim_number), claimUntil: row.claim_until };
         }
         throw new OrchestraError("already_claimed", "the item already has a claim");
       }
@@ -640,7 +780,7 @@ export class WorkStore {
         { sql: "UPDATE work_items SET claim_number = ? WHERE id = ?", params: [claimNumber, itemId] },
         this.auditStatement(actor, "work_item.claimed", row.project_id, itemId, { sessionId, claimNumber: String(claimNumber) }),
       ]);
-      return { item: itemView({ ...claimed, claim_number: claimNumber }), claimNumber, claimUntil };
+      return { item: await itemViewWithLabels(tx, { ...claimed, claim_number: claimNumber }), claimNumber, claimUntil };
     });
   }
 
@@ -729,7 +869,7 @@ export class WorkStore {
   async release(caller: Caller, itemId: string, input: ClaimActionBody): Promise<WorkItem> {
     return this.db.tx(async (tx) => {
       const row = await this.requireClaim(tx, caller, itemId, input);
-      return itemView(await this.transition(tx, caller.id, row, "ready", "claim_released"));
+      return itemViewWithLabels(tx, await this.transition(tx, caller.id, row, "ready", "claim_released"));
     });
   }
 
@@ -737,7 +877,7 @@ export class WorkStore {
     return this.db.tx(async (tx) => {
       const row = await this.requireClaim(tx, caller, itemId, input);
       const submitted = await this.transition(tx, caller.id, row, "in_review", "submitted");
-      return itemView(submitted);
+      return itemViewWithLabels(tx, submitted);
     });
   }
 
@@ -747,7 +887,7 @@ export class WorkStore {
       if (Number(row.version) !== expectedVersion) throw new OrchestraError("version_conflict", "the work item version changed");
       if (row.state !== "in_review") throw new OrchestraError("invalid_transition", "only an item in review can be completed");
       if (row.last_claim_holder === caller.id) throw new OrchestraError("self_complete", "the claiming session cannot complete its own item");
-      return itemView(await this.transition(tx, caller.id, row, "done", "completed"));
+      return itemViewWithLabels(tx, await this.transition(tx, caller.id, row, "done", "completed"));
     });
   }
 
@@ -806,7 +946,7 @@ export class WorkStore {
         );
       }
       // From in_work (no live claim) the claim fields are cleared by the transition.
-      return itemView(await this.transition(tx, caller.id, row, "done", "recorded", { parkedReason: null }, more));
+      return itemViewWithLabels(tx, await this.transition(tx, caller.id, row, "done", "recorded", { parkedReason: null }, more));
     });
   }
 
@@ -820,11 +960,11 @@ export class WorkStore {
       const returns = Number(row.returns) + 1;
       const limit = Number(setting?.work_return_limit ?? DEFAULT_RETURN_LIMIT);
       if (returns >= limit) {
-        return itemView(await this.transition(tx, caller.id, row, "proposed", "return_limit", { returns, parkedReason: "return_limit" }));
+        return itemViewWithLabels(tx, await this.transition(tx, caller.id, row, "proposed", "return_limit", { returns, parkedReason: "return_limit" }));
       }
       const returned = await this.transition(tx, caller.id, row, "ready", input.reason, { returns });
       await tx.run("INSERT INTO work_dispatch_requesters (item_id, user_id, updated_at) VALUES (?, ?, ?) ON CONFLICT (item_id) DO UPDATE SET user_id = excluded.user_id, updated_at = excluded.updated_at", row.id, caller.id, this.time());
-      return itemView(returned);
+      return itemViewWithLabels(tx, returned);
     });
   }
 

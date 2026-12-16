@@ -71,6 +71,8 @@ export const delegationTranscriptQuery = (api: OrchestraApi, delegationId: strin
 
 export const workBoardQuery = (api: OrchestraApi, projectId: string) =>
   queryOptions({ queryKey: keys.workBoard(projectId), queryFn: () => api.workItems(projectId), refetchInterval: 30_000 });
+export const workLabelsQuery = (api: OrchestraApi, projectId: string) =>
+  queryOptions({ queryKey: keys.workLabels(projectId), queryFn: () => api.workLabels(projectId) });
 
 /** The sessions (dispatches) of the board's items: the summaries, with no runs and no pull requests. */
 export const submissionsQuery = (api: OrchestraApi, projectId: string) =>
@@ -478,10 +480,13 @@ export interface WorkActionInput { action: WorkAction; item: Pick<WorkItem, "id"
 export function useUpdateWorkItem(api: OrchestraApi, projectId: string) {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: ({ item, input }: { item: Pick<WorkItem, "id" | "version">; input: { title: string; description: string; priority: number } }) =>
-      api.updateWorkItem(projectId, item.id, { expectedVersion: item.version, ...input }),
-    onMutate: ({ item, input }) => changeWorkItem(qc, projectId, item.id, (current) => ({ ...current, ...input })),
-    onError: (_error, { item }, saved) => restoreWorkItem(qc, projectId, item.id, saved),
+    mutationFn: ({ item, input }: { item: Pick<WorkItem, "id" | "version">; input: {
+      title: string; description: string; priority: number; labelIds?: string[]; sponsorUserId?: string | null; agentAssignee?: string | null;
+    } }) => api.updateWorkItem(projectId, item.id, { expectedVersion: item.version, ...input }),
+    onMutate: ({ item, input }) => {
+      const { labelIds: _labelIds, ...optimistic } = input;
+      return changeWorkItem(qc, projectId, item.id, (current) => ({ ...current, ...optimistic }));
+    },
     onSuccess: (item) => putWorkItem(qc, projectId, item),
     onSettled: () => settleWork(qc, projectId),
   });
@@ -506,10 +511,14 @@ export function useNewWorkItem(api: OrchestraApi) {
   return useMutation({
     mutationFn: async ({ projectId, input, startRun }: {
       projectId: string;
-      input: { title: string; description: string; priority: number; state: "proposed" | "ready" };
+      input: { title: string; description: string; priority: number; state: "proposed" | "ready"; labelIds?: string[]; sponsorUserId?: string | null; agentAssignee?: string | null };
       startRun: boolean;
     }) => {
-      const item = await api.createWorkItem(projectId, input.title, input.state, input.description, input.priority);
+      const item = await api.createWorkItem(projectId, input.title, input.state, input.description, input.priority, {
+        ...(input.labelIds === undefined ? {} : { labelIds: input.labelIds }),
+        ...(input.sponsorUserId === undefined ? {} : { sponsorUserId: input.sponsorUserId }),
+        ...(input.agentAssignee === undefined ? {} : { agentAssignee: input.agentAssignee }),
+      });
       putWorkItem(qc, projectId, item);
       if (startRun) {
         try {

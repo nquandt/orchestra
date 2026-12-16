@@ -251,6 +251,16 @@ const STATEMENTS = [
     client_comment_id TEXT NOT NULL, text TEXT NOT NULL, created_at TEXT NOT NULL,
     UNIQUE (project_id, user_id, client_comment_id))`,
   `CREATE INDEX IF NOT EXISTS person_work_comments_item ON person_work_comments (project_id, item_id, created_at, id)`,
+  // Work labels and accountable assignees (G2): project-owned labels, item links, and nullable assignments.
+  `CREATE TABLE IF NOT EXISTS work_labels (
+    id TEXT PRIMARY KEY, project_id TEXT NOT NULL, name TEXT NOT NULL COLLATE NOCASE, color TEXT NOT NULL CHECK (color IN ('teal', 'pink')),
+    UNIQUE (project_id, name))`,
+  `CREATE INDEX IF NOT EXISTS work_labels_project ON work_labels (project_id, name, id)`,
+  `CREATE TABLE IF NOT EXISTS work_item_labels (
+    item_id TEXT NOT NULL, label_id TEXT NOT NULL, PRIMARY KEY (item_id, label_id))`,
+  `CREATE INDEX IF NOT EXISTS work_item_labels_label ON work_item_labels (label_id, item_id)`,
+  `ALTER TABLE work_items ADD COLUMN sponsor_user_id TEXT`,
+  `ALTER TABLE work_items ADD COLUMN agent_assignee TEXT`,
 ];
 
 /** The columns of lead_threads before thread kinds, in their order (the copy of LEAD_THREAD_KINDS). */
@@ -314,7 +324,8 @@ export async function migrate(db: Db): Promise<void> {
     const present = new Set((await tx.all<{ table_name: string; name: string }>(
       `SELECT 'project_repos' AS table_name, name FROM pragma_table_info('project_repos')
        UNION ALL SELECT 'projects' AS table_name, name FROM pragma_table_info('projects')
-       UNION ALL SELECT 'lead_threads' AS table_name, name FROM pragma_table_info('lead_threads')`,
+       UNION ALL SELECT 'lead_threads' AS table_name, name FROM pragma_table_info('lead_threads')
+       UNION ALL SELECT 'work_items' AS table_name, name FROM pragma_table_info('work_items')`, 
     )).map((row) => `${row.table_name}.${row.name}`));
     const statements = STATEMENTS.filter((statement) => {
       const column = addedColumn(statement);

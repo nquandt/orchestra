@@ -7,6 +7,7 @@ import { SessionStore } from "@orchestra/client-core/store.ts";
 import type { RequestDecision, SessionSnapshot, StreamEvent } from "@orchestra/client-core/types.ts";
 import type { SessionWorkLink } from "@orchestra/orchestra-contract";
 import { Avatar, Status, type StatusState } from "@orchestra/ui-session";
+import { AgentAssigneeField, PersonAvatar, SponsorPicker, WorkLabelPicker, WorkLabelTag, memberDisplayName } from "./work-metadata.tsx";
 import { Button } from "@orchestra/ui-session/components/ui/button.tsx";
 import { KeyCap } from "@orchestra/ui-session/components/ui/key-cap.tsx";
 import { RequestCard } from "@orchestra/ui-session/components/requests.tsx";
@@ -37,6 +38,7 @@ import { settleWork, useCreateThread } from "./queries.ts";
 import { routeHash } from "./route.ts";
 import { canStartWorkThread, workThreadInput } from "./thread-kind.ts";
 import { itemDispatchQuery, liveChatApi, membersQuery, projectQuery, sandSignInQuery, sessionSnapshotQuery, threadsQuery, useDispatchAction, useLiveSnapshot, useUpdateWorkItem, useWorkAction, workCommentsQuery, workItemQuery, workSessionsQuery, type DispatchAction, type WorkAction } from "./queries.ts";
+import { workLabelsQuery } from "./queries.ts";
 
 /** What the shell needs of the current work item for Ctrl+K: the item, a runner of its actions, and where it is. */
 export type CurrentWorkItemChange = (item: WorkItem | null, run: ((action: WorkItemShortcut) => void) | null, info?: { view: WorkItemView; canStartThread: boolean }) => void;
@@ -91,6 +93,11 @@ export function ItemPage({ api, projectId, itemId, mode = "page", editRequest = 
   const updateWorkItem = useUpdateWorkItem(api, projectId);
   const createThread = useCreateThread(api);
   const [problem, setProblem] = useState<string | null>(null);
+  const [agentDraft, setAgentDraft] = useState("");
+  const labelsResult = useQuery(workLabelsQuery(api, projectId));
+  const labelsAvailable = labelsResult.data !== null && labelsResult.data !== undefined;
+  const availableLabels = labelsResult.data ?? [];
+  useEffect(() => setAgentDraft(item.value?.agentAssignee ?? ""), [item.value?.agentAssignee]);
   const [busy, setBusy] = useState(false);
   const [editing, setEditing] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
@@ -184,6 +191,7 @@ export function ItemPage({ api, projectId, itemId, mode = "page", editRequest = 
   const writable = project.value.state === "active" && allows(project.value.role, "write");
   const held = dispatch.value?.state === "held";
   const live = !!dispatch.value && dispatch.value.state !== "settled";
+  const assignedToAgent = live;
   const asking = dispatch.value?.state === "active" && dispatch.value.openRequests.length > 0;
   const heldHint = held ? heldReasonText(dispatch.value?.result ?? null) : null;
   const hasSessionDetails = Boolean(dispatch.value || linkedSessions.value?.length || linkedSessions.error);
@@ -202,6 +210,23 @@ export function ItemPage({ api, projectId, itemId, mode = "page", editRequest = 
   const recorder = work.submission?.kind === "external" ? personLabel(work.submission.ref, memberList) : undefined;
   const note = work.submission?.kind === "external" ? recordNote(commentItems, work.submission.ref) : null;
   const open = work.state !== "done" && work.state !== "cancelled";
+  const sponsorMember = memberList.find((member) => member.userId === work.sponsorUserId);
+  const requester = dispatch.value ? requesterLabel(dispatch.value.requestedBy, memberList) : null;
+  const saveMetadata = (metadata: { labelIds?: string[]; sponsorUserId?: string | null; agentAssignee?: string | null }) => {
+    if (!writable || busy) return;
+    void run(() => updateWorkItem.mutateAsync({ item: work, input: {
+      title: work.title, description: work.description, priority: work.priority, ...metadata,
+    } }));
+  };
+  const assigneeDetails = work.sponsorUserId || work.agentAssignee
+    ? <span className="inline-flex min-w-0 items-center gap-2">
+      {work.sponsorUserId && (sponsorMember
+        ? <><PersonAvatar member={sponsorMember} /><span className="truncate">{memberDisplayName(sponsorMember)}</span></>
+        : <><Avatar kind="person" size="sm" initials="?" label="Project member" /><span className="truncate text-muted-foreground">Project member</span></>)}
+      {work.agentAssignee && <><Avatar kind="agent" size="sm" label={work.agentAssignee} /><span className="truncate">{work.agentAssignee}</span></>}
+    </span>
+    : assignedToAgent ? <><Avatar kind="agent" size="sm" label="Agent run" />{assigneeText(dispatch.value?.state, requester)}</>
+      : <span className="text-muted-foreground">Unassigned</span>;
   const threadButton = writable && canStartWorkThread(work) && !live &&
     <Button variant="outline" size="sm" disabled={busy} title="A work thread with the project lead, bound to this item" onClick={startThread}>Ask the lead</Button>;
   const editor = <WorkItemEditor work={work} busy={busy} onCancel={() => setEditing(false)}
@@ -217,10 +242,8 @@ export function ItemPage({ api, projectId, itemId, mode = "page", editRequest = 
     const tracking = trackingModeOf(project.value);
     const label = (state: WorkItem["state"]) => statusText(state, tracking, WORK_STATE_LABELS);
     const moves = writable ? statusMoves(work.state, tracking) : [];
-    const requester = dispatch.value ? requesterLabel(dispatch.value.requestedBy, memberList) : null;
     const itemThreads = threads.value?.filter((thread) => thread.workItemId === work.id) ?? [];
     const primaryThread = itemThreads[0];
-    const assignedToAgent = Boolean(dispatch.value && dispatch.value.state !== "settled");
     const threadStatus = primaryThread && <Status state={primaryThread.openRequests.length > 0 ? "needsYou" : primaryThread.state === "archived" ? "settled" : "running"}
       label={primaryThread.openRequests.length > 0 ? "Needs you" : primaryThread.state === "archived" ? "Ended" : "Open"} />;
     return <div className="flex min-h-0 flex-col">
@@ -258,7 +281,23 @@ export function ItemPage({ api, projectId, itemId, mode = "page", editRequest = 
           <dt className="flex h-7 items-center text-muted-foreground">Priority</dt>
           <dd className="flex h-7 items-center gap-2"><Flag className="size-3.5 text-muted-foreground" />{priorityText(work.priority)}</dd>
           <dt className="flex h-7 items-center text-muted-foreground">Assignee</dt>
-          <dd className="flex h-7 min-w-0 items-center gap-2">{assignedToAgent && <Avatar kind="agent" size="sm" label="Agent run" />}{assigneeText(dispatch.value?.state, requester)}</dd>
+          <dd className="flex h-7 min-w-0 items-center gap-2 truncate">
+            {labelsAvailable && writable && editing ? <>
+              <SponsorPicker members={memberList} selectedUserId={work.sponsorUserId ?? null} disabled={busy} onChange={(userId) => saveMetadata({ sponsorUserId: userId })} />
+              <AgentAssigneeField value={agentDraft} onChange={setAgentDraft} onCommit={() => {
+                const value = agentDraft.trim();
+                if (value !== (work.agentAssignee ?? "")) saveMetadata({ agentAssignee: value || null });
+              }} disabled={busy} compact />
+            </> : assigneeDetails}
+          </dd>
+          <dt className="flex h-7 items-center text-muted-foreground">Labels</dt>
+          <dd className="flex h-7 min-w-0 items-center gap-2 truncate">
+            {labelsAvailable && writable && editing
+              ? <WorkLabelPicker labels={availableLabels} selectedIds={(work.labels ?? []).map((label) => label.id)} disabled={busy} onChange={(labelIds) => saveMetadata({ labelIds })} />
+              : work.labels?.length
+                ? work.labels.map((label) => <WorkLabelTag key={label.id} label={label} />)
+                : <span className="text-muted-foreground">{labelsResult.data === null ? "Not available" : labelsResult.data === undefined ? "Loading labels…" : "No labels"}</span>}
+          </dd>
           <dt className="flex h-7 items-center text-muted-foreground">Repos</dt>
           <dd className="flex h-7 min-w-0 items-center gap-2 truncate" title={repositories.join(", ")}>
             <GitBranch className="size-3 shrink-0 text-muted-foreground" />
@@ -287,7 +326,6 @@ export function ItemPage({ api, projectId, itemId, mode = "page", editRequest = 
 
   const itemThreads = threads.value?.filter((thread) => thread.workItemId === work.id) ?? [];
   const primaryThread = itemThreads[0];
-  const assignedToAgent = Boolean(dispatch.value && dispatch.value.state !== "settled");
   const pageStatus = statusText(work.state, trackingModeOf(project.value), WORK_STATE_LABELS);
   const threadStatus = primaryThread && <Status state={primaryThread.openRequests.length > 0 ? "needsYou" : primaryThread.state === "archived" ? "settled" : "running"}
     label={primaryThread.openRequests.length > 0 ? "Needs you" : primaryThread.state === "archived" ? "Ended" : "Open"} />;
@@ -322,11 +360,23 @@ export function ItemPage({ api, projectId, itemId, mode = "page", editRequest = 
             <dt className="flex h-7 items-center text-muted-foreground">Priority</dt>
             <dd className="flex h-7 min-w-0 items-center gap-2"><Flag className="size-3.5 text-muted-foreground" />{priorityText(work.priority)}</dd>
             <dt className="flex h-7 items-center text-muted-foreground">Assignee</dt>
-            <dd className="flex h-7 min-w-0 items-center gap-2 truncate" title={assigneeText(dispatch.value?.state, null)}>
-              {assignedToAgent && <Avatar kind="agent" size="sm" label="Agent run" />}{assigneeText(dispatch.value?.state, null)}
+            <dd className="flex h-7 min-w-0 items-center gap-2 truncate">
+              {labelsAvailable && writable && editing ? <>
+                <SponsorPicker members={memberList} selectedUserId={work.sponsorUserId ?? null} disabled={busy} onChange={(userId) => saveMetadata({ sponsorUserId: userId })} />
+                <AgentAssigneeField value={agentDraft} onChange={setAgentDraft} onCommit={() => {
+                  const value = agentDraft.trim();
+                  if (value !== (work.agentAssignee ?? "")) saveMetadata({ agentAssignee: value || null });
+                }} disabled={busy} compact />
+              </> : assigneeDetails}
             </dd>
             <dt className="flex h-7 items-center text-muted-foreground">Labels</dt>
-            <dd className="flex h-7 min-w-0 items-center text-muted-foreground">No labels</dd>
+            <dd className="flex h-7 min-w-0 items-center gap-2 truncate">
+              {labelsAvailable && writable && editing
+                ? <WorkLabelPicker labels={availableLabels} selectedIds={(work.labels ?? []).map((label) => label.id)} disabled={busy} onChange={(labelIds) => saveMetadata({ labelIds })} />
+                : work.labels?.length
+                  ? work.labels.map((label) => <WorkLabelTag key={label.id} label={label} />)
+                  : <span className="text-muted-foreground">{labelsResult.data === null ? "Not available" : labelsResult.data === undefined ? "Loading labels…" : "No labels"}</span>}
+            </dd>
             <dt className="flex h-7 items-center text-muted-foreground">Repos</dt>
             <dd className="flex h-7 min-w-0 items-center gap-2 truncate" title={repositories.join(", ")}>
               <GitBranch className="size-3 shrink-0 text-muted-foreground" />

@@ -31,17 +31,34 @@ function all(db: Database, sql: string): unknown[] {
   }
 }
 
-/**
- * New since the fixture: the table of the pull requests of recorded work (`POST .../record`), the tables of the Overview
- * canvases (canvases.ts), and the indexes of their keys.
- */
+/** New since the fixture: recorded-work pull requests, work labels and links, person comments, preferences, and canvas objects. */
 const isRecordedWork = ({ name }: { name: string }) =>
   name === "work_submission_pull_requests" || name === "sqlite_autoindex_work_submission_pull_requests_1"
+    || name === "work_labels" || name === "work_item_labels" || name.startsWith("work_labels_") || name.startsWith("work_item_labels_")
+    || name === "sqlite_autoindex_work_labels_1" || name === "sqlite_autoindex_work_labels_2" || name === "sqlite_autoindex_work_item_labels_1"
+    || name === "person_work_comments" || name === "person_work_comments_item" || name.startsWith("sqlite_autoindex_person_work_comments_")
     // The preferences of a person: new since the fixture.
     || name === "person_preferences" || name === "sqlite_autoindex_person_preferences_1"
     || name.startsWith("canvas") || name.startsWith("sqlite_autoindex_canvas")
     // The context of a canvas thread of the lead (canvas-lead.ts).
     || name.startsWith("lead_thread_contexts") || name === "sqlite_autoindex_lead_thread_contexts_1";
+
+/** Compare legacy rows after removing only the nullable work-item columns added by G2. */
+function withoutWorkItemAssignees(row: unknown): unknown {
+  if (!row || typeof row !== "object" || Array.isArray(row)) return row;
+  const copy: Record<string, unknown> = { ...row };
+  delete copy.sponsor_user_id;
+  delete copy.agent_assignee;
+  return copy;
+}
+
+function unchangedRows(rows: Snapshot["rows"], excluded: readonly string[]): Record<string, unknown[]> {
+  return Object.fromEntries(Object.entries(rows)
+    .filter(([name]) => !excluded.includes(name) && !isRecordedWork({ name }))
+    .map(([name, values]) => [name, name === "work_items" ? values.map(withoutWorkItemAssignees) : values]));
+}
+
+
 /**
  * The canvas objects: seven tables (with canvas_proposals), three indexes, and the seven indexes of their keys; and
  * lead_thread_contexts with its index and the index of its key.
@@ -137,15 +154,17 @@ test("an existing SQLite store adds workspace and chat visibility without changi
     ]);
     expect((await db.tx((tx) => pullRequestsOf(tx, ["s1"]))).map((pr) => [pr.number, pr.draft])).toEqual([[7, true], [8, null]]);
     expect((await db.get<{ cursor: number }>("SELECT cursor FROM dispatch_event_cursor WHERE id = 1"))!.cursor).toBe(9007199254740991);
+    const workColumns = await db.all<{ name: string }>("PRAGMA table_info('work_items')");
+    expect(workColumns.map(({ name }) => name)).toContain("sponsor_user_id");
+    expect(workColumns.map(({ name }) => name)).toContain("agent_assignee");
     await db.close();
 
     const after = snapshot(path);
     expect(after.objects.filter(({ type, name }) =>
-      !(type === "table" && (name === "projects" || name === "lead_threads")) && !(type === "index" && name === "projects_workspace")
-        && !(type === "table" && name === "person_work_comments") && !(type === "index" && name === "person_work_comments_item")
-        && !(type === "index" && name.startsWith("sqlite_autoindex_person_work_comments_")) && !isRecordedWork({ name })))
-      .toEqual(before.objects.filter(({ type, name }) => !(type === "table" && (name === "projects" || name === "lead_threads"))));
-    expect(after.objects).toHaveLength(before.objects.length + 5 + CANVAS_OBJECTS + 4);
+      !(type === "table" && ["projects", "lead_threads", "work_items"].includes(name))
+        && !(type === "index" && name === "projects_workspace") && !isRecordedWork({ name })))
+      .toEqual(before.objects.filter(({ type, name }) => !(type === "table" && ["projects", "lead_threads", "work_items"].includes(name))));
+    expect(after.objects).toHaveLength(before.objects.length + 5 + CANVAS_OBJECTS + 7 + 4);
     expect(after.objects.find(({ type, name }) => type === "table" && name === "projects")?.sql).toContain("tracking_mode TEXT NOT NULL DEFAULT 'workflow'");
     expect(after.rows.projects?.map(trackingMode)).toEqual(["workflow"]);
     expect(after.rows.person_preferences).toEqual([]);
@@ -159,11 +178,16 @@ test("an existing SQLite store adds workspace and chat visibility without changi
     expect(after.rows.lead_threads?.map(threadKind)).toEqual(["work"]);
     expect(after.objects.find(({ type, name }) => type === "table" && name === "lead_threads")?.sql).toContain("work_item_id TEXT, state");
     expect(after.objects.find(({ type, name }) => type === "index" && name === "lead_threads_owner")).toBeDefined();
+    expect(after.objects.find(({ type, name }) => type === "table" && name === "work_items")?.sql).toContain("sponsor_user_id TEXT");
+    expect(after.objects.find(({ type, name }) => type === "table" && name === "work_items")?.sql).toContain("agent_assignee TEXT");
     expect(after.rows.work_submission_pull_requests).toEqual([]);
+    expect(unchangedRows(after.rows, ["projects", "lead_threads"]))
+      .toEqual(unchangedRows(before.rows, ["projects", "lead_threads"]));
+    expect(after.objects.find(({ type, name }) => type === "table" && name === "work_labels")?.sql).toContain("COLLATE NOCASE");
+    expect(after.objects.find(({ type, name }) => type === "table" && name === "work_item_labels")).toBeDefined();
+    expect(after.rows.work_labels).toEqual([]);
     expect(after.rows.person_work_comments).toEqual([]);
-    expect(Object.fromEntries(Object.entries(after.rows).filter(([name]) => name !== "projects" && name !== "lead_threads" && name !== "person_work_comments" && !isRecordedWork({ name })))).toEqual(
-      Object.fromEntries(Object.entries(before.rows).filter(([name]) => name !== "projects" && name !== "lead_threads")),
-    );
+    expect(after.rows.work_item_labels).toEqual([]);
     const check = new Database(path, { readonly: true });
     expect(all(check, "PRAGMA integrity_check")).toEqual([{ integrity_check: "ok" }]);
     check.close();
@@ -235,17 +259,26 @@ test("a new store keeps earlier schema objects apart from the workspace, chat vi
   const db = openTestDb();
   await migrate(db);
   const now = (await db.all<{ type: string; name: string; sql: string | null }>("SELECT type, name, sql FROM sqlite_master ORDER BY type, name")).filter(isApplicationObject);
+  const workColumns = await db.all<{ name: string }>("PRAGMA table_info('work_items')");
+  expect(workColumns.map(({ name }) => name)).toContain("sponsor_user_id");
+  expect(workColumns.map(({ name }) => name)).toContain("agent_assignee");
   await db.close();
-  expect(now).toEqual(expect.arrayContaining(before.filter(({ type, name }) => !(type === "table" && (name === "projects" || name === "lead_threads")))));
+  expect(now).toEqual(expect.arrayContaining(before.filter(({ type, name }) => !(type === "table" && ["projects", "lead_threads", "work_items"].includes(name)))));
   // The new objects: the index projects_workspace and the table work_submission_pull_requests.
-  // And person_preferences, canvas tables and indexes, lead canvas tables and indexes, and person_work_comments with its item index.
-  expect(now).toHaveLength(before.length + 3 + 8 + 4 + 2);
+  // And the table person_preferences, and the canvas tables (canvases with its two indexes, canvas_versions,
+  // canvas_choices, canvas_project_defaults, canvas_trust, canvas_state), and the lead edit of a canvas
+  // (lead_thread_contexts and canvas_proposals, each with an index).
+  expect(now).toHaveLength(before.length + 3 + 8 + 4 + 4 + 2);
   expect(now.find(({ type, name }) => type === "table" && name === "projects")?.sql).toContain("tracking_mode TEXT NOT NULL DEFAULT 'workflow'");
   expect(now.find(({ type, name }) => type === "table" && name === "person_preferences")).toBeDefined();
   expect(now.find(({ type, name }) => type === "table" && name === "projects")?.sql).toContain("kind TEXT NOT NULL DEFAULT 'project'");
   expect(now.find(({ type, name }) => type === "table" && name === "lead_threads")?.sql).toContain("visibility TEXT NOT NULL DEFAULT 'private'");
   expect(now.find(({ type, name }) => type === "index" && name === "projects_workspace")).toBeDefined();
   expect(now.find(({ type, name }) => type === "table" && name === "work_submission_pull_requests")).toBeDefined();
+  expect(now.find(({ type, name }) => type === "table" && name === "work_labels")?.sql).toContain("COLLATE NOCASE");
+  expect(now.find(({ type, name }) => type === "table" && name === "work_item_labels")).toBeDefined();
+  expect(now.find(({ type, name }) => type === "table" && name === "work_items")?.sql).toContain("sponsor_user_id TEXT");
+  expect(now.find(({ type, name }) => type === "table" && name === "work_items")?.sql).toContain("agent_assignee TEXT");
 });
 
 
@@ -295,23 +328,29 @@ test("the first handover migrates workspace kind and adds handoff_position", asy
     const after = join(dir, "after.db");
     writeFileSync(after, remote);
     const now = snapshot(after);
+    const check = new Database(after, { readonly: true });
+    const workColumns = all(check, "PRAGMA table_info('work_items')") as { name: string }[];
+    check.close();
+    expect(workColumns.map(({ name }) => name)).toContain("sponsor_user_id");
+    expect(workColumns.map(({ name }) => name)).toContain("agent_assignee");
+    expect(now.objects.find(({ type, name }) => type === "table" && name === "work_items")?.sql).toContain("sponsor_user_id TEXT");
+    expect(now.objects.find(({ type, name }) => type === "table" && name === "work_items")?.sql).toContain("agent_assignee TEXT");
     expect(now.objects.filter(({ type, name }) =>
-      !(type === "table" && (name === "projects" || name === "lead_threads")) && !(type === "index" && name === "projects_workspace")
-        && !(type === "table" && name === "person_work_comments") && !(type === "index" && name === "person_work_comments_item")
-        && !(type === "index" && name.startsWith("sqlite_autoindex_person_work_comments_"))
-        && !(type === "table" && name === "handoff_position") && !isRecordedWork({ name })))
-      .toEqual(before.objects.filter(({ type, name }) => !(type === "table" && (name === "projects" || name === "lead_threads"))));
-    expect(now.objects).toHaveLength(before.objects.length + 6 + CANVAS_OBJECTS + 4);
+      !(type === "table" && ["projects", "lead_threads", "work_items", "handoff_position"].includes(name))
+        && !(type === "index" && name === "projects_workspace") && !isRecordedWork({ name })))
+      .toEqual(before.objects.filter(({ type, name }) => !(type === "table" && ["projects", "lead_threads", "work_items"].includes(name))));
+    expect(now.objects).toHaveLength(before.objects.length + 6 + CANVAS_OBJECTS + 7 + 4);
+    expect(now.rows.projects?.map(trackingMode)).toEqual(["workflow"]);
     expect(now.rows.projects?.map(withoutProjectKind)).toEqual(before.rows.projects);
     expect(now.rows.projects?.map((row) => row && typeof row === "object" && "kind" in row ? row.kind : null)).toEqual(["project"]);
     expect(now.rows.lead_threads?.map(withoutThreadVisibility)).toEqual(before.rows.lead_threads);
     expect(now.rows.lead_threads?.every((row) => threadKind(row) === "work")).toBe(true);
     expect(now.rows.handoff_position).toEqual([{ id: 1, epoch: 7 }]);
     expect(now.rows.work_submission_pull_requests).toEqual([]);
-    expect(now.rows.person_work_comments).toEqual([]);
-    expect(Object.fromEntries(Object.entries(now.rows).filter(([name]) => name !== "projects" && name !== "lead_threads" && name !== "handoff_position" && name !== "person_work_comments" && !isRecordedWork({ name })))).toEqual(
-      Object.fromEntries(Object.entries(before.rows).filter(([name]) => name !== "projects" && name !== "lead_threads")),
-    );
+    expect(now.rows.work_labels).toEqual([]);
+    expect(now.rows.work_item_labels).toEqual([]);
+    expect(unchangedRows(now.rows, ["projects", "lead_threads", "handoff_position"]))
+      .toEqual(unchangedRows(before.rows, ["projects", "lead_threads"]));
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

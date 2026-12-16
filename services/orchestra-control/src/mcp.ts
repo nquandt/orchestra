@@ -102,7 +102,7 @@ async function requireSessionLink(tx: Tx, caller: Caller, projectId: string, ite
   if (!linked) throw new OrchestraError("forbidden", "this session is not linked to the work item");
 }
 
-/** One row of work_list: the board card of an item, without its brief. Work items have no type, labels or person assignee. */
+/** One row of work_list: a board card without its brief, with additive label and accountable-assignee fields. */
 export interface WorkListRow {
   id: string;
   title: string;
@@ -110,6 +110,9 @@ export interface WorkListRow {
   priority: number;
   /** The session that holds the claim of the item, or null. */
   assignee: string | null;
+  labels: NonNullable<WorkItem["labels"]>;
+  sponsorUserId: string | null;
+  agentAssignee: string | null;
   updatedAt: string;
   pullRequests: number;
 }
@@ -140,8 +143,16 @@ export function workListPage(
   const page = rest.slice(0, args.limit);
   return {
     items: page.map((item) => ({
-      id: item.id, title: item.title, state: item.state, priority: item.priority, assignee: item.claimHolder,
-      updatedAt: item.updatedAt, pullRequests: item.submission?.pullRequests.length ?? 0,
+      id: item.id,
+      title: item.title,
+      state: item.state,
+      priority: item.priority,
+      assignee: item.claimHolder,
+      labels: item.labels ?? [],
+      sponsorUserId: item.sponsorUserId ?? null,
+      agentAssignee: item.agentAssignee ?? null,
+      updatedAt: item.updatedAt,
+      pullRequests: item.submission?.pullRequests.length ?? 0,
     })),
     next: rest.length > page.length ? workListCursor(page.at(-1)!) : null,
   };

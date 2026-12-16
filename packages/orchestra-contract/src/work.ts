@@ -43,6 +43,33 @@ export const WorkSubmission = z.object({
 });
 export type WorkSubmission = z.infer<typeof WorkSubmission>;
 
+export const WorkLabelColor = z.enum(["teal", "pink"]);
+export type WorkLabelColor = z.infer<typeof WorkLabelColor>;
+
+/** A project label available on work items. */
+export const WorkLabel = z.object({
+  id: z.string(),
+  projectId: z.string(),
+  name: z.string(),
+  color: WorkLabelColor,
+});
+export type WorkLabel = z.infer<typeof WorkLabel>;
+
+export const WorkLabelList = z.object({ items: z.array(WorkLabel) });
+export type WorkLabelList = z.infer<typeof WorkLabelList>;
+
+export const CreateWorkLabelBody = z.strictObject({
+  name: z.string().trim().min(1).max(48),
+  color: WorkLabelColor,
+});
+export type CreateWorkLabelBody = z.infer<typeof CreateWorkLabelBody>;
+
+export const UpdateWorkLabelBody = CreateWorkLabelBody;
+export type UpdateWorkLabelBody = z.infer<typeof UpdateWorkLabelBody>;
+
+const LabelIds = z.array(z.string().trim().min(1).max(128)).max(20).refine((ids) => new Set(ids).size === ids.length, "labels must be unique");
+const SponsorUserId = z.string().trim().min(1).max(128).nullable();
+
 export const WorkItem = z.object({
   id: z.string(),
   projectId: z.string(),
@@ -63,6 +90,10 @@ export const WorkItem = z.object({
   dependencyCount: z.number().int().nonnegative(),
   /** Only in the list of a project: the last submission of the item, or null. */
   submission: WorkSubmission.nullable().optional(),
+  /** Optional so this contract parses an older service response. */
+  labels: z.array(WorkLabel).optional(),
+  sponsorUserId: z.string().nullable().optional(),
+  agentAssignee: z.string().nullable().optional(),
 });
 export type WorkItem = z.infer<typeof WorkItem>;
 
@@ -89,6 +120,8 @@ export type WorkItemDetail = z.infer<typeof WorkItemDetail>;
 export const WorkItemList = z.object({ items: z.array(WorkItem) });
 export type WorkItemList = z.infer<typeof WorkItemList>;
 
+const AgentAssignee = z.string().trim().min(1).max(128).refine((name) => !/[\u0000-\u001f\u007f-\u009f]/.test(name), "agent assignee has a control character").nullable();
+
 export const CreateWorkItemBody = z.strictObject({
   title: z.string().trim().min(1).max(200),
   description: z.string().max(16 * 1024).default(""),
@@ -96,6 +129,9 @@ export const CreateWorkItemBody = z.strictObject({
   clientItemId: z.string().trim().min(1).max(128),
   dependencies: z.array(z.string().min(1).max(128)).max(50).default([]),
   state: z.enum(["proposed", "ready"]).optional(),
+  labelIds: LabelIds.optional(),
+  sponsorUserId: SponsorUserId.optional(),
+  agentAssignee: AgentAssignee.optional(),
 });
 export type CreateWorkItemBody = z.infer<typeof CreateWorkItemBody>;
 
@@ -112,6 +148,9 @@ export const UpdateWorkItemBody = z.strictObject({
   title: z.string().trim().min(1).max(200),
   description: z.string().max(16 * 1024).default(""),
   priority: z.number().int().min(-1000).max(1000),
+  labelIds: LabelIds.optional(),
+  sponsorUserId: SponsorUserId.optional(),
+  agentAssignee: AgentAssignee.optional(),
 });
 export type UpdateWorkItemBody = z.infer<typeof UpdateWorkItemBody>;
 

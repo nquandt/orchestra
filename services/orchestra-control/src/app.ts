@@ -27,6 +27,8 @@ import {
   RecordWorkItemBody,
   ReturnWorkItemBody,
   UpdateWorkItemBody,
+  CreateWorkLabelBody,
+  UpdateWorkLabelBody,
   WorkDependencyBody,
   WorkListQuery,
   WorkNextQuery,
@@ -430,6 +432,25 @@ export function createApp(options: AppOptions): (request: Request) => Promise<Re
         const query = CompletedByAgentQuery.safeParse(Object.fromEntries(new URL(request.url).searchParams));
         if (!query.success) throw new HttpError(400, "invalid_input", "days must be 1 to 182, and bucket day or week");
         return json(await canvasMetrics.completedByAgent(caller, id!, query.data.days, query.data.bucket));
+      },
+    },
+    {
+      method: "GET", pattern: new RegExp(`^/v1/projects/${P}/labels$`),
+      handler: async (_request, caller, [id]) => json({ items: await work.listLabels(caller, id!) }),
+    },
+    {
+      method: "POST", pattern: new RegExp(`^/v1/projects/${P}/labels$`),
+      handler: async (request, caller, [id]) => json(await work.createLabel(caller, id!, await body(request, CreateWorkLabelBody)), 201),
+    },
+    {
+      method: "PATCH", pattern: new RegExp(`^/v1/projects/${P}/labels/${P}$`),
+      handler: async (request, caller, [id, labelId]) => json(await work.updateLabel(caller, id!, labelId!, await body(request, UpdateWorkLabelBody))),
+    },
+    {
+      method: "DELETE", pattern: new RegExp(`^/v1/projects/${P}/labels/${P}$`),
+      handler: async (_request, caller, [id, labelId]) => {
+        await work.deleteLabel(caller, id!, labelId!);
+        return new Response(null, { status: 204 });
       },
     },
     {

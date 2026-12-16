@@ -98,6 +98,10 @@ All bodies are JSON and are checked with the schemas of `@orchestra/orchestra-co
 | `PUT /v1/projects/{id}/members/{user}` | owner | `{ role }`: add a member or change a role. `{user}` is a user id (an Entra object ID) or the sign-in name of a person who has signed in to Orchestra once |
 | `DELETE /v1/projects/{id}/members/{user}` | owner | remove a member (204) |
 | `PUT /v1/projects/{id}/settings/tracking-mode` | owner | `{ trackingMode: "threads" \| "simple" \| "workflow" }`: how the project tracks work (see "Settings layers"); returns the project; the same mode again changes nothing; an archived project is 409 `invalid_state` |
+| `GET /v1/projects/{id}/labels` | viewer | The project's work labels `{ items: [{ id, projectId, name, color }] }`; colors are `teal` or `pink`. |
+| `POST /v1/projects/{id}/labels` | owner/member | `{ name, color }`: create a project label; 201. |
+| `PATCH /v1/projects/{id}/labels/{labelId}` | owner/member | `{ name, color }`: rename or recolour; items keep the label id. |
+| `DELETE /v1/projects/{id}/labels/{labelId}` | owner/member | Delete a label and remove it from its items; 204. |
 | `GET /v1/me/preferences` | signed in | the caller's preferences: `{ defaults, projects: { [projectId]: values } }`. Only valid values, and only projects where the caller has a role |
 | `PUT /v1/me/preferences` | signed in | `{ projectId?: string \| null, values }`: set values (null clears one) in the defaults or in one project the caller sees (else 404); returns the document |
 | `GET /v1/projects/{id}/memory?limit=...&before=...` | viewer | The project memory, newest first: `{ items, next }`. `limit` is 1 to 100 (default 50); give `next` as `before` for the older entries; `next` is null at the end. Each entry has `id`, `projectId`, `author`, `sessionId`, `text` and `createdAt`. An unknown `before` is 400 `invalid_input`. The project page (Overview) shows the entries. |
@@ -271,6 +275,9 @@ An agent in a sandbox that Orchestra started calls Orchestra tools over MCP. The
 
 The schemas are in `packages/orchestra-contract/src/agent-tools.ts`; `inputSchema` comes from zod's `toJSONSchema`. Work tools act only on items linked to the session (its own item, items it created, and for a lead the items of its children). Every call checks the relay token, that the person is admitted, the capability, the project role (write tools need owner or member of an active project) and the secret marks of all string arguments. Write tools take a `clientId`; `agent_tool_receipts` (key capability and clientId) keeps a hash of the tool and its arguments and the result. A retry returns the stored result; the same clientId with other arguments is `conflict`; a failed call can be tried again. A tool error is a result with `isError: true` and `structuredContent: {code, message}`. A bad relay token is HTTP 401; a person who is not admitted or a session without a live capability is HTTP 403 with the reason in `error.data.code` (`missing_labels`, `no_capability`, `revoked`, `expired`, `wrong_person`, `wrong_session`, `forbidden`).
 
+
+The item-returning work tools add the optional work-item metadata to their existing results: `labels`, `sponsorUserId` and `agentAssignee`. `work_list` includes those fields on each row; it adds no new tool or required argument.
+
 **Sign-in of the relay** (`SandRelayAuth` in `src/auth.ts`). The token must have the issuer of the configured tenant (v1 or v2), `tid` of that tenant, `aud` = `ORCHESTRA_SAND_RELAY_AUDIENCE` (the GUID or `api://` form), `azp` or `appid` = `ORCHESTRA_SAND_RELAY_CALLER`, `idtyp` = `app`, and the app role `Orchestra.SandRelay` in `roles`. It names no person. The person sign-in on `/v1` refuses it (it has no `scp`). The endpoint is off (404) unless the settings are given:
 
 - `ORCHESTRA_SAND_RELAY_AUDIENCE`: the audience of the relay token, the app ID (or `api://` URI) of the app registration that defines the role.
@@ -283,7 +290,7 @@ Work comments use `GET /v1/projects/{id}/work/{itemId}/comments` for chronologic
 
 Proposed items never auto-promote. Claims linked to an agent session do not lapse; a person can promote proposed work or release a claim. The sweep lapses unlinked claims and records pickup/review timeouts.
 
-## Work items (slice 5)
+## Work items (slice 5, G2 labels and assignees)
 
 Work belongs to one project. Queue order is priority (lower first), creation time, then id. An item with an open dependency cannot be claimed; dependencies are open until the target is `done`.
 
@@ -297,12 +304,13 @@ Work belongs to one project. Queue order is priority (lower first), creation tim
 | `cancelled` | Final | None |
 
 Owners and members can read, create, update, manage dependencies, promote, cancel, claim, renew, release, submit, return, and complete work. Viewers can read work and the queue but cannot change them. Only an owner can set `work_return_limit` (1–10, default 3). The claim operations carry an opaque `sessionId`; each claim lasts 30 minutes. A missing project membership is `404 not_found`; a viewer trying a write gets `403 forbidden`.
+Project work labels are project-owned, named records with a `teal` or `pink` tag color. An item response includes `labels: [{ id, projectId, name, color }]`, `sponsorUserId` (a project member id or null), and `agentAssignee` (a free-text agent/profile name or null). These response fields are optional in the shared contract so a new web build parses an older service; it probes the labels route and hides metadata controls when that route is missing. Label and assignment fields in create and update bodies are optional, so older clients keep their existing behavior. Item updates remain member-only and require the current `expectedVersion`; sponsors must be project members and text that looks like a secret is refused.
 
 | Route | What it does |
 | --- | --- |
-| `GET /v1/projects/{id}/work?state=...` | List project work, optionally by state |
-| `POST /v1/projects/{id}/work` | Create; `clientItemId` makes a retry idempotent |
-| `GET` / `PATCH /v1/projects/{id}/work/{itemId}` | Read details / update title, description, priority by expected version |
+| `GET /v1/projects/{id}/work?state=...` | List project work, optionally by state; item responses add `labels`, `sponsorUserId` and `agentAssignee`. |
+| `POST /v1/projects/{id}/work` | Create; `clientItemId` makes a retry idempotent; optional `labelIds`, `sponsorUserId` and `agentAssignee` add metadata. |
+| `GET` / `PATCH /v1/projects/{id}/work/{itemId}` | Read details / update title, description, priority and optional `labelIds`, `sponsorUserId`, `agentAssignee` by `expectedVersion`; omitted fields retain their existing behavior. |
 | `POST .../{itemId}/promote`, `/cancel`, `/complete`, `/return`, `/review` | Explicit person moves; `/review` requires a linked session and `expectedVersion` |
 | `POST .../{itemId}/record` | Record work done outside Orchestra: `{ expectedVersion, pullRequests, note? }` (1–20 GitHub pull request addresses `https://github.com/<owner>/<repo>/pull/<n>`, note up to 2000 characters). From `proposed`, `ready`, `in_review`, or `in_work` with no live claim; not while a dispatch of the item is open (`409 invalid_transition`). The item moves to `done` (cause `recorded`) with `submission.kind: "external"`, `ref` the caller, and the pull requests (table `work_submission_pull_requests`); dependents unblock as after `/complete`. The note becomes a comment of the caller |
 | `GET` / `POST /v1/projects/{id}/work/{itemId}/comments` | Read comments in time order; active owners and members may add `{ clientCommentId, text }` (1–4000 characters), idempotent per person and project; other members receive Inbox updates |
