@@ -44,7 +44,7 @@ export function threadsView(threads: readonly LeadThread[], params: Params, meId
     .sort((a, b) => b.lastActivityAt.localeCompare(a.lastActivityAt))
     .slice(0, Number(params.limit ?? 20))
     .map((thread) => ({
-      id: thread.id, title: thread.title, state: thread.state, visibility: thread.visibility, kind: "Lead",
+      id: thread.id, title: thread.title, state: thread.state, visibility: thread.visibility, kind: thread.kind === "quick" ? "Quick" : "Work", threadKind: thread.kind,
       owner: thread.ownerName, mine: thread.ownerUserId === meId, workItemId: thread.workItemId,
       createdAt: thread.createdAt, lastActivityAt: thread.lastActivityAt,
       waiting: thread.openRequests.length + thread.children.filter((child) => child.state === "proposed").length,

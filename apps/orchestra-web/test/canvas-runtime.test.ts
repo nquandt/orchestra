@@ -75,7 +75,7 @@ describe("the components", () => {
 
   test("o-thread and o-work-item open their page with $navigate", () => {
     const { html, handlers, invoked } = render(`<o-thread thread="{{ t }}"></o-thread><o-work-item item="{{ w }}"></o-work-item>`, {
-      t: { id: "t1", title: "<b>Plan</b>", state: "open", kind: "Lead", waiting: 1 },
+      t: { id: "t1", title: "<b>Plan</b>", state: "open", kind: "Quick", waiting: 1 },
       w: { id: "w1", title: "Fix", state: "in_review" },
     });
     expect(html).toContain("&lt;b&gt;Plan&lt;/b&gt;");
@@ -205,7 +205,7 @@ describe("the runner", () => {
     expect(h.html()).toContain("My threads");
     const sub = (name: string) => h.subs.find((s) => s.name === name && s.open)!.sub;
     expect(h.subs.find((s) => s.name === "threads")!.params).toEqual({ who: "mine", limit: 8 });
-    runner.onData(sub("threads"), { ok: true, data: [{ id: "t1", title: "Release plan", state: "open", kind: "Lead", waiting: 0 }] });
+    runner.onData(sub("threads"), { ok: true, data: [{ id: "t1", title: "Release plan", state: "open", kind: "Work", waiting: 0 }] });
     runner.onData(sub("pullRequests"), { ok: true, data: [{ url: "u", repository: "org/app", number: 4, title: "Fix", active: true, itemId: "w1" }, { url: "v", repository: "org/app", number: 5, title: "Old", active: false, itemId: "w2" }] });
     runner.onData(sub("repoHealth"), { ok: true, data: [{ repo: "org/app", name: "app", verified: true, openPullRequests: 1 }] });
     runner.onData(sub("metrics.completedByAgent"), { ok: true, data: { total: 3, buckets: [{ start: "2026-12-07", count: 3 }] } });

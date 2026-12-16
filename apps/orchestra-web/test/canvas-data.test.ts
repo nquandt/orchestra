@@ -12,7 +12,7 @@ const at = (hoursAgo: number) => new Date(NOW - hoursAgo * 3_600_000).toISOStrin
 
 const thread = (id: string, owner: string, state: LeadThread["state"], hoursAgo: number, openRequests = 0): LeadThread => ({
   id, projectId: "p1", ownerUserId: owner, ownerName: owner, title: `Thread ${id}`, workItemId: null, state, visibility: "project",
-  createdAt: at(hoursAgo + 1), lastActivityAt: at(hoursAgo), children: [], openRequests: Array.from({ length: openRequests }, () => ({})) as never,
+  kind: "work", createdAt: at(hoursAgo + 1), lastActivityAt: at(hoursAgo), children: [], openRequests: Array.from({ length: openRequests }, () => ({})) as never,
 } as unknown as LeadThread);
 
 const dispatch = (id: string, state: DispatchDetail["state"], runs: { started: number; ended: number | null }[], prs: string[] = []): DispatchDetail => ({
@@ -29,7 +29,7 @@ describe("the views", () => {
     const mine = threadsView(threads, { who: "mine", state: "open", limit: 20 }, "u1") as { id: string; waiting: number; kind: string }[];
     expect(mine.map((t) => t.id)).toEqual(["d", "a"]);
     expect(mine[0]!.waiting).toBe(2);
-    expect(mine[0]!.kind).toBe("Lead");
+    expect(mine[0]!.kind).toBe("Work");
     expect((threadsView(threads, { who: "all", state: "all", limit: 2 }, "u1") as { id: string }[]).map((t) => t.id)).toEqual(["b", "d"]);
     // No viewer: no thread is "mine".
     expect(threadsView(threads, { who: "mine" }, null)).toEqual([]);
