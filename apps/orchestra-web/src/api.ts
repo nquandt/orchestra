@@ -9,8 +9,11 @@ import {
   createProjectSessionInput,
   DEV_TOKEN_PREFIX,
   type ApiError,
+  DISPATCH_DETAIL_LIMIT,
+  type Dispatch,
   type DispatchDetail,
   type DispatchItemResult,
+  type DispatchList,
   type DispatchSettings,
   type DispatchSettingsBody,
   type Me,
@@ -218,6 +221,18 @@ export async function loadAuth(): Promise<Auth> {
   return new EntraAuth(primary, secondary, config.sand);
 }
 
+/**
+ * A dispatch of `GET .../dispatches?detail=1` with its detail fields; an older server leaves them out (it answers with
+ * the summaries), and then the dispatch has no runs, no open requests and no pull requests.
+ */
+export function withDetailFields(dispatch: Dispatch & Partial<Pick<DispatchDetail, "runs" | "openRequests" | "pullRequests">>): DispatchDetail {
+  return {
+    ...dispatch,
+    runs: Array.isArray(dispatch.runs) ? dispatch.runs : [],
+    openRequests: Array.isArray(dispatch.openRequests) ? dispatch.openRequests : [],
+    pullRequests: Array.isArray(dispatch.pullRequests) ? dispatch.pullRequests : [],
+  };
+}
 
 export class OrchestraApi {
   private readonly sandApi: HttpApi | null;
@@ -378,8 +393,17 @@ export class OrchestraApi {
     this.call<ProjectMemoryList>("GET", `/v1/projects/${encodeURIComponent(projectId)}/memory${before ? `?before=${encodeURIComponent(before)}` : ""}`);
   dispatchForItem = (projectId: string, itemId: string) =>
     this.call<DispatchItemResult>("GET", `/v1/projects/${encodeURIComponent(projectId)}/work/${encodeURIComponent(itemId)}/dispatch`);
+  /** The summaries of all the dispatches of the project: no runs, no open requests, no pull requests. */
   dispatches = (projectId: string) =>
-    this.call<{ items: DispatchDetail[] }>("GET", `/v1/projects/${encodeURIComponent(projectId)}/dispatches`).then((r) => r.items);
+    this.call<DispatchList>("GET", `/v1/projects/${encodeURIComponent(projectId)}/dispatches`).then((r) => r.items);
+  /**
+   * The open and the most recent dispatches with their runs, open requests and pull requests (`?detail=1`). A server
+   * that does not know `detail` answers with the summaries: those become dispatches with no runs and no pull requests.
+   */
+  dispatchDetails = (projectId: string, limit = DISPATCH_DETAIL_LIMIT) =>
+    this.call<{ items: (Dispatch & Partial<Pick<DispatchDetail, "runs" | "openRequests" | "pullRequests">>)[] }>(
+      "GET", `/v1/projects/${encodeURIComponent(projectId)}/dispatches?detail=1&limit=${limit}`,
+    ).then((r) => r.items.map(withDetailFields));
   dispatchSettings = (projectId: string) =>
     this.call<DispatchSettings>("GET", `/v1/projects/${encodeURIComponent(projectId)}/settings/dispatch`);
   saveDispatchSettings = (projectId: string, settings: DispatchSettingsBody) =>

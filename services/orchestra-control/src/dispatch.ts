@@ -517,6 +517,42 @@ export class DispatchStore {
     });
   }
 
+  /**
+   * The detail of the dispatches of a project that are not settled, then of the most recently changed settled ones, at
+   * most `limit` (`?detail=1`). A fixed number of reads: the runs and the pull requests in batches, the open requests
+   * only of the active dispatches.
+   */
+  async listDetail(caller: Caller, projectId: string, limit: number): Promise<DispatchDetail[]> {
+    return this.db.tx(async (tx) => {
+      await this.projectAccess(tx, caller, projectId, "read");
+      const rows = await tx.all<DispatchRow & { title: string }>(
+        `SELECT d.*, w.title FROM dispatches d JOIN work_items w ON w.id = d.item_id
+         WHERE d.project_id = ?
+         ORDER BY CASE WHEN d.state = 'settled' THEN 1 ELSE 0 END, d.updated_at DESC, d.id DESC LIMIT ?`, projectId, limit,
+      );
+      if (rows.length === 0) return [];
+      const runs = await tx.all<RunRow>(
+        `SELECT * FROM dispatch_runs WHERE dispatch_id IN (${rows.map(() => "?").join(", ")}) ORDER BY dispatch_id, try_number`,
+        ...rows.map((row) => row.id),
+      );
+      const runsOf = new Map<string, RunRow[]>();
+      for (const run of runs) runsOf.set(run.dispatch_id, [...runsOf.get(run.dispatch_id) ?? [], run]);
+      const bySession = await pullRequestsBySession(tx, runs.map((run) => run.session_id));
+      const details: DispatchDetail[] = [];
+      for (const row of rows) {
+        const own = runsOf.get(row.id) ?? [];
+        const sessions = [...new Set(own.map((run) => run.session_id))];
+        details.push({
+          ...dispatchView(row, row.title),
+          runs: own.map(runView),
+          openRequests: row.state === "active" ? await openRequests(tx, "dispatch", row.id, row.session_id) : [],
+          pullRequests: sessions.flatMap((session) => bySession.get(session) ?? []),
+        });
+      }
+      return details;
+    });
+  }
+
   private async getById(caller: Caller, projectId: string, dispatchId: string): Promise<DispatchDetail> {
     return this.db.tx(async (tx) => {
       await this.projectAccess(tx, caller, projectId, "read");

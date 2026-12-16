@@ -71,8 +71,17 @@ export const DispatchDetail = Dispatch.extend({
   pullRequests: z.array(SessionPullRequest).default([]),
 });
 export type DispatchDetail = z.infer<typeof DispatchDetail>;
+/** `GET /v1/projects/{id}/dispatches`: the summaries (no runs, no open requests, no pull requests), oldest first. */
 export const DispatchList = z.object({ items: z.array(Dispatch) });
 export type DispatchList = z.infer<typeof DispatchList>;
+/**
+ * `GET /v1/projects/{id}/dispatches?detail=1&limit=N` (additive, after Orchestra 5.14.0): the detail of the dispatches that are
+ * not settled and of the most recently changed settled ones, at most `limit` (default 50), the open ones first, then
+ * the newest change first. An older server ignores `detail` and `limit` and answers with the summaries.
+ */
+export const DispatchDetailList = z.object({ items: z.array(DispatchDetail) });
+export type DispatchDetailList = z.infer<typeof DispatchDetailList>;
+export const DISPATCH_DETAIL_LIMIT = 50;
 export const DispatchItemResult = DispatchDetail.nullable();
 export type DispatchItemResult = z.infer<typeof DispatchItemResult>;
 
@@ -96,7 +105,12 @@ export const DispatchSettingsBody = z.strictObject({
 });
 export type DispatchSettingsBody = z.infer<typeof DispatchSettingsBody>;
 
-export const DispatchListQuery = z.object({ state: DispatchState.optional() });
+export const DispatchListQuery = z.object({
+  state: DispatchState.optional(),
+  /** `1`: the detail (DispatchDetailList) instead of the summaries; then `state` is not allowed. */
+  detail: z.literal("1").optional(),
+  limit: z.string().regex(/^[0-9]{1,3}$/).transform(Number).pipe(z.number().int().min(1).max(200)).optional(),
+});
 export type DispatchListQuery = z.infer<typeof DispatchListQuery>;
 
 export const DispatchActionBody = z.strictObject({});

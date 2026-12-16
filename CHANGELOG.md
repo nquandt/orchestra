@@ -4,6 +4,8 @@ Orchestra releases on a tag `v<version>`, the version in the root `package.json`
 
 ## Unreleased
 
+- Web: the Overview's In flight panel no longer stays on "Loading…", and the Repos panel counts the open pull requests. Both read `GET /v1/projects/{id}/dispatches`, which gives summaries with no runs and no pull requests; the views threw on them. They now read the new `?detail=1&limit=N` (additive: the open dispatches, then the newest settled ones, with runs, open requests and pull requests); with an older server the panels show their empty text. A canvas view that throws now gives the panel an error and reports it, instead of no result.
+
 ## 5.14.0
 
 - Threads have a kind: `quick` (a short thread with the project lead, no work item) or `work` (bound to one work item; the lead session is the session of that item). A thread from the start page, New thread or the project composer is quick and no longer makes a work item; its lead can still make work items with its tools when you ask. **Start a thread about this** on a proposed or ready work item makes a work thread (a proposed item becomes ready, and the lead claims it). API: `LeadThread.kind`, and `workItemId` is null for a quick thread; `POST /v1/projects/{id}/lead/threads` with `workItemId` makes a work thread and now also takes a proposed item; the `lead_question` card has `itemId: null` for the lead of a quick thread. Web: a small Quick or Work label in the thread lists and the thread header, which links the work item of a work thread. Upgrade: startup makes `lead_threads` again once (a nullable `work_item_id` and `kind`); existing threads become work threads with their item. The work items that earlier threads made stay: nothing deletes them, and a person can close them (Cancel work item).

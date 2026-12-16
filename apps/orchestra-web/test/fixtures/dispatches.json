@@ -1,0 +1,122 @@
+{
+  "summaries": {
+    "items": [
+      {
+        "id": "dispatch-ended",
+        "projectId": "project-1",
+        "itemId": "item-ended",
+        "title": "Fix the login page",
+        "state": "settled",
+        "result": "cancelled",
+        "tries": 1,
+        "nextAt": null,
+        "sessionId": "sand_1",
+        "promptId": "prompt_1",
+        "requestedBy": "alice",
+        "createdAt": "2026-11-28T12:00:00.000Z",
+        "updatedAt": "2026-11-28T12:01:00.000Z",
+        "version": 4
+      },
+      {
+        "id": "dispatch-running",
+        "projectId": "project-1",
+        "itemId": "item-running",
+        "title": "Add the export button",
+        "state": "active",
+        "result": null,
+        "tries": 1,
+        "nextAt": null,
+        "sessionId": "sand_2",
+        "promptId": "prompt_2",
+        "requestedBy": "alice",
+        "createdAt": "2026-11-28T12:02:00.000Z",
+        "updatedAt": "2026-11-28T12:02:00.000Z",
+        "version": 3
+      }
+    ]
+  },
+  "detail": {
+    "items": [
+      {
+        "id": "dispatch-running",
+        "projectId": "project-1",
+        "itemId": "item-running",
+        "title": "Add the export button",
+        "state": "active",
+        "result": null,
+        "tries": 1,
+        "nextAt": null,
+        "sessionId": "sand_2",
+        "promptId": "prompt_2",
+        "requestedBy": "alice",
+        "createdAt": "2026-11-28T12:02:00.000Z",
+        "updatedAt": "2026-11-28T12:02:00.000Z",
+        "version": 3,
+        "runs": [
+          {
+            "try": 1,
+            "sessionId": "sand_2",
+            "startedAt": "2026-11-28T12:02:00.000Z",
+            "endedAt": null,
+            "endCode": null
+          }
+        ],
+        "openRequests": [
+          {
+            "requestId": "req-1",
+            "kind": "question",
+            "openedAt": "2026-11-28T12:00:00.003Z",
+            "escalated": false,
+            "parked": false
+          }
+        ],
+        "pullRequests": [
+          {
+            "url": "https://github.com/acme/api/pull/4",
+            "repository": "acme/api",
+            "number": 4,
+            "head": "orchestra/fix-4",
+            "base": "main",
+            "draft": true
+          }
+        ]
+      },
+      {
+        "id": "dispatch-ended",
+        "projectId": "project-1",
+        "itemId": "item-ended",
+        "title": "Fix the login page",
+        "state": "settled",
+        "result": "cancelled",
+        "tries": 1,
+        "nextAt": null,
+        "sessionId": "sand_1",
+        "promptId": "prompt_1",
+        "requestedBy": "alice",
+        "createdAt": "2026-11-28T12:00:00.000Z",
+        "updatedAt": "2026-11-28T12:01:00.000Z",
+        "version": 4,
+        "runs": [
+          {
+            "try": 1,
+            "sessionId": "sand_1",
+            "startedAt": "2026-11-28T12:00:00.000Z",
+            "endedAt": "2026-11-28T12:01:00.000Z",
+            "endCode": "cancelled"
+          }
+        ],
+        "openRequests": [],
+        "pullRequests": [
+          {
+            "url": "https://github.com/acme/api/pull/3",
+            "repository": "acme/api",
+            "number": 3,
+            "head": "orchestra/fix-3",
+            "base": "main",
+            "draft": true
+          }
+        ]
+      }
+    ]
+  }
+}

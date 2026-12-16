@@ -8,6 +8,7 @@ import {
   ArchiveProjectBody,
   CreateProjectBody,
   AddProjectRepoBody,
+  DISPATCH_DETAIL_LIMIT,
   DispatchListQuery,
   DispatchSettingsBody,
   ProjectListQuery,
@@ -195,7 +196,12 @@ export function createApp(options: AppOptions): (request: Request) => Promise<Re
       method: "GET", pattern: new RegExp(`^/v1/projects/${P}/dispatches$`),
       handler: async (request, caller, [id]) => {
         const query = DispatchListQuery.safeParse(Object.fromEntries(new URL(request.url).searchParams));
-        if (!query.success) throw new HttpError(400, "invalid_input", "state is not a dispatch state");
+        if (!query.success) throw new HttpError(400, "invalid_input", "state is not a dispatch state, detail is not 1, or limit is not an integer from 1 to 200");
+        if (query.data.detail) {
+          // The detail of the open and the recent dispatches (additive): an older server ignores `detail` and `limit`.
+          if (query.data.state) throw new HttpError(400, "invalid_input", "state is not allowed with detail");
+          return json({ items: await dispatch.listDetail(caller, id!, query.data.limit ?? DISPATCH_DETAIL_LIMIT) });
+        }
         return json({ items: await dispatch.list(caller, id!, query.data.state) });
       },
     },

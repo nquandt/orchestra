@@ -1,13 +1,13 @@
 // The sandboxed frame of one canvas, and its bridge (bridge-host.ts). See protocol.ts for the sandbox and the CSP.
 import { useEffect, useMemo, useRef, useState } from "react";
-import { QueryObserver, useQueryClient } from "@tanstack/react-query";
+import { useQueryClient } from "@tanstack/react-query";
 import type { CanvasDocument, CanvasQueryName, Me, Project } from "@orchestra/orchestra-contract";
 import { Button } from "@orchestra/ui-session/components/ui/button.tsx";
 import runtime from "virtual:canvas-frame";
 import type { OrchestraApi } from "../api.ts";
 import { describe } from "../api.ts";
 import { acceptsEvent, CanvasBridgeHost, type NavigateTarget } from "./bridge-host.ts";
-import { canvasQuerySource } from "./data.ts";
+import { canvasQuerySource, observeCanvasQuery } from "./data.ts";
 import { CANVAS_SANDBOX, frameSrcdoc } from "./protocol.ts";
 import { routeOfTarget } from "./navigate.ts";
 import { go } from "../route.ts";
@@ -64,13 +64,12 @@ export function CanvasFrame({ api, project, me, document, stateKey, dialogs, onE
       {
         query: (name: CanvasQueryName, params, push) => {
           const source = canvasQuerySource(name, params, { api, projectId: project.id, meId: latest.current.me?.id ?? null, now: Date.now });
-          const observer = new QueryObserver(client, source.options);
-          const send = (result: ReturnType<typeof observer.getCurrentResult>) => {
-            if (result.data !== undefined) push({ ok: true, data: source.view(result.data) });
-            else if (result.error) push({ ok: false, error: describe(result.error) });
-          };
-          send(observer.getCurrentResult());
-          return observer.subscribe(send);
+          // A view that throws: the panel gets the error (not "Loading..." for ever), and the page's error handler (else
+          // the console) gets the message.
+          return observeCanvasQuery(client, source, push, describe, (message) => {
+            const report = latest.current.onError ?? ((text: string) => console.error(`orchestra canvas: ${text}`));
+            report(`${name}: ${message}`);
+          });
         },
         askLead: (prompt) => latest.current.dialogs.askLead(prompt),
         createWorkItem: (fields) => latest.current.dialogs.createWorkItem(fields),

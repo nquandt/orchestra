@@ -13,10 +13,11 @@ import type {
   ProjectRepo,
   WorkItem,
 } from "@orchestra/orchestra-contract";
-import type { QueryKey } from "@tanstack/react-query";
+import { QueryObserver, type QueryClient, type QueryKey } from "@tanstack/react-query";
 import type { OrchestraApi } from "../api.ts";
+import type { QueryResult } from "./bridge-host.ts";
 import { keys } from "../query-keys.ts";
-import { memoryQuery, needsYouQuery, submissionsQuery, threadsQuery, workBoardQuery } from "../queries.ts";
+import { dispatchDetailsQuery, memoryQuery, needsYouQuery, threadsQuery, workBoardQuery } from "../queries.ts";
 
 type Params = Record<string, unknown>;
 const DAY = 86_400_000;
@@ -136,8 +137,10 @@ export function canvasQuerySource(name: CanvasQueryName, params: Params, context
   switch (name) {
     case "workItems": return as<WorkItem[]>(workBoardQuery(api, projectId), (items) => workItemsView(items, params));
     case "threads": return as<LeadThread[]>(threadsQuery(api, projectId), (threads) => threadsView(threads, params, context.meId));
-    case "agentRuns": return as<DispatchDetail[]>(submissionsQuery(api, projectId), (dispatches) => agentRunsView(dispatches, params, context.now()));
-    case "pullRequests": return as<DispatchDetail[]>(submissionsQuery(api, projectId), (dispatches) => pullRequestsView(dispatches, params));
+    // The detail of the open and recent dispatches (`?detail=1`): the summaries of `submissionsQuery` have no runs and
+    // no pull requests.
+    case "agentRuns": return as<DispatchDetail[]>(dispatchDetailsQuery(api, projectId), (dispatches) => agentRunsView(dispatches, params, context.now()));
+    case "pullRequests": return as<DispatchDetail[]>(dispatchDetailsQuery(api, projectId), (dispatches) => pullRequestsView(dispatches, params));
     case "inbox": return as<NeedsYouCard[]>(needsYouQuery(api), (cards) => inboxView(cards, projectId));
     case "memoryNotes": return as<ProjectMemoryList>(memoryQuery(api, projectId), (list) => memoryNotesView(list, params));
     case "repoHealth":
@@ -145,7 +148,7 @@ export function canvasQuerySource(name: CanvasQueryName, params: Params, context
         options: {
           queryKey: ["work", projectId, "repo-health"],
           queryFn: async () => {
-            const [repos, dispatches] = await Promise.all([api.repositories(projectId), api.dispatches(projectId)]);
+            const [repos, dispatches] = await Promise.all([api.repositories(projectId), api.dispatchDetails(projectId)]);
             return repoHealthView(repos, dispatches);
           },
           refetchInterval: 60_000,
@@ -165,4 +168,37 @@ export function canvasQuerySource(name: CanvasQueryName, params: Params, context
       };
     }
   }
+}
+
+// ---------------------------------------------------------------- the host side of a query
+
+/**
+ * Watches the query of a source and pushes each result to the frame: the view of the data, or the error of the query.
+ * A view that throws (data in a shape it does not expect) pushes an error too and reports it with `report`, so that a
+ * panel never waits on "Loading..." for a result that never comes. Returns the unsubscribe function.
+ */
+export function observeCanvasQuery(
+  client: QueryClient,
+  source: CanvasQuerySource,
+  push: (result: QueryResult) => void,
+  describe: (error: unknown) => string,
+  report: (message: string) => void,
+): () => void {
+  const observer = new QueryObserver(client, source.options);
+  const send = (result: { data: unknown; error: unknown }) => {
+    if (result.data !== undefined) {
+      let data: unknown;
+      try {
+        data = source.view(result.data);
+      } catch (error) {
+        const message = `the data of the query could not be read: ${describe(error)}`;
+        report(message);
+        push({ ok: false, error: message });
+        return;
+      }
+      push({ ok: true, data });
+    } else if (result.error) push({ ok: false, error: describe(result.error) });
+  };
+  send(observer.getCurrentResult());
+  return observer.subscribe(send);
 }
