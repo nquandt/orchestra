@@ -1,6 +1,6 @@
 // The detail levels of a transcript: which items show as their own row, which fold into one line. Pure, thus tested
 // without a page (test/detail.test.ts).
-import type { Item } from "@orchestra/client-core/types.ts";
+import type { Item, NoticeLevel } from "@orchestra/client-core/types.ts";
 
 /**
  * - compact: the messages, and one line per group of agent steps ("4 steps · 1 task · show").
@@ -27,9 +27,12 @@ export interface RowOptions {
 
 const STEP_KINDS: ReadonlySet<Item["kind"]> = new Set(["tool_call", "reasoning", "subagent", "todo", "background_job"]);
 
-/** A setup line: an info notice of the control plane before the agent said or did anything. */
+/**
+ * A setup line: a notice of the control plane before the agent said or did anything, at any level. A failed step (for
+ * example a clone that could not reach its host) is a setup line too, so the setup row can say that it failed.
+ */
 function isSetupNotice(item: Item): boolean {
-  return item.kind === "notice" && item.level === "info";
+  return item.kind === "notice";
 }
 
 /**
@@ -72,7 +75,40 @@ export function stepsLabel(row: { steps: number; tasks: number }): string {
   return parts.length > 0 ? parts.join(" · ") : "Thought";
 }
 
-/** The line of the setup row: "Setup · 3 steps", and the last line as its state. */
-export function setupLabel(texts: readonly string[]): { label: string; last: string } {
-  return { label: `Setup · ${texts.length} ${texts.length === 1 ? "step" : "steps"}`, last: texts.at(-1) ?? "" };
+/** A line of the setup row: its text and the level of its notice. */
+export interface SetupStep { text: string; level: NoticeLevel }
+
+/** The state of the setup row: ok, or the worst level of its steps. */
+export type SetupTone = "ok" | "warn" | "danger";
+
+export interface SetupSummary {
+  /** "Setup · 8 steps", "Setup · 8 steps · 1 failed", "Setup · 3 steps · 1 warning". */
+  label: string;
+  /** The last line, the state while the sandbox starts. */
+  last: string;
+  /** Steps that failed (error notices) and steps with a warning (warn notices). */
+  failed: number;
+  warnings: number;
+  tone: SetupTone;
+  /** The line to keep visible under a closed row: the last failed step, else the last warning; null when all is well. */
+  problem: { text: string; tone: "warn" | "danger" } | null;
+}
+
+/** The line and state of the setup row from its steps in order. */
+export function setupSummary(steps: readonly SetupStep[]): SetupSummary {
+  const failedSteps = steps.filter((step) => step.level === "error");
+  const warnSteps = steps.filter((step) => step.level === "warn");
+  const parts = [`Setup · ${steps.length} ${steps.length === 1 ? "step" : "steps"}`];
+  if (failedSteps.length > 0) parts.push(`${failedSteps.length} failed`);
+  if (warnSteps.length > 0) parts.push(`${warnSteps.length} ${warnSteps.length === 1 ? "warning" : "warnings"}`);
+  const failedLast = failedSteps.at(-1);
+  const warnLast = warnSteps.at(-1);
+  return {
+    label: parts.join(" · "),
+    last: steps.at(-1)?.text ?? "",
+    failed: failedSteps.length,
+    warnings: warnSteps.length,
+    tone: failedLast ? "danger" : warnLast ? "warn" : "ok",
+    problem: failedLast ? { text: failedLast.text, tone: "danger" } : warnLast ? { text: warnLast.text, tone: "warn" } : null,
+  };
 }
