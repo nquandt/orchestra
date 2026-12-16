@@ -77,6 +77,8 @@ test("the greeting uses the first login name when present", () => {
   expect(firstNameFromLogin("mira.chen")).toBe("Mira");
   expect(firstNameFromLogin(null)).toBeNull();
   expect(firstNameFromLogin("1234")).toBeNull();
+  expect(firstNameFromLogin("mira.chen@example.com")).toBe("Mira");
+  expect(firstNameFromLogin("mirachen@example.com")).toBeNull();
 });
 
 
