@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { CanvasDocument } from "./canvas.ts";
 import { LeadDelegateArgs, LeadSteerArgs, ThreadTitleArgs } from "./lead.ts";
+import { WorkState } from "./work.ts";
 
 /**
  * The Orchestra agent tools (MCP, `POST /sand-relay/mcp`). An agent in a sandbox that Orchestra made calls them through
@@ -51,6 +52,15 @@ export const WorkUpdateToolArgs = z.strictObject({
 
 export const WorkCommentToolArgs = z.strictObject({ ...ClientIdField, itemId: ItemId, text: Text });
 export const WorkGetToolArgs = z.strictObject({ itemId: ItemId });
+export const WORK_LIST_MAX = 200;
+/** The board of the session's own project: never a project from the arguments. */
+export const WorkListToolArgs = z.strictObject({
+  state: z.union([WorkState, z.array(WorkState).min(1).max(WorkState.options.length)]).optional()
+    .describe("One state or a list (proposed, ready, in_work, in_review, done, cancelled). Default: all."),
+  query: z.string().trim().min(1).max(200).optional().describe("Text in the title (any case)."),
+  limit: z.number().int().min(1).max(WORK_LIST_MAX).default(50),
+  cursor: z.string().trim().min(1).max(300).optional().describe("The next value of the page before, for more items."),
+});
 export const MemoryAddToolArgs = z.strictObject({ ...ClientIdField, text: Text });
 export const MemoryListToolArgs = z.strictObject({
   limit: z.number().int().min(1).max(50).default(20),
@@ -89,6 +99,8 @@ export const AGENT_TOOLS = [
     description: "Add a comment to a work item linked to this session." },
   { name: "work_get", kinds: ALL, write: false, args: WorkGetToolArgs,
     description: "Read a work item of this project, with its dependencies and state changes." },
+  { name: "work_list", kinds: LEAD, write: false, args: WorkListToolArgs,
+    description: "List the work items of this project, newest change first, without the brief (read one with work_get). Filter by state, e.g. ready." },
   { name: "memory_add", kinds: ALL, write: true, args: MemoryAddToolArgs,
     description: "Add an entry to the project memory. Never write secrets." },
   { name: "memory_list", kinds: ALL, write: false, args: MemoryListToolArgs,

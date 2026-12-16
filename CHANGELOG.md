@@ -4,6 +4,8 @@ Orchestra releases on a tag `v<version>`, the version in the root `package.json`
 
 ## Unreleased
 
+- Agent tools: a lead can list the board of its project with the new read tool `work_list` (lead sessions only). Arguments, all optional: `state` (one state or a list, e.g. `ready`), `query` (text in the title), `limit` (default 50, at most 200) and `cursor` (`next` of the page before). It lists the items of the session's own project (from the capability, never from the arguments) with the same store read and project rights as `GET /v1/projects/{id}/work` (a viewer reads it), newest change first: id, title, state, priority, assignee (the session that holds the claim), `updatedAt` and the pull request count, without the brief (`work_get` has it). The lead role prompt is v6 (names `work_list`). Additive.
+
 ## 5.16.0
 
 - Web: the Inbox is a tool page of two full-height panes, as a mail client: the list (400 px) sits next to the sidebar with its own scroll, and the preview fills the rest, its content left-aligned in a reading column (docs/architecture.md, Layout). Updates and All show one entry per subject (a work item, or the lead thread of a child): the newest event with a count of the earlier ones, and in the preview the subject's history, newest first, with its pull requests once. Done and Snooze apply to the whole subject; a newer event brings it back. Needs you cards stay one per card; in All a card shows together with its subject's updates. The selected row has a background and a left accent (keyboard focus keeps the shared focus ring), and the preview header names the kind and title of the subject, with the project as meta. Keys and actions are unchanged. No API change.

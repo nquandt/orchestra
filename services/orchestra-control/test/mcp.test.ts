@@ -40,9 +40,12 @@ describe("agent tools over the Sand relay", () => {
 
       const leadTools = (await e.mcp(session, { jsonrpc: "2.0", id: 6, method: "tools/list" })).body.result.tools;
       expect(leadTools.map((tool: { name: string }) => tool.name)).toEqual([
-        "work_create", "work_update", "work_comment", "work_get", "memory_add", "memory_list", "lead_delegate", "lead_steer", "lead_delegation_get", "thread_rename",
+        "work_create", "work_update", "work_comment", "work_get", "work_list", "memory_add", "memory_list", "lead_delegate", "lead_steer", "lead_delegation_get", "thread_rename",
         "canvas_propose",
       ]);
+      const list = leadTools.find((tool: { name: string }) => tool.name === "work_list");
+      expect(list.inputSchema).toMatchObject({ type: "object", additionalProperties: false });
+      expect(list.inputSchema.required).toBeUndefined();
       const create = leadTools.find((tool: { name: string }) => tool.name === "work_create");
       expect(create.inputSchema).toMatchObject({ type: "object", additionalProperties: false });
       expect(create.inputSchema.required).toEqual(["clientId", "title"]);
@@ -186,6 +189,63 @@ describe("agent tools over the Sand relay", () => {
     }
   });
 
+  test("work_list reads the board of the session's own project", async () => {
+    const e = await environment();
+    try {
+      const { thread, session } = await e.createThread("mcp-thread-list");
+      // Another project of the same person: never listed, and the arguments cannot name a project.
+      const { project: other } = await e.store.createProject(e.owner, { name: "Other", clientProjectId: "other-project" });
+      await e.work.create(e.owner, other.id, { title: "Other ready", description: "", priority: 0, clientItemId: "other-0001", dependencies: [] });
+      e.advance(1000);
+      const ready = await e.readyItem("list-ready-0001");
+      e.advance(1000);
+      const proposed = await e.work.create(e.owner, e.project.id, { title: "Proposed idea", description: "A long brief.", priority: 0, clientItemId: "list-proposed-0001", dependencies: [] });
+      e.advance(1000);
+      const newest = await e.readyItem("list-ready-0002");
+
+      const all = ok(await e.tool(session, "work_list", {}));
+      expect(all.items.map((item: { id: string }) => item.id)).toEqual([newest.id, proposed.id, ready.id, thread.workItemId]);
+      expect(all.next).toBeNull();
+      expect(all.items[0]).toEqual({
+        id: newest.id, title: newest.title, state: "ready", priority: 0, assignee: null, updatedAt: newest.updatedAt, pullRequests: 0,
+      });
+      expect(all.items.find((item: { id: string }) => item.id === thread.workItemId)).toMatchObject({ state: "in_work", assignee: session.sessionId });
+      expect(JSON.stringify(all)).not.toContain("A long brief.");
+      expect(toolError(await e.tool(session, "work_list", { projectId: other.id }))).toBe("invalid_input");
+
+      // The state filter: one state or a list; the title query.
+      expect(ok(await e.tool(session, "work_list", { state: "ready" })).items.map((item: { id: string }) => item.id)).toEqual([newest.id, ready.id]);
+      expect(ok(await e.tool(session, "work_list", { state: ["proposed", "in_work"] })).items.map((item: { id: string }) => item.id))
+        .toEqual([proposed.id, thread.workItemId]);
+      expect(ok(await e.tool(session, "work_list", { state: "done" })).items).toEqual([]);
+      expect(toolError(await e.tool(session, "work_list", { state: "doing" }))).toBe("invalid_input");
+      expect(ok(await e.tool(session, "work_list", { query: "IDEA" })).items.map((item: { id: string }) => item.id)).toEqual([proposed.id]);
+
+      // The limit (default 50, at most 200) and the cursor.
+      const first = ok(await e.tool(session, "work_list", { limit: 3 }));
+      expect(first.items.map((item: { id: string }) => item.id)).toEqual([newest.id, proposed.id, ready.id]);
+      const second = ok(await e.tool(session, "work_list", { limit: 3, cursor: first.next }));
+      expect(second).toEqual({ items: [expect.objectContaining({ id: thread.workItemId })], next: null });
+      expect(toolError(await e.tool(session, "work_list", { cursor: "not a cursor" }))).toBe("invalid_input");
+      expect(toolError(await e.tool(session, "work_list", { limit: 0 }))).toBe("invalid_input");
+      expect(toolError(await e.tool(session, "work_list", { limit: 201 }))).toBe("invalid_input");
+      for (let n = 0; n < 60; n++) await e.work.create(e.owner, e.project.id, { title: `Bulk ${n}`, description: "", priority: 0, clientItemId: `list-bulk-${n}`, dependencies: [] });
+      const page = ok(await e.tool(session, "work_list", {}));
+      expect(page.items).toHaveLength(50);
+      expect(page.next).not.toBeNull();
+      expect(ok(await e.tool(session, "work_list", { limit: 200 })).items).toHaveLength(64);
+
+      // A viewer still reads the board (as GET /v1/projects/{id}/work), but cannot change work; a person who left gets not_found.
+      await e.db.run("UPDATE project_members SET role = 'viewer' WHERE project_id = ? AND user_id = ?", e.project.id, "alice");
+      expect(ok(await e.tool(session, "work_list", { state: "ready" })).items).toHaveLength(2);
+      expect(toolError(await e.tool(session, "work_create", { clientId: "list-create-0001", title: "No" }))).toBe("forbidden");
+      await e.db.run("DELETE FROM project_members WHERE project_id = ? AND user_id = ?", e.project.id, "alice");
+      expect(toolError(await e.tool(session, "work_list", {}))).toBe("not_found");
+    } finally {
+      await e.close();
+    }
+  });
+
   test("child and dispatch tools; a child cannot use lead tools", async () => {
     const e = await environment();
     try {
@@ -196,6 +256,7 @@ describe("agent tools over the Sand relay", () => {
       expect(toolError(await e.tool(child, "lead_delegate", { clientId: "delegate-0004", title: "Grandchild", prompt: "No." }))).toBe("forbidden");
       expect(toolError(await e.tool(child, "thread_rename", { clientId: "rename-0002", title: "No" }))).toBe("forbidden");
       expect(toolError(await e.tool(child, "lead_steer", { clientId: "steer-0002", delegationId: delegation.id, text: "No" }))).toBe("forbidden");
+      expect(toolError(await e.tool(child, "work_list", {}))).toBe("forbidden");
       ok(await e.tool(child, "work_comment", { clientId: "comment-0004", itemId: delegation.workItemId, text: "Child at work." }));
       const claimed = ok(await e.tool(child, "work_create", { clientId: "create-0003", title: "Split-off", status: "in_work" }));
       expect(claimed.item).toMatchObject({ state: "in_work", claimHolder: child.sessionId });
