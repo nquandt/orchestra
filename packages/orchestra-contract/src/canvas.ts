@@ -261,3 +261,24 @@ export type CanvasState = z.infer<typeof CanvasState>;
 /** `POST .../canvases/{cid}/publish`: a new template, or the next version of the template `templateId`. */
 export const CanvasPublishBody = z.strictObject({ templateId: z.string().min(1).max(128).optional() });
 export type CanvasPublishBody = z.infer<typeof CanvasPublishBody>;
+
+// ---------------------------------------------------------------- the bridge of a canvas frame (apps/orchestra-web/src/canvas)
+
+const PAGES = ["overview", "threads", "work", "settings", "inbox", "new-thread"] as const;
+/** A page of Orchestra that a canvas may open (`navigate`), always in the project of the page. */
+export const CanvasNavigateTarget = z.union([
+  z.enum(PAGES),
+  z.strictObject({ workItem: z.string().min(1).max(200) }),
+  z.strictObject({ thread: z.string().min(1).max(200) }),
+  z.strictObject({ page: z.enum(PAGES) }),
+]);
+export type CanvasNavigateTarget = z.infer<typeof CanvasNavigateTarget>;
+/** `askLead(prompt, { panel })`: the host asks the person, then opens a thread with the prompt. */
+export const CanvasAskLeadArgs = z.tuple([z.string().trim().min(1).max(4000), z.strictObject({ panel: z.boolean().optional() }).optional()]);
+/** `createWorkItem(fields)`: the host opens the new work item dialog with the fields; the person clicks Create. */
+export const CanvasCreateWorkItemArgs = z.tuple([z.strictObject({ title: z.string().max(200).optional(), description: z.string().max(8000).optional() })]);
+/** `state.save(key, value)`. */
+export const CanvasSaveStateArgs = z.tuple([CanvasStateKey, z.json()]).refine(
+  ([, value]) => utf8Bytes(JSON.stringify(value) ?? "null") <= CANVAS_STATE_VALUE_BYTES,
+  `a state value is at most ${CANVAS_STATE_VALUE_BYTES} bytes of JSON`,
+);
