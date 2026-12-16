@@ -1,7 +1,7 @@
 // The Inbox list: the Needs you cards and the Updates as one kind of entry, the tabs, the order and the keys.
-import type { InboxUpdate, NeedsYouCard, SessionPullRequest } from "@orchestra/orchestra-contract";
+import type { InboxNotifyKind, InboxUpdate, NeedsYouCard, SessionPullRequest } from "@orchestra/orchestra-contract";
 import type { Tone } from "@orchestra/ui-session/components/ui/badge.tsx";
-import { needsYouCardKey, needsYouItemIsTerminal, needsYouItemKey } from "./needs-you-model.ts";
+import { cardNotified, failedRunUpdates, needsYouCardKey, needsYouItemIsTerminal, needsYouItemKey } from "./needs-you-model.ts";
 import { heldReasonText, requestKindText } from "./requests.tsx";
 import type { Route } from "./route.ts";
 
@@ -124,15 +124,21 @@ export interface InboxInput {
   itemStates: ReadonlyMap<string, ItemStatus>;
   /** The dismissed and the snoozed keys at this time (`hiddenNeedsYouKeys`). */
   hidden: ReadonlySet<string>;
+  /**
+   * The person's notify kinds (`inboxNotify`): Needs you leaves out the questions, approvals or reviews that are not in
+   * it, and with `failed-runs` it also has the failed runs and children of Updates. No value: every card, no update.
+   */
+  notify?: readonly InboxNotifyKind[];
 }
 
 /**
  * The entries of the Inbox, newest first, in two groups. A card shows when it is not hidden and its item is open (an
  * item that is not found shows; one still being checked does not, yet). An update shows when it is not hidden.
  */
-export function inboxEntries({ cards, updates, itemStates, hidden }: InboxInput): { needs: InboxEntry[]; updates: InboxEntry[] } {
+export function inboxEntries({ cards, updates, itemStates, hidden, notify }: InboxInput): { needs: InboxEntry[]; updates: InboxEntry[] } {
   const needs = cards.filter((card) => {
     if (hidden.has(needsYouCardKey(card))) return false;
+    if (notify && !cardNotified(card, notify)) return false;
     const state = itemStates.get(needsYouItemKey(card));
     return state !== undefined && state !== "checking" && !needsYouItemIsTerminal(state as never);
   }).map(needsYouEntry);
@@ -143,7 +149,8 @@ export function inboxEntries({ cards, updates, itemStates, hidden }: InboxInput)
     seen.add(key);
     return true;
   }).map(updateEntry);
-  return { needs: newestFirst(needs), updates: newestFirst(updateEntries) };
+  const failed = notify ? failedRunUpdates(updates, notify, hidden).map(updateEntry) : [];
+  return { needs: newestFirst([...needs, ...failed]), updates: newestFirst(updateEntries) };
 }
 
 function newestFirst(entries: InboxEntry[]): InboxEntry[] {
@@ -152,7 +159,11 @@ function newestFirst(entries: InboxEntry[]): InboxEntry[] {
 
 /** The entries of a tab. All: Needs you first, then the updates. */
 export function entriesOfTab(groups: { needs: InboxEntry[]; updates: InboxEntry[] }, tab: InboxTab): InboxEntry[] {
-  return tab === "needs" ? groups.needs : tab === "updates" ? groups.updates : [...groups.needs, ...groups.updates];
+  if (tab === "needs") return groups.needs;
+  if (tab === "updates") return groups.updates;
+  // A failed run can be in both groups (`failed-runs`): All shows it once, in Needs you.
+  const inNeeds = new Set(groups.needs.map((entry) => entry.key));
+  return [...groups.needs, ...groups.updates.filter((entry) => !inNeeds.has(entry.key))];
 }
 
 /** The selected key: the current one when it is still in the list, else the first entry (or null). */

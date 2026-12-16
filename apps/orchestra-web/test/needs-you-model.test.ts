@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import type { NeedsYouCard } from "@orchestra/orchestra-contract";
-import { countNeedsYouCards, hiddenNeedsYouKeys, needsYouCardKey, needsYouItemIsTerminal, needsYouItemKey, nextSnoozeEnd, orderNeedsYouCards, parseDismissedNeedsYou, parseSnoozedNeedsYou, serializeSnoozedNeedsYou } from "../src/needs-you-model.ts";
+import { cardNotifyKind, countNeedsYouCards, failedRunUpdates, hiddenNeedsYouKeys, needsYouCardKey, needsYouItemIsTerminal, needsYouItemKey, nextSnoozeEnd, orderNeedsYouCards, parseDismissedNeedsYou, parseSnoozedNeedsYou, serializeSnoozedNeedsYou } from "../src/needs-you-model.ts";
 
 function timedOut(itemId: string, since: string): NeedsYouCard {
   return { kind: "timed_out", projectId: "project-1", itemId, title: itemId, reason: "pickup", since, submission: null };
@@ -55,4 +55,28 @@ test("the hidden keys are the dismissed ones and the ones snoozed until later; t
   const marks = new Map([[needsYouCardKey(snoozedCard), 200]]);
   expect(countNeedsYouCards([open, snoozedCard], states, hiddenNeedsYouKeys(new Set(), marks, 100))).toBe(1);
   expect(countNeedsYouCards([open, snoozedCard], states, hiddenNeedsYouKeys(new Set(), marks, 250))).toBe(2);
+});
+
+test("the notify kinds of cards: questions, approvals and reviews; other cards always count", () => {
+  const question: NeedsYouCard = { kind: "lead_question", projectId: "p", itemId: "q", title: "Q", threadId: "t", delegationId: null, sessionId: "s", requestKind: "question", since: "2026-01-01T00:00:00.000Z" };
+  const approval: NeedsYouCard = { ...question, itemId: "a", requestKind: "permission" };
+  const plan: NeedsYouCard = { ...question, itemId: "pl", requestKind: "plan" };
+  const review: NeedsYouCard = { ...timedOut("r", "2026-01-01T00:00:00.000Z"), reason: "review" } as NeedsYouCard;
+  const pickup = timedOut("pickup", "2026-01-01T00:00:00.000Z");
+  expect([question, approval, plan, review, pickup].map(cardNotifyKind)).toEqual(["questions", "approvals", "approvals", "reviews", null]);
+  const cards = [question, approval, review, pickup];
+  expect(countNeedsYouCards(cards, new Map(), new Set(), ["questions", "approvals", "reviews"])).toBe(4);
+  expect(countNeedsYouCards(cards, new Map(), new Set(), ["questions"])).toBe(2);
+  expect(countNeedsYouCards(cards, new Map(), new Set(), [])).toBe(1);
+  expect(countNeedsYouCards(cards, new Map(), new Set())).toBe(4);
+});
+
+test("failed runs need the person only with failed-runs, and not when dismissed", () => {
+  const updates = [
+    { id: "a", kind: "run_failed" }, { id: "b", kind: "child_failed" }, { id: "c", kind: "run_done" }, { id: "a", kind: "run_failed" },
+  ];
+  expect(failedRunUpdates(updates, ["questions"], new Set())).toEqual([]);
+  expect(failedRunUpdates(updates, ["failed-runs"], new Set()).map((update) => update.id)).toEqual(["a", "b"]);
+  expect(failedRunUpdates(updates, ["failed-runs"], new Set(["update:b"])).map((update) => update.id)).toEqual(["a"]);
+  expect(failedRunUpdates(null, ["failed-runs"], new Set())).toEqual([]);
 });

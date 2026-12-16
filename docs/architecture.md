@@ -132,7 +132,10 @@ the defaults). The keys and their built-in values are in `@orchestra/orchestra-c
 order: the project value, the person's default, the built-in value (`resolvePreferences`). The web app reads them with
 `usePreferences(api, projectId)` (`apps/orchestra-web/src/use-preferences.ts`) and keeps a copy in its persisted cache.
 The Work page follows the mode and `workView`, `groupBy`, `density`, `showCancelled` and `showOlderDone`; the board
-options that earlier versions kept in the browser move to the person's defaults once.
+options that earlier versions kept in the browser move to the person's defaults once. The thread page follows the project's
+`threadDetail` (its header switch saves the project value; the transcript rows come from `transcriptRows` in
+`@orchestra/ui-session`, `src/lib/detail.ts`), the thread lists follow `density`, `#/` follows `startPage` (Overview:
+the Overview of the last used project), and the Inbox badge and Needs you follow `inboxNotify`.
 
 Upgrade note: startup adds `projects.tracking_mode` with the default `workflow`, so existing projects keep their states
 and board, and creates `person_preferences`. No manual data migration is needed. The same migration runs on the file

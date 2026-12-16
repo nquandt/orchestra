@@ -127,3 +127,15 @@ test("own words are for a question, or a choice that allows another answer, with
   expect(acceptsOwnWords({ kind: "question", questions: [{}, {}] })).toBe(false);
   expect(acceptsOwnWords(undefined)).toBe(false);
 });
+
+test("Needs you follows the notify kinds: failed runs join it with failed-runs, and All shows them once", () => {
+  const states = new Map([[needsYouItemKey(question), "ready"], [needsYouItemKey(approval), "ready"], [needsYouItemKey(review), "in_review"], [needsYouItemKey(held), "in_work"]]);
+  const updates = [update("f", "run_failed", "2026-12-15T12:00:00.000Z"), update("d", "work_done", "2026-12-15T07:00:00.000Z")];
+  const plain = inboxEntries({ cards: [question, approval, review, held], updates, itemStates: states, hidden: new Set(), notify: ["questions"] });
+  expect(plain.needs.map((entry) => entry.key)).toEqual([needsYouCardKey(question), needsYouCardKey(held)]);
+  const withFailed = inboxEntries({ cards: [question], updates, itemStates: states, hidden: new Set(), notify: ["questions", "failed-runs"] });
+  expect(withFailed.needs.map((entry) => entry.key)).toEqual([updateEntryKey({ id: "f" }), needsYouCardKey(question)]);
+  const all = entriesOfTab(withFailed, "all").map((entry) => entry.key);
+  expect(all.filter((key) => key === updateEntryKey({ id: "f" }))).toHaveLength(1);
+  expect(entriesOfTab(withFailed, "updates")).toHaveLength(2);
+});

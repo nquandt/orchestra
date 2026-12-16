@@ -6,12 +6,13 @@ import { ChevronDown, ChevronRight, Command, FolderKanban, Inbox, LogOut, Messag
 import { OrchestraMark } from "@orchestra/ui-session/components/brand.tsx";
 import { setTheme, useTheme, type ThemeChoice } from "@orchestra/ui-session/lib/theme.ts";
 import { RAIL_DOT, RAIL_MARK } from "./rail.ts";
-import { countNeedsYouCards } from "./needs-you-model.ts";
+import { countNeedsYouCards, failedRunUpdates } from "./needs-you-model.ts";
+import { usePreferences } from "./use-preferences.ts";
 import { useInboxMarks } from "./inbox-marks.ts";
 import { projectTabForRoute, routeInProject } from "./navigation.ts";
 import { projectTabsFor } from "./project-tabs.tsx";
 import type { OrchestraApi } from "./api.ts";
-import { needsYouQuery, useNeedsYouItemStates } from "./queries.ts";
+import { needsYouQuery, updatesQuery, useNeedsYouItemStates } from "./queries.ts";
 import { routeHash, type Route } from "./route.ts";
 
 const THEMES: readonly { value: ThemeChoice; label: string; Icon: typeof Monitor }[] = [
@@ -20,14 +21,20 @@ const THEMES: readonly { value: ThemeChoice; label: string; Icon: typeof Monitor
   { value: "dark", label: "Dark", Icon: Moon },
 ];
 
-/** The count of the Inbox badge: the cards that are not dismissed or snoozed and whose item is not done (the same cache as the page). */
+/**
+ * The count of the Inbox badge: the cards that are not dismissed or snoozed, whose item is not done and whose kind the
+ * person's `inboxNotify` has; with `failed-runs` also the failed runs and children (the same caches as the page).
+ */
 export function useNeedsYouCount(api: OrchestraApi, personId: string): number {
   const cards = useQuery(needsYouQuery(api)).data;
   const states = useNeedsYouItemStates(api, cards);
+  const notify = usePreferences(api).preferences.inboxNotify;
+  const updates = useQuery({ ...updatesQuery(api), enabled: notify.includes("failed-runs") }).data;
   // The Inbox's Done and Snooze marks (the same store as the page): the count changes at once.
   const { hidden } = useInboxMarks(personId);
-  if (!cards) return 0;
-  return countNeedsYouCards(cards, states, hidden);
+  const failed = failedRunUpdates(updates, notify, hidden).length;
+  if (!cards) return failed;
+  return countNeedsYouCards(cards, states, hidden, notify) + failed;
 }
 
 /**

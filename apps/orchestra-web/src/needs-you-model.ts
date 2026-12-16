@@ -1,4 +1,4 @@
-import type { NeedsYouCard, WorkItem } from "@orchestra/orchestra-contract";
+import type { InboxNotifyKind, InboxUpdate, NeedsYouCard, WorkItem } from "@orchestra/orchestra-contract";
 
 export function needsYouCardKey(card: NeedsYouCard): string {
   return card.kind === "lead_question"
@@ -37,11 +37,52 @@ export function parseDismissedNeedsYou(saved: string | null): Set<string> {
  * The count of the Inbox badge: the cards that are not dismissed and whose item is not done or cancelled. `states`: the
  * state of each card's item by `needsYouItemKey`; an item still being checked or not found counts.
  */
-export function countNeedsYouCards(cards: readonly NeedsYouCard[], states: ReadonlyMap<string, string>, dismissed: ReadonlySet<string>): number {
+export function countNeedsYouCards(cards: readonly NeedsYouCard[], states: ReadonlyMap<string, string>, dismissed: ReadonlySet<string>, notify?: readonly InboxNotifyKind[]): number {
   return cards.filter((card) => {
     const state = states.get(needsYouItemKey(card));
-    return !dismissed.has(needsYouCardKey(card)) && !needsYouItemIsTerminal(state as WorkItem["state"] | undefined);
+    return !dismissed.has(needsYouCardKey(card)) && !needsYouItemIsTerminal(state as WorkItem["state"] | undefined)
+      && (notify === undefined || cardNotified(card, notify));
   }).length;
+}
+
+/**
+ * The Inbox notify kind of a card (the `inboxNotify` preference): a question or an approval of an agent, or a review
+ * that waits. Null: a card that always needs the person (a held run, a Sand grant, an item that did not start, the
+ * return limit); the preference does not hide it.
+ */
+export function cardNotifyKind(card: NeedsYouCard): InboxNotifyKind | null {
+  switch (card.kind) {
+    case "lead_question":
+    case "dispatch_question":
+      return card.requestKind === "permission" || card.requestKind === "plan" ? "approvals" : "questions";
+    case "timed_out":
+      return card.reason === "review" ? "reviews" : null;
+    default:
+      return null;
+  }
+}
+
+/** Whether a card counts and shows in Needs you with the person's notify kinds. */
+export function cardNotified(card: NeedsYouCard, notify: readonly InboxNotifyKind[]): boolean {
+  const kind = cardNotifyKind(card);
+  return kind === null || notify.includes(kind);
+}
+
+/** A failed run or child: with the notify kind `failed-runs` it shows in Needs you and counts in the badge. */
+export function isFailedRunUpdate(update: Pick<InboxUpdate, "kind">): boolean {
+  return update.kind === "run_failed" || update.kind === "child_failed";
+}
+
+/** The failed run updates that need the person: only with `failed-runs`, and not dismissed or snoozed (`hidden`, by entry key). */
+export function failedRunUpdates<T extends Pick<InboxUpdate, "id" | "kind">>(updates: readonly T[] | null | undefined, notify: readonly InboxNotifyKind[], hidden: ReadonlySet<string>): T[] {
+  if (!notify.includes("failed-runs")) return [];
+  const seen = new Set<string>();
+  return (updates ?? []).filter((update) => {
+    const key = `update:${update.id}`;
+    if (!isFailedRunUpdate(update) || hidden.has(key) || seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
 }
 
 /** The local storage key prefix of the person's snoozed Inbox entries (the key ends with the person's ID). */

@@ -15,6 +15,7 @@ import type { CurrentWorkItemChange } from "./item-page.tsx";
 import { DelayedPending, Problem } from "./pending.tsx";
 import { ProjectThreadList, type ThreadListContext } from "./thread-list.tsx";
 import { projectQuery, projectsQuery, useCreateProject } from "./queries.ts";
+import { usePreferences } from "./use-preferences.ts";
 
 // The large parts load as their own chunks, on the first open (or a hover of their link).
 const WorkBoard = lazy(() => import("./work-board.tsx").then((module) => ({ default: module.WorkBoard })));
@@ -103,6 +104,7 @@ export function ProjectPage({ api, id, tab = DEFAULT_PROJECT_TAB, item = null, p
   onFocusedWorkItemChange: CurrentWorkItemChange;
 }) {
   const project = useQuery(projectQuery(api, id));
+  const density = usePreferences(api, id).preferences.density;
   const back = <a href="#/projects" aria-label="Back to projects" className="flex size-10 items-center justify-center rounded-md hover:bg-accent"><ArrowLeft className="size-5" /></a>;
 
   const p = project.data;
@@ -119,7 +121,7 @@ export function ProjectPage({ api, id, tab = DEFAULT_PROJECT_TAB, item = null, p
   const content = {
     overview: <Suspense fallback={<DelayedPending label="Loading the overview…" />}><ProjectOverview api={api} project={p} /></Suspense>,
     threads: <LeadProjectPage api={api} project={p} focusComposerRequest={focusComposerRequest} onComposerFocusHandled={onComposerFocusHandled}
-      threadList={threads && <ProjectThreadList projectId={p.id} context={threads} />} />,
+      threadList={threads && <ProjectThreadList projectId={p.id} context={threads} density={density} />} />,
     work: <Suspense fallback={<DelayedPending label="Loading the board…" />}><WorkBoard key={personId} api={api} project={p} personId={personId} flyoutItemId={item}
       onNewWorkItem={onNewWorkItem && ((status) => onNewWorkItem(p.id, status))} onFocusedWorkItemChange={onFocusedWorkItemChange} /></Suspense>,
     settings: <Suspense fallback={<DelayedPending label="Loading settings…" />}><ProjectSettings api={api} project={p} /></Suspense>,

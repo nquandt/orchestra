@@ -1,11 +1,17 @@
 import { expect, test } from "bun:test";
-import type { LeadDelegation, LeadThread, LeadTranscript, LeadTranscriptItem } from "@orchestra/orchestra-contract";
+import { leadRolePrompt, type LeadDelegation, type LeadThread, type LeadTranscript, type LeadTranscriptItem } from "@orchestra/orchestra-contract";
 import {
   chatHeaderState,
   chatPreviewText,
   chatRowKey,
   delegationStepState,
   ESCAPE_STOP_WINDOW_MS,
+  isLeadTaskTool,
+  leadVisibleUserText,
+  readOnlyRows,
+  sandboxStateText,
+  taskDelegation,
+  threadPullRequests,
   lastChatMessage,
   leadCanStop,
   loadLastChatMessage,
@@ -126,4 +132,69 @@ test("a rename keeps a trimmed, changed title of at most 200 characters", () => 
   expect(renamedTitle("Plan", "x".repeat(250))).toBe("x".repeat(200));
   const emoji = `${"x".repeat(199)}\u{1F600}`;
   expect(renamedTitle("Plan", emoji)).toBe("x".repeat(199));
+});
+
+const rolePrompt = leadRolePrompt({ projectName: "Web", repos: [], tools: true });
+
+test("the lead's role prompt never shows: only the person's goal after it", () => {
+  expect(leadVisibleUserText(`${rolePrompt}\n\nCurrent thread: t1\n\nInitial request:\nShip the release.`)).toBe("Ship the release.");
+  expect(leadVisibleUserText(rolePrompt)).toBeNull();
+  expect(leadVisibleUserText(`${rolePrompt}\n\nInitial request:\n  `)).toBeNull();
+  expect(leadVisibleUserText("Please also check the tests.")).toBe("Please also check the tests.");
+  // A person's message that only quotes "Initial request:" stays as it is.
+  expect(leadVisibleUserText("Initial request:\nhello")).toBe("Initial request:\nhello");
+});
+
+test("a lead_delegate call is a task, with or without a server prefix", () => {
+  expect(isLeadTaskTool("lead_delegate")).toBe(true);
+  expect(isLeadTaskTool("mcp__orchestra__lead_delegate")).toBe(true);
+  expect(isLeadTaskTool("orchestra_lead_delegate")).toBe(true);
+  expect(isLeadTaskTool("lead_delegates")).toBe(false);
+  expect(isLeadTaskTool("bad_lead_delegate_x")).toBe(false);
+  expect(isLeadTaskTool("read")).toBe(false);
+});
+
+test("a task call finds its child by the ID in the output, else by its title, oldest first", () => {
+  const first = child("done", { id: "d1", title: "Fix CI", createdAt: "2026-01-01T00:00:00.000Z" });
+  const second = child("running", { id: "d2", title: "Fix CI", createdAt: "2026-01-02T00:00:00.000Z" });
+  const children = [second, first];
+  expect(taskDelegation({ type: "other", input: { title: "Fix CI" }, output: { id: "d2", title: "Fix CI" } }, children)).toBe(second);
+  expect(taskDelegation({ type: "other", input: { title: "Fix CI" }, output: '{"delegation":{"id":"d2"}}' }, children)).toBe(second);
+  expect(taskDelegation({ type: "other", input: { title: " Fix CI " } }, children)).toBe(first);
+  expect(taskDelegation({ type: "other", input: { title: "Other" } }, children)).toBeNull();
+  expect(taskDelegation({ type: "other" }, children)).toBeNull();
+  expect(taskDelegation({ type: "shell" }, children)).toBeNull();
+});
+
+test("the pull requests of a thread: each once, in the order of its children", () => {
+  const pr = (number: number) => ({ url: `https://github.com/acme/app/pull/${number}`, repository: "acme/app", number, head: null, base: null, draft: false });
+  const value = thread({ children: [child("done", { id: "a", pullRequests: [pr(1), pr(2)] }), child("running", { id: "b", pullRequests: [pr(2), pr(3)] })] });
+  expect(threadPullRequests(value).map((entry) => entry.number)).toEqual([1, 2, 3]);
+  expect(threadPullRequests(thread())).toEqual([]);
+});
+
+test("the sandbox line of the context column", () => {
+  expect(sandboxStateText(thread({ state: "archived" }), null)).toBe("Stopped: the thread is archived.");
+  expect(sandboxStateText(thread({ state: "starting" }), null)).toBe("Starting.");
+  expect(sandboxStateText(thread(), null)).toBe("No sandbox yet.");
+  expect(sandboxStateText(thread({ sandboxName: "box" }), null)).toBe("Not known: open the thread with your Sand sign-in.");
+  expect(sandboxStateText(thread(), { status: "running", sandboxId: "x" })).toBe("Running: the lead works.");
+  expect(sandboxStateText(thread(), { status: "idle", sandboxId: "x" })).toBe("Ready: the lead waits for you.");
+  expect(sandboxStateText(thread(), { status: "idle" })).toBe("Saved, no compute: the next message starts it again.");
+});
+
+test("a read-only transcript hides the role prompt and folds tool runs in compact", () => {
+  const items: LeadTranscriptItem[] = [
+    { seq: 1, id: "u1", kind: "user", text: `${rolePrompt}\n\nInitial request:\nShip it.` },
+    { seq: 2, id: "t1", kind: "tool", toolName: "read", summary: "a.ts" },
+    { seq: 3, id: "t2", kind: "tool", toolName: "edit", summary: "a.ts" },
+    { seq: 4, id: "a1", kind: "assistant", text: "Done." },
+    { seq: 5, id: "u2", kind: "user", text: rolePrompt },
+  ];
+  const detailed = readOnlyRows(items, "detailed");
+  expect(detailed.map((row) => row.type === "item" ? row.item.id : row.key)).toEqual(["u1", "t1", "t2", "a1"]);
+  expect(detailed[0]).toEqual({ type: "item", item: { seq: 1, id: "u1", kind: "user", text: "Ship it." } });
+  const compact = readOnlyRows(items, "compact");
+  expect(compact.map((row) => row.type === "item" ? row.item.id : row.key)).toEqual(["u1", "steps:t1", "a1"]);
+  expect(compact[1]).toMatchObject({ type: "steps", items: [{ id: "t1" }, { id: "t2" }] });
 });
