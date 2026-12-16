@@ -1,0 +1,504 @@
+{
+ "v": 3,
+ "createdOnFiles": {
+  "v": 1,
+  "at": "2026-12-16T04:05:22Z"
+ },
+ "title": "Orchestra screens v4",
+ "launch": {
+  "view": "canvas"
+ },
+ "pages": [],
+ "boards": {
+  "System.dc.html": {
+   "x": 0,
+   "y": 0,
+   "w": 2400,
+   "h": 6002,
+   "title": "System: components and states, dark and light"
+  },
+  "Palette.dc.html": {
+   "x": 2480,
+   "y": 0,
+   "w": 2240,
+   "h": 2167,
+   "title": "Palette and tokens (dark and light, contrast)"
+  },
+  "Decisions.dc.html": {
+   "x": 4800,
+   "y": 0,
+   "w": 1440,
+   "h": 2509,
+   "title": "Decisions: the owner's notes and what v4 does"
+  },
+  "Start-dark.dc.html": {
+   "x": 0,
+   "y": 6242,
+   "w": 1440,
+   "h": 900,
+   "title": "1 \u00b7 Start \u00b7 Dark"
+  },
+  "Start-light.dc.html": {
+   "x": 1520,
+   "y": 6242,
+   "w": 1440,
+   "h": 900,
+   "title": "1 \u00b7 Start \u00b7 Light"
+  },
+  "Inbox-dark.dc.html": {
+   "x": 0,
+   "y": 7262,
+   "w": 1440,
+   "h": 900,
+   "title": "2 \u00b7 Inbox \u00b7 Dark"
+  },
+  "Inbox-light.dc.html": {
+   "x": 1520,
+   "y": 7262,
+   "w": 1440,
+   "h": 900,
+   "title": "2 \u00b7 Inbox \u00b7 Light"
+  },
+  "MyThreads-dark.dc.html": {
+   "x": 0,
+   "y": 8282,
+   "w": 1920,
+   "h": 900,
+   "title": "3 \u00b7 My threads with the thread pane at 1920 \u00b7 Dark"
+  },
+  "MyThreads-light.dc.html": {
+   "x": 2000,
+   "y": 8282,
+   "w": 1920,
+   "h": 900,
+   "title": "3 \u00b7 My threads with the thread pane at 1920 \u00b7 Light"
+  },
+  "Thread-dark.dc.html": {
+   "x": 0,
+   "y": 9302,
+   "w": 1440,
+   "h": 900,
+   "title": "4 \u00b7 Thread \u00b7 Dark"
+  },
+  "Thread-light.dc.html": {
+   "x": 1520,
+   "y": 9302,
+   "w": 1440,
+   "h": 900,
+   "title": "4 \u00b7 Thread \u00b7 Light"
+  },
+  "Overview-dark.dc.html": {
+   "x": 0,
+   "y": 10322,
+   "w": 1440,
+   "h": 900,
+   "title": "5 \u00b7 Overview \u00b7 Dark"
+  },
+  "Overview-light.dc.html": {
+   "x": 1520,
+   "y": 10322,
+   "w": 1440,
+   "h": 900,
+   "title": "5 \u00b7 Overview \u00b7 Light"
+  },
+  "ProjectThreads-dark.dc.html": {
+   "x": 0,
+   "y": 11342,
+   "w": 1440,
+   "h": 900,
+   "title": "6 \u00b7 Project Threads \u00b7 Dark"
+  },
+  "ProjectThreads-light.dc.html": {
+   "x": 1520,
+   "y": 11342,
+   "w": 1440,
+   "h": 900,
+   "title": "6 \u00b7 Project Threads \u00b7 Light"
+  },
+  "Work-dark.dc.html": {
+   "x": 0,
+   "y": 12362,
+   "w": 1440,
+   "h": 900,
+   "title": "7 \u00b7 Work board with the flyout \u00b7 Dark"
+  },
+  "Work-light.dc.html": {
+   "x": 1520,
+   "y": 12362,
+   "w": 1440,
+   "h": 900,
+   "title": "7 \u00b7 Work board with the flyout \u00b7 Light"
+  },
+  "WorkItem-dark.dc.html": {
+   "x": 0,
+   "y": 13382,
+   "w": 1440,
+   "h": 900,
+   "title": "8 \u00b7 Work item page \u00b7 Dark"
+  },
+  "WorkItem-light.dc.html": {
+   "x": 1520,
+   "y": 13382,
+   "w": 1440,
+   "h": 900,
+   "title": "8 \u00b7 Work item page \u00b7 Light"
+  },
+  "ProjectSettings-dark.dc.html": {
+   "x": 0,
+   "y": 14402,
+   "w": 1440,
+   "h": 900,
+   "title": "9 \u00b7 Project Settings \u00b7 Dark"
+  },
+  "ProjectSettings-light.dc.html": {
+   "x": 1520,
+   "y": 14402,
+   "w": 1440,
+   "h": 900,
+   "title": "9 \u00b7 Project Settings \u00b7 Light"
+  },
+  "Preferences-dark.dc.html": {
+   "x": 0,
+   "y": 15422,
+   "w": 1440,
+   "h": 900,
+   "title": "10 \u00b7 My preferences \u00b7 Dark"
+  },
+  "Preferences-light.dc.html": {
+   "x": 1520,
+   "y": 15422,
+   "w": 1440,
+   "h": 900,
+   "title": "10 \u00b7 My preferences \u00b7 Light"
+  },
+  "Command-dark.dc.html": {
+   "x": 0,
+   "y": 16442,
+   "w": 1440,
+   "h": 900,
+   "title": "11 \u00b7 Command menu \u00b7 Dark"
+  },
+  "Command-light.dc.html": {
+   "x": 1520,
+   "y": 16442,
+   "w": 1440,
+   "h": 900,
+   "title": "11 \u00b7 Command menu \u00b7 Light"
+  },
+  "NewItem-dark.dc.html": {
+   "x": 0,
+   "y": 17462,
+   "w": 1440,
+   "h": 900,
+   "title": "12 \u00b7 New work item dialog \u00b7 Dark"
+  },
+  "NewItem-light.dc.html": {
+   "x": 1520,
+   "y": 17462,
+   "w": 1440,
+   "h": 900,
+   "title": "12 \u00b7 New work item dialog \u00b7 Light"
+  },
+  "Automations-dark.dc.html": {
+   "x": 0,
+   "y": 18482,
+   "w": 1440,
+   "h": 900,
+   "title": "Automations (proposal) \u00b7 Dark"
+  },
+  "Automations-light.dc.html": {
+   "x": 1520,
+   "y": 18482,
+   "w": 1440,
+   "h": 900,
+   "title": "Automations (proposal) \u00b7 Light"
+  },
+  "Ultrawide-dark.dc.html": {
+   "x": 0,
+   "y": 19502,
+   "w": 2560,
+   "h": 900,
+   "title": "Work with the item pane at 2560 \u00b7 Dark"
+  },
+  "Ultrawide-light.dc.html": {
+   "x": 2640,
+   "y": 19502,
+   "w": 2560,
+   "h": 900,
+   "title": "Work with the item pane at 2560 \u00b7 Light"
+  },
+  "CmdNavigate-dark.dc.html": {
+   "x": 0,
+   "y": 20722,
+   "w": 1440,
+   "h": 900,
+   "title": "A1 Command menu: navigate \u00b7 Dark"
+  },
+  "CmdNavigate-light.dc.html": {
+   "x": 1520,
+   "y": 20722,
+   "w": 1440,
+   "h": 900,
+   "title": "A1 Command menu: navigate \u00b7 Light"
+  },
+  "CmdAction-dark.dc.html": {
+   "x": 0,
+   "y": 21742,
+   "w": 1440,
+   "h": 900,
+   "title": "A2 Command menu: action preview \u00b7 Dark"
+  },
+  "CmdAction-light.dc.html": {
+   "x": 1520,
+   "y": 21742,
+   "w": 1440,
+   "h": 900,
+   "title": "A2 Command menu: action preview \u00b7 Light"
+  },
+  "CmdBulk-dark.dc.html": {
+   "x": 0,
+   "y": 22762,
+   "w": 1440,
+   "h": 900,
+   "title": "A3 Command menu: bulk action preview \u00b7 Dark"
+  },
+  "CmdBulk-light.dc.html": {
+   "x": 1520,
+   "y": 22762,
+   "w": 1440,
+   "h": 900,
+   "title": "A3 Command menu: bulk action preview \u00b7 Light"
+  },
+  "CmdAsk-dark.dc.html": {
+   "x": 0,
+   "y": 23782,
+   "w": 1440,
+   "h": 900,
+   "title": "A4 Command menu: not sure, so ask \u00b7 Dark"
+  },
+  "CmdAsk-light.dc.html": {
+   "x": 1520,
+   "y": 23782,
+   "w": 1440,
+   "h": 900,
+   "title": "A4 Command menu: not sure, so ask \u00b7 Light"
+  },
+  "Ask-dark.dc.html": {
+   "x": 0,
+   "y": 24802,
+   "w": 1440,
+   "h": 900,
+   "title": "B5 Ask panel over the Work board \u00b7 Dark"
+  },
+  "Ask-light.dc.html": {
+   "x": 1520,
+   "y": 24802,
+   "w": 1440,
+   "h": 900,
+   "title": "B5 Ask panel over the Work board \u00b7 Light"
+  },
+  "AskWide-dark.dc.html": {
+   "x": 0,
+   "y": 25822,
+   "w": 1920,
+   "h": 900,
+   "title": "B6 Ask panel as a column at 1920, Show on board applied \u00b7 Dark"
+  },
+  "AskWide-light.dc.html": {
+   "x": 2000,
+   "y": 25822,
+   "w": 1920,
+   "h": 900,
+   "title": "B6 Ask panel as a column at 1920, Show on board applied \u00b7 Light"
+  },
+  "AnswerItems.dc.html": {
+   "x": 0,
+   "y": 26842,
+   "w": 2400,
+   "h": 2662,
+   "title": "B7 Answer items: each item the lead can present, dark and light"
+  },
+  "AgentItem-dark.dc.html": {
+   "x": 0,
+   "y": 29824,
+   "w": 1440,
+   "h": 900,
+   "title": "C1 Work item: owner, assignees, reviewer, history \u00b7 Dark"
+  },
+  "AgentItem-light.dc.html": {
+   "x": 1520,
+   "y": 29824,
+   "w": 1440,
+   "h": 900,
+   "title": "C1 Work item: owner, assignees, reviewer, history \u00b7 Light"
+  },
+  "AgentBoard-dark.dc.html": {
+   "x": 0,
+   "y": 30844,
+   "w": 1440,
+   "h": 900,
+   "title": "C2 Board: people and agents \u00b7 Dark"
+  },
+  "AgentBoard-light.dc.html": {
+   "x": 1520,
+   "y": 30844,
+   "w": 1440,
+   "h": 900,
+   "title": "C2 Board: people and agents \u00b7 Light"
+  },
+  "AgentHover-dark.dc.html": {
+   "x": 0,
+   "y": 31864,
+   "w": 1440,
+   "h": 900,
+   "title": "C3 Agent hover card \u00b7 Dark"
+  },
+  "AgentHover-light.dc.html": {
+   "x": 1520,
+   "y": 31864,
+   "w": 1440,
+   "h": 900,
+   "title": "C3 Agent hover card \u00b7 Light"
+  },
+  "AgentTeam-dark.dc.html": {
+   "x": 0,
+   "y": 32884,
+   "w": 1440,
+   "h": 900,
+   "title": "C4 Team page \u00b7 Dark"
+  },
+  "AgentTeam-light.dc.html": {
+   "x": 1520,
+   "y": 32884,
+   "w": 1440,
+   "h": 900,
+   "title": "C4 Team page \u00b7 Light"
+  },
+  "AgentProfile-dark.dc.html": {
+   "x": 0,
+   "y": 33904,
+   "w": 1440,
+   "h": 900,
+   "title": "C5 Agent profile \u00b7 Dark"
+  },
+  "AgentProfile-light.dc.html": {
+   "x": 1520,
+   "y": 33904,
+   "w": 1440,
+   "h": 900,
+   "title": "C5 Agent profile \u00b7 Light"
+  },
+  "AgentInbox-dark.dc.html": {
+   "x": 0,
+   "y": 34924,
+   "w": 1440,
+   "h": 900,
+   "title": "C6 Inbox for a sponsor \u00b7 Dark"
+  },
+  "AgentInbox-light.dc.html": {
+   "x": 1520,
+   "y": 34924,
+   "w": 1440,
+   "h": 900,
+   "title": "C6 Inbox for a sponsor \u00b7 Light"
+  },
+  "AgentPicker-dark.dc.html": {
+   "x": 0,
+   "y": 35944,
+   "w": 1440,
+   "h": 900,
+   "title": "C7 Assignee picker \u00b7 Dark"
+  },
+  "AgentPicker-light.dc.html": {
+   "x": 1520,
+   "y": 35944,
+   "w": 1440,
+   "h": 900,
+   "title": "C7 Assignee picker \u00b7 Light"
+  }
+ },
+ "order": [
+  "System.dc.html",
+  "Palette.dc.html",
+  "Decisions.dc.html",
+  "Start-dark.dc.html",
+  "Start-light.dc.html",
+  "Inbox-dark.dc.html",
+  "Inbox-light.dc.html",
+  "MyThreads-dark.dc.html",
+  "MyThreads-light.dc.html",
+  "Thread-dark.dc.html",
+  "Thread-light.dc.html",
+  "Overview-dark.dc.html",
+  "Overview-light.dc.html",
+  "ProjectThreads-dark.dc.html",
+  "ProjectThreads-light.dc.html",
+  "Work-dark.dc.html",
+  "Work-light.dc.html",
+  "WorkItem-dark.dc.html",
+  "WorkItem-light.dc.html",
+  "ProjectSettings-dark.dc.html",
+  "ProjectSettings-light.dc.html",
+  "Preferences-dark.dc.html",
+  "Preferences-light.dc.html",
+  "Command-dark.dc.html",
+  "Command-light.dc.html",
+  "NewItem-dark.dc.html",
+  "NewItem-light.dc.html",
+  "Automations-dark.dc.html",
+  "Automations-light.dc.html",
+  "Ultrawide-dark.dc.html",
+  "Ultrawide-light.dc.html",
+  "CmdNavigate-dark.dc.html",
+  "CmdNavigate-light.dc.html",
+  "CmdAction-dark.dc.html",
+  "CmdAction-light.dc.html",
+  "CmdBulk-dark.dc.html",
+  "CmdBulk-light.dc.html",
+  "CmdAsk-dark.dc.html",
+  "CmdAsk-light.dc.html",
+  "Ask-dark.dc.html",
+  "Ask-light.dc.html",
+  "AskWide-dark.dc.html",
+  "AskWide-light.dc.html",
+  "AnswerItems.dc.html",
+  "AgentItem-dark.dc.html",
+  "AgentItem-light.dc.html",
+  "AgentBoard-dark.dc.html",
+  "AgentBoard-light.dc.html",
+  "AgentHover-dark.dc.html",
+  "AgentHover-light.dc.html",
+  "AgentTeam-dark.dc.html",
+  "AgentTeam-light.dc.html",
+  "AgentProfile-dark.dc.html",
+  "AgentProfile-light.dc.html",
+  "AgentInbox-dark.dc.html",
+  "AgentInbox-light.dc.html",
+  "AgentPicker-dark.dc.html",
+  "AgentPicker-light.dc.html"
+ ],
+ "notes": {
+  "title": {
+   "x": 0,
+   "y": -300,
+   "text": "Orchestra screens v4: one system from the best of v2 and v3",
+   "kind": "title1",
+   "maxW": 6000
+  },
+  "s20722": {
+   "x": 0,
+   "y": 20582,
+   "text": "Smart command menu and the Ask panel",
+   "kind": "title1",
+   "maxW": 6000
+  },
+  "s29824": {
+   "x": 0,
+   "y": 29684,
+   "text": "Agents as coworkers",
+   "kind": "title1",
+   "maxW": 6000
+  }
+ },
+ "designSystems": []
+}
