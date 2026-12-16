@@ -63,6 +63,36 @@ describe("work comments and project memory", () => {
     }
   });
 
+  test("accepts person comments with idempotency, write access and old-client response compatibility", async () => {
+    const e = await environment();
+    try {
+      await e.call("GET", "/v1/me", "bob");
+      await e.store.setMember(alice, e.projectId, "bob", "viewer");
+      const path = `/v1/projects/${e.projectId}/work/${e.itemId}/comments`;
+      const input = { clientCommentId: "person-comment-0001", text: "The API retry is covered." };
+      const first = await e.call("POST", path, "alice", input);
+      expect(first.status).toBe(201);
+      expect(first.body).toMatchObject({ author: "alice", sessionId: "", authorKind: "person", text: input.text });
+      expect(await e.call("POST", path, "alice", input)).toMatchObject(first);
+      expect((await e.call("POST", path, "alice", { ...input, text: "Different content." })).status).toBe(409);
+      expect((await e.call("POST", path, "bob", { clientCommentId: "viewer-comment-0001", text: "Read only." })).status).toBe(403);
+      expect((await e.call("POST", path, "outsider", { clientCommentId: "outsider-comment-0001", text: "No access." })).status).toBe(404);
+      expect((await e.call("POST", path, "alice", { clientCommentId: "empty-comment-0001", text: " " })).status).toBe(400);
+      expect((await e.call("POST", path, "alice", { clientCommentId: "long-comment-0001", text: "x".repeat(4001) })).status).toBe(400);
+      expect((await e.call("POST", path, "alice", { clientCommentId: "secret-comment-0001", text: ["api_key", "=", "X".repeat(16)].join("") })).status).toBe(400);
+      expect((await e.call("POST", path, "alice", { text: "An older client has no clientCommentId." })).status).toBe(400);
+
+      const listed = await e.call("GET", path, "alice");
+      expect(WorkCommentList.parse(listed.body)).toMatchObject({ canComment: true, items: [first.body] });
+      expect(WorkCommentList.parse({ items: [{
+        id: "legacy-comment", projectId: e.projectId, itemId: e.itemId, author: "alice", sessionId: SESSION,
+        text: "Old response shape.", createdAt: "2026-12-01T10:00:00.000Z",
+      }] }).items[0]).not.toHaveProperty("authorKind");
+      expect(WorkCommentList.parse(await e.call("GET", path, "bob").then((response) => response.body)).canComment).toBe(false);
+    } finally {
+      await e.db.close();
+    }
+  });
   test("adds idempotent project memory and refuses viewers, archived projects and secrets", async () => {
     const e = await environment();
     try {

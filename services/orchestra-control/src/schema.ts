@@ -245,6 +245,12 @@ const STATEMENTS = [
     base_version INTEGER NOT NULL, note TEXT NOT NULL, state TEXT NOT NULL CHECK (state IN ('open', 'accepted', 'rejected')),
     document TEXT NOT NULL, created_at TEXT NOT NULL, decided_at TEXT)`,
   `CREATE INDEX IF NOT EXISTS canvas_proposals_owner ON canvas_proposals (canvas_id, user_id, created_at)`,
+  // Person comments use a separate additive table so deployed agent comments keep their NOT NULL session id and key.
+  `CREATE TABLE IF NOT EXISTS person_work_comments (
+    id TEXT PRIMARY KEY, project_id TEXT NOT NULL, item_id TEXT NOT NULL, user_id TEXT NOT NULL,
+    client_comment_id TEXT NOT NULL, text TEXT NOT NULL, created_at TEXT NOT NULL,
+    UNIQUE (project_id, user_id, client_comment_id))`,
+  `CREATE INDEX IF NOT EXISTS person_work_comments_item ON person_work_comments (project_id, item_id, created_at, id)`,
 ];
 
 /** The columns of lead_threads before thread kinds, in their order (the copy of LEAD_THREAD_KINDS). */

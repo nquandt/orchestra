@@ -34,6 +34,14 @@ export async function listUpdates(db: Db, caller: Caller, limit: number, now: Da
        WHERE p.tenant_id = ? AND p.state = 'active' AND t."to" = 'done' AND t.at >= ?
        ORDER BY t.at DESC, t.id DESC LIMIT ?`, caller.id, caller.tenant, since, limit,
     );
+    const comments = await tx.all<{ id: string; at: string; project_id: string; item_id: string; title: string; text: string }>(
+      `SELECT c.id, c.created_at AS at, c.project_id, c.item_id, w.title, c.text
+       FROM person_work_comments c JOIN work_items w ON w.id = c.item_id
+       JOIN projects p ON p.id = c.project_id
+       JOIN project_members m ON m.project_id = c.project_id AND m.user_id = ?
+       WHERE p.tenant_id = ? AND p.state = 'active' AND c.user_id <> ? AND c.created_at >= ?
+       ORDER BY c.created_at DESC, c.id DESC LIMIT ?`, caller.id, caller.tenant, caller.id, since, limit,
+    );
     const runs = await tx.all<{
       id: string; at: string; to: string; cause: string; dispatch_id: string; project_id: string; item_id: string; title: string;
       session_id: string | null;
@@ -73,6 +81,11 @@ export async function listUpdates(db: Db, caller: Caller, limit: number, now: Da
     const pullRequestsOf = (sessionId: string | null): SessionPullRequest[] => sessionId ? bySession.get(sessionId) ?? [] : [];
 
     const updates: InboxUpdate[] = [
+      ...comments.map((row): InboxUpdate => ({
+        id: `work_comment:${row.id}`, kind: "work_comment", projectId: row.project_id, itemId: row.item_id, title: row.title,
+        threadId: null, delegationId: null, sessionId: null, result: null, summary: shortSummary(row.text), at: row.at,
+        pullRequests: [],
+      })),
       ...done.map((row): InboxUpdate => ({
         id: `work_done:${row.id}`, kind: "work_done", projectId: row.project_id, itemId: row.item_id, title: row.title,
         threadId: null, delegationId: null, sessionId: null, result: row.cause, summary: null, at: row.at,

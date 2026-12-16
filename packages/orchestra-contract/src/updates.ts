@@ -5,13 +5,14 @@ import { SessionPullRequest } from "./dispatch.ts";
  * The kinds of an Inbox update (`GET /v1/updates`):
  * - `work_done`: a work item of one of the person's projects moved to done (`result`: the cause, for example `completed`
  *   or `recorded`).
+ * - `work_comment`: a comment on a work item by another member of the person's project (`summary`: the comment text).
  * - `run_done`: a session that the person started for a work item ended and submitted the item for review.
  * - `run_failed`: a session that the person started for a work item failed (`result`: the Sand end code, or
  *   `start_failed`); Orchestra tries again when retries remain.
  * - `child_done`, `child_failed`: a child session of the person's lead thread ended (`summary`: its result summary).
  * A later server can add kinds: a client shows an unknown kind as a plain update.
  */
-export const INBOX_UPDATE_KINDS = ["work_done", "run_done", "run_failed", "child_done", "child_failed"] as const;
+export const INBOX_UPDATE_KINDS = ["work_done", "work_comment", "run_done", "run_failed", "child_done", "child_failed"] as const;
 export type InboxUpdateKind = typeof INBOX_UPDATE_KINDS[number];
 
 export const InboxUpdate = z.object({

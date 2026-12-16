@@ -139,6 +139,8 @@ export function failureText(result: string | null): string {
 function updateWords(update: InboxUpdate, withPullRequests: boolean): { kind: string; mark: string; tone: Tone; line: string } {
   const prs = withPullRequests ? pullRequestLine(update.pullRequests) : null;
   switch (update.kind) {
+    case "work_comment":
+      return { kind: "Comment", mark: "•", tone: "neutral", line: update.summary ?? "New comment." };
     case "work_done":
       return { kind: "Work done", mark: "✓", tone: "ok", line: prs ?? (update.result === "recorded" ? "Recorded as done outside Orchestra." : "Moved to Done.") };
     case "run_done":

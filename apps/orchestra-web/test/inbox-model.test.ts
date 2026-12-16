@@ -56,6 +56,7 @@ test("an update becomes an entry; an unknown kind is a plain update", () => {
   expect(updateEntry(update("c", "run_done", "2026-12-15T10:00:00.000Z")).line).toBe("Submitted for review.");
   expect(updateEntry(update("d", "run_failed", "2026-12-15T10:00:00.000Z", { result: "start_failed" }))).toMatchObject({ kind: "Run failed", tone: "danger", line: "The session did not start in time." });
   expect(updateEntry(update("e", "child_done", "2026-12-15T10:00:00.000Z", { summary: "All good.", threadId: "t1" }))).toMatchObject({ line: "All good.", threadId: "t1" });
+  expect(updateEntry(update("g", "work_comment", "2026-12-15T10:00:00.000Z", { summary: "A person left a note." }))).toMatchObject({ kind: "Comment", mark: "•", tone: "neutral", line: "A person left a note." });
   expect(updateEntry(update("f", "pr_merged", "2026-12-15T10:00:00.000Z"))).toMatchObject({ kind: "Update", tone: "neutral" });
   expect(failureText("harness_error")).toBe("The session ended: harness_error.");
   expect(failureText(null)).toBe("The session failed.");
