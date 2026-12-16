@@ -39,14 +39,28 @@ The web app says **thread** for a conversation with the project lead (the API an
 | `#/threads` | My threads, across projects |
 | `#/new-thread`, `#/new-thread/{project}` | New thread |
 | `#/projects` | All projects |
-| `#/projects/{id}` | The project's default page (Work) |
+| `#/projects/{id}` | The project's default page (Overview) |
 | `#/projects/{id}/overview`, `/threads`, `/work`, `/settings` | One page of the project |
 | `#/projects/{id}/threads/{thread}` | A thread |
 | `#/projects/{id}/work/{item}` | A work item |
 | `#/projects/{id}/sessions/{session}` | A session |
 | `#/settings` | Personal settings |
 
-Old links keep working: `#/new-chat` and `#/projects/{id}/chats`, `/lead`, `/leads` and `/lead/{thread}` open the new pages, and the address bar shows the new hash. `/sessions`, `/knowledge` and `/code` open Work. Ctrl+K lists **Create, from any page** (New work item C, New thread N, New project; the project is the current page's project, else the Workspace) and **Go to** (Inbox G I, My threads G T, Work G W). Work-state API values are unchanged; the web UI labels `in_work` as **In progress** and shows the other states as Proposed, Ready, In review, Done, and Cancelled.
+Old links keep working: `#/new-chat` and `#/projects/{id}/chats`, `/lead`, `/leads` and `/lead/{thread}` open the new pages, and the address bar shows the new hash. `/sessions` opens Work; `/knowledge` and `/code` open the Overview. Ctrl+K lists **Create, from any page** (New work item C, New thread N, New project; the project is the current page's project, else the Workspace) and **Go to** (Inbox G I, My threads G T, Work G W). Work-state API values are unchanged; the web UI labels `in_work` as **In progress** and shows the other states as Proposed, Ready, In review, Done, and Cancelled.
+
+## Overview canvases
+
+The Overview page of a project (`apps/orchestra-web/src/project-overview.tsx`) shows a **canvas**: a page that each person builds from markup, an optional script and a list of the data it reads (`needs`). The design is `docs/design/overview-canvases.md`. The document (`CanvasDocument` in `packages/orchestra-contract/src/canvas.ts`) is JSON of at most **64 KiB** (`CANVAS_MAX_BYTES`, UTF-8 bytes of the JSON); the validator (`validateCanvas`) checks the size first, then the schema, the markup (`canvas-markup.ts`: no `script`, `iframe`, `object`, `embed`, `link`, `meta`, `base` or `template` tags, no `on*`, `srcdoc`, `target` or `formaction` attributes, no `javascript:` URLs, expressions without calls except the `$` helpers and without `__proto__`, `constructor` or `prototype`) and the script (exactly one `export default`, no `import`). The server checks each saved document again and refuses one that looks like it holds a secret.
+
+The page shows the first of: the person's default canvas, the project template the person picked, the project default template, the built-in Overview (`apps/orchestra-web/src/canvas/builtin.ts`: ask the lead, my threads or everyone's, work in flight, what agents finished, the repositories). A person keeps up to 3 personal canvases per project, imports and exports `.canvas.json` files, edits the markup and the script in a code view with a preview, and saves versions (the last 50 are kept). An owner publishes a personal canvas as a template (up to 20) and picks the project default. A canvas whose code is from another person, or from a file, shows its needs and "This canvas runs code from ..." and runs only after the person says so (for each version).
+
+**The sandbox.** Each canvas runs in `<iframe sandbox="allow-scripts" srcdoc=...>` without `allow-same-origin`, so its origin is opaque: it cannot read the Orchestra cookies, storage, tokens or DOM. The srcdoc has the CSP `default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; connect-src 'none'; frame-src 'none'; form-action 'none'; base-uri 'none'`: no network. The frame runtime (`apps/orchestra-web/src/canvas/frame/`, built into one inline script by the `virtual:canvas-frame` Vite plugin) renders the markup with every value escaped and runs the script reactively. It talks to the page only by `postMessage` on the channel `orchestra.canvas/1` (`canvas/protocol.ts`); the page (`canvas/bridge-host.ts`) accepts a message only from the frame's own window with the origin `"null"`, and:
+
+- runs a **query** only when it is a known read-only query (`workItems`, `workItemHistory`, `threads`, `agentRuns`, `pullRequests`, `inbox`, `repoHealth`, `memoryNotes`, `metrics.completedByAgent`), listed in the canvas's `needs`, with strict parameters (no project or user id). It runs through the API client of the person who looks at the page, so with their rights, in the project of the page (`canvas/data.ts`);
+- allows four **calls**: `askLead` and `createWorkItem` open the normal dialog, filled in, and nothing is written until the person confirms; `navigate` opens an Orchestra page of the same project; `state.save` keeps a small value for the person (32 keys, 4 KiB each). Every other call is refused; a canvas cannot write data;
+- limits a frame to 16 KiB a message, 60 messages a second (the third time over, it stops) and 24 queries at once, and pings it every 2 seconds while the page is visible: a frame that does not answer for 10 seconds (a loop, too much memory) stops and shows "This canvas stopped" with Run again.
+
+`repoHealth` gives what Orchestra knows (the base branch, whether the service reached the repository, the open pull requests of active agent work); CI and deploy state are null until a query reads them from the Git host.
 
 ## The API
 
@@ -74,6 +88,17 @@ All bodies are JSON and are checked with the schemas of `@orchestra/orchestra-co
 | `GET /v1/projects/{id}/repos/available` | owner | List the caller's Git-host repositories from Sand without persisting the list; each has `key`, `private`, `pushedAt`, and whether it is already bound. Requires a configured Sand connection (503 `unavailable`). |
 | `POST /v1/projects/{id}/repos` | owner | `{ repo, baseBranch? }`: normalize and add a repository; 201. |
 | `DELETE /v1/projects/{id}/repos/{key...}` | owner | Remove a canonical repository key (percent-encode the key as one path value); 204. |
+| `GET /v1/projects/{id}/canvases` | viewer | The caller's personal canvases (with documents), the project templates (summaries), the caller's choice `{ defaultCanvasId, templateId }`, the project default template and the limits. |
+| `POST /v1/projects/{id}/canvases` | viewer | `{ document, source: "editor" \| "import", clientId? }` or `{ fromTemplateId }`: a personal canvas; 201, or 200 for a known `clientId`. 409 `limit_reached` past 3; 400 `invalid_input` for a document that fails `validateCanvas` or is over 64 KiB. |
+| `GET` / `PUT` / `DELETE /v1/projects/{id}/canvases/{cid}` | viewer (own canvas; templates: read by all, delete by owners) | Read with `trusted`; save `{ document, expectedVersion, source }` as the next version (409 `version_conflict`); delete (204). |
+| `GET /v1/projects/{id}/canvases/{cid}/versions`, `/versions/{n}` | as the canvas | The kept versions (the last 50), one with its document. |
+| `POST /v1/projects/{id}/canvases/{cid}/publish` | owner | `{ templateId? }`: publish a personal canvas as a new template, or as the next version of one; 201. |
+| `POST /v1/projects/{id}/canvases/{cid}/trust` | viewer | `{ version }`: the caller runs this version of a canvas from another person or a file. |
+| `GET /v1/projects/{id}/canvases/{cid}/state`, `PUT .../state/{key}` | viewer | The caller's saved values of a canvas (`builtin` for the built-in one); `PUT` stores one JSON value (4 KiB, 32 keys); 204. |
+| `PUT /v1/projects/{id}/canvases/choice` | viewer | `{ defaultCanvasId, templateId }`: the caller's default canvas and template. |
+| `PUT /v1/projects/{id}/canvases/project-default` | owner | `{ templateId }`: the project default template, or null. |
+| `GET /v1/projects/{id}/work-history?days=42` | viewer | The state changes of the project's work items in the last `days` (1 to 182), oldest first: `{ from, to, items, truncated }` (at most 5000, the newest kept). |
+| `GET /v1/projects/{id}/metrics/completed-by-agent?days=42&bucket=week` | viewer | Work items that agent sessions submitted for review (`in_review` with cause `submitted`), counted per day or per week (weeks start Monday, UTC), empty buckets included: `{ from, to, bucket, buckets, total }`. |
 | `PATCH /v1/lead/threads/{id}` | lead owner with project write access | `{ title }`: rename a chat (1 to 200 characters after trimming). |
 | `PUT /v1/lead/threads/{id}/visibility` | lead owner with project write access | `{ visibility: "private" | "project" }`; workspace chats remain private. Other members can read only project-shared threads. |
 
