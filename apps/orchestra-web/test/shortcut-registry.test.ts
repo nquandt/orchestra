@@ -10,16 +10,16 @@ import {
 } from "../src/shortcut-registry.ts";
 
 const actions = {
-  openCommandMenu: () => {}, openShortcutSheet: () => {}, closeOverlays: () => {}, newChat: () => {},
-  newWorkItem: () => {}, createProject: () => {}, openProjectsListing: () => {}, openNeedsYou: () => {}, openChats: () => {},
-  focusFirstProject: () => {}, openSettings: () => {}, toggleSidebar: () => {}, openProject: () => {},
-  openChat: () => {}, openProjectSettings: () => {}, openWorkItem: () => {}, workItemShortcut: () => {},
+  openCommandMenu: () => {}, openShortcutSheet: () => {}, closeOverlays: () => {}, newThread: () => {},
+  newWorkItem: () => {}, createProject: () => {}, openProjectsListing: () => {}, openInbox: () => {}, openMyThreads: () => {},
+  openWork: () => {}, focusFirstProject: () => {}, openSettings: () => {}, toggleSidebar: () => {}, openProject: () => {},
+  openThread: () => {}, openProjectSettings: () => {}, openWorkItem: () => {}, workItemShortcut: () => {},
   chatShortcut: () => {},
 };
 
 const entries = createShortcutRegistry({
   projects: [{ id: "p1", name: "Alpha" }, { id: "p2", name: "Beta" }],
-  chats: [{ id: "c1", projectId: "p1", title: "Need review" }],
+  threads: [{ id: "c1", projectId: "p1", title: "Need review" }],
   workItems: [{ id: "w1", projectId: "p1", title: "Fix sidebar" }],
   currentProjectId: "p1",
   actions,
@@ -71,7 +71,7 @@ test("only command menu and Escape keys pass through text fields", () => {
 
 test("filters commands by context, category prefix, and label", () => {
   expect(filterCommandEntries(entries, "p alpha", "global").map(({ id }) => id)).toEqual(["project:p1"]);
-  expect(filterCommandEntries(entries, "c need", "global").map(({ id }) => id)).toEqual(["chat:p1:c1"]);
+  expect(filterCommandEntries(entries, "t need", "global").map(({ id }) => id)).toEqual(["thread:p1:c1"]);
   expect(filterCommandEntries(entries, "w sidebar", "project").map(({ id }) => id)).toEqual(["work-item:p1:w1"]);
   expect(filterCommandEntries(entries, "> settings", "global").map(({ id }) => id)).toEqual(["settings"]);
   expect(filterCommandEntries(entries, "w sidebar", "global")).toEqual([]);
@@ -79,7 +79,7 @@ test("filters commands by context, category prefix, and label", () => {
 test("focused work item shortcuts target only actions that apply", () => {
   const calls: string[] = [];
   const focused = createShortcutRegistry({
-    projects: [], chats: [], workItems: [], currentProjectId: "p1",
+    projects: [], threads: [], workItems: [], currentProjectId: "p1",
     focusedWorkItem: { id: "w1", projectId: "p1", title: "Ready task", state: "ready", hasPullRequest: true },
     canWriteFocusedWorkItem: true, dispatchEnabled: true,
     actions: { ...actions, workItemShortcut: (action) => calls.push(action) },
@@ -101,10 +101,10 @@ test("focused work item shortcuts target only actions that apply", () => {
   expect(calls).toEqual(["start", "focus-next"]);
 });
 
-test("chat list keys act on the focused row only while the list has focus", () => {
+test("thread list keys act on the focused row only while the list has focus", () => {
   const calls: string[] = [];
   const input = {
-    projects: [], chats: [], workItems: [], currentProjectId: null,
+    projects: [], threads: [], workItems: [], currentProjectId: null,
     focusedChat: { id: "c1", projectId: "p1", title: "Need review", canArchive: true },
     actions: { ...actions, chatShortcut: (action: string, chat: { id: string }) => calls.push(`${action}:${chat.id}`) },
   };
@@ -118,43 +118,91 @@ test("chat list keys act on the focused row only while the list has focus", () =
   // The command menu lists the row actions with their keys, but not the movement keys.
   const listed = filterCommandEntries(focused, "", "global").filter(({ group }) => group === "Focused item");
   expect(listed.map(({ id, keys }) => [id, keys])).toEqual([
-    ["chat-list:open", ["Enter"]], ["chat-list:preview", ["Space"]], ["chat-list:archive", ["e"]],
+    ["thread-list:open", ["Enter"]], ["thread-list:preview", ["Space"]], ["thread-list:archive", ["e"]],
   ]);
 
   const unfocused = createShortcutRegistry({ ...input, chatListFocused: false });
   expect(advanceShortcut(unfocused, { key: "j" }, "global").kind).toBe("none");
   expect(advanceShortcut(unfocused, { key: "e" }, "global").kind).toBe("none");
   const notMine = createShortcutRegistry({ ...input, chatListFocused: true, focusedChat: { ...input.focusedChat, canArchive: false } });
-  expect(notMine.some(({ id }) => id === "chat-list:archive")).toBe(false);
+  expect(notMine.some(({ id }) => id === "thread-list:archive")).toBe(false);
   expect(advanceShortcut(notMine, { key: "e" }, "global").kind).toBe("none");
 });
 
-test("the open chat lists Stop, Rename, Archive and Shift+S in the command menu", () => {
+test("the open thread lists Stop, Rename, Archive and Shift+S in the command menu", () => {
   const calls: string[] = [];
   const registry = createShortcutRegistry({
-    projects: [], chats: [], workItems: [], currentProjectId: "p1",
+    projects: [], threads: [], workItems: [], currentProjectId: "p1",
     currentChat: { id: "c1", projectId: "p1", title: "Need review", canArchive: true, canRename: true, canStop: true, visibility: "private" },
     actions: { ...actions, chatShortcut: (action: string) => calls.push(action) },
   });
   const listed = filterCommandEntries(registry, "", "project").filter(({ group }) => group === "Focused item");
   expect(listed.map(({ id, label, keys }) => [id, label, keys])).toEqual([
-    ["current-chat:stop", "Stop the lead", ["Esc Esc"]],
-    ["current-chat:rename", "Rename chat", []],
-    ["current-chat:visibility", "Share chat with project", ["Shift+S"]],
-    ["current-chat:archive", "Archive chat", []],
+    ["current-thread:stop", "Stop the lead", ["Esc Esc"]],
+    ["current-thread:rename", "Rename thread", []],
+    ["current-thread:visibility", "Share thread with project", ["Shift+S"]],
+    ["current-thread:archive", "Archive thread", []],
   ]);
   const share = advanceShortcut(registry, { key: "S", shiftKey: true }, "project");
-  expect(share).toMatchObject({ kind: "matched", entry: { id: "current-chat:visibility" } });
+  expect(share).toMatchObject({ kind: "matched", entry: { id: "current-thread:visibility" } });
   if (share.kind === "matched") share.entry.run();
   expect(calls).toEqual(["toggle-visibility"]);
-  // Esc goes to the shell's Escape entry, which hands it to the chat view; "Esc Esc" is only listed.
+  // Esc goes to the shell's Escape entry, which hands it to the thread view; "Esc Esc" is only listed.
   expect(advanceShortcut(registry, { key: "Escape" }, "project")).toMatchObject({ kind: "matched", entry: { id: "escape" } });
 
   const shared = createShortcutRegistry({
-    projects: [], chats: [], workItems: [], currentProjectId: "p1",
+    projects: [], threads: [], workItems: [], currentProjectId: "p1",
     currentChat: { id: "c1", projectId: "p1", title: "Need review", canArchive: false, canRename: false, canStop: false, visibility: null },
     actions,
   });
-  expect(shared.filter(({ id }) => id.startsWith("current-chat:"))).toEqual([]);
+  expect(shared.filter(({ id }) => id.startsWith("current-thread:"))).toEqual([]);
   expect(advanceShortcut(shared, { key: "S", shiftKey: true }, "project").kind).toBe("none");
+});
+
+test("Create, from any page: New work item and New thread use the given project; the menu lists them first", () => {
+  const calls: string[] = [];
+  const registry = createShortcutRegistry({
+    projects: [{ id: "p1", name: "Alpha" }], threads: [], workItems: [], createProjectId: "p1", workProjectId: "p1",
+    actions: {
+      ...actions,
+      newWorkItem: (projectId: string) => calls.push(`work:${projectId}`),
+      newThread: (projectId?: string) => calls.push(`thread:${projectId}`),
+      openWork: (projectId: string) => calls.push(`board:${projectId}`),
+      openInbox: () => calls.push("inbox"),
+      openMyThreads: () => calls.push("threads"),
+    },
+  });
+  // No current project: the entries are global.
+  const create = filterCommandEntries(registry, "", "global").filter(({ group }) => group === "Create, from any page");
+  expect(create.map(({ id, keys }) => [id, keys])).toEqual([["new-work-item", ["c"]], ["new-thread", ["n"]], ["create-project", ["Enter"]]]);
+  expect(filterCommandEntries(registry, "", "global")[0]?.id).toBe("new-work-item");
+  for (const key of ["c", "n"]) {
+    const match = advanceShortcut(registry, { key }, "global");
+    if (match.kind === "matched") match.entry.run();
+  }
+  for (const second of ["i", "t", "w"]) {
+    const first = advanceShortcut(registry, { key: "g" }, "global");
+    expect(first.kind).toBe("pending");
+    if (first.kind !== "pending") continue;
+    const match = advanceShortcut(registry, { key: second }, "global", first.first);
+    if (match.kind === "matched") match.entry.run();
+  }
+  expect(calls).toEqual(["work:p1", "thread:p1", "inbox", "threads", "board:p1"]);
+  expect(filterCommandEntries(registry, "", "global").filter(({ group }) => group === "Go to").slice(0, 3).map(({ label }) => label))
+    .toEqual(["Inbox", "My threads", "Work"]);
+});
+
+test("with no project to write to, New work item is not offered and New thread opens with no project", () => {
+  const calls: (string | undefined)[] = [];
+  const registry = createShortcutRegistry({ projects: [], threads: [], workItems: [], actions: { ...actions, newThread: (projectId?: string) => calls.push(projectId) } });
+  expect(registry.some(({ id }) => id === "new-work-item" || id === "work")).toBe(false);
+  const match = advanceShortcut(registry, { key: "n" }, "global");
+  if (match.kind === "matched") match.entry.run();
+  expect(calls).toEqual([undefined]);
+  // The old chords are gone: g n and g c do nothing.
+  const first = advanceShortcut(registry, { key: "g" }, "global");
+  if (first.kind === "pending") {
+    expect(advanceShortcut(registry, { key: "n" }, "global", first.first)).toMatchObject({ kind: "matched", entry: { id: "new-thread" } });
+    expect(advanceShortcut(registry, { key: "c" }, "global", first.first).kind).toBe("none");
+  }
 });

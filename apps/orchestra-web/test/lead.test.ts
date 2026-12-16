@@ -64,7 +64,7 @@ const project: Project = {
 };
 const workspace: Project = { ...project, id: "workspace-1", name: "Workspace", kind: "workspace" };
 
-test("New chat defaults to Workspace unless the route names a writable project", () => {
+test("New thread defaults to Workspace unless the route names a writable project", () => {
   expect(defaultNewChatProjectId([project, workspace])).toBe(workspace.id);
   expect(defaultNewChatProjectId([workspace, project], project.id)).toBe(project.id);
   expect(defaultNewChatProjectId([project, { ...workspace, role: "viewer" }])).toBe(project.id);
@@ -72,12 +72,15 @@ test("New chat defaults to Workspace unless the route names a writable project",
 });
 
 
-test("project Chats keeps the composer and points to the single chat list", () => {
+test("project Threads keeps the composer and shows the thread list it is given", () => {
   const html = renderToStaticMarkup(inClient(createElement(LeadProjectPage, {
     api: {} as unknown as OrchestraApi,
     project,
+    threadList: createElement("p", null, "The thread rows"),
   })));
-  expect(html).toContain("Your chats are in the left list.");
+  expect(html).toContain("The thread rows");
+  expect(html).toContain("Start thread");
+  expect(html).not.toMatch(/\bchats?\b/i);
   expect(html).toContain("Thread title (optional)");
   expect(html).toContain("Give the lead a goal");
   expect(html).not.toContain("Lead threads");
@@ -157,7 +160,7 @@ test("other members get an inference notice and sanitized read-only transcript w
   expect(html).not.toContain("Open session");
 });
 
-test("chat list rows open a thread and mark the active thread", () => {
+test("thread list rows open a thread and mark the active thread", () => {
   const html = renderToStaticMarkup(createElement(OrchestraLeadThreadEntry, {
     thread,
     projectName: "Project One",
@@ -168,11 +171,11 @@ test("chat list rows open a thread and mark the active thread", () => {
   expect(html).toContain("Ship the dashboard");
   expect(html).toContain("Project One");
   expect(html).toContain("Needs you");
-  expect(html).toContain('href="#/projects/project-1/lead/thread-1"');
+  expect(html).toContain('href="#/projects/project-1/threads/thread-1"');
   expect(html).toContain('aria-current="page"');
 });
 
-test("legacy generic chat titles use their first message and unavailable rows are not green", () => {
+test("legacy generic thread titles use their first message and unavailable rows are not green", () => {
   const html = renderToStaticMarkup(createElement(OrchestraLeadThreadEntry, {
     thread: { ...thread, title: "Project lead thread" },
     projectName: "Project One",
@@ -182,7 +185,7 @@ test("legacy generic chat titles use their first message and unavailable rows ar
   }));
   expect(html).toContain("Rebuild the sidebar");
   expect(html).toContain("Cannot open");
-  expect(html).toContain("This chat cannot be opened");
+  expect(html).toContain("This thread cannot be opened");
   expect(html).toContain("bg-danger");
   expect(html).not.toContain("bg-emerald-500");
   expect(html).not.toContain("Project lead thread");

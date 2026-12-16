@@ -14,7 +14,7 @@ import { liveChatApi, modelsQuery, projectQuery, sandStatusQuery, sessionLinksQu
 import { PageHeader } from "@orchestra/ui-session/components/settings-page.tsx";
 
 function SessionPageHeader({ title, sub, actions }: { title: ReactNode; sub?: ReactNode; actions?: ReactNode }) {
-  return <PageHeader title={title} sub={sub} actions={actions} back={<a href="#/" aria-label="Back to chats" className="flex size-10 items-center justify-center rounded-md hover:bg-accent"><ArrowLeft className="size-5" /></a>} />;
+  return <PageHeader title={title} sub={sub} actions={actions} back={<a href="#/threads" aria-label="Back to my threads" className="flex size-10 items-center justify-center rounded-md hover:bg-accent"><ArrowLeft className="size-5" /></a>} />;
 }
 
 

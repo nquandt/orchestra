@@ -4,7 +4,11 @@ import type { Item } from "@orchestra/client-core/types.ts";
 import type { OrchestraApi } from "./api.ts";
 import type { Project } from "@orchestra/orchestra-contract";
 
-export type ProjectTabId = "work" | "chats" | "settings";
+/** The pages of a project, in sidebar order. `threads` was `chats` before 5.14.0 (`#/projects/{id}/chats` still opens it). */
+export type ProjectTabId = "overview" | "threads" | "work" | "settings";
+
+/** The tab of a project link with no tab (`#/projects/{id}`). Work until the Overview page has content. */
+export const DEFAULT_PROJECT_TAB: ProjectTabId = "work";
 
 export interface ProjectTabContext {
   api: OrchestraApi;
@@ -19,8 +23,9 @@ export interface ProjectTabDefinition {
 }
 
 export const PROJECT_TABS: readonly ProjectTabDefinition[] = [
+  { id: "overview", label: "Overview", render: ({ content }) => content.overview },
+  { id: "threads", label: "Threads", render: ({ content }) => content.threads },
   { id: "work", label: "Work", render: ({ content }) => content.work },
-  { id: "chats", label: "Chats", render: ({ content }) => content.chats },
   { id: "settings", label: "Settings", render: ({ content }) => content.settings },
 ];
 

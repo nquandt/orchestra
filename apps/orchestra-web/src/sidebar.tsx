@@ -1,114 +1,102 @@
-import { useEffect, useRef, useState, type RefObject } from "react";
+import { useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { allows, type LeadThread, type Me, type Project } from "@orchestra/orchestra-contract";
-import { ChevronDown, Command, FolderKanban, Inbox, LogOut, MessageSquare, Monitor, Moon, PanelLeftClose, PanelLeftOpen, Plus, Settings, Sun, X } from "lucide-react";
+import type { Me, Project } from "@orchestra/orchestra-contract";
+import { ChevronDown, ChevronRight, Command, FolderKanban, Inbox, LogOut, MessagesSquare, Monitor, Moon, PanelLeftClose, PanelLeftOpen, Plus, Settings, Sun, X } from "lucide-react";
 
 import { OrchestraMark } from "@orchestra/ui-session/components/brand.tsx";
 import { setTheme, useTheme, type ThemeChoice } from "@orchestra/ui-session/lib/theme.ts";
 import { RAIL_DOT, RAIL_MARK } from "./rail.ts";
-import { OrchestraLeadThreadEntry, type OrchestraSidebarData } from "./session-list.tsx";
-import { chatRowKey } from "./chat-view-model.ts";
-import { needsYouCardKey, needsYouItemIsTerminal, needsYouItemKey } from "./needs-you-model.ts";
+import { countNeedsYouCards, NEEDS_YOU_DISMISSED_PREFIX, parseDismissedNeedsYou } from "./needs-you-model.ts";
+import { projectTabForRoute, routeInProject } from "./navigation.ts";
+import { PROJECT_TABS } from "./project-tabs.tsx";
 import type { OrchestraApi } from "./api.ts";
 import { needsYouQuery, useNeedsYouItemStates } from "./queries.ts";
-import type { Route } from "./route.ts";
+import { routeHash, type Route } from "./route.ts";
 
-const DISMISSED_NEEDS_YOU = "orchestra.needs-you.dismissed.";
 const THEMES: readonly { value: ThemeChoice; label: string; Icon: typeof Monitor }[] = [
   { value: "system", label: "System", Icon: Monitor },
   { value: "light", label: "Light", Icon: Sun },
   { value: "dark", label: "Dark", Icon: Moon },
 ];
 
-/** The count of the Needs-you badge: the cards that are not dismissed and whose item is not done (the same cache as the page). */
+/** The count of the Inbox badge: the cards that are not dismissed and whose item is not done (the same cache as the page). */
 export function useNeedsYouCount(api: OrchestraApi, personId: string): number {
   const cards = useQuery(needsYouQuery(api)).data;
   const states = useNeedsYouItemStates(api, cards);
   if (!cards) return 0;
-  const dismissed = readDismissed(personId);
-  return cards.filter((card) => {
-    const state = states.get(needsYouItemKey(card));
-    return !dismissed.has(needsYouCardKey(card)) && !needsYouItemIsTerminal(state === "checking" || state === "unknown" ? undefined : state);
-  }).length;
+  return countNeedsYouCards(cards, states, readDismissed(personId));
 }
 
 function readDismissed(personId: string): Set<string> {
-  try {
-    const saved: unknown = JSON.parse(window.localStorage.getItem(`${DISMISSED_NEEDS_YOU}${personId}`) ?? "[]");
-    return new Set(Array.isArray(saved) ? saved.filter((value): value is string => typeof value === "string") : []);
-  } catch { return new Set(); }
+  try { return parseDismissedNeedsYou(window.localStorage.getItem(`${NEEDS_YOU_DISMISSED_PREFIX}${personId}`)); }
+  catch { return new Set(); }
 }
 
+/**
+ * The fixed sidebar: New thread, Inbox, My threads, then the projects; each project opens to its pages (Overview,
+ * Threads, Work, Settings, from `PROJECT_TABS`). The current project is open; a chevron opens or closes any project.
+ */
 export function Sidebar({
-  api,
   me,
   route,
   projects,
-  chats,
+  runningSessionCounts,
   needsYouCount,
   collapsed,
   currentProjectId,
   firstProjectRef,
   closeButtonRef,
   onToggleCollapsed,
-  onNewChat,
+  onNewThread,
+  canCreateThread,
   onOpenSettings,
   onOpenShortcuts,
   onSignOut,
   onCloseMobile,
-  hiddenChatKeys,
-  chatPreview,
-  onChatRowFocus,
-  onChatRowBlur,
-  onPrefetchChat,
   onPrefetchProject,
 }: {
-  api: OrchestraApi;
   me: Me;
   route: Route;
   projects: Project[] | null;
-  chats: OrchestraSidebarData;
+  runningSessionCounts: ReadonlyMap<string, number>;
   needsYouCount: number;
   collapsed: boolean;
   currentProjectId?: string;
   firstProjectRef: RefObject<HTMLAnchorElement | null>;
   closeButtonRef: RefObject<HTMLButtonElement | null>;
   onToggleCollapsed: () => void;
-  onNewChat: (projectId?: string) => void;
+  onNewThread: () => void;
+  /** The person may write to an active project. */
+  canCreateThread: boolean;
   onOpenSettings: () => void;
   onOpenShortcuts: () => void;
   onSignOut: () => void;
   onCloseMobile: () => void;
-  /** Chats whose archive waits for its undo time: the list hides them. */
-  hiddenChatKeys: ReadonlySet<string>;
-  /** The last message of one chat row, shown after Space. */
-  chatPreview: { key: string; text: string } | null;
-  onChatRowFocus: (thread: LeadThread, title: string) => void;
-  onChatRowBlur: (thread: LeadThread, next: EventTarget | null) => void;
-  /** Hover or focus of a row: its page's data loads before the click. */
-  onPrefetchChat: (thread: LeadThread) => void;
+  /** Hover or focus of a project row: its board loads before the click. */
   onPrefetchProject: (projectId: string) => void;
 }) {
   const accountName = me.login ?? "Account";
   const activeProjects = projects?.filter((project) => project.state === "active")
     .sort((a, b) => Number(a.kind !== "workspace") - Number(b.kind !== "workspace")) ?? [];
-  const writableProjects = activeProjects.filter((project) => allows(project.role, "write"));
   const currentProject = currentProjectId ? activeProjects.find((project) => project.id === currentProjectId) : undefined;
-  const chatProjectNames = new Map(activeProjects.map((project) => [project.id, project.kind === "workspace" ? "Workspace" : project.name]));
-  const ownThreads = chats.orderedThreads.filter((thread) => !hiddenChatKeys.has(chatRowKey(thread)));
-  const rowProps = (thread: LeadThread) => ({
-    preview: chatPreview?.key === chatRowKey(thread) ? chatPreview.text : null,
-    onRowFocus: onChatRowFocus,
-    onRowBlur: onChatRowBlur,
-    onPrefetch: onPrefetchChat,
+  const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set(currentProjectId ? [currentProjectId] : []));
+  // A project opens when one of its pages opens; it stays open until its chevron closes it.
+  useEffect(() => {
+    if (currentProjectId) setExpanded((current) => current.has(currentProjectId) ? current : new Set([...current, currentProjectId]));
+  }, [currentProjectId]);
+  const toggleProject = (projectId: string) => setExpanded((current) => {
+    const next = new Set(current);
+    if (!next.delete(projectId)) next.add(projectId);
+    return next;
   });
+  const currentTab = projectTabForRoute(route);
 
   return (
     // w-full: the panel fills the sidebar column exactly (no strip between the panel and the border of the column).
     <div className="flex h-full min-h-0 w-full min-w-0 flex-col bg-background">
       <header className={`flex h-12 shrink-0 items-center border-b border-border ${collapsed ? "justify-center" : "gap-2 px-3"}`}>
         {/* The rail has no room for the logo and the expand button side by side: it shows only the expand button. */}
-        {!collapsed && <a href="#/" aria-label="Orchestra home" onClick={onCloseMobile} className="flex min-w-0 items-center gap-2 rounded-md p-1 text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+        {!collapsed && <a href="#/" aria-label="Orchestra start page" onClick={onCloseMobile} className="flex min-w-0 items-center gap-2 rounded-md p-1 text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
           <OrchestraMark className="size-6 shrink-0" />
           <span className="truncate text-sm font-semibold">Orchestra</span>
         </a>}
@@ -119,72 +107,23 @@ export function Sidebar({
         <button ref={closeButtonRef} type="button" aria-label="Close sidebar" onClick={onCloseMobile} className="ml-auto rounded-md p-1.5 text-muted-foreground hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring md:hidden"><X className="size-4" /></button>
       </header>
 
-      <div data-chat-list className={`scrollbar-thin min-h-0 flex-1 overflow-y-auto p-2 ${collapsed ? "space-y-2" : "space-y-4"}`}>
+      <nav aria-label="Main" className={`scrollbar-thin min-h-0 flex-1 overflow-y-auto p-2 ${collapsed ? "space-y-2" : "space-y-4"}`}>
         <div className="space-y-1">
-          <button type="button" disabled={writableProjects.length === 0} onClick={() => { onNewChat(writableProjects.length === 1 ? writableProjects[0]!.id : undefined); onCloseMobile(); }} title="New chat (n)"
-            className={`group/new flex items-center rounded-md text-left text-sm font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${collapsed ? RAIL_ROW : "min-h-10 w-full gap-3 bg-primary px-3 text-primary-foreground hover:opacity-90"}`}>
+          <button type="button" disabled={!canCreateThread} onClick={() => { onNewThread(); onCloseMobile(); }} title="New thread (N)"
+            className={`group/new flex items-center rounded-md text-left text-sm font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50 ${collapsed ? RAIL_ROW : "min-h-10 w-full gap-3 bg-primary px-3 text-primary-foreground hover:opacity-90"}`}>
             {/* On the rail the mark is a 32 px square like every other rail row; the 40 px row is the hit area. */}
             {collapsed
               ? <span aria-hidden="true" className={RAIL_MARK + " bg-primary text-primary-foreground group-hover/new:opacity-90"}><Plus className="size-4" /></span>
-              : <Plus className="size-4 shrink-0" />}<span className={collapsed ? "sr-only" : "flex-1"}>New chat</span>
+              : <Plus className="size-4 shrink-0" />}<span className={collapsed ? "sr-only" : "flex-1"}>New thread</span>
             {!collapsed && <kbd className="rounded border border-primary-foreground/30 px-1.5 py-0.5 text-[10px]">N</kbd>}
           </button>
-          <a href="#/" aria-current={route.page === "home" ? "page" : undefined} onClick={onCloseMobile} title={`Needs you (${needsYouCount})`}
-            className={`relative flex items-center rounded-md text-sm hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${route.page === "home" ? "bg-accent font-medium" : ""} ${collapsed ? RAIL_ROW : "min-h-10 gap-3 px-3"}`}>
-            {collapsed
-              ? <span aria-hidden="true" className={RAIL_MARK + " relative"}><Inbox className="size-4" />{needsYouCount > 0 && <span className={RAIL_DOT + " bg-warn"} />}</span>
-              : <Inbox className="size-4 shrink-0" />}
-            <span className={collapsed ? "sr-only" : "flex-1"}>Needs you</span>
-            {/* No badge at 0. On the rail the badge is a corner dot, so it never covers the icon. */}
-            {needsYouCount > 0 && (collapsed
+          <NavRow href={routeHash({ page: "inbox" })} label="Inbox" icon={<Inbox className="size-4" />} current={route.page === "inbox"} collapsed={collapsed} onNavigate={onCloseMobile}
+            title={`Inbox (${needsYouCount})`} dot={needsYouCount > 0}
+            badge={needsYouCount > 0 && (collapsed
               ? <span className="sr-only">{needsYouCount} items need you</span>
-              : <span aria-label={`${needsYouCount} items need you`} className="rounded-full bg-warn-bg px-2 py-0.5 text-[11px] font-medium text-warn">{needsYouCount}</span>)}
-          </a>
+              : <span aria-label={`${needsYouCount} items need you`} className="rounded-full bg-warn-bg px-2 py-0.5 text-[11px] font-medium text-warn">{needsYouCount}</span>)} />
+          <NavRow href={routeHash({ page: "threads" })} label="My threads" icon={<MessagesSquare className="size-4" />} current={route.page === "threads"} collapsed={collapsed} onNavigate={onCloseMobile} />
         </div>
-
-        <section aria-labelledby="sidebar-chats-title">
-          {collapsed
-            ? <RailDivider id="sidebar-chats-title" label="Chats" />
-            : <a id="sidebar-chats-title" href="#/" onClick={onCloseMobile} className="mb-1 flex min-h-8 items-center gap-2 rounded-md px-2 text-xs font-semibold tracking-wide text-muted-foreground uppercase hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
-              <MessageSquare className="size-4 shrink-0" /><span>Chats</span>
-            </a>}
-          {chats.loadError && <p role="status" className={`px-2 py-2 text-xs text-danger ${collapsed ? "sr-only" : ""}`}>{chats.loadError}</p>}
-          {!projects && <p className={`px-2 py-2 text-xs text-muted-foreground ${collapsed ? "sr-only" : ""}`}>Loading projects…</p>}
-          {projects && ownThreads.length === 0 && chats.sharedThreadsByProject.size === 0 && !chats.loadError && <p className={`px-2 py-2 text-xs text-muted-foreground ${collapsed ? "sr-only" : ""}`}>{chats.loaded ? "No chats yet." : "Loading chats…"}</p>}
-          <ul className="space-y-0.5">
-            {ownThreads.map((thread) => <OrchestraLeadThreadEntry {...rowProps(thread)} key={`${thread.projectId}:${thread.id}`} thread={thread}
-              projectName={chatProjectNames.get(thread.projectId) ?? thread.projectId}
-              active={route.page === "lead-thread" && route.projectId === thread.projectId && route.threadId === thread.id}
-              unavailableSessionIds={chats.unavailableSessionIds} sessionStates={chats.sessionStates}
-              firstMessage={chats.titleSummaries.get(thread.id) ?? null}
-              collapsed={collapsed}
-              onNavigate={onCloseMobile} />)}
-          </ul>
-        </section>
-        {activeProjects.flatMap((project) => {
-          const threads = chats.sharedThreadsByProject.get(project.id) ?? [];
-          if (threads.length === 0) return [];
-          const label = chatProjectNames.get(project.id) ?? project.id;
-          const headingId = `sidebar-shared-${project.id}`;
-          return [
-            <section key={project.id} aria-labelledby={headingId}>
-              {collapsed
-                ? <RailDivider id={headingId} label={`Shared in ${label}`} />
-                : <div id={headingId} className="mb-1 flex min-h-8 items-center gap-2 rounded-md px-2 text-xs font-semibold tracking-wide text-muted-foreground uppercase">
-                  <MessageSquare className="size-4 shrink-0" /><span>Shared in {label}</span>
-                </div>}
-              <ul className="space-y-0.5">
-                {threads.map((thread) => <OrchestraLeadThreadEntry {...rowProps(thread)} key={`${thread.projectId}:${thread.id}`} thread={thread}
-                  projectName={label}
-                  active={route.page === "lead-thread" && route.projectId === thread.projectId && route.threadId === thread.id}
-                  unavailableSessionIds={chats.unavailableSessionIds} sessionStates={chats.sessionStates}
-                  firstMessage={chats.titleSummaries.get(thread.id) ?? null}
-                  collapsed={collapsed}
-                  onNavigate={onCloseMobile} />)}
-              </ul>
-            </section>,
-          ];
-        })}
 
         <section aria-labelledby="sidebar-projects-title">
           {collapsed
@@ -197,31 +136,70 @@ export function Sidebar({
           <ul className="space-y-0.5">
             {activeProjects.map((project, index) => {
               const label = project.kind === "workspace" ? "Workspace" : project.name;
-
-              const isCurrent = (route.page === "project" && route.id === project.id && route.tab !== "settings")
-                || ((route.page === "item" || route.page === "session" || route.page === "lead-thread") && route.projectId === project.id);
-              return <li key={project.id} className={`group relative flex min-w-0 items-center rounded-md ${collapsed ? "" : "hover:bg-accent"}`}>
-                <a ref={index === 0 ? firstProjectRef : undefined} href={`#/projects/${encodeURIComponent(project.id)}/work`} onClick={onCloseMobile} title={label} aria-current={isCurrent ? "page" : undefined}
-                  onPointerEnter={() => onPrefetchProject(project.id)} onFocus={() => onPrefetchProject(project.id)}
-                  className={`flex items-center rounded-md text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${isCurrent ? "bg-accent font-medium" : ""} ${collapsed ? `${RAIL_ROW} hover:bg-accent` : "min-h-9 min-w-0 flex-1 gap-2 px-2 pr-9"}`}>
-                  <span className={`flex shrink-0 items-center justify-center font-semibold ${collapsed ? `${RAIL_MARK} text-xs` : "size-5 rounded text-[10px]"} ${isCurrent && collapsed ? "bg-background text-foreground" : "bg-muted text-muted-foreground"}`}>{label.trim().slice(0, 1).toUpperCase() || "P"}</span>
-                  <span className={collapsed ? "sr-only" : "min-w-0 flex-1 truncate"}>{label}</span>
-
-                  {!collapsed && <span className="shrink-0 text-[10px] text-muted-foreground">{chats.runningSessionCounts.get(project.id) ?? 0} running</span>}
-                </a>
-                <a href={`#/projects/${encodeURIComponent(project.id)}/settings`} aria-label={`${label} settings`} title={`${label} settings`} onClick={onCloseMobile}
-                  className={`absolute right-1 rounded p-1.5 text-muted-foreground hover:bg-background hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring md:opacity-0 md:group-hover:opacity-100 md:group-focus-within:opacity-100 ${collapsed ? "hidden" : ""}`}>
-                  <Settings className="size-3.5" />
-                </a>
+              const inProject = routeInProject(route, project.id);
+              const open = !collapsed && expanded.has(project.id);
+              const pagesId = `sidebar-project-pages-${project.id}`;
+              return <li key={project.id} className="min-w-0">
+                <div className={`group relative flex min-w-0 items-center rounded-md ${collapsed ? "" : "hover:bg-accent"}`}>
+                  <a ref={index === 0 ? firstProjectRef : undefined} href={routeHash({ page: "project", id: project.id })} onClick={onCloseMobile} title={label}
+                    aria-current={inProject && collapsed ? "page" : undefined}
+                    onPointerEnter={() => onPrefetchProject(project.id)} onFocus={() => onPrefetchProject(project.id)}
+                    className={`flex items-center rounded-md text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${inProject ? "font-medium" : ""} ${inProject && collapsed ? "bg-accent" : ""} ${collapsed ? `${RAIL_ROW} hover:bg-accent` : "min-h-9 min-w-0 flex-1 gap-2 px-2 pr-9"}`}>
+                    <span className={`flex shrink-0 items-center justify-center font-semibold ${collapsed ? `${RAIL_MARK} text-xs` : "size-5 rounded text-[10px]"} ${inProject && collapsed ? "bg-background text-foreground" : "bg-muted text-muted-foreground"}`}>{label.trim().slice(0, 1).toUpperCase() || "P"}</span>
+                    <span className={collapsed ? "sr-only" : "min-w-0 flex-1 truncate"}>{label}</span>
+                    {!collapsed && <span className="shrink-0 text-[10px] text-muted-foreground">{runningSessionCounts.get(project.id) ?? 0} running</span>}
+                  </a>
+                  {!collapsed && <button type="button" aria-expanded={open} aria-controls={pagesId} aria-label={open ? `Close ${label}` : `Open ${label}`} onClick={() => toggleProject(project.id)}
+                    className="absolute right-1 rounded p-1.5 text-muted-foreground hover:bg-background hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+                    {open ? <ChevronDown className="size-3.5" /> : <ChevronRight className="size-3.5" />}
+                  </button>}
+                </div>
+                {open && <ul id={pagesId} aria-label={`${label} pages`} className="mt-0.5 ml-4 space-y-0.5 border-l border-border pl-2">
+                  {PROJECT_TABS.map((tab) => {
+                    const current = inProject && currentTab === tab.id;
+                    return <li key={tab.id}>
+                      <a href={routeHash({ page: "project", id: project.id, tab: tab.id })} onClick={onCloseMobile} aria-current={current ? "page" : undefined}
+                        onPointerEnter={tab.id === "work" ? () => onPrefetchProject(project.id) : undefined}
+                        className={`flex min-h-8 items-center rounded-md px-2 text-sm hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${current ? "bg-accent font-medium" : "text-muted-foreground"}`}>
+                        {tab.label}
+                      </a>
+                    </li>;
+                  })}
+                </ul>}
               </li>;
             })}
           </ul>
           {currentProject && <span className="sr-only">Current project: {currentProject.kind === "workspace" ? "Workspace" : currentProject.name}</span>}
         </section>
-      </div>
+      </nav>
 
       <AccountMenu accountName={accountName} collapsed={collapsed} onSettings={() => { onOpenSettings(); onCloseMobile(); }} onShortcuts={() => { onOpenShortcuts(); onCloseMobile(); }} onSignOut={onSignOut} />
     </div>
+  );
+}
+
+/** One top row of the sidebar (Inbox, My threads): an icon, a label and an optional badge; on the rail only the icon. */
+function NavRow({ href, label, icon, current, collapsed, onNavigate, title, dot = false, badge }: {
+  href: string;
+  label: string;
+  icon: ReactNode;
+  current: boolean;
+  collapsed: boolean;
+  onNavigate: () => void;
+  title?: string;
+  /** On the rail, a corner dot on the icon (the badge does not fit). */
+  dot?: boolean;
+  badge?: ReactNode;
+}) {
+  return (
+    <a href={href} aria-current={current ? "page" : undefined} onClick={onNavigate} title={title ?? label}
+      className={`relative flex items-center rounded-md text-sm hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${current ? "bg-accent font-medium" : ""} ${collapsed ? RAIL_ROW : "min-h-10 gap-3 px-3"}`}>
+      {collapsed
+        ? <span aria-hidden="true" className={RAIL_MARK + " relative"}>{icon}{dot && <span className={RAIL_DOT + " bg-warn"} />}</span>
+        : <span aria-hidden="true" className="shrink-0">{icon}</span>}
+      <span className={collapsed ? "sr-only" : "flex-1"}>{label}</span>
+      {badge}
+    </a>
   );
 }
 

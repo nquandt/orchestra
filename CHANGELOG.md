@@ -4,6 +4,8 @@ Orchestra releases on a tag `v<version>`, the version in the root `package.json`
 
 ## Unreleased
 
+- Web: threads. The UI says "thread" for a lead conversation (API fields and routes of the server are unchanged). A fixed sidebar has New thread (N), Inbox with a count of what needs you, My threads, and the projects, each with Overview, Threads, Work and Settings. New routes: `#/inbox`, `#/threads`, `#/projects/{id}/overview|threads|work|settings` and `#/projects/{id}/threads/{thread}`; old chat links open the new pages. Overview and the start page are placeholders for now. Ctrl+K has "Create, from any page" (New work item C, New thread N) and Go to Inbox (G I), My threads (G T) and Work (G W).
+
 ## 5.13.0
 
 - Web: a TanStack Query data layer. Pages switch without a reload, chats and boards show cached data at once and catch up in the background, transcripts load only new items, and the cache is kept per person in IndexedDB for up to 24 hours (cleared at sign-out).
