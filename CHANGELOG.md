@@ -3,6 +3,9 @@
 Orchestra releases on a tag `v<version>`, the version in the root `package.json` (platform ADR 0008).
 
 ## Unreleased
+
+## 5.18.2
+
 - Web: Reload on the new-version bar keeps the page that is open (the `#/…` route); before, it opened the app root. No API change.
 
 ## 5.18.1
