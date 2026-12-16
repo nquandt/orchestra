@@ -6,7 +6,7 @@ import type { SessionSnapshot } from "@orchestra/client-core/types.ts";
 import { EmptyState, ErrorState } from "@orchestra/ui-session/components/app-state.tsx";
 import { Button } from "@orchestra/ui-session/components/ui/button.tsx";
 import { ModelSelect } from "@orchestra/ui-session/components/model-select.tsx";
-import { PageColumn, PageHeader, StableLabel } from "./layout.tsx";
+import { PageColumn, PageHeader } from "./layout.tsx";
 import { pageWidth } from "./layout-model.ts";
 import { SessionConversation, useSessionStore, type SessionChatApi } from "@orchestra/ui-session/components/session-chat.tsx";
 import { userMessageText, type PromptText } from "@orchestra/ui-session/lib/prompt-text.ts";
@@ -21,13 +21,14 @@ import { delegationTranscriptQuery, workItemQuery, leadSettingsQuery, liveChatAp
 import type { Lead, LeadDelegation, LeadSettingsBody, LeadThread, LeadTranscriptItem } from "@orchestra/orchestra-contract";
 import { leadPromptText, type LeadFirstPrompt } from "@orchestra/orchestra-contract/lead-prompt.ts";
 import { leadThreadTitleFromGoal } from "./session-list-model.ts";
-import { ThreadKindLabel } from "./session-list.tsx";
 import { threadWorkItemHref } from "./thread-kind.ts";
 import type { RegistryChat, RegistryCurrentChat } from "./shortcut-registry.ts";
 import { chatHeaderState, delegationStepState, ESCAPE_STOP_WINDOW_MS, isLeadTaskTool, leadCanStop, pressEscape, readOnlyRows, renamedTitle, sandboxStateText, STATE_DOT, taskDelegation, THREAD_DETAIL_LEVELS, threadPullRequests, type LeadSessionState, type StateLabel } from "./chat-view-model.ts";
 import { usePreferences } from "./use-preferences.ts";
 import { requestKindText } from "./requests.tsx";
 import { PullRequestList } from "./submission.tsx";
+import { Status, type StatusState } from "@orchestra/ui-session/components/ui/status.tsx";
+import { SegmentedGroup } from "@orchestra/ui-session/components/ui/segmented-group.tsx";
 
 /** The lead or one of its running children waits for an answer in Sand (Sand 0.33.0 or later). */
 function waitingForAnswer(thread: LeadThread): boolean {
@@ -192,6 +193,19 @@ export function StateDot({ state, className = "" }: { state: StateLabel; classNa
   );
 }
 
+function statusState(state: StateLabel): StatusState {
+  switch (state.tone) {
+    case "attention": return "needsYou";
+    case "running": return "running";
+    case "failed": return "failed";
+    case "done": return "done";
+    case "idle": return "settled";
+  }
+}
+function stateLabel(state: StateLabel): string {
+  return state.word.charAt(0).toUpperCase() + state.word.slice(1);
+}
+
 type DelegationAction = "approve" | "reject" | "stop";
 
 /** Each child session is one step: its state dot and word and its title. A click opens it in the peek panel. */
@@ -216,8 +230,9 @@ export function DelegationSteps({ thread, autoStart, canAct, busy, selectedId, o
             <li key={child.id} className="flex min-w-0 items-center gap-1">
               <button type="button" onClick={() => onSelect(child.id)} aria-pressed={selectedId === child.id}
                 className={`flex min-h-9 min-w-0 flex-1 items-center gap-2 rounded-md px-2 text-left text-xs hover:bg-accent ${selectedId === child.id ? "bg-accent" : ""}`}>
-                <StateDot state={state} className="w-32 text-muted-foreground" />
+                <Status state={statusState(state)} label={stateLabel(state)} glyphOnly />
                 <span className="min-w-0 flex-1 truncate font-medium">{child.title}</span>
+                <Status state={statusState(state)} label={stateLabel(state)} />
               </button>
               {canAct && !autoStart && child.state === "proposed" && <>
                 <Button size="sm" className="min-h-9" disabled={busy} onClick={() => onAction(child.id, "approve")}>Approve</Button>
@@ -267,32 +282,22 @@ export function LeadReadOnlyTranscript({ items, speaker = "Lead", level = "detai
 
 /** The detail switch of the thread header: Compact, Detailed or Verbose (the `threadDetail` preference of the project). */
 function DetailSwitch({ value, onChange }: { value: ThreadDetail; onChange: (level: ThreadDetail) => void }) {
-  return (
-    <div role="radiogroup" aria-label="Detail" className="hidden items-center rounded-md border border-border p-0.5 sm:flex">
-      {THREAD_DETAIL_LEVELS.map((level) => (
-        <button key={level.id} type="button" role="radio" aria-checked={value === level.id} onClick={() => onChange(level.id)}
-          className={`min-h-8 rounded px-2 text-xs ${value === level.id ? "bg-accent font-medium text-foreground" : "text-muted-foreground hover:text-foreground"}`}>
-          <StableLabel text={level.label} />
-        </button>
-      ))}
-    </div>
-  );
+  return <SegmentedGroup aria-label="Detail level" value={value}
+    options={THREAD_DETAIL_LEVELS.map((level) => ({ value: level.id, label: level.label }))}
+    onChange={(next) => onChange(next as ThreadDetail)} className="hidden sm:inline-flex" />;
 }
 
-/** The card of a delegation in the transcript (Detailed and Verbose): the task, its agent run and pull requests. */
+/** A delegation in the transcript: one flat step row with its run and result status. */
 function TaskCard({ child, onOpen }: { child: LeadDelegation; onOpen: (id: string) => void }) {
   const state = delegationStepState(child);
   const pullRequests = child.pullRequests ?? [];
   return (
-    <div className="my-1 flex min-w-0 flex-col gap-1.5 rounded-md border border-border bg-background p-2.5 text-xs">
-      <div className="flex min-w-0 items-center gap-2">
-        <span className="shrink-0 text-[11px] font-medium uppercase tracking-wide text-muted-foreground">Task</span>
-        <span className="min-w-0 flex-1 truncate text-sm font-medium">{child.title}</span>
-      </div>
-      <button type="button" onClick={() => onOpen(child.id)} className="flex min-h-8 items-center gap-2 self-start rounded px-1 -mx-1 text-muted-foreground hover:bg-accent hover:text-foreground">
-        <span>Agent run</span><StateDot state={state} />
-      </button>
-      {pullRequests.length > 0 && <div className="text-muted-foreground"><PullRequestList pullRequests={pullRequests} /></div>}
+    <div className="flex min-w-0 items-center gap-3 border-t border-border py-1 text-[13px]">
+      <Status state={statusState(state)} label={stateLabel(state)} glyphOnly />
+      <span className="shrink-0 text-xs text-muted-foreground">Run</span>
+      <button type="button" onClick={() => onOpen(child.id)} className="min-w-0 flex-1 truncate text-left font-medium hover:underline">{child.title}</button>
+      {pullRequests.length > 0 && <div className="min-w-0 truncate text-xs text-muted-foreground"><PullRequestList pullRequests={pullRequests} /></div>}
+      <Status state={statusState(state)} label={stateLabel(state)} />
     </div>
   );
 }
@@ -332,15 +337,17 @@ function ThreadContextColumn({ api, project, thread, session, selectedId, onSele
       <section className="flex flex-col gap-1">
         <h3 className={heading}>Agent runs</h3>
         {thread.children.length === 0 ? <p className="text-muted-foreground">None yet.</p> : <ol className="flex flex-col">
-          {thread.children.map((child) => (
-            <li key={child.id}>
+          {thread.children.map((child) => {
+            const state = delegationStepState(child);
+            return <li key={child.id}>
               <button type="button" onClick={() => onSelect(child.id)} aria-pressed={selectedId === child.id}
                 className={`flex min-h-8 w-full min-w-0 items-center gap-2 rounded-md px-1.5 text-left hover:bg-accent ${selectedId === child.id ? "bg-accent" : ""}`}>
+                <Status state={statusState(state)} label={stateLabel(state)} glyphOnly />
                 <span className="min-w-0 flex-1 truncate">{child.title}</span>
-                <StateDot state={delegationStepState(child)} className="text-muted-foreground" />
+                <Status state={statusState(state)} label={stateLabel(state)} />
               </button>
-            </li>
-          ))}
+            </li>;
+          })}
         </ol>}
       </section>
       <section className="flex flex-col gap-1">
@@ -719,33 +726,34 @@ export function LeadThreadPage({ api, projectId, threadId, pane = null, onChatVi
   const { project, lead, thread } = data;
   const state = chatHeaderState(thread, mine ? sessionState : null, access === "missing");
   const projectName = project.kind === "workspace" ? "Workspace" : project.name;
-  const workItemHref = threadWorkItemHref(thread);
   const menuItems: MenuItem[] = mine ? [
     ...(canRename ? [{ label: "Rename", onSelect: () => setRenaming(true) }] : []),
+    ...(canChangeVisibility ? [{ label: thread.visibility === "project" ? "Make private" : "Share with project", onSelect: () => void changeVisibility() }] : []),
     ...(access !== "missing" && thread.state === "open" ? [{ label: "Stop the lead", onSelect: () => void stopLead(), disabled: !canStop, hint: "Esc Esc" }] : []),
     ...(thread.state !== "archived" ? [{ label: "Archive", onSelect: archive, danger: true }] : []),
   ] : [];
   const pageHeader = (
-    <PageHeader width="reading" back={back}
-      title={<ChatTitle title={thread.title} canRename={Boolean(canRename)} renaming={renaming} onStartRename={() => setRenaming(true)}
-        onRename={(draft) => void rename(draft)} onCancel={() => setRenaming(false)} />}
-      sub={<span className="inline-flex min-w-0 items-center gap-2"><span className="truncate">{projectName}</span><span aria-hidden="true">·</span><StateDot state={state} />
-        <ThreadKindLabel thread={thread} />
-        {workItemHref && <a href={workItemHref} className="shrink-0 underline-offset-2 hover:text-foreground hover:underline">Work item</a>}</span>}
-      actions={mine
-        ? <div className="flex items-center gap-1">
+    <header className="z-10 shrink-0 border-b border-border bg-background px-4 sm:px-6">
+      <div className="flex h-12 min-w-0 items-center gap-2">
+        <div className="flex min-w-0 flex-1 items-center gap-2 text-[13px]">
+          <a href={`#/projects/${encodeURIComponent(project.id)}/overview`} className="shrink-0 text-muted-foreground hover:text-foreground">{projectName}</a>
+          <span aria-hidden="true" className="shrink-0 text-faint">/</span>
+          <a href={`#/projects/${encodeURIComponent(project.id)}/threads`} className="shrink-0 text-muted-foreground hover:text-foreground">Threads</a>
+          <span aria-hidden="true" className="shrink-0 text-faint">/</span>
+          <Status state={statusState(state)} label={stateLabel(state)} glyphOnly />
+          <ChatTitle title={thread.title} canRename={Boolean(canRename)} renaming={renaming} onStartRename={() => setRenaming(true)}
+            onRename={(draft) => void rename(draft)} onCancel={() => setRenaming(false)} />
+          <span aria-hidden="true" className="shrink-0 text-faint">·</span>
+          <Status state={statusState(state)} label={stateLabel(state)} />
+        </div>
+        <div className="flex shrink-0 items-center gap-1">
           <DetailSwitch value={level} onChange={setLevel} />
-          {canChangeVisibility && <Button variant="outline" className="min-h-10" disabled={busyId !== null}
-            aria-keyshortcuts="Shift+S" title={thread.visibility === "project" ? "Make private (Shift+S)" : "Share with project (Shift+S)"}
-            onClick={() => void changeVisibility()}>{thread.visibility === "project" ? "Make private" : "Share with project"}</Button>}
+          {!mine && <Button variant="ghost" size="sm" disabled={readOnlyLoading} onClick={refreshReadOnlyTranscript}>Refresh</Button>}
           <ChatMenu items={menuItems} />
           {paneControls}
         </div>
-        : <div className="flex items-center gap-1">
-          <DetailSwitch value={level} onChange={setLevel} />
-          <Button variant="outline" className="min-h-10" disabled={readOnlyLoading} onClick={refreshReadOnlyTranscript}>Refresh transcript</Button>
-          {paneControls}
-        </div>} />
+      </div>
+    </header>
   );
   const peekChild = peekChildId ? thread.children.find((child) => child.id === peekChildId) ?? null : null;
   const peek = peekChild && <DelegationPeek key={peekChild.id} api={api} child={peekChild} projectId={project.id} canAct={mine}
@@ -801,7 +809,7 @@ export function LeadThreadPage({ api, projectId, threadId, pane = null, onChatVi
     <div className="flex h-full min-h-0 min-w-0 flex-col overflow-hidden">
       {pageHeader}
       {actionError && <ErrorState className="mx-3 my-1 shrink-0">{actionError}</ErrorState>}
-      {withPeek(<LeadChat key={`${sessionId}:${live.generation}`} api={api} snapshot={snapshot} onResync={resync}
+      {withPeek(<LeadChat key={`${sessionId}:${live.generation}`} api={api} snapshot={snapshot} onResync={resync} onStop={canStop ? stopLead : undefined}
         leadQuestion={thread.openRequests[0]?.kind ?? null} notices={notices} level={level} delegations={thread.children} onOpenChild={selectChild}
         firstPrompt={{ firstPromptId: thread.firstPromptId ?? null, ...(thread.initialPrompt !== undefined ? { initialPrompt: thread.initialPrompt } : {}) }}
         beforeTranscript={<DelegationSteps thread={thread} autoStart={lead?.autoStart ?? true} canAct busy={busyId !== null} className={pane ? "" : "panel:hidden"}
@@ -814,7 +822,7 @@ function isTaskCall(item: ToolCallItem): boolean {
   return isLeadTaskTool(item.name);
 }
 
-function LeadChat({ api, snapshot, onResync, leadQuestion, notices, beforeTranscript, level, delegations, onOpenChild, firstPrompt }: {
+function LeadChat({ api, snapshot, onResync, leadQuestion, notices, beforeTranscript, level, delegations, onOpenChild, firstPrompt, onStop }: {
   api: OrchestraApi;
   /** The role prompt of the thread: it shows as the person's request in the transcript, the queue and a failure. */
   firstPrompt: LeadFirstPrompt;
@@ -827,6 +835,7 @@ function LeadChat({ api, snapshot, onResync, leadQuestion, notices, beforeTransc
   /** The kind of the open request of the lead in Orchestra, shown when the live session has not delivered it yet. */
   leadQuestion: string | null;
   notices: ReactNode;
+  onStop?: () => void;
   beforeTranscript: ReactNode;
 }) {
   const queryClient = useQueryClient();
@@ -865,9 +874,10 @@ function LeadChat({ api, snapshot, onResync, leadQuestion, notices, beforeTransc
     <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
       {modelError && <ErrorState className="shrink-0 px-3 py-1">{modelError}</ErrorState>}
       <SessionConversation store={store} api={chatApi} models={models} beforeTranscript={beforeTranscript} view={view} promptText={promptText}
-        requestsAboveComposer composerFixedHeight requestsTitle="The lead asks you"
+        requestsAboveComposer composerFixedHeight requestsTitle="The lead asks you" requestPresentation="lead"
+        composerPlaceholder="Reply to the lead" onStop={onStop}
         aboveComposer={<>
-          {leadQuestion && store.requests.length === 0 && status !== "archived" && <p role="status" className="shrink-0 border-t border-amber-500/40 bg-amber-500/10 px-3 py-2 text-center text-xs">The lead asks {requestKindText(leadQuestion)}. It shows here when the session delivers it.</p>}
+          {leadQuestion && store.requests.length === 0 && status !== "archived" && <p role="status" className="shrink-0 rounded-md bg-warn-bg px-3 py-2 text-center text-xs text-warn">The lead asks {requestKindText(leadQuestion)}. It shows here when the session delivers it.</p>}
           {notices}
         </>} />
     </div>

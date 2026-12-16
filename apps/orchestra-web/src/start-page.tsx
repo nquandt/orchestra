@@ -4,6 +4,7 @@ import { useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEven
 import { useQuery } from "@tanstack/react-query";
 import type { Project } from "@orchestra/orchestra-contract";
 import { ArrowUp, ChevronDown } from "lucide-react";
+import { KeyCap } from "@orchestra/ui-session/components/ui/key-cap.tsx";
 import { ErrorState } from "@orchestra/ui-session/components/app-state.tsx";
 import { ModelSelect } from "@orchestra/ui-session/components/model-select.tsx";
 import { Menu, MenuItem } from "@orchestra/ui-session/components/ui/menu.tsx";
@@ -115,7 +116,7 @@ function WaitingRow({ row, projectName }: { row: WaitingThread; projectName: str
   );
 }
 
-const CHIP = "inline-flex h-8 max-w-56 items-center gap-1.5 rounded-md px-2.5 text-[13px] hover:bg-accent disabled:opacity-50";
+const CHIP = "inline-flex h-7 max-w-56 items-center gap-1.5 rounded-md px-1.5 text-[13px] hover:bg-field-hover disabled:opacity-50";
 
 function Composer({ api, projects, project, personId, draft, setDraft, promptRef, onPickProject, focusComposerRequest, onComposerFocusHandled }: {
   api: OrchestraApi;
@@ -243,22 +244,22 @@ function Composer({ api, projects, project, personId, draft, setDraft, promptRef
   return (
     <form onSubmit={(event) => void send(event)} className="relative flex flex-col gap-2">
       {error && <ErrorState>{error}</ErrorState>}
-      <div className="flex flex-col rounded-xl border border-input bg-card px-3.5 pt-3.5 pb-2.5 shadow-lg field-focus">
+      <div className="flex flex-col rounded-lg border border-input bg-field px-3 pt-3 pb-2 field-focus">
         {title && <div className="mb-1 flex min-w-0 items-center gap-2 text-xs text-muted-foreground">
           <span className="min-w-0 truncate">Name: <span className="text-foreground">{title}</span></span>
-          <button type="button" className="rounded px-1 hover:bg-accent" aria-label="Remove the name" onClick={() => setTitle("")}>×</button>
+          <button type="button" className="rounded px-1 hover:bg-field-hover" aria-label="Remove the name" onClick={() => setTitle("")}>×</button>
         </div>}
-        <label className="sr-only" htmlFor="start-prompt">Message the lead</label>
+        <label className="sr-only" htmlFor="start-prompt">Describe a task or ask a question</label>
         <textarea ref={promptRef} id="start-prompt" value={draft} rows={3} maxLength={16 * 1024} disabled={sending}
           onChange={(event) => changeDraft(event.target.value)} onKeyDown={onKeyDown}
           role={slash ? "combobox" : undefined} aria-expanded={slash ? true : undefined} aria-controls={slash ? "start-commands" : undefined}
           aria-activedescendant={slash ? `start-command-${active}` : undefined}
-          placeholder="Ask the lead, or describe a task. Type / for commands."
-          className="min-h-16 w-full resize-none bg-transparent text-[15px] placeholder:text-muted-foreground" />
+          placeholder="Describe a task or ask a question"
+          className="min-h-16 w-full resize-none bg-transparent text-[13px] leading-5 placeholder:text-faint" />
         <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
           <Menu align="start" trigger={({ toggle, open }) => (
             <button type="button" onClick={toggle} aria-haspopup="menu" aria-expanded={open} disabled={sending}
-              className={`${CHIP} border border-input bg-background`} title="The project of the thread">
+              className={CHIP} title="The project of the thread">
               <ProjectMark project={project} />
               <span className="truncate">{project ? projectLabel(project) : "Choose a project"}</span>
               <ChevronDown className="size-3 shrink-0 text-muted-foreground" />
@@ -271,26 +272,27 @@ function Composer({ api, projects, project, personId, draft, setDraft, promptRef
               </MenuItem>
             ))}
           </Menu>
-          {canSetModel && <label className={`${CHIP} relative text-muted-foreground`} title="The model of your lead in this project">
+          {canSetModel && <label className={`${CHIP} relative text-foreground`} title="The model of your lead in this project">
             <span className="sr-only">Model</span>
             <ModelSelect value={leadSettings.model ?? undefined} models={modelChoices} disabled={sending || saveLead.isPending}
               placeholder={models.data?.default ? `Default (${models.data.default})` : "Default model"}
               onChange={(model) => void saveModel(model)}
-              className="max-w-48 cursor-pointer appearance-none truncate bg-transparent pr-4" />
-            <ChevronDown aria-hidden="true" className="pointer-events-none absolute right-2 size-3 text-muted-foreground" />
+              className="h-7 min-h-7 max-w-48 cursor-pointer appearance-none truncate border-0 bg-transparent pl-0 pr-4 text-[13px] outline-none" />
+            <ChevronDown aria-hidden="true" className="pointer-events-none absolute right-1.5 size-3 text-muted-foreground" />
           </label>}
           <span className="flex-1" />
           <button type="submit" aria-label="Send" disabled={!project || !draft.trim() || sending}
-            className="flex size-8 items-center justify-center rounded-md bg-primary text-primary-foreground hover:opacity-90 disabled:bg-muted disabled:text-muted-foreground">
+            className="flex size-7 items-center justify-center rounded-md bg-primary text-primary-foreground hover:opacity-90 disabled:bg-field-hover disabled:text-faint disabled:opacity-100">
             <ArrowUp className="size-4" />
           </button>
         </div>
       </div>
-      <div className="flex flex-wrap gap-x-3.5 gap-y-1 px-1.5 text-xs text-muted-foreground">
-        {summary?.baseBranch && <span>Base branch {summary.baseBranch === "mixed" ? "differs per repo" : <span className="font-mono text-foreground/80">{summary.baseBranch}</span>}</span>}
-        {summary && <span>{repoCountText(summary.count)}</span>}
+      <div className="flex flex-wrap items-center gap-x-3.5 gap-y-1 px-1.5 pt-2 text-xs text-muted-foreground">
+        {summary && <span>{summary.baseBranch && <>Base branch <span className="font-mono text-foreground/80">{summary.baseBranch === "mixed" ? "differs per repo" : summary.baseBranch}</span> · </>}{repoCountText(summary.count)}</span>}
         <span className="flex-1" />
-        <span>{sending ? "Starting the thread…" : "Enter to send · Shift+Enter for a new line"}</span>
+        <span className="inline-flex items-center gap-1.5"><KeyCap>/</KeyCap> commands</span>
+        <span className="inline-flex items-center gap-1.5"><KeyCap>Enter</KeyCap> sends</span>
+        <span className="inline-flex items-center gap-1.5"><KeyCap>Shift</KeyCap><KeyCap>Enter</KeyCap> new line</span>
       </div>
       {slash && <SlashPopover state={slash} active={active} onHover={setHighlight} onPick={(index) => pick(slash, index)} />}
     </form>

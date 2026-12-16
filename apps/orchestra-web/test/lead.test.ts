@@ -84,8 +84,8 @@ test("each child is one step with a state word, and Approve shows only when auto
   const props = { thread, canAct: true, busy: false, selectedId: null, onSelect: () => {}, onAction: () => {} };
   const off = renderToStaticMarkup(createElement(DelegationSteps, { ...props, autoStart: false }));
   expect(off).toContain("Implement chart");
-  expect(off).toContain("waiting for you");
-  expect(off).toContain("bg-amber-500");
+  expect(off).toContain("Waiting for you");
+  expect(off).toContain("text-warn");
   expect(off).toContain("Approve");
   expect(off).toContain("Reject");
   // The step is one line; the summary is in the peek panel.
