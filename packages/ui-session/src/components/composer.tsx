@@ -71,7 +71,7 @@ export function Composer({ session, queue, usage, models, above, fixedHeight = f
 
   return (
     <div className="shrink-0 border-t border-border bg-background">
-      <div className="mx-auto max-w-[820px] px-2 pt-2 sm:px-4">
+      <div className="mx-auto box-content max-w-reading px-4 pt-2 sm:px-6">
         {above}
         {queue.length > 0 && (
           <div className="mb-1.5 space-y-1" aria-label="Queue">

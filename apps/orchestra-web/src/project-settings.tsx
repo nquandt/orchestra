@@ -49,18 +49,18 @@ export function ProjectSettings({ api, project: p }: { api: OrchestraApi; projec
     <span className="ml-auto text-xs text-muted-foreground">{layer === "project" ? `Applies to everyone in ${projectName}` : "Applies to you only"}</span>
   </div>;
   if (layer === "mine") {
-    return <div className="flex w-full max-w-3xl flex-col gap-6">
+    return <div className="flex w-full flex-col gap-8">
       {layers}
       <PreferencesTable api={api} project={p} />
     </div>;
   }
   return (
-    <div className="flex w-full max-w-3xl flex-col gap-6">
+    <div className="flex w-full flex-col gap-8">
       {layers}
       <TrackingModeSection api={api} project={p} />
       <ProjectSettingsSummary api={api} project={p} />
       <section className="flex flex-col gap-2">
-        <h2 className="text-sm font-semibold">{p.kind === "workspace" ? "Workspace name" : "Project name"}</h2>
+        <h2 className="type-section-title">{p.kind === "workspace" ? "Workspace name" : "Project name"}</h2>
         <Problem message={problem} />
         {owner && open && p.kind !== "workspace" ? <Rename project={p} onRename={(name) => run(() => renameProject.mutateAsync(name))} /> : <p className="text-sm">{projectName}</p>}
       </section>
@@ -68,7 +68,7 @@ export function ProjectSettings({ api, project: p }: { api: OrchestraApi; projec
       {owner && open && <DispatchSettingsPanel api={api} projectId={id} />}
       {p.kind !== "workspace" && <ProjectRepositories api={api} projectId={id} editable={owner && open} />}
       <section className="flex flex-col gap-2">
-        <h2 className="text-sm font-semibold">Members</h2>
+        <h2 className="type-section-title">Members</h2>
         <Problem message={members.error ? describe(members.error) : null} />
         <ul className="divide-y rounded-md border">
           {members.data?.map((member) => (
@@ -81,7 +81,7 @@ export function ProjectSettings({ api, project: p }: { api: OrchestraApi; projec
       </section>
       {owner && open && p.kind !== "workspace" && (
         <section className="flex flex-col gap-2 rounded-md border border-danger/40 p-3">
-          <h2 className="text-sm font-semibold">Archive</h2>
+          <h2 className="type-section-title">Archive</h2>
           <p className="text-xs text-muted-foreground">An archived project is read only. It cannot be opened again in this version.</p>
           {confirmArchive ? <div role="group" aria-label="Confirm project archive" className="flex flex-wrap items-center gap-2">
             <span className="mr-auto text-xs">Archive {p.name}?</span>
@@ -143,7 +143,7 @@ function ProjectRepositories({ api, projectId, editable }: { api: OrchestraApi; 
 
   return (
     <section className="flex flex-col gap-2">
-      <h2 className="text-sm font-semibold">Repositories</h2>
+      <h2 className="type-section-title">Repositories</h2>
       <Problem message={error} />
       <Problem message={actionError} />
       {repos?.length === 0 && <EmptyState className="py-0 text-left text-xs">No repositories have been added.</EmptyState>}

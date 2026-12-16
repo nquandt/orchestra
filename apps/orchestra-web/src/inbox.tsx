@@ -46,6 +46,8 @@ import {
 } from "./queries.ts";
 import { shouldHandleShortcutInTarget } from "./shortcut-registry.ts";
 import { usePreferences } from "./use-preferences.ts";
+import { WIDTH_CLASS } from "./layout.tsx";
+import { pageWidth } from "./layout-model.ts";
 
 /** The colors of a kind mark, by tone (the shared tokens). */
 const MARK_TONE: Record<string, string> = {
@@ -147,8 +149,8 @@ export function InboxPage({ api, projects, projectsError, personId }: { api: Orc
 
   const list = (
     <section aria-label="Inbox items" className={cn("flex min-h-0 w-full flex-col border-border md:w-[26rem] md:max-w-[45%] md:shrink-0 md:border-r", showPreview && "hidden md:flex")}>
-      <header className="flex h-11 shrink-0 items-center gap-1.5 border-b border-border px-3">
-        <h1 className="mr-1.5 text-sm font-medium">Inbox</h1>
+      <header className="flex h-12 shrink-0 items-center gap-2 border-b border-border px-4">
+        <h1 className="type-page-title mr-2">Inbox</h1>
         <div role="tablist" aria-label="Inbox tabs" className="flex items-center gap-1">
           {INBOX_TABS.map((candidate) => {
             const count = candidate.id === "needs" ? groups.needs.length : null;
@@ -177,7 +179,8 @@ export function InboxPage({ api, projects, projectsError, personId }: { api: Orc
   );
 
   return (
-    <div ref={root} className="flex h-full min-h-0 w-full overflow-hidden">
+    // The two panes sit in a centred container of the list width; on a wide screen hairlines frame it.
+    <div ref={root} className={cn("mx-auto flex h-full min-h-0 w-full overflow-hidden border-border panel:border-x", WIDTH_CLASS[pageWidth("inbox")])}>
       {list}
       <section aria-label="Preview" className={cn("min-w-0 flex-1 flex-col", showPreview ? "flex" : "hidden md:flex")}>
         {entry
@@ -250,7 +253,7 @@ function InboxPreview({ api, entry, where, threadTitle, onBack, onDone, onSnooze
 
   return (
     <>
-      <header className="flex h-11 shrink-0 items-center gap-2 border-b border-border px-4 text-[13px]">
+      <header className="flex h-12 shrink-0 items-center gap-2 border-b border-border px-4 text-[13px]">
         <button type="button" className="-ml-2 flex size-8 items-center justify-center rounded-md hover:bg-accent md:hidden" aria-label="Back to the list" onClick={onBack}><ArrowLeft className="size-4" /></button>
         <span className="min-w-0 truncate text-muted-foreground">{where}</span>
         <span className="flex-1" />
@@ -264,7 +267,7 @@ function InboxPreview({ api, entry, where, threadTitle, onBack, onDone, onSnooze
         <Button size="sm" variant="outline" onClick={onDone}>Done <kbd className="ml-1.5 text-muted-foreground">E</kbd></Button>
       </header>
       <div className="scrollbar-thin min-h-0 flex-1 overflow-y-auto">
-        <div className="flex max-w-2xl flex-col gap-4 p-6">
+        <div className="mx-auto flex max-w-reading flex-col gap-4 px-6 py-6">
           <div className={cn("text-xs font-medium", KIND_TONE[entry.tone])}>{entry.kind}</div>
           <h2 className="text-xl font-semibold">{entry.title}</h2>
           <p className="text-sm">{entry.line}</p>

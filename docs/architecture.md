@@ -48,6 +48,18 @@ The web app says **thread** for a conversation with the project lead (the API an
 
 Old links keep working: `#/new-chat` and `#/projects/{id}/chats`, `/lead`, `/leads` and `/lead/{thread}` open the new pages, and the address bar shows the new hash. `/sessions` opens Work; `/knowledge` and `/code` open the Overview. Ctrl+K lists **Create, from any page** (New work item C, New thread N, New project; the project is the current page's project, else the Workspace) and **Go to** (Inbox G I, My threads G T, Work G W). Work-state API values are unchanged; the web UI labels `in_work` as **In progress** and shows the other states as Proposed, Ready, In review, Done, and Cancelled.
 
+### Layout
+
+Pages sit in a centred column, so a wide screen does not stretch them. The rules:
+
+- **Three page widths.** Reading, 760 px: the thread transcript and composer, the start page, settings forms, a work item's full page. List, 1120 px: My threads, project Threads, the Work list, Inbox and Projects. Wide, 1600 px: the Work board and the Overview canvas. Every page header lines up with the column under it.
+- **Side panels take a column.** The work item flyout, the thread context column and a thread's child peek sit next to the page, which centres again in the space that is left. From 1440 px a panel never covers the page. Below that the flyout and the peek cover the right side, and the thread context column folds into the page (its steps show above the transcript).
+- **A second pane from 1920 px.** There the work item flyout is a pane next to the list or board, with a divider you drag (or move with the arrow keys, Home and End). Its width is kept per person in the browser (`localStorage`, `orchestra.paneWidth.{person}`). No third pane.
+- **Fewer boxes.** List rows are plain rows with a hairline between them and a hover background, not a card per row. Cards stay for real groups: board cards, Overview panels, settings sections, the start page's starters.
+- **One spacing scale and one type scale.** Spacing is 4, 8, 12, 16, 24, 32 and 48 px. Type: `type-page-title`, `type-section-title`, `type-body` and `type-meta`.
+
+Where it lives: the widths, the breakpoints (`panel` 1440 px, `split` 1920 px) and the type classes are tokens in `packages/ui-session/src/tokens.css`. `apps/orchestra-web/src/layout-model.ts` has the same numbers (a test checks they match), which page has which width, and the pane width rules. `apps/orchestra-web/src/layout.tsx` has `PageColumn`, `PageHeader` with a width, and `SidePanel`, which the app shell places as a column in its main area.
+
 ## Overview canvases
 
 The Overview page of a project (`apps/orchestra-web/src/project-overview.tsx`) shows a **canvas**: a page that each person builds from markup, an optional script and a list of the data it reads (`needs`). The design is `docs/design/overview-canvases.md`. The document (`CanvasDocument` in `packages/orchestra-contract/src/canvas.ts`) is JSON of at most **64 KiB** (`CANVAS_MAX_BYTES`, UTF-8 bytes of the JSON); the validator (`validateCanvas`) checks the size first, then the schema, the markup (`canvas-markup.ts`: no `script`, `iframe`, `object`, `embed`, `link`, `meta`, `base` or `template` tags, no `on*`, `srcdoc`, `target` or `formaction` attributes, no `javascript:` URLs, expressions without calls except the `$` helpers and without `__proto__`, `constructor` or `prototype`) and the script (exactly one `export default`, no `import`). The server checks each saved document again and refuses one that looks like it holds a secret.

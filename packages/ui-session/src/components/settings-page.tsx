@@ -12,32 +12,40 @@ const THEMES: [ThemeChoice, typeof Monitor, string][] = [
   ["dark", Moon, "Dark"],
 ];
 
-export function PageHeader({ title, sub, back, actions, className }: {
+/**
+ * The header bar of a page. Its line runs the full width; its title and actions sit in an inner column
+ * (`innerClassName`, for example `mx-auto max-w-list`), so they line up with the content column under them. The
+ * side padding is the same as the page column's (px-4, sm:px-6).
+ */
+export function PageHeader({ title, sub, back, actions, className, innerClassName }: {
   title: ReactNode;
   sub?: ReactNode;
   back?: ReactNode;
   actions?: ReactNode;
   className?: string;
+  innerClassName?: string;
 }) {
   const wide = useAppWide();
   return (
-    <header className={cn("sticky top-0 z-10 flex h-12 shrink-0 items-center gap-2 border-b border-border bg-background px-2 sm:px-3", className)}>
-      {back && !wide && back}
-      <div className="min-w-0 flex-1">
-        <div className="truncate text-sm font-semibold">{title}</div>
-        {sub && <div className="truncate text-[11px] text-muted-foreground">{sub}</div>}
+    <header className={cn("sticky top-0 z-10 shrink-0 border-b border-border bg-background px-4 sm:px-6", className)}>
+      <div className={cn("flex h-12 w-full items-center gap-2", innerClassName)}>
+        {back && !wide && <div className="-ml-2 shrink-0">{back}</div>}
+        <div className="min-w-0 flex-1">
+          <div className="type-page-title truncate">{title}</div>
+          {sub && <div className="truncate text-[11px] leading-4 text-muted-foreground">{sub}</div>}
+        </div>
+        {actions && <div className="flex shrink-0 items-center gap-1">{actions}</div>}
       </div>
-      {actions && <div className="flex shrink-0 items-center gap-1">{actions}</div>}
     </header>
   );
 }
 
 function Section({ title, hint, children }: { title: string; hint?: string; children: ReactNode }) {
   return (
-    <section className="space-y-2">
+    <section className="space-y-3">
       <div>
-        <h2 className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">{title}</h2>
-        {hint && <p className="text-[11px] text-muted-foreground">{hint}</p>}
+        <h2 className="type-section-title">{title}</h2>
+        {hint && <p className="type-meta">{hint}</p>}
       </div>
       {children}
     </section>
@@ -69,9 +77,9 @@ export function SettingsPageFrame({ appName, version, baseUrl, back, appContent,
 }) {
   return (
     <div className="flex h-full min-h-0 flex-col">
-      <PageHeader back={back} title="Settings" />
-      <div className="scrollbar-thin min-h-0 flex-1 overflow-y-auto">
-        <div className="mx-auto max-w-xl space-y-6 p-4">
+      <PageHeader back={back} title="Settings" innerClassName="mx-auto max-w-reading" />
+      <div className="scrollbar-thin min-h-0 flex-1 overflow-y-auto px-4 [scrollbar-gutter:stable_both-edges] sm:px-6">
+        <div className="mx-auto max-w-reading space-y-8 py-6">
           <Section title="Theme"><ThemeChoices /></Section>
           <Section title="The app" hint="Build information and cache-clearing reload.">
             {appContent}

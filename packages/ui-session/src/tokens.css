@@ -85,6 +85,25 @@
   --font-mono: "JetBrains Mono", ui-monospace, "Cascadia Code", "SF Mono", Menlo, Consolas, monospace;
 }
 
+/*
+ * Layout (docs/architecture.md, "Layout"). The three page widths give `max-w-reading`, `max-w-list` and `max-w-wide`;
+ * the two breakpoints give the `panel:` (side panels take a column) and `split:` (a second pane) variants. The pixel
+ * values are also in apps/orchestra-web/src/layout-model.ts, and a test checks that both say the same.
+ */
+@theme {
+  --container-reading: 47.5rem; /* 760px of text: a thread, the start page, settings, a work item page */
+  --container-list: 70rem; /* 1120px: My threads, Threads, the Work list, the Inbox */
+  --container-wide: 100rem; /* 1600px: the Work board, the Overview canvas */
+  --breakpoint-panel: 90rem; /* 1440px: a side panel is a column and never covers the content */
+  --breakpoint-split: 120rem; /* 1920px: an item opened from a list may sit as a second pane */
+}
+
+/* The type scale: page title, section title, body and meta. */
+@utility type-page-title { font-size: 1rem; line-height: 1.5rem; font-weight: 600; letter-spacing: -0.005em; }
+@utility type-section-title { font-size: 0.875rem; line-height: 1.25rem; font-weight: 600; }
+@utility type-body { font-size: 0.875rem; line-height: 1.375rem; }
+@utility type-meta { font-size: 0.75rem; line-height: 1rem; color: var(--color-muted-foreground); }
+
 @layer base {
   * { border-color: var(--color-border); }
   html, body, #root { height: 100%; overflow: hidden; overscroll-behavior: none; }

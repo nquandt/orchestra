@@ -44,7 +44,7 @@ export function ProjectMemory({ api, projectId }: { api: OrchestraApi; projectId
 
   return (
     <section className="flex flex-col gap-2">
-      <h2 className="text-sm font-semibold">Project memory</h2>
+      <h2 className="type-section-title">Project memory</h2>
       <p className="text-xs text-muted-foreground">Notes that agents keep for later sessions of this project. A lead reads them with memory_list.</p>
       {error && <p role="alert" className="text-xs text-danger">{error}</p>}
       {entries && <MemoryEntries entries={entries} />}

@@ -26,7 +26,7 @@ export function ThreadList({ threads, context, label, empty, density = context.d
   if (context.data.loadError && visible.length === 0) return <p role="status" className="text-xs text-danger">{context.data.loadError}</p>;
   if (visible.length === 0) return <EmptyState className="text-left text-sm">{context.data.loaded ? empty : "Loading threads…"}</EmptyState>;
   return (
-    <ul data-chat-list aria-label={label} className={density === "compact" ? "space-y-0" : "space-y-0.5"}>
+    <ul data-chat-list aria-label={label} className="divide-y divide-border">
       {visible.map((thread) => <OrchestraLeadThreadEntry key={chatRowKey(thread)} thread={thread}
         projectName={context.projectNames.get(thread.projectId) ?? thread.projectId}
         active={false} density={density}
@@ -43,13 +43,13 @@ export function ProjectThreadList({ projectId, context, density = context.densit
   const own = context.data.orderedThreads.filter((thread) => thread.projectId === projectId);
   const shared = context.data.sharedThreadsByProject.get(projectId) ?? [];
   return (
-    <div className="flex flex-col gap-4">
-      <section className="flex flex-col gap-1">
-        <h2 className="text-sm font-semibold">Your threads</h2>
+    <div className="flex flex-col gap-8">
+      <section className="flex flex-col gap-2">
+        <h2 className="type-section-title">Your threads</h2>
         <ThreadList threads={own} context={context} density={density} label="Your threads in this project" empty="No threads in this project yet." />
       </section>
-      {shared.length > 0 && <section className="flex flex-col gap-1">
-        <h2 className="text-sm font-semibold">Shared with the project</h2>
+      {shared.length > 0 && <section className="flex flex-col gap-2">
+        <h2 className="type-section-title">Shared with the project</h2>
         <ThreadList threads={shared} context={context} density={density} label="Threads shared with this project" empty="No shared threads." />
       </section>}
     </div>

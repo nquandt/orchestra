@@ -121,7 +121,8 @@ export function OrchestraLeadThreadEntry({ thread, projectName, active, unavaila
         className={collapsed
           // The rail: one square per chat, the initial of its title, its state as a corner dot; the title is the tooltip.
           ? `relative mx-auto flex size-10 items-center justify-center rounded-md hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${active ? "bg-accent" : ""}`
-          : `block min-w-0 rounded-md px-2.5 ${density === "compact" ? "py-1" : "py-2"} hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${active ? "bg-accent" : ""}`}>
+          // A list row: a plain row, a hairline between rows (the list's divide-y) and a hover background.
+          : `block min-w-0 px-3 ${density === "compact" ? "py-1.5" : "py-2"} hover:bg-accent/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring ${active ? "bg-accent" : ""}`}>
         {collapsed ? <>
           <span aria-hidden="true" className={`${RAIL_MARK} relative text-xs font-semibold ${active ? "bg-background text-foreground" : "bg-muted text-muted-foreground"}`}>
             {railInitial(title)}

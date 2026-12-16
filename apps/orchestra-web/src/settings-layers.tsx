@@ -53,7 +53,7 @@ export function TrackingModeSection({ api, project }: { api: OrchestraApi; proje
     : null;
   return (
     <section className="flex flex-col gap-2" aria-labelledby="tracking-mode-title">
-      <h3 id="tracking-mode-title" className="text-sm font-semibold">How {project.kind === "workspace" ? "your workspace" : project.name} tracks work</h3>
+      <h3 id="tracking-mode-title" className="type-section-title">How {project.kind === "workspace" ? "your workspace" : project.name} tracks work</h3>
       <p className="text-xs text-muted-foreground">Each member sees the same items. Each member picks a list or a board view in My preferences.</p>
       <div role="radiogroup" aria-label="Tracking mode" className="grid gap-2 sm:grid-cols-3">
         {TRACKING_MODES.map((mode) => {
