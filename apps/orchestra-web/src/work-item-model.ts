@@ -17,21 +17,6 @@ export function workItemLink(pageAddress: string, projectId: string, itemId: str
   return `${base}#/projects/${encodeURIComponent(projectId)}/work/${encodeURIComponent(itemId)}`;
 }
 
-/**
- * The brief of an item in two parts: the text, and the acceptance items (the list lines of the brief: `- `, `* `, `1. `
- * and task boxes `- [ ] `). The text keeps its other lines and loses the list lines; empty edges are trimmed.
- */
-export function briefParts(description: string): { text: string; acceptance: string[] } {
-  const acceptance: string[] = [];
-  const text: string[] = [];
-  for (const line of description.split(/\r?\n/)) {
-    const item = /^\s*(?:[-*+]|\d+[.)])\s+(?:\[[ xX]\]\s+)?(.*\S)\s*$/.exec(line);
-    if (item) acceptance.push(item[1]!);
-    else text.push(line);
-  }
-  return { text: text.join("\n").replace(/\n{3,}/g, "\n\n").trim(), acceptance };
-}
-
 /** Simple issues: a done or cancelled item is closed; every other state is open. */
 const closed = (state: WorkState) => state === "done" || state === "cancelled";
 

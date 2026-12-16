@@ -2,8 +2,8 @@ import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import {
-  clampPaneWidth, LIST_MIN_WIDTH, PAGE_WIDTHS, PANE_DEFAULT_WIDTH, PANE_KEY_STEP, PANE_MIN_WIDTH, PANEL_COLUMN_MIN, pageLayout, pageWidth,
-  paneWidthAfterDrag, paneWidthAfterKey, projectTabWidth, readPaneWidth, sidePanelMode, SPLIT_PANE_MIN, writePaneWidth,
+  boardFlyoutInset, clampPaneWidth, LIST_MIN_WIDTH, PAGE_WIDTHS, PANE_DEFAULT_WIDTH, PANE_KEY_STEP, PANE_MIN_WIDTH, PANEL_COLUMN_MIN, pageLayout, pageWidth,
+  paneWidthAfterDrag, paneWidthAfterKey, projectTabWidth, readPaneWidth, sidePanelMode, SIDE_PANEL_WIDTH, SPLIT_PANE_MIN, writePaneWidth,
 } from "../src/layout-model.ts";
 
 const tokens = readFileSync(join(import.meta.dir, "../../../packages/ui-session/src/tokens.css"), "utf8");
@@ -81,4 +81,11 @@ test("the pane width is kept per person", () => {
   expect(readPaneWidth(broken, "alice")).toBe(PANE_DEFAULT_WIDTH);
   expect(() => writePaneWidth(broken, "alice", 500)).not.toThrow();
   expect(readPaneWidth(null, "alice")).toBe(PANE_DEFAULT_WIDTH);
+});
+
+test("the board keeps room for an open flyout only where the flyout covers it", () => {
+  expect(boardFlyoutInset(sidePanelMode(1280), true)).toBe(SIDE_PANEL_WIDTH);
+  expect(boardFlyoutInset(sidePanelMode(1280), false)).toBe(0);
+  expect(boardFlyoutInset(sidePanelMode(1440), true)).toBe(0);
+  expect(boardFlyoutInset(sidePanelMode(2560), true)).toBe(0);
 });

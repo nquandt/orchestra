@@ -8,7 +8,10 @@ import { Input } from "@orchestra/ui-session/components/ui/input.tsx";
 import { PageColumn, PageHeader, WIDTH_CLASS } from "./layout.tsx";
 import { relTime } from "@orchestra/ui-session/lib/utils.ts";
 import { describe, type OrchestraApi } from "./api.ts";
-import { go } from "./route.ts";
+import { go, type Route } from "./route.ts";
+import type { ChatViewHandle } from "./lead.tsx";
+import type { RegistryChat, RegistryCurrentChat } from "./shortcut-registry.ts";
+import { ThreadPane, useThreadPane } from "./thread-pane.tsx";
 import { PROJECT_TABS, projectTabsFor, type ProjectTabId, DEFAULT_PROJECT_TAB } from "./project-tabs.tsx";
 import { LeadProjectPage } from "./lead.tsx";
 import type { CurrentWorkItemChange } from "./item-page.tsx";
@@ -93,8 +96,10 @@ export function ProjectsPage({ api, focusNewProjectRequest = null, onNewProjectF
   );
 }
 
-export function ProjectPage({ api, id, tab = DEFAULT_PROJECT_TAB, item = null, personId, threads, focusComposerRequest = null, onComposerFocusHandled, onNewWorkItem, onFocusedWorkItemChange }: {
+export function ProjectPage({ api, route, id, tab = DEFAULT_PROJECT_TAB, item = null, personId, threads, focusComposerRequest = null, onComposerFocusHandled, onNewWorkItem, onFocusedWorkItemChange, onChatViewChange, onArchiveChat }: {
   api: OrchestraApi;
+  /** The route of the page: Threads keeps the thread of its second pane in it. */
+  route: Route;
   id: string;
   tab?: ProjectTabId;
   /** Work: the item of the flyout. */
@@ -107,8 +112,12 @@ export function ProjectPage({ api, id, tab = DEFAULT_PROJECT_TAB, item = null, p
   /** Open the New work item dialog in this project. */
   onNewWorkItem?: (projectId: string, status: "proposed" | "ready" | null) => void;
   onFocusedWorkItemChange: CurrentWorkItemChange;
+  onChatViewChange: (chat: RegistryCurrentChat | null, handle: ChatViewHandle | null) => void;
+  /** Archive a thread of the pane with Undo, staying on the list. */
+  onArchiveChat: (chat: RegistryChat) => void;
 }) {
   const project = useQuery(projectQuery(api, id));
+  const threadPane = useThreadPane(route);
   const preferences = usePreferences(api, id).preferences;
   const density = preferences.density;
   const back = <a href="#/projects" aria-label="Back to projects" className="flex size-10 items-center justify-center rounded-md hover:bg-accent"><ArrowLeft className="size-5" /></a>;
@@ -127,7 +136,7 @@ export function ProjectPage({ api, id, tab = DEFAULT_PROJECT_TAB, item = null, p
   const content = {
     overview: <Suspense fallback={<DelayedPending label="Loading the overview…" />}><ProjectOverview api={api} project={p} /></Suspense>,
     threads: <LeadProjectPage api={api} project={p} focusComposerRequest={focusComposerRequest} onComposerFocusHandled={onComposerFocusHandled}
-      threadList={threads && <ProjectThreadList projectId={p.id} context={threads} density={density} />} />,
+      threadList={threads && <ProjectThreadList projectId={p.id} context={threads} density={density} pane={threadPane.control} />} />,
     work: <Suspense fallback={<DelayedPending label="Loading the board…" />}><WorkBoard key={personId} api={api} project={p} personId={personId} flyoutItemId={item}
       onNewWorkItem={onNewWorkItem && ((status) => onNewWorkItem(p.id, status))} onFocusedWorkItemChange={onFocusedWorkItemChange} /></Suspense>,
     settings: <Suspense fallback={<DelayedPending label="Loading settings…" />}><ProjectSettings api={api} project={p} /></Suspense>,
@@ -150,7 +159,8 @@ export function ProjectPage({ api, id, tab = DEFAULT_PROJECT_TAB, item = null, p
         </div>
       </nav>
       {activeTab.id === "threads"
-        ? activeTab.render({ api, project: p, content })
+        ? <>{activeTab.render({ api, project: p, content })}
+          <ThreadPane api={api} personId={personId} state={threadPane} onChatViewChange={onChatViewChange} onArchiveChat={onArchiveChat} /></>
         : <PageColumn width={width} className="pt-6">{activeTab.render({ api, project: p, content })}</PageColumn>}
     </div>
   );

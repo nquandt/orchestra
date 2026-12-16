@@ -55,7 +55,13 @@ export const SidePanelSlot = createContext<HTMLElement | null>(null);
  * a column of its own next to the page, which re-centres in the space that is left; from SPLIT_PANE_MIN it is a
  * second pane with a divider that the person drags (the width is kept per person).
  */
-export function SidePanel({ label, personId, children }: { label: string; personId: string; children: ReactNode }) {
+export function SidePanel({ label, personId, fill = false, children }: {
+  label: string;
+  personId: string;
+  /** The content fills the panel and scrolls itself (a thread: its transcript and composer); else the panel scrolls. */
+  fill?: boolean;
+  children: ReactNode;
+}) {
   const slot = useContext(SidePanelSlot);
   const mode = useSidePanelMode();
   const [width, setWidth] = useState(() => readPaneWidth(typeof window === "undefined" ? null : window.localStorage, personId));
@@ -105,7 +111,7 @@ export function SidePanel({ label, personId, children }: { label: string; person
         title="Drag to resize (arrow keys too)"
         onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={onPointerUp} onPointerCancel={onPointerUp} onKeyDown={onKeyDown}
         className="absolute inset-y-0 -left-1 z-10 w-2 cursor-col-resize touch-none hover:bg-ring/30 focus-visible:bg-ring/40 focus-visible:outline-none" />}
-      <div className="scrollbar-thin flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain">{children}</div>
+      <div className={fill ? "flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden" : "scrollbar-thin flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain"}>{children}</div>
     </aside>
   );
   return slot ? createPortal(panel, slot) : panel;

@@ -352,8 +352,10 @@ function ThreadContextColumn({ api, project, thread, session, selectedId, onSele
 }
 
 /** The peek panel of one child session: state, actions, result, pull requests and its transcript. */
-export function DelegationPeek({ api, child, projectId, canAct, autoStart, busy, onAction, onClose }: {
+export function DelegationPeek({ api, child, projectId, canAct, autoStart, busy, overlay = false, onAction, onClose }: {
   api: OrchestraApi;
+  /** In the thread pane: the peek covers the thread at every width (the pane has no room for a column). */
+  overlay?: boolean;
   child: LeadDelegation;
   projectId: string;
   canAct: boolean;
@@ -370,7 +372,7 @@ export function DelegationPeek({ api, child, projectId, canAct, autoStart, busy,
   const link = safeResultUrl(child.resultSummary);
   const state = delegationStepState(child);
   return (
-    <aside aria-label="Child session" className="absolute inset-y-0 right-0 z-20 flex min-h-0 w-full flex-col border-l border-border bg-background shadow-xl sm:w-[26rem] panel:static panel:shrink-0 panel:shadow-none">
+    <aside aria-label="Child session" className={`absolute inset-y-0 right-0 z-20 flex min-h-0 w-full flex-col border-l border-border bg-background shadow-xl sm:w-[26rem] ${overlay ? "" : "panel:static panel:shrink-0 panel:shadow-none"}`}>
       <header className="flex min-h-12 shrink-0 items-center gap-2 border-b border-border px-3">
         <div className="min-w-0 flex-1">
           <h2 className="truncate text-sm font-semibold">{child.title}</h2>
@@ -403,8 +405,10 @@ export function DelegationPeek({ api, child, projectId, canAct, autoStart, busy,
   );
 }
 
-export function LeadReadOnlyContent({ thread, items, loading, error, selectedChildId, onSelectChild, level = "detailed" }: {
+export function LeadReadOnlyContent({ thread, items, loading, error, selectedChildId, onSelectChild, level = "detailed", inPane = false }: {
   thread: LeadThread;
+  /** In the thread pane there is no context column: the steps show above the transcript at every width. */
+  inPane?: boolean;
   level?: ThreadDetail;
   items: LeadTranscriptItem[];
   loading: boolean;
@@ -415,7 +419,7 @@ export function LeadReadOnlyContent({ thread, items, loading, error, selectedChi
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col">
       <DelegationSteps thread={thread} autoStart canAct={false} busy={false} selectedId={selectedChildId ?? null}
-        onSelect={(id) => onSelectChild?.(id)} onAction={() => {}} className="panel:hidden" />
+        onSelect={(id) => onSelectChild?.(id)} onAction={() => {}} className={inPane ? "" : "panel:hidden"} />
       <div className="scrollbar-thin min-h-0 flex-1 overflow-y-auto overscroll-contain">
         <PageColumn width="reading" className="flex min-w-0 flex-col gap-4 py-4">
           <p className="rounded-md border bg-muted/40 p-3 text-sm">Read-only: this lead uses {thread.ownerName}’s inference.</p>
@@ -436,6 +440,8 @@ export interface ChatViewHandle {
   run: (action: "stop" | "rename" | "toggle-visibility") => void;
   /** Esc: close the peek panel, else the first press arms and the second stops the lead. */
   escape: () => void;
+  /** Close the peek panel of a child: false when none is open (Esc in the thread pane then closes the pane). */
+  closePeek: () => boolean;
 }
 
 interface MenuItem { label: string; onSelect: () => void; disabled?: boolean; danger?: boolean; hint?: string }
@@ -517,8 +523,13 @@ function listMayBeOld(listedAt: number, openedAt: number): boolean {
   return listedAt < openedAt;
 }
 
-export function LeadThreadPage({ api, projectId, threadId, onChatViewChange, onArchiveChat }: {
+export function LeadThreadPage({ api, projectId, threadId, pane = null, onChatViewChange, onArchiveChat }: {
   api: OrchestraApi;
+  /**
+   * The thread as the second pane of a list (from 1920 px): its header has Open full page and Close, and the thread
+   * context column folds into the thread (its steps above the transcript), as on a narrow screen.
+   */
+  pane?: { fullPageHref: string; onClose: () => void } | null;
   projectId: string;
   threadId: string;
   onChatViewChange?: (chat: RegistryCurrentChat | null, handle: ChatViewHandle | null) => void;
@@ -655,7 +666,7 @@ export function LeadThreadPage({ api, projectId, threadId, onChatViewChange, onA
     return () => clearTimeout(timer);
   }, [stopArmedAt]);
 
-  const handleRef = useRef<ChatViewHandle>({ run: () => {}, escape: () => {} });
+  const handleRef = useRef<ChatViewHandle>({ run: () => {}, escape: () => {}, closePeek: () => false });
   handleRef.current = {
     run: (action) => {
       if (action === "stop") void stopLead();
@@ -669,6 +680,11 @@ export function LeadThreadPage({ api, projectId, threadId, onChatViewChange, onA
       stopArmedRef.current = step.armedAt;
       setStopArmedAt(step.armedAt);
       if (step.stop) void stopLead();
+    },
+    closePeek: () => {
+      if (!peekChildId) return false;
+      setPeekChildId(null);
+      return true;
     },
   };
   const chatInfo = data ? {
@@ -686,13 +702,18 @@ export function LeadThreadPage({ api, projectId, threadId, onChatViewChange, onA
     onChatViewChange(chatKey ? JSON.parse(chatKey) as RegistryCurrentChat : null, {
       run: (action) => handleRef.current.run(action),
       escape: () => handleRef.current.escape(),
+      closePeek: () => handleRef.current.closePeek(),
     });
   }, [chatKey, onChatViewChange]);
   useEffect(() => () => onChatViewChange?.(null, null), [onChatViewChange]);
 
-  const back = <a href={`#/projects/${encodeURIComponent(projectId)}/threads`} aria-label="Back to threads" className="flex size-10 items-center justify-center rounded-md hover:bg-accent"><ArrowLeft className="size-5" /></a>;
-  if (loading && !data) return <div className="flex h-full min-h-0 flex-col"><PageHeader width="reading" title="Thread" back={back} /><PageColumn width="reading" className="py-4"><DelayedPending label="Loading the thread…" /></PageColumn></div>;
-  if (error || !data) return <div className="flex h-full min-h-0 flex-col"><PageHeader width="reading" title="Thread" back={back} /><PageColumn width="reading" className="py-4"><ErrorState>{error ?? "Thread not found."}</ErrorState></PageColumn></div>;
+  const back = pane ? undefined : <a href={`#/projects/${encodeURIComponent(projectId)}/threads`} aria-label="Back to threads" className="flex size-10 items-center justify-center rounded-md hover:bg-accent"><ArrowLeft className="size-5" /></a>;
+  const paneControls = pane && <>
+    <a href={pane.fullPageHref} title="Open full page" className="rounded px-1 text-[13px] text-info hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">Open full page</a>
+    <button type="button" aria-label="Close" title="Close (Esc)" onClick={pane.onClose} className="flex size-8 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"><X className="size-4" /></button>
+  </>;
+  if (loading && !data) return <div className="flex h-full min-h-0 flex-col"><PageHeader width="reading" title="Thread" back={back} actions={paneControls} /><PageColumn width="reading" className="py-4"><DelayedPending label="Loading the thread…" /></PageColumn></div>;
+  if (error || !data) return <div className="flex h-full min-h-0 flex-col"><PageHeader width="reading" title="Thread" back={back} actions={paneControls} /><PageColumn width="reading" className="py-4"><ErrorState>{error ?? "Thread not found."}</ErrorState></PageColumn></div>;
 
   const { project, lead, thread } = data;
   const state = chatHeaderState(thread, mine ? sessionState : null, access === "missing");
@@ -717,15 +738,17 @@ export function LeadThreadPage({ api, projectId, threadId, onChatViewChange, onA
             aria-keyshortcuts="Shift+S" title={thread.visibility === "project" ? "Make private (Shift+S)" : "Share with project (Shift+S)"}
             onClick={() => void changeVisibility()}>{thread.visibility === "project" ? "Make private" : "Share with project"}</Button>}
           <ChatMenu items={menuItems} />
+          {paneControls}
         </div>
         : <div className="flex items-center gap-1">
           <DetailSwitch value={level} onChange={setLevel} />
           <Button variant="outline" className="min-h-10" disabled={readOnlyLoading} onClick={refreshReadOnlyTranscript}>Refresh transcript</Button>
+          {paneControls}
         </div>} />
   );
   const peekChild = peekChildId ? thread.children.find((child) => child.id === peekChildId) ?? null : null;
   const peek = peekChild && <DelegationPeek key={peekChild.id} api={api} child={peekChild} projectId={project.id} canAct={mine}
-    autoStart={lead?.autoStart ?? true} busy={busyId !== null} onAction={(id, action) => void runChildAction(id, action)} onClose={() => setPeekChildId(null)} />;
+    autoStart={lead?.autoStart ?? true} busy={busyId !== null} overlay={pane !== null} onAction={(id, action) => void runChildAction(id, action)} onClose={() => setPeekChildId(null)} />;
   const selectChild = (id: string) => setPeekChildId((current) => current === id ? null : id);
   const contextColumn = <ThreadContextColumn api={api} project={project} thread={thread}
     session={mine && listed ? { status: listed.status, sandboxId: listed.sandboxId } : null} selectedId={peekChildId} onSelect={selectChild} />;
@@ -733,7 +756,7 @@ export function LeadThreadPage({ api, projectId, threadId, onChatViewChange, onA
   const withPeek = (content: ReactNode) => (
     <div className="relative flex min-h-0 min-w-0 flex-1 overflow-hidden">
       <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">{content}</div>
-      {peek ?? contextColumn}
+      {peek ?? (pane ? null : contextColumn)}
     </div>
   );
 
@@ -741,7 +764,7 @@ export function LeadThreadPage({ api, projectId, threadId, onChatViewChange, onA
     <div className="flex h-full min-h-0 min-w-0 flex-col overflow-hidden">
       {pageHeader}
       {withPeek(<LeadReadOnlyContent thread={thread} items={readOnlyItems} loading={readOnlyLoading} error={readOnlyError}
-        selectedChildId={peekChildId} onSelectChild={selectChild} level={level} />)}
+        selectedChildId={peekChildId} onSelectChild={selectChild} level={level} inPane={pane !== null} />)}
     </div>
   );
   if (thread.state === "starting" || !thread.sessionId) return <div className="flex h-full min-h-0 flex-col">{pageHeader}<PageColumn width="reading" className="py-4"><DelayedPending label="Starting lead session…" /></PageColumn></div>;
@@ -779,7 +802,7 @@ export function LeadThreadPage({ api, projectId, threadId, onChatViewChange, onA
       {actionError && <ErrorState className="mx-3 my-1 shrink-0">{actionError}</ErrorState>}
       {withPeek(<LeadChat key={`${sessionId}:${live.generation}`} api={api} snapshot={snapshot} onResync={resync}
         leadQuestion={thread.openRequests[0]?.kind ?? null} notices={notices} level={level} delegations={thread.children} onOpenChild={selectChild}
-        beforeTranscript={<DelegationSteps thread={thread} autoStart={lead?.autoStart ?? true} canAct busy={busyId !== null} className="panel:hidden"
+        beforeTranscript={<DelegationSteps thread={thread} autoStart={lead?.autoStart ?? true} canAct busy={busyId !== null} className={pane ? "" : "panel:hidden"}
           selectedId={peekChildId} onSelect={selectChild} onAction={(id, action) => void runChildAction(id, action)} />} />)}
     </div>
   );

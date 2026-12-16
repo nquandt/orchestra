@@ -59,6 +59,15 @@ export function sidePanelMode(viewportWidth: number): SidePanelMode {
 }
 
 /**
+ * The room that the Work board keeps free at its right end, in px: below PANEL_COLUMN_MIN an open flyout covers the
+ * right side of the page, so the board scrolls sideways in its own box and its last column can come out from under the
+ * flyout. As a column or a pane the flyout covers nothing: no room.
+ */
+export function boardFlyoutInset(mode: SidePanelMode, flyoutOpen: boolean): number {
+  return flyoutOpen && mode === "overlay" ? SIDE_PANEL_WIDTH : 0;
+}
+
+/**
  * The width of the second pane: at least PANE_MIN_WIDTH, and it leaves the list at least LIST_MIN_WIDTH of the space
  * (`available` is the width of the list and the pane together). A width that is not a number is the default.
  */

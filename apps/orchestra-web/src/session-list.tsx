@@ -85,7 +85,7 @@ function firstMessageOf(transcript: TranscriptCache | undefined): string | null 
   return firstTool?.kind === "tool" ? firstTool.summary : null;
 }
 
-export function OrchestraLeadThreadEntry({ thread, projectName, active, unavailableSessionIds, sessionStates, firstMessage, collapsed = false, density = "comfortable", preview = null, onNavigate, onRowFocus, onRowBlur, onPrefetch }: {
+export function OrchestraLeadThreadEntry({ thread, projectName, active, unavailableSessionIds, sessionStates, firstMessage, collapsed = false, density = "comfortable", preview = null, onNavigate, onOpen, onRowFocus, onRowBlur, onPrefetch }: {
   thread: LeadThread;
   projectName: string;
   active: boolean;
@@ -98,6 +98,11 @@ export function OrchestraLeadThreadEntry({ thread, projectName, active, unavaila
   /** The last message, shown under the row after Space. */
   preview?: string | null;
   onNavigate?: () => void;
+  /**
+   * Opens the thread in place of the link (the second pane of a list, from 1920 px). A click with Ctrl, Cmd, Shift or
+   * Alt, or another button, still follows the link: the thread page, in a new tab or window.
+   */
+  onOpen?: (thread: LeadThread) => void;
   onRowFocus?: (thread: LeadThread, title: string) => void;
   onRowBlur?: (thread: LeadThread, next: EventTarget | null) => void;
   /** Loads the chat's data before the click (hover, focus, j/k). */
@@ -114,7 +119,13 @@ export function OrchestraLeadThreadEntry({ thread, projectName, active, unavaila
         aria-label={`${title}, ${status}, ${threadKindLabel(thread)} thread, ${projectName}`}
         title={`${title} · ${status}`}
         data-chat-row={chatRowKey(thread)}
-        onClick={onNavigate}
+        onClick={(event) => {
+          if (onOpen && event.button === 0 && !event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey) {
+            event.preventDefault();
+            onOpen(thread);
+          }
+          onNavigate?.();
+        }}
         onPointerEnter={() => onPrefetch?.(thread)}
         onFocus={() => { onPrefetch?.(thread); onRowFocus?.(thread, title); }}
         onBlur={(event) => onRowBlur?.(thread, event.relatedTarget)}
