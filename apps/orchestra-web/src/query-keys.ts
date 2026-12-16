@@ -49,6 +49,8 @@ export const keys = {
   canvases: (projectId: string) => ["canvases", projectId] as const,
   /** `GET /v1/projects/{id}/canvases/{cid}/state`. */
   canvasState: (projectId: string, canvasId: string) => ["canvases", projectId, "state", canvasId] as const,
+  /** `GET /v1/projects/{id}/canvases/{cid}/proposals`: the lead's proposals for a personal canvas. */
+  canvasProposals: (projectId: string, canvasId: string) => ["canvases", projectId, "proposals", canvasId] as const,
   /** `GET /v1/projects/{id}/sessions/links`. */
   sessionLinks: (projectId: string) => ["work", projectId, "session-links"] as const,
   /** Everything of one work item. */

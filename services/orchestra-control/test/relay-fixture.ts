@@ -52,8 +52,13 @@ export class FakeSand implements SandApi {
   async sessionItems(): Promise<SandTranscriptItem[]> {
     return [];
   }
-  async sendPrompt(_personId: string, sessionId: string): Promise<string> {
+  /** The follow-up prompts, one for each client request id (a retry is the same prompt). */
+  readonly sentPrompts: { sessionId: string; clientRequestId: string; content: string; promptId: string }[] = [];
+  async sendPrompt(_personId: string, sessionId: string, clientRequestId = "", content = ""): Promise<string> {
+    const earlier = this.sentPrompts.find((prompt) => prompt.clientRequestId === clientRequestId && clientRequestId !== "");
+    if (earlier) return earlier.promptId;
     const promptId = `sand-followup-${++this.sent}`;
+    this.sentPrompts.push({ sessionId, clientRequestId, content, promptId });
     this.prompts.set(`${sessionId}:${promptId}`, { status: "running", sessionStatus: "running", error: null });
     return promptId;
   }

@@ -10,6 +10,7 @@
 import {
   allows,
   BUILTIN_CANVAS_ID,
+  CANVAS_PROPOSALS_KEPT,
   CANVAS_MAX_BYTES,
   CANVAS_PERSONAL_LIMIT,
   CANVAS_STATE_KEYS,
@@ -21,6 +22,8 @@ import {
   type CanvasChoiceBody,
   type CanvasDocument,
   type CanvasList,
+  type CanvasProposal,
+  type CanvasProposalState,
   type CanvasSource,
   type CanvasState,
   type CanvasSummary,
@@ -63,6 +66,23 @@ export function checkDocument(value: unknown): CanvasDocument {
   if (looksLikeSecret(text)) throw new OrchestraError("secret_detected", "the canvas looks like it holds a secret");
   return result.document;
 }
+
+interface ProposalRow {
+  id: string;
+  canvas_id: string;
+  thread_id: string;
+  base_version: number;
+  note: string;
+  state: CanvasProposalState;
+  document: string;
+  created_at: string;
+  decided_at: string | null;
+}
+
+const proposalView = (row: ProposalRow): CanvasProposal => ({
+  id: row.id, canvasId: row.canvas_id, threadId: row.thread_id, baseVersion: row.base_version, note: row.note, state: row.state,
+  document: documentOf(row), createdAt: row.created_at, decidedAt: row.decided_at,
+});
 
 interface Access {
   role: Role;
@@ -251,6 +271,7 @@ export class CanvasStore {
       await tx.run("UPDATE canvas_choices SET default_canvas_id = NULL WHERE project_id = ? AND default_canvas_id = ?", projectId, row.id);
       await tx.run("UPDATE canvas_choices SET template_id = NULL WHERE project_id = ? AND template_id = ?", projectId, row.id);
       await tx.run("DELETE FROM canvas_project_defaults WHERE project_id = ? AND template_id = ?", projectId, row.id);
+      await tx.run("DELETE FROM canvas_proposals WHERE canvas_id = ?", row.id);
       await this.audit(tx, caller, "canvas.deleted", projectId, row.id, { scope: row.scope });
     });
   }
@@ -382,6 +403,86 @@ export class CanvasStore {
   private async stateTarget(tx: Tx, caller: Caller, projectId: string, canvasId: string): Promise<void> {
     await access(tx, caller, projectId);
     if (canvasId !== BUILTIN_CANVAS_ID) await this.readable(tx, caller, projectId, canvasId);
+  }
+
+  /** A personal canvas of the caller, for the lead (canvas-lead.ts): 404 for another person's canvas and for a template. */
+  async personal(caller: Caller, projectId: string, canvasId: string): Promise<{ id: string; version: number; document: CanvasDocument }> {
+    return this.db.tx(async (tx) => {
+      await access(tx, caller, projectId);
+      const row = await this.readable(tx, caller, projectId, canvasId);
+      if (row.scope !== "personal") throw new OrchestraError("invalid_input", "the lead edits a personal canvas; copy the template first");
+      return { id: row.id, version: row.version, document: documentOf(row) };
+    });
+  }
+
+  /**
+   * The lead of a canvas thread proposes a document (the tool canvas_propose). `caller` is the owner of the lead; the
+   * canvas must be a personal canvas of that person. The document is checked as a save (64 KiB, schema, markup, script,
+   * secrets) and kept as a proposal, never as a version. Only the newest 10 of a person and canvas are kept.
+   */
+  async propose(caller: Caller, projectId: string, input: { canvasId: string; threadId: string; document: unknown; note: string }): Promise<CanvasProposal> {
+    const document = checkDocument(input.document);
+    if (looksLikeSecret(input.note)) throw new OrchestraError("secret_detected", "the note looks like a secret");
+    return this.db.tx(async (tx) => {
+      const project = await access(tx, caller, projectId);
+      active(project);
+      const row = await this.readable(tx, caller, projectId, input.canvasId);
+      if (row.scope !== "personal") throw new OrchestraError("invalid_input", "the lead proposes for a personal canvas only");
+      const proposal: ProposalRow = {
+        id: `cnp_${crypto.randomUUID().replaceAll("-", "")}`, canvas_id: row.id, thread_id: input.threadId, base_version: row.version,
+        note: input.note, state: "open", document: JSON.stringify(document), created_at: this.now().toISOString(), decided_at: null,
+      };
+      await tx.run(
+        `INSERT INTO canvas_proposals (id, project_id, canvas_id, user_id, thread_id, base_version, note, state, document, created_at, decided_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)`,
+        proposal.id, projectId, row.id, caller.id, proposal.thread_id, proposal.base_version, proposal.note, proposal.state, proposal.document,
+        proposal.created_at,
+      );
+      const old = await tx.all<{ id: string }>(
+        "SELECT id FROM canvas_proposals WHERE canvas_id = ? AND user_id = ? ORDER BY created_at DESC, rowid DESC LIMIT -1 OFFSET ?",
+        row.id, caller.id, CANVAS_PROPOSALS_KEPT,
+      );
+      for (const { id } of old) await tx.run("DELETE FROM canvas_proposals WHERE id = ?", id);
+      await this.audit(tx, caller, "canvas.proposed", projectId, row.id, { proposalId: proposal.id, threadId: input.threadId });
+      return proposalView(proposal);
+    });
+  }
+
+  /** The caller's proposals for a personal canvas, newest first. Nobody else reads them (404 as for the canvas). */
+  async proposals(caller: Caller, projectId: string, canvasId: string): Promise<CanvasProposal[]> {
+    return this.db.tx(async (tx) => {
+      await access(tx, caller, projectId);
+      const row = await this.readable(tx, caller, projectId, canvasId);
+      const rows = await tx.all<ProposalRow>(
+        `SELECT id, canvas_id, thread_id, base_version, note, state, document, created_at, decided_at FROM canvas_proposals
+         WHERE canvas_id = ? AND user_id = ? ORDER BY created_at DESC, rowid DESC LIMIT ?`,
+        row.id, caller.id, CANVAS_PROPOSALS_KEPT,
+      );
+      return rows.map(proposalView);
+    });
+  }
+
+  /**
+   * Accept or reject an open proposal. Accepting does not save: the web app puts the document in the code view, and
+   * Save makes the version as for any edit. A decided proposal is 409 `invalid_state`.
+   */
+  async decide(caller: Caller, projectId: string, canvasId: string, proposalId: string, decision: "accepted" | "rejected"): Promise<CanvasProposal> {
+    return this.db.tx(async (tx) => {
+      await access(tx, caller, projectId);
+      const canvas = await this.readable(tx, caller, projectId, canvasId);
+      const row = await tx.get<ProposalRow>(
+        `SELECT id, canvas_id, thread_id, base_version, note, state, document, created_at, decided_at FROM canvas_proposals
+         WHERE id = ? AND canvas_id = ? AND user_id = ?`,
+        proposalId, canvas.id, caller.id,
+      );
+      if (!row) throw new OrchestraError("not_found", "no such proposal");
+      if (row.state === decision) return proposalView(row);
+      if (row.state !== "open") throw new OrchestraError("invalid_state", `the proposal was ${row.state}`);
+      const decided: ProposalRow = { ...row, state: decision, decided_at: this.now().toISOString() };
+      await tx.run("UPDATE canvas_proposals SET state = ?, decided_at = ? WHERE id = ? AND state = 'open'", decided.state, decided.decided_at, row.id);
+      await this.audit(tx, caller, `canvas.proposal_${decision}`, projectId, canvas.id, { proposalId: row.id });
+      return proposalView(decided);
+    });
   }
 
   /** The caller's saved state of a canvas (the built-in canvas is `builtin`). */

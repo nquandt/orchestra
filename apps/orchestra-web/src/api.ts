@@ -4,6 +4,7 @@ import type { EntraSignIn } from "@orchestra/client-core/signin.ts";
 import { namespacedStorage, setupEntraSession } from "@orchestra/ui-session/lib/entra-session.ts";
 import type { ApprovalMode, ModelChoices, RequestDecision, SessionSnapshot, SessionSummary, StreamEvent } from "@orchestra/client-core/types.ts";
 import { DevSand } from "./dev-sand.ts";
+import { isMissingRoute } from "./canvas/proposal-model.ts";
 
 import {
   createProjectSessionInput,
@@ -49,7 +50,11 @@ import {
   type LeadTranscript,
   type Canvas,
   type CanvasChoiceBody,
+  type CanvasDocument,
+  type CanvasLeadAskResult,
   type CanvasList,
+  type CanvasProposal,
+  type CanvasProposalList,
   type CanvasState,
   type CanvasSummary,
   type CanvasVersionDetail,
@@ -442,6 +447,22 @@ export class OrchestraApi {
     this.call<CanvasState>("GET", `${this.canvasPath(projectId)}/${encodeURIComponent(canvasId)}/state`);
   saveCanvasState = (projectId: string, canvasId: string, key: string, value: unknown) =>
     this.call<void>("PUT", `${this.canvasPath(projectId)}/${encodeURIComponent(canvasId)}/state/${encodeURIComponent(key)}`, { value });
+  /**
+   * The lead's proposals for a personal canvas of the caller, and the open canvas thread; null when the service is older
+   * than edit with the lead (its 404 "no such route"), so that the aside can say so.
+   */
+  canvasProposals = async (projectId: string, canvasId: string): Promise<CanvasProposalList | null> => {
+    try {
+      return await this.call<CanvasProposalList>("GET", `${this.canvasPath(projectId)}/${encodeURIComponent(canvasId)}/proposals`);
+    } catch (error) {
+      if (isMissingRoute(error)) return null;
+      throw error;
+    }
+  };
+  askCanvasLead = (projectId: string, canvasId: string, input: { prompt: string; clientId: string; document?: CanvasDocument }) =>
+    this.call<CanvasLeadAskResult>("POST", `${this.canvasPath(projectId)}/${encodeURIComponent(canvasId)}/lead`, input);
+  decideCanvasProposal = (projectId: string, canvasId: string, proposalId: string, decision: "accepted" | "rejected") =>
+    this.call<CanvasProposal>("POST", `${this.canvasPath(projectId)}/${encodeURIComponent(canvasId)}/proposals/${encodeURIComponent(proposalId)}/decision`, { decision });
   workHistory = (projectId: string, days: number) =>
     this.call<WorkHistory>("GET", `/v1/projects/${encodeURIComponent(projectId)}/work-history?days=${days}`);
   completedByAgent = (projectId: string, days: number, bucket: "day" | "week") =>

@@ -43,6 +43,8 @@ import { CreateSessionWorkItemBody, InboxUpdateQuery, LinkProjectSessionBody, Pr
 import { AgentMemoryStore } from "./agent-memory.ts";
 import {
   CanvasChoiceBody,
+  CanvasLeadAskBody,
+  CanvasProposalDecisionBody,
   CanvasPublishBody,
   CanvasStateBody,
   CanvasTrustBody,
@@ -52,6 +54,7 @@ import {
   UpdateCanvasBody,
   WorkHistoryQuery,
 } from "@orchestra/orchestra-contract";
+import { CanvasLead } from "./canvas-lead.ts";
 import { CanvasStore } from "./canvases.ts";
 import { CanvasMetrics } from "./canvas-metrics.ts";
 import { isObjectId } from "@orchestra/entra";
@@ -162,9 +165,10 @@ export function createApp(options: AppOptions): (request: Request) => Promise<Re
   const canvasMetrics = new CanvasMetrics(store.db);
   const sand = options.sand ?? null;
   const leads = options.lead ?? new LeadStore(store, work, null, { backend: "azure", harness: "omp" });
+  const canvasLead = new CanvasLead(store.db, canvases, leads);
   const P = "([^/]+)";
   const relay = options.relay
-    ? createRelayHandler({ auth: options.relay.auth, db: store.db, work, lead: leads, version: VERSION, now: options.relay.now, log })
+    ? createRelayHandler({ auth: options.relay.auth, db: store.db, work, lead: leads, canvasLead, version: VERSION, now: options.relay.now, log })
     : null;
 
   const routes: Route[] = [
@@ -367,6 +371,23 @@ export function createApp(options: AppOptions): (request: Request) => Promise<Re
     {
       method: "POST", pattern: new RegExp(`^/v1/projects/${P}/canvases/${P}/trust$`),
       handler: async (request, caller, [id, cid]) => json(await canvases.trust(caller, id!, cid!, (await body(request, CanvasTrustBody)).version)),
+    },
+    // Edit a canvas with the lead (canvas-lead.ts): ask, the proposals of the lead, and the decision of the person.
+    {
+      method: "POST", pattern: new RegExp(`^/v1/projects/${P}/canvases/${P}/lead$`),
+      handler: async (request, caller, [id, cid]) => {
+        const result = await canvasLead.ask(caller, id!, cid!, await body(request, CanvasLeadAskBody));
+        return json(result, result.created ? 201 : 200);
+      },
+    },
+    {
+      method: "GET", pattern: new RegExp(`^/v1/projects/${P}/canvases/${P}/proposals$`),
+      handler: async (_r, caller, [id, cid]) => json(await canvasLead.proposals(caller, id!, cid!)),
+    },
+    {
+      method: "POST", pattern: new RegExp(`^/v1/projects/${P}/canvases/${P}/proposals/${P}/decision$`),
+      handler: async (request, caller, [id, cid, pid]) =>
+        json(await canvases.decide(caller, id!, cid!, pid!, (await body(request, CanvasProposalDecisionBody)).decision)),
     },
     {
       method: "GET", pattern: new RegExp(`^/v1/projects/${P}/canvases/${P}/state$`),
