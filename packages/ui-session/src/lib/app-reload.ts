@@ -14,7 +14,7 @@ export interface ReloadEnvironment {
   now?: () => number;
 }
 
-/** Unregister local workers and clear Cache Storage without touching sign-in storage, then load the app root fresh. */
+/** Unregister local workers and clear Cache Storage without touching sign-in storage, then load the app fresh on the same route. */
 export async function hardReload(baseUrl: string, environment = browserEnvironment()): Promise<void> {
   if (environment.serviceWorker) {
     try {
@@ -36,6 +36,8 @@ export async function hardReload(baseUrl: string, environment = browserEnvironme
   }
 
   const destination = new URL(baseUrl, environment.location.href);
+  // The route is the hash (`#/projects/...`): keep it, so the person stays on the page they had open.
+  destination.hash = new URL(environment.location.href).hash;
   destination.searchParams.set("reload", String((environment.now ?? Date.now)()));
   environment.location.replace(destination.href);
 }
