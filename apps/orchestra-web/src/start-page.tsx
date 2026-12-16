@@ -2,28 +2,30 @@
 // with a project lead, then what waits for the person and their recent threads. Its own chunk (React.lazy).
 import { useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent, type RefObject } from "react";
 import { useQuery } from "@tanstack/react-query";
-import type { Project } from "@orchestra/orchestra-contract";
+import type { LeadThread, Project } from "@orchestra/orchestra-contract";
 import { ArrowUp, ChevronDown } from "lucide-react";
 import { KeyCap } from "@orchestra/ui-session/components/ui/key-cap.tsx";
 import { ErrorState } from "@orchestra/ui-session/components/app-state.tsx";
 import { ModelSelect } from "@orchestra/ui-session/components/model-select.tsx";
 import { Menu, MenuItem } from "@orchestra/ui-session/components/ui/menu.tsx";
-import { Status } from "@orchestra/ui-session/components/ui/status.tsx";
+import { Status, type StatusState } from "@orchestra/ui-session/components/ui/status.tsx";
 import { relTime } from "@orchestra/ui-session/lib/utils.ts";
 import { describe, type OrchestraApi } from "./api.ts";
 import { chatRowKey } from "./chat-view-model.ts";
 import { DelayedPending, Problem } from "./pending.tsx";
 import { PageColumn, PageHeader } from "./layout.tsx";
 import { pageWidth } from "./layout-model.ts";
-import { leadSettingsQuery, modelsQuery, needsYouQuery, reposQuery, useCreateThread, useSaveLeadSettings } from "./queries.ts";
+import { leadSettingsQuery, meQuery, modelsQuery, needsYouQuery, reposQuery, useCreateThread, useSaveLeadSettings } from "./queries.ts";
 import { requestKindText } from "./requests.tsx";
 import { go } from "./route.ts";
-import { leadThreadTitleFromGoal } from "./session-list-model.ts";
+import { leadThreadDisplayTitle, leadThreadStatus, leadThreadTitleFromGoal } from "./session-list-model.ts";
+import { threadKindLabel } from "./thread-kind.ts";
 import {
-  lastUsedProjectId, moveHighlight, projectLabel, recentThreads, repoCountText, repoSummary, slashRowCount, slashState,
-  starterCards, startProjectId, waitingThreads, writableProjects, type SlashState, type StartCommandName, type WaitingThread,
+  firstNameFromLogin, lastUsedProjectId, moveHighlight, projectLabel, recentThreads, repoCountText, repoSummary,
+  slashRowCount, slashState, startProjectId, waitingThreads, writableProjects, type SlashState, type StartCommandName,
+  type WaitingThread,
 } from "./start-page-model.ts";
-import { ThreadList, type ThreadListContext } from "./thread-list.tsx";
+import type { ThreadListContext } from "./thread-list.tsx";
 
 export function StartPage({ api, projects, projectsError, personId, routeProjectId, threads, focusComposerRequest = null, onComposerFocusHandled }: {
   api: OrchestraApi;
@@ -42,15 +44,17 @@ export function StartPage({ api, projects, projectsError, personId, routeProject
   // The person's pick wins; until they pick, the default follows the route, the last used project and the Workspace.
   const [pickedProjectId, setPickedProjectId] = useState<string | null>(null);
   const defaultProjectId = startProjectId(projects ?? [], routeProjectId, lastUsed);
-  const projectId = pickedProjectId && writable.some((project) => project.id === pickedProjectId) ? pickedProjectId : defaultProjectId;
+  const projectId = pickedProjectId && writable.some((candidate) => candidate.id === pickedProjectId) ? pickedProjectId : defaultProjectId;
   const project = writable.find((candidate) => candidate.id === projectId) ?? null;
+  const projectsById = useMemo(() => new Map((projects ?? []).map((candidate) => [candidate.id, candidate])), [projects]);
+  const me = useQuery(meQuery(api));
+  const firstName = firstNameFromLogin(me.data?.login);
 
   const needsYou = useQuery(needsYouQuery(api));
   const hiddenThreadIds = useMemo(() => new Set(threads.data.orderedThreads.filter((thread) => threads.hiddenKeys.has(chatRowKey(thread))).map((thread) => thread.id)), [threads]);
   const waiting = waitingThreads(needsYou.data ?? [], hiddenThreadIds);
   const recent = recentThreads(threads.data.orderedThreads.filter((thread) => !hiddenThreadIds.has(thread.id)), new Set(waiting.map((row) => row.threadId)));
-  const projectNames = threads.projectNames;
-  const newPerson = threads.data.loaded && !threads.data.loadError && threads.data.orderedThreads.length === 0 && waiting.length === 0;
+  const noThreads = threads.data.loaded && !threads.data.loadError && needsYou.data !== undefined && waiting.length === 0 && recent.length === 0;
 
   const [draft, setDraft] = useState("");
   const promptRef = useRef<HTMLTextAreaElement>(null);
@@ -58,8 +62,8 @@ export function StartPage({ api, projects, projectsError, personId, routeProject
   return (
     <div className="flex h-full min-h-0 flex-col">
       <PageHeader width="wide" title={<span className="text-[13px] leading-5 font-medium tracking-normal">New thread</span>} />
-      <PageColumn width={pageWidth("home")} className="flex flex-col gap-8 pt-[12vh] pb-12">
-        <h1 className="text-center text-2xl font-medium tracking-tight sm:text-[28px]">What should we build next?</h1>
+      <PageColumn width={pageWidth("home")} className="flex flex-col px-6 pt-[104px] pb-12">
+        <h1 className="mb-6 text-center text-[22px] leading-7 font-medium tracking-tight">What should we work on{firstName ? `, ${firstName}` : ""}?</h1>
         <Problem message={projectsError} />
         {!projects && !projectsError && <DelayedPending label="Loading projects…" />}
         {projects && writable.length === 0 && <p className="text-center text-sm text-muted-foreground">You need write access to an active project to start a thread.</p>}
@@ -67,55 +71,92 @@ export function StartPage({ api, projects, projectsError, personId, routeProject
           draft={draft} setDraft={setDraft} promptRef={promptRef} onPickProject={setPickedProjectId}
           focusComposerRequest={focusComposerRequest} onComposerFocusHandled={onComposerFocusHandled} />}
 
-        {newPerson && writable.length > 0 && (
-          <section aria-label="Starters" className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-            {starterCards(project ? projectLabel(project) : undefined).map((card) => (
-              <button key={card.title} type="button" onClick={() => { setDraft(card.prompt); promptRef.current?.focus(); }}
-                className="flex flex-col gap-1 rounded-lg border border-border bg-card p-4 text-left hover:bg-accent">
-                <span className="text-sm font-medium">{card.title}</span>
-                <span className="text-[13px] text-muted-foreground">{card.text}</span>
-              </button>
-            ))}
-          </section>
-        )}
-
-        {!newPerson && (
-          <div className="flex flex-col gap-4">
-            {waiting.length > 0 && <section aria-labelledby="start-waiting" className="flex flex-col gap-0.5">
-              <h2 id="start-waiting" className="px-3 pb-1 type-meta">Waiting for you</h2>
-              <ul className="divide-y divide-border">{waiting.map((row) => <WaitingRow key={row.threadId} row={row} projectName={projectNames.get(row.projectId)} />)}</ul>
-            </section>}
-            {(recent.length > 0 || !threads.data.loaded || threads.data.loadError) && <section aria-labelledby="start-recent" className="flex flex-col gap-0.5">
-              <h2 id="start-recent" className="px-3 pb-1 type-meta">Recent</h2>
-              <ThreadList threads={recent} context={threads} label="Recent threads" empty="No recent threads." />
-            </section>}
-          </div>
-        )}
+        {(waiting.length > 0 || recent.length > 0) && <div className="mt-12 flex flex-col gap-8">
+          {waiting.length > 0 && <section aria-labelledby="start-waiting">
+            <div className="flex h-8 items-center gap-2 border-b border-border px-3">
+              <h2 id="start-waiting" className="type-body font-medium">Waiting for you</h2>
+              <span className="type-meta tabular-nums">{waiting.length}</span>
+            </div>
+            <ul>{waiting.map((row) => <WaitingRow key={row.threadId} row={row} project={projectsById.get(row.projectId)} projectName={threads.projectNames.get(row.projectId)} />)}</ul>
+          </section>}
+          {recent.length > 0 && <section aria-labelledby="start-recent">
+            <div className="flex h-8 items-center border-b border-border px-3">
+              <h2 id="start-recent" className="type-body font-medium">Recent</h2>
+            </div>
+            <ul>{recent.map((thread) => <RecentRow key={thread.id} thread={thread} context={threads} projectName={threads.projectNames.get(thread.projectId)} />)}</ul>
+          </section>}
+        </div>}
+        {noThreads && <p className="mt-12 text-center type-meta">No threads yet.</p>}
       </PageColumn>
     </div>
   );
 }
 
-function WaitingRow({ row, projectName }: { row: WaitingThread; projectName: string | undefined }) {
+function WaitingRow({ row, project, projectName }: { row: WaitingThread; project: Project | undefined; projectName: string | undefined }) {
   const since = Date.parse(row.since);
+  const displayProjectName = project ? projectLabel(project) : projectName ?? "Project";
+  const projectMark = project ?? { name: displayProjectName, kind: "project" as const };
   return (
     <li>
       <a href={`#/projects/${encodeURIComponent(row.projectId)}/threads/${encodeURIComponent(row.threadId)}`}
-        className="focus-inset flex min-w-0 items-center gap-3 px-3 py-2 hover:bg-accent/60">
+        className="focus-inset grid h-9 min-w-0 grid-cols-[14px_minmax(0,1fr)_80px_64px_88px] items-center gap-3 border-b border-border px-3 text-[13px] hover:bg-accent/60 max-sm:grid-cols-[14px_minmax(0,1fr)_88px]">
         <Status state="needsYou" label="Needs you" glyphOnly />
-        <span className="min-w-0 flex-1">
-          <span className="block truncate text-[13px] font-medium">{row.title}</span>
-          <span className="block truncate text-xs text-muted-foreground">{projectName ?? "Project"} · The {row.child ? "child session" : "lead"} asks {requestKindText(row.requestKind)}</span>
-        </span>
-        <span className="flex w-28 shrink-0 flex-col items-end gap-0.5">
-          <time className="text-xs text-faint" dateTime={row.since}>{Number.isFinite(since) ? relTime(since) : ""}</time>
-          <Status state="needsYou" label="Needs you" />
-        </span>
+        <span className="min-w-0 truncate"><span className="font-medium">{row.title}</span><span className="ml-2 text-faint">The {row.child ? "child session" : "lead"} asks {requestKindText(row.requestKind)}</span></span>
+        <span className="flex min-w-0 items-center gap-1.5 truncate text-xs text-faint max-sm:hidden"><ProjectMark project={projectMark} /><span className="truncate">{displayProjectName}</span></span>
+        <time className="w-16 text-right text-xs text-faint max-sm:hidden" dateTime={row.since}>{Number.isFinite(since) ? relTime(since) : ""}</time>
+        <Status state="needsYou" label="Needs you" className="w-[88px] justify-end" />
       </a>
     </li>
   );
 }
 
+function RecentRow({ thread, context, projectName }: { thread: LeadThread; context: ThreadListContext; projectName: string | undefined }) {
+  const status = startStatus(thread, context);
+  const title = leadThreadDisplayTitle(thread.title, context.data.titleSummaries.get(thread.id) ?? null);
+  const preview = context.preview?.key === chatRowKey(thread) ? context.preview.text : thread.initialPrompt ?? context.data.titleSummaries.get(thread.id) ?? "";
+  const normalizedPreview = preview.replace(/\s+/g, " ").trim();
+  const summary = normalizedPreview && normalizedPreview !== title
+    ? normalizedPreview.length > 84 ? `${normalizedPreview.slice(0, 81).trimEnd()}…` : normalizedPreview
+    : threadKindLabel(thread);
+  const timestamp = Date.parse(thread.lastActivityAt);
+  const activityTime = Number.isFinite(timestamp) ? relTime(timestamp) : thread.lastActivityAt;
+  const displayProjectName = projectName ?? "Project";
+  const project = { name: displayProjectName, kind: "project" as const };
+
+  return (
+    <li>
+      <a href={`#/projects/${encodeURIComponent(thread.projectId)}/threads/${encodeURIComponent(thread.id)}`}
+        aria-label={`${title}, ${status.label}, ${threadKindLabel(thread)} thread, ${displayProjectName}`}
+        title={`${title} · ${status.label}`} data-chat-row={chatRowKey(thread)}
+        onPointerEnter={() => context.onPrefetch(thread)}
+        onFocus={() => { context.onPrefetch(thread); context.onRowFocus(thread, title); }}
+        onBlur={(event) => context.onRowBlur(thread, event.relatedTarget)}
+        className="focus-inset grid h-9 min-w-0 grid-cols-[14px_minmax(0,1fr)_80px_64px_88px] items-center gap-3 border-b border-border px-3 text-[13px] hover:bg-accent/60 max-sm:grid-cols-[14px_minmax(0,1fr)_88px]">
+        <Status state={status.state} label={status.label} glyphOnly />
+        <span className="min-w-0 truncate"><span className="font-medium">{title}</span><span className="ml-2 text-faint">{summary}</span></span>
+        <span className="flex min-w-0 items-center gap-1.5 truncate text-xs text-faint max-sm:hidden"><ProjectMark project={project} /><span className="truncate">{displayProjectName}</span></span>
+        <time className="w-16 text-right text-xs text-faint max-sm:hidden" dateTime={thread.lastActivityAt}>{activityTime}</time>
+        <Status state={status.state} label={status.label} className="w-[88px] justify-end" />
+      </a>
+    </li>
+  );
+}
+
+function startStatus(thread: LeadThread, context: ThreadListContext): { state: StatusState; label: string } {
+  const status = leadThreadStatus(thread, context.data.unavailableSessionIds, context.data.sessionStates);
+  switch (status) {
+    case "Needs you": return { state: "needsYou", label: status };
+    case "Running": return { state: "running", label: status };
+    case "Failed": return { state: "failed", label: status };
+    case "Cannot open": return { state: "failed", label: status };
+    case "Idle": {
+      const session = thread.sessionId ? context.data.sessionStates.get(thread.sessionId) : null;
+      return thread.state === "archived" || session?.status === "archived"
+        ? { state: "done", label: "Done" }
+        : { state: "settled", label: "Settled" };
+    }
+  }
+}
 const CHIP = "inline-flex h-7 max-w-56 items-center gap-1.5 rounded-md px-1.5 text-[13px] hover:bg-field-hover disabled:opacity-50";
 
 function Composer({ api, projects, project, personId, draft, setDraft, promptRef, onPickProject, focusComposerRequest, onComposerFocusHandled }: {
@@ -301,7 +342,7 @@ function Composer({ api, projects, project, personId, draft, setDraft, promptRef
 
 function ProjectMark({ project }: { project: Pick<Project, "name" | "kind"> | null }) {
   const label = project ? projectLabel(project) : "?";
-  return <span aria-hidden="true" className="flex size-4 shrink-0 items-center justify-center rounded bg-muted text-[9px] font-semibold text-muted-foreground">{label.charAt(0).toUpperCase()}</span>;
+  return <span aria-hidden="true" className="flex size-4 shrink-0 items-center justify-center rounded-[4px] border border-border bg-muted text-[9px] font-medium text-muted-foreground">{label.charAt(0).toUpperCase()}</span>;
 }
 
 function SlashPopover({ state, active, onHover, onPick }: { state: SlashState; active: number; onHover: (index: number) => void; onPick: (index: number) => void }) {

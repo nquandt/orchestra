@@ -35,7 +35,7 @@ import { personLabel } from "./project-tabs.tsx";
 import { keys } from "./query-keys.ts";
 import { meQuery, membersQuery } from "./queries.ts";
 import { go } from "./route.ts";
-import { StableLabel } from "./layout.tsx";
+import { QuietProjectSkeleton, StableLabel } from "./layout.tsx";
 
 const BUILTIN = "builtin";
 
@@ -84,7 +84,7 @@ export function ProjectOverview({ api, project }: { api: OrchestraApi; project: 
   }), []);
 
   if (list.error && !data) return <Problem message={describe(list.error)} />;
-  if (!data) return <DelayedPending label="Loading the overview…" />;
+  if (!data) return <QuietProjectSkeleton kind="overview" />;
 
   const nameOf = (userId: string) => personLabel(userId, members.data ?? []).text;
   const atLimit = data.personal.length >= data.limits.personal;

@@ -25,6 +25,35 @@ export function PageColumn({ width, className, children }: { width: PageWidth; c
   );
 }
 
+/** A no-copy first-load placeholder for the project tabs; cached query data bypasses it. */
+export function QuietProjectSkeleton({ kind }: { kind: "overview" | "work" }) {
+  return (
+    <div aria-hidden="true" className="-mx-4 -mt-6 flex min-w-0 flex-col sm:-mx-6">
+      {kind === "overview" ? <>
+        <div className="flex h-11 shrink-0 items-center border-b border-border px-4 sm:px-6">
+          <div className="h-4 w-36 rounded bg-muted" />
+        </div>
+        <div className="flex flex-col gap-8 px-4 pt-8 sm:px-6">
+          <div className="h-10 w-full rounded-md bg-muted" />
+          <div className="grid gap-12 md:grid-cols-2">
+            <div className="h-28 rounded-md bg-muted" />
+            <div className="h-28 rounded-md bg-muted" />
+          </div>
+        </div>
+      </> : <>
+        <div className="flex h-11 shrink-0 items-center border-b border-border px-3 sm:px-4">
+          <div className="h-4 w-36 rounded bg-muted" />
+        </div>
+        <div className="flex gap-4 px-6 py-4">
+          <div className="h-3 w-[216px] shrink-0 rounded bg-muted" />
+          <div className="h-3 w-[216px] shrink-0 rounded bg-muted" />
+          <div className="h-3 w-[216px] shrink-0 rounded bg-muted" />
+        </div>
+      </>}
+    </div>
+  );
+}
+
 /**
  * The label of a tab or a segmented switch whose weight goes up when it is selected: it keeps the width of its bold
  * form at all times, so selecting it does not move the labels after it (the label-stable utility of tokens.css).
@@ -69,7 +98,7 @@ export const SidePanelSlot = createContext<HTMLElement | null>(null);
 
 /**
  * A side panel (the work item flyout). Below PANEL_COLUMN_MIN it covers the right side of the page; from there it is
- * a column of its own next to the page, which re-centres in the space that is left; from SPLIT_PANE_MIN it is a
+ * a column of its own next to the page, which re-centres the page in the space that is left; from SPLIT_PANE_MIN it is a
  * second pane with a divider that the person drags (the width is kept per person).
  */
 export function SidePanel({ label, personId, fill = false, topOffset = 0, children }: {
@@ -122,10 +151,12 @@ export function SidePanel({ label, personId, fill = false, topOffset = 0, childr
     event.preventDefault();
     save(next);
   };
+  // `topOffset` is measured from the window; the panel frame adds an 8 px margin and 1 px border.
+  const localTopOffset = Math.max(0, topOffset - 9);
   const panel = (
     <aside aria-label={label} data-side-panel={mode} style={mode === "pane"
-      ? { width: paneWidth, ...(topOffset > 0 ? { top: topOffset, height: `calc(100% - ${topOffset}px)` } : {}) }
-      : mode === "column" && topOffset > 0 ? { top: topOffset, height: `calc(100% - ${topOffset}px)` } : undefined}
+      ? { width: paneWidth, ...(topOffset > 0 ? { top: localTopOffset, height: `calc(100% - ${localTopOffset}px)` } : {}) }
+      : mode === "column" && topOffset > 0 ? { top: localTopOffset, height: `calc(100% - ${localTopOffset}px)` } : undefined}
       className="absolute inset-y-0 right-0 z-20 flex w-[min(440px,100%)] flex-col border-l border-border bg-background shadow-2xl panel:relative panel:z-auto panel:w-[440px] panel:shrink-0 panel:shadow-none">
       {mode === "pane" && <div role="separator" aria-orientation="vertical" aria-label="Resize the pane" tabIndex={0}
         aria-valuenow={paneWidth} aria-valuemin={PANE_MIN_WIDTH} aria-valuemax={Math.max(PANE_MIN_WIDTH, Math.round(available))}

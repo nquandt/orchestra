@@ -99,6 +99,7 @@ export function Sidebar({
   });
   const currentTab = projectTabForRoute(route);
 
+  const needsYouLabel = `${needsYouCount} item${needsYouCount === 1 ? "" : "s"} need${needsYouCount === 1 ? "s" : ""} you`;
   return (
     <div className="flex h-full min-h-0 w-full min-w-0 flex-col bg-canvas">
       <header className={`mt-2 flex h-10 shrink-0 items-center ${collapsed ? "justify-center" : "gap-2 px-3"}`}>
@@ -126,8 +127,8 @@ export function Sidebar({
           <NavRow href={routeHash({ page: "inbox" })} label="Inbox" icon={<Inbox className="size-4" />} current={route.page === "inbox"} collapsed={collapsed} onNavigate={onCloseMobile}
             title={`Inbox (${needsYouCount})`} dot={needsYouCount > 0}
             badge={needsYouCount > 0 && (collapsed
-              ? <span className="sr-only">{needsYouCount} items need you</span>
-              : <span aria-label={`${needsYouCount} items need you`} className="inline-flex h-[18px] min-w-5 items-center justify-center rounded-[9px] bg-warn-bg px-1.5 text-xs leading-[18px] font-medium text-warn">{needsYouCount}</span>)} />
+              ? <span className="sr-only">{needsYouLabel}</span>
+              : <span aria-label={needsYouLabel} className="inline-flex h-[18px] min-w-5 items-center justify-center rounded-[9px] bg-warn-bg px-1.5 text-xs leading-[18px] font-medium text-warn">{needsYouCount}</span>)} />
           <NavRow href={routeHash({ page: "threads" })} label="My threads" icon={<MessagesSquare className="size-4" />} current={route.page === "threads"} collapsed={collapsed} onNavigate={onCloseMobile} />
         </div>
 

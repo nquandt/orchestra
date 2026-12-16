@@ -13,18 +13,18 @@ import { go, replaceRoute, routeHash } from "./route.ts";
 import { WORK_STATE_LABELS, workCardPullRequests } from "./project-tabs.tsx";
 
 import { pullRequestHref, pullRequestText } from "./submission.tsx";
-import { workBoardColumns, workCardRepository, workCardSessionChip, workItemsForColumn, type WorkCardSessionTone } from "./work-board-model.ts";
+import { workBoardColumns, workCardRepository, workCardSessionChip, workItemsForColumn, dependencyCountText, type WorkCardSessionTone } from "./work-board-model.ts";
 import { dropLegacyWorkBoardPreferences, legacyValuesToMove, readLegacyWorkBoardPreferences } from "./work-board-preferences.ts";
 import { usePreferences } from "./use-preferences.ts";
 import { isClosed, simpleIssueGroups, trackingModeOf, workLayout, workListGroups, type WorkGroup } from "./work-view-model.ts";
 import type { WorkItemShortcut } from "./shortcut-registry.ts";
 import { workItemKey } from "./work-item-model.ts";
-import { DelayedPending, Problem } from "./pending.tsx";
+import { Problem } from "./pending.tsx";
 import { settleWork } from "./queries.ts";
 import { needsYouQuery, prefetchWorkItem, submissionsQuery, useCreateThread, useDispatchAction, useWorkAction, workBoardQuery, workItemQuery } from "./queries.ts";
 import { copyWorkItemLink, ItemPage, type CurrentWorkItemChange } from "./item-page.tsx";
 import { canStartWorkThread, workThreadInput } from "./thread-kind.ts";
-import { SidePanel, useSidePanelMode } from "./layout.tsx";
+import { QuietProjectSkeleton, SidePanel, useSidePanelMode } from "./layout.tsx";
 import { boardFlyoutInset } from "./layout-model.ts";
 
 export function latestDispatchForItem<T extends { itemId: string }>(dispatches: readonly T[] | null | undefined, itemId: string): T | undefined {
@@ -300,7 +300,7 @@ export function WorkBoard({ api, project, personId, flyoutItemId = null, onNewWo
       {sessionStatus}
       {repositoryTag}
       {pullRequest}
-      {item.dependencyCount > 0 && <span className="whitespace-nowrap text-xs text-muted-foreground">{item.dependencyCount} dependencies</span>}
+      {item.dependencyCount > 0 && <span className="whitespace-nowrap text-xs text-muted-foreground">{dependencyCountText(item.dependencyCount)}</span>}
     </div>;
     return <article key={item.id} ref={(node) => { if (node) cardRefs.current.set(item.id, node); else cardRefs.current.delete(item.id); }} tabIndex={0} onFocus={() => focusItem(item.id)} onPointerEnter={() => prefetchWorkItem(queryClient, api, project.id, item.id)} onClick={(event) => {
       if ((event.target as HTMLElement).closest("button, a, summary, input")) return;
@@ -369,6 +369,7 @@ export function WorkBoard({ api, project, personId, flyoutItemId = null, onNewWo
     : <p className="px-3 py-2 text-xs text-muted-foreground">No repository on the visible items.</p>;
 
 
+  if (!items && !itemsError) return <QuietProjectSkeleton kind="work" />;
   return (
     <section className="-mx-4 -mt-6 flex min-w-0 flex-col gap-0 sm:-mx-6">
       <header className="flex h-11 min-w-0 shrink-0 items-center gap-1 overflow-x-auto border-b border-border px-3 sm:px-4">
@@ -402,11 +403,10 @@ export function WorkBoard({ api, project, personId, flyoutItemId = null, onNewWo
             <label className="flex items-center gap-2"><input type="checkbox" checked={preferences.showOlderDone} onChange={(event) => updatePreferences({ showOlderDone: event.target.checked })} />{layout === "simple" ? "Show older closed" : "Show older Done"}</label>
           </div>}
         </FilterButton>
-        <span className="type-meta shrink-0 whitespace-nowrap">{visibleItems.length} items</span>
+        <span className="type-meta shrink-0 whitespace-nowrap">{visibleItems.length} {visibleItems.length === 1 ? "item" : "items"}</span>
       </header>
       <Problem message={error} />
       {notice && <p role="status" className="px-6 py-2 text-xs text-muted-foreground">{notice}</p>}
-      {!items && !itemsError && <DelayedPending label="Loading work…" className="px-6 py-4 text-sm" />}
       {layout === "board" ? <div className="@container min-w-0">
         <div className="min-w-0 overflow-x-auto overscroll-x-contain gutter-stable">
           <div className="flex min-w-max gap-4 px-6 py-4">

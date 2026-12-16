@@ -103,17 +103,12 @@ export function repoSummary(repos: readonly Pick<ProjectRepo, "baseBranch" | "de
 export function repoCountText(count: number): string {
   return count === 0 ? "No repos" : count === 1 ? "1 repo" : `${count} repos`;
 }
-
-/** The start cards of a person with no threads yet: a click fills the composer with `prompt`. */
-export function starterCards(projectName: string | undefined): { title: string; text: string; prompt: string }[] {
-  return [
-    { title: "Plan a feature", text: "The lead writes a brief and the work items.", prompt: "Plan this feature: " },
-    { title: "Ask about the board", text: "What is open, what is blocked, what is next.", prompt: "What is blocked on the board, and why?" },
-    {
-      title: "Review open pull requests", text: "The lead reads each diff and gives a verdict.",
-      prompt: projectName ? `Review the open pull requests in ${projectName}.` : "Review the open pull requests.",
-    },
-  ];
+/** Use the first part of the signed-in login as the greeting name; an absent or non-name login stays unnamed. */
+export function firstNameFromLogin(login: string | null | undefined): string | null {
+  const local = login?.trim().split("@", 1)[0]?.trim() ?? "";
+  const first = local.split(/[^\p{L}\p{N}]+/u, 1)[0] ?? "";
+  if (!/\p{L}/u.test(first)) return null;
+  return `${first[0]!.toUpperCase()}${first.slice(1)}`;
 }
 
 // ---------------------------------------------------------------- slash commands
