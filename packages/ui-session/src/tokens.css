@@ -23,7 +23,8 @@
   --field-hover: #E9EAEE;
   --segment-on: #FFFFFF;
   --ring: #3D5CC2;
-  --field-focus: #8A8E98;
+  /* The border of a focused field: 3.2:1 against --input (the change of WCAG 2.2 focus appearance), 4.2:1 against --field. */
+  --field-focus: #727680;
   --focus-strong: #2A47A6;
   --primary: #3D5CC2;
   --primary-foreground: #FFFFFF;
@@ -65,7 +66,8 @@
   --field-hover: #26282E;
   --segment-on: #2B2D34;
   --ring: #7B98E6;
-  --field-focus: #6A6E78;
+  /* The border of a focused field: 3.2:1 against --input, 4.2:1 against --field. */
+  --field-focus: #7A7E88;
   --focus-strong: #A9C0F7;
   --primary: #4A6BD0;
   --primary-foreground: #FFFFFF;

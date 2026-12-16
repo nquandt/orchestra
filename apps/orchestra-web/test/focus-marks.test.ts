@@ -67,8 +67,10 @@ function contrast(one: [number, number, number], two: [number, number, number]):
   return (high + 0.05) / (low + 0.05);
 }
 
-test("the focused field border is at least 3:1 against its fill in both modes", () => {
+test("a focused field changes its border by at least 3:1 (WCAG 2.2 focus appearance) and stands 3:1 against its fill, in both modes", () => {
   for (const mode of ["light", "dark"] as const) {
+    expect(contrast(token(mode, "field-focus"), token(mode, "input"))).toBeGreaterThanOrEqual(3);
+    expect(contrast(token(mode, "field-focus"), token(mode, "border"))).toBeGreaterThanOrEqual(3);
     expect(contrast(token(mode, "field-focus"), token(mode, "field"))).toBeGreaterThanOrEqual(3);
     // The rings: against the page background.
     expect(contrast(token(mode, "ring"), token(mode, "background"))).toBeGreaterThanOrEqual(3);
