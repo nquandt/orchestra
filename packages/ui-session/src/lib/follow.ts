@@ -23,3 +23,16 @@ export function attachFollow(scroller: HTMLElement, content: HTMLElement) {
     dispose() { ro.disconnect(); scroller.removeEventListener("scroll", onScroll); },
   };
 }
+
+/** How far from the bottom, in px, the view must be before the Latest button shows. */
+export const LATEST_THRESHOLD = 40;
+
+/**
+ * Whether the Latest button shows: only when the view really scrolls and is scrolled up from the bottom by more than
+ * the threshold. A transcript that fits (nothing scrolls) or a hidden one (no height) never shows it.
+ */
+export function showLatest(box: { scrollHeight: number; scrollTop: number; clientHeight: number }, threshold = LATEST_THRESHOLD): boolean {
+  if (box.clientHeight <= 0) return false;
+  if (box.scrollHeight - box.clientHeight <= threshold) return false;
+  return box.scrollHeight - box.scrollTop - box.clientHeight > threshold;
+}
