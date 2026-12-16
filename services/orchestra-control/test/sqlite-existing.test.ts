@@ -31,11 +31,17 @@ function all(db: Database, sql: string): unknown[] {
   }
 }
 
-/** The table of the pull requests of recorded work (`POST .../record`), and the index of its key: new since the fixture. */
+/**
+ * New since the fixture: the table of the pull requests of recorded work (`POST .../record`), the tables of the Overview
+ * canvases (canvases.ts), and the indexes of their keys.
+ */
 const isRecordedWork = ({ name }: { name: string }) =>
   name === "work_submission_pull_requests" || name === "sqlite_autoindex_work_submission_pull_requests_1"
     // The preferences of a person: new since the fixture.
-    || name === "person_preferences" || name === "sqlite_autoindex_person_preferences_1";
+    || name === "person_preferences" || name === "sqlite_autoindex_person_preferences_1"
+    || name.startsWith("canvas") || name.startsWith("sqlite_autoindex_canvas");
+/** The canvas objects: six tables, two indexes, and the six indexes of their keys. */
+const CANVAS_OBJECTS = 14;
 
 /** The schema (each table and index with its SQL) and every row of every table. */
 function snapshot(path: string): Snapshot {
@@ -133,7 +139,7 @@ test("an existing SQLite store adds workspace and chat visibility without changi
       !(type === "table" && (name === "projects" || name === "lead_threads")) && !(type === "index" && name === "projects_workspace")
         && !isRecordedWork({ name })))
       .toEqual(before.objects.filter(({ type, name }) => !(type === "table" && (name === "projects" || name === "lead_threads"))));
-    expect(after.objects).toHaveLength(before.objects.length + 5);
+    expect(after.objects).toHaveLength(before.objects.length + 5 + CANVAS_OBJECTS);
     expect(after.objects.find(({ type, name }) => type === "table" && name === "projects")?.sql).toContain("tracking_mode TEXT NOT NULL DEFAULT 'workflow'");
     expect(after.rows.projects?.map(trackingMode)).toEqual(["workflow"]);
     expect(after.rows.person_preferences).toEqual([]);
@@ -225,8 +231,9 @@ test("a new store keeps earlier schema objects apart from the workspace, chat vi
   await db.close();
   expect(now).toEqual(expect.arrayContaining(before.filter(({ type, name }) => !(type === "table" && (name === "projects" || name === "lead_threads")))));
   // The new objects: the index projects_workspace and the table work_submission_pull_requests.
-  // And the table person_preferences.
-  expect(now).toHaveLength(before.length + 3);
+  // And the table person_preferences, and the canvas tables (canvases with its two indexes, canvas_versions,
+  // canvas_choices, canvas_project_defaults, canvas_trust, canvas_state).
+  expect(now).toHaveLength(before.length + 3 + 8);
   expect(now.find(({ type, name }) => type === "table" && name === "projects")?.sql).toContain("tracking_mode TEXT NOT NULL DEFAULT 'workflow'");
   expect(now.find(({ type, name }) => type === "table" && name === "person_preferences")).toBeDefined();
   expect(now.find(({ type, name }) => type === "table" && name === "projects")?.sql).toContain("kind TEXT NOT NULL DEFAULT 'project'");
@@ -286,7 +293,7 @@ test("the first handover migrates workspace kind and adds handoff_position", asy
       !(type === "table" && (name === "projects" || name === "lead_threads")) && !(type === "index" && name === "projects_workspace")
         && !(type === "table" && name === "handoff_position") && !isRecordedWork({ name })))
       .toEqual(before.objects.filter(({ type, name }) => !(type === "table" && (name === "projects" || name === "lead_threads"))));
-    expect(now.objects).toHaveLength(before.objects.length + 6);
+    expect(now.objects).toHaveLength(before.objects.length + 6 + CANVAS_OBJECTS);
     expect(now.rows.projects?.map(trackingMode)).toEqual(["workflow"]);
     expect(now.rows.projects?.map(withoutProjectKind)).toEqual(before.rows.projects);
     expect(now.rows.projects?.map((row) => row && typeof row === "object" && "kind" in row ? row.kind : null)).toEqual(["project"]);

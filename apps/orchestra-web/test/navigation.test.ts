@@ -13,7 +13,7 @@ test("project context follows project, item, session, thread and new thread rout
 });
 
 test("the sidebar marks the project page of a route; New thread marks no project", () => {
-  expect(projectTabForRoute(parseRoute("#/projects/p"))).toBe("work");
+  expect(projectTabForRoute(parseRoute("#/projects/p"))).toBe("overview");
   expect(projectTabForRoute(parseRoute("#/projects/p/overview"))).toBe("overview");
   expect(projectTabForRoute(parseRoute("#/projects/p/work/w"))).toBe("work");
   expect(projectTabForRoute(parseRoute("#/projects/p/sessions/s"))).toBe("work");

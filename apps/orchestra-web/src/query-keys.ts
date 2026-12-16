@@ -39,6 +39,14 @@ export const keys = {
   workBoard: (projectId: string) => ["work", projectId, "items"] as const,
   /** `GET /v1/projects/{id}/dispatches`: the sessions of the work items and their submissions (pull requests). */
   submissions: (projectId: string) => ["work", projectId, "dispatches"] as const,
+  /** `GET /v1/projects/{id}/work-history?days=`: the state changes of the work items (Overview canvases). */
+  workHistory: (projectId: string, days: number) => ["work", projectId, "history", days] as const,
+  /** `GET /v1/projects/{id}/metrics/completed-by-agent?days=&bucket=` (Overview canvases). */
+  completedByAgent: (projectId: string, days: number, bucket: "day" | "week") => ["work", projectId, "completed-by-agent", days, bucket] as const,
+  /** `GET /v1/projects/{id}/canvases`: the person's canvases, the templates and the choice. */
+  canvases: (projectId: string) => ["canvases", projectId] as const,
+  /** `GET /v1/projects/{id}/canvases/{cid}/state`. */
+  canvasState: (projectId: string, canvasId: string) => ["canvases", projectId, "state", canvasId] as const,
   /** `GET /v1/projects/{id}/sessions/links`. */
   sessionLinks: (projectId: string) => ["work", projectId, "session-links"] as const,
   /** Everything of one work item. */
@@ -98,6 +106,7 @@ export const PERSISTED_RESOURCES: ReadonlySet<string> = new Set([
   "updates",
   "models",
   "preferences",
+  "canvases",
 ]);
 
 /** The IndexedDB key of one person's cache: each person has their own. */

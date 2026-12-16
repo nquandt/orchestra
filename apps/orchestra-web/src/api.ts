@@ -44,6 +44,15 @@ import {
   type LeadThreadVisibilityBody,
   type LeadThreadListQuery,
   type LeadTranscript,
+  type Canvas,
+  type CanvasChoiceBody,
+  type CanvasList,
+  type CanvasState,
+  type CanvasSummary,
+  type CanvasVersionDetail,
+  type CanvasVersionList,
+  type CompletedByAgent,
+  type WorkHistory,
 } from "@orchestra/orchestra-contract";
 
 const DEV_USER = "orchestra.dev.user";
@@ -335,9 +344,9 @@ export class OrchestraApi {
   };
   updateWorkItem = (projectId: string, itemId: string, input: { expectedVersion: number; title: string; description: string; priority: number }) =>
     this.call<WorkItem>("PATCH", `/v1/projects/${encodeURIComponent(projectId)}/work/${encodeURIComponent(itemId)}`, input);
-  createWorkItem = (projectId: string, title: string, state: "proposed" | "ready" = "proposed") =>
+  createWorkItem = (projectId: string, title: string, state: "proposed" | "ready" = "proposed", description = "") =>
     this.call<WorkItem>("POST", `/v1/projects/${encodeURIComponent(projectId)}/work`, {
-      title, description: "", priority: 0, clientItemId: crypto.randomUUID(), dependencies: [],
+      title, description, priority: 0, clientItemId: crypto.randomUUID(), dependencies: [],
       ...(state === "ready" ? { state } : {}),
     });
   promoteWorkItem = (projectId: string, itemId: string, expectedVersion: number) =>
@@ -385,6 +394,35 @@ export class OrchestraApi {
     this.call<DispatchDetail>("POST", `/v1/projects/${encodeURIComponent(projectId)}/work/${encodeURIComponent(itemId)}/dispatch/cancel`, {});
   leadThread = (threadId: string) => this.call<LeadThread>("GET", `/v1/lead/threads/${encodeURIComponent(threadId)}`);
   leadDelegation = (delegationId: string) => this.call<LeadDelegationDetail>("GET", `/v1/lead/delegations/${encodeURIComponent(delegationId)}`);
+
+  // Overview canvases (`/v1/projects/{id}/canvases`) and the data that only canvases read.
+  canvases = (projectId: string) => this.call<CanvasList>("GET", `${this.canvasPath(projectId)}`);
+  canvas = (projectId: string, canvasId: string) => this.call<Canvas>("GET", `${this.canvasPath(projectId)}/${encodeURIComponent(canvasId)}`);
+  createCanvas = (projectId: string, input: { document?: unknown; source?: "editor" | "import"; fromTemplateId?: string; clientId?: string }) =>
+    this.call<Canvas>("POST", this.canvasPath(projectId), input);
+  saveCanvas = (projectId: string, canvasId: string, document: unknown, expectedVersion: number, source: "editor" | "import" = "editor") =>
+    this.call<Canvas>("PUT", `${this.canvasPath(projectId)}/${encodeURIComponent(canvasId)}`, { document, expectedVersion, source });
+  deleteCanvas = (projectId: string, canvasId: string) => this.call<void>("DELETE", `${this.canvasPath(projectId)}/${encodeURIComponent(canvasId)}`);
+  canvasVersions = (projectId: string, canvasId: string) =>
+    this.call<CanvasVersionList>("GET", `${this.canvasPath(projectId)}/${encodeURIComponent(canvasId)}/versions`);
+  canvasVersion = (projectId: string, canvasId: string, version: number) =>
+    this.call<CanvasVersionDetail>("GET", `${this.canvasPath(projectId)}/${encodeURIComponent(canvasId)}/versions/${version}`);
+  setCanvasChoice = (projectId: string, choice: CanvasChoiceBody) => this.call<CanvasChoiceBody>("PUT", `${this.canvasPath(projectId)}/choice`, choice);
+  publishCanvas = (projectId: string, canvasId: string, templateId?: string) =>
+    this.call<CanvasSummary>("POST", `${this.canvasPath(projectId)}/${encodeURIComponent(canvasId)}/publish`, templateId ? { templateId } : {});
+  setProjectDefaultCanvas = (projectId: string, templateId: string | null) =>
+    this.call<{ templateId: string | null }>("PUT", `${this.canvasPath(projectId)}/project-default`, { templateId });
+  trustCanvas = (projectId: string, canvasId: string, version: number) =>
+    this.call<Canvas>("POST", `${this.canvasPath(projectId)}/${encodeURIComponent(canvasId)}/trust`, { version });
+  canvasState = (projectId: string, canvasId: string) =>
+    this.call<CanvasState>("GET", `${this.canvasPath(projectId)}/${encodeURIComponent(canvasId)}/state`);
+  saveCanvasState = (projectId: string, canvasId: string, key: string, value: unknown) =>
+    this.call<void>("PUT", `${this.canvasPath(projectId)}/${encodeURIComponent(canvasId)}/state/${encodeURIComponent(key)}`, { value });
+  workHistory = (projectId: string, days: number) =>
+    this.call<WorkHistory>("GET", `/v1/projects/${encodeURIComponent(projectId)}/work-history?days=${days}`);
+  completedByAgent = (projectId: string, days: number, bucket: "day" | "week") =>
+    this.call<CompletedByAgent>("GET", `/v1/projects/${encodeURIComponent(projectId)}/metrics/completed-by-agent?days=${days}&bucket=${bucket}`);
+  private canvasPath = (projectId: string) => `/v1/projects/${encodeURIComponent(projectId)}/canvases`;
 
   silentSandToken = () => this.auth.silentSandToken();
   sandToken = () => this.auth.sandToken();
