@@ -239,7 +239,7 @@ function InboxPreview({ api, entry, where, threadTitle, onBack, onDone, onSnooze
   const open = routeHash(entryRoute(entry));
   const context: { label: string; value: ReactNode }[] = [];
   if (entry.threadId) context.push({ label: "Thread", value: <a className="underline-offset-2 hover:underline" href={routeHash({ page: "thread", projectId: entry.projectId, threadId: entry.threadId })}>{threadTitle ?? entry.title}</a> });
-  context.push({ label: "Work item", value: <a className="underline-offset-2 hover:underline" href={routeHash({ page: "item", projectId: entry.projectId, itemId: entry.itemId })}>{item ? `${item.title} · ${stateText(item.state)}` : "Open the work item"}</a> });
+  if (entry.itemId) context.push({ label: "Work item", value: <a className="underline-offset-2 hover:underline" href={routeHash({ page: "item", projectId: entry.projectId, itemId: entry.itemId })}>{item ? `${item.title} · ${stateText(item.state)}` : "Open the work item"}</a> });
   if (entry.pullRequests.length > 0) context.push({ label: entry.pullRequests.length > 1 ? "Pull requests" : "Pull request", value: <PullRequestList pullRequests={entry.pullRequests} /> });
   const sessionId = entry.group === "needs" ? ("sessionId" in entry.card ? entry.card.sessionId : null) : entry.update.sessionId;
   const sandLink = sessionId ? api.sandLink(sessionId) : null;

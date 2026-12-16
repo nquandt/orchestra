@@ -98,6 +98,10 @@ test("j/k, the kept selection and the selection after Done or Snooze", () => {
 test("an entry opens its thread, else its work item; the place names the thread when it is not the title", () => {
   expect(entryRoute(needsYouEntry(question))).toEqual({ page: "thread", projectId: "p1", threadId: "t1" });
   expect(entryRoute(needsYouEntry(review))).toEqual({ page: "item", projectId: "p1", itemId: "i2" });
+  // The lead of a quick thread has no work item: its question opens the thread.
+  const quick = needsYouEntry({ ...question, itemId: null });
+  expect(quick.itemId).toBeNull();
+  expect(entryRoute(quick)).toEqual({ page: "thread", projectId: "p1", threadId: "t1" });
   expect(entryWhere(needsYouEntry(approval), "Platform", "Release")).toBe("Platform · Release");
   expect(entryWhere(needsYouEntry(question), "Platform", "Release")).toBe("Platform");
   expect(entryWhere(needsYouEntry(review), "Platform", undefined)).toBe("Platform");

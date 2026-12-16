@@ -21,7 +21,8 @@ interface EntryBase {
   mark: string;
   tone: Tone;
   projectId: string;
-  itemId: string;
+  /** The work item of the entry; null for the lead of a quick thread (it has no work item). */
+  itemId: string | null;
   /** The lead thread of the entry, or null. */
   threadId: string | null;
   title: string;
@@ -177,9 +178,8 @@ export function selectionAfterRemoval(entries: readonly InboxEntry[], removed: s
 
 /** Where Enter and "Open" go: the thread of a lead entry, else the work item. */
 export function entryRoute(entry: InboxEntry): Route {
-  return entry.threadId
-    ? { page: "thread", projectId: entry.projectId, threadId: entry.threadId }
-    : { page: "item", projectId: entry.projectId, itemId: entry.itemId };
+  if (entry.threadId) return { page: "thread", projectId: entry.projectId, threadId: entry.threadId };
+  return entry.itemId ? { page: "item", projectId: entry.projectId, itemId: entry.itemId } : { page: "project", id: entry.projectId };
 }
 
 /** "Project · thread": the thread title only when it is not the entry title. */
