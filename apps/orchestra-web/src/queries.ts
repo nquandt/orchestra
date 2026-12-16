@@ -72,9 +72,13 @@ export const delegationTranscriptQuery = (api: OrchestraApi, delegationId: strin
 export const workBoardQuery = (api: OrchestraApi, projectId: string) =>
   queryOptions({ queryKey: keys.workBoard(projectId), queryFn: () => api.workItems(projectId), refetchInterval: 30_000 });
 
-/** The sessions (dispatches) of the board's items, with their pull requests. */
+/** The sessions (dispatches) of the board's items: the summaries, with no runs and no pull requests. */
 export const submissionsQuery = (api: OrchestraApi, projectId: string) =>
   queryOptions({ queryKey: keys.submissions(projectId), queryFn: () => api.dispatches(projectId), refetchInterval: 30_000 });
+
+/** The open and recent dispatches with their runs, open requests and pull requests (the Overview canvases). */
+export const dispatchDetailsQuery = (api: OrchestraApi, projectId: string) =>
+  queryOptions({ queryKey: keys.dispatchDetails(projectId), queryFn: () => api.dispatchDetails(projectId), refetchInterval: 30_000 });
 
 export const sessionLinksQuery = (api: OrchestraApi, projectId: string) =>
   queryOptions({ queryKey: keys.sessionLinks(projectId), queryFn: () => api.sessionWorkLinks(projectId) });

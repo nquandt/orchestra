@@ -1,11 +1,21 @@
 // The canvas queries on the host (the viewer's API client, the page's project), the navigation and the files.
 import { describe, expect, test } from "bun:test";
-import type { CanvasList, DispatchDetail, LeadThread, NeedsYouCard, ProjectRepo, WorkItem } from "@orchestra/orchestra-contract";
+import { QueryClient } from "@tanstack/react-query";
+import type { CanvasList, Dispatch, DispatchDetail, LeadThread, NeedsYouCard, ProjectRepo, WorkItem } from "@orchestra/orchestra-contract";
 import { BUILTIN_CANVAS } from "../src/canvas/builtin.ts";
-import { agentRunsView, canvasQuerySource, inboxView, pullRequestsView, repoHealthView, threadsView, workItemsView } from "../src/canvas/data.ts";
+import { agentRunsView, canvasQuerySource, inboxView, observeCanvasQuery, pullRequestsView, repoHealthView, threadsView, workItemsView, type CanvasQuerySource } from "../src/canvas/data.ts";
+import type { QueryResult } from "../src/canvas/bridge-host.ts";
 import { routeOfTarget } from "../src/canvas/navigate.ts";
 import { activeCanvasId, canvasFileName, canvasFileText, parseCanvasFile } from "../src/canvas/overview-model.ts";
-import type { OrchestraApi } from "../src/api.ts";
+import { describe as describeError, OrchestraApi, withDetailFields, type Auth } from "../src/api.ts";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+
+// The real answers of orchestra-control (written and checked by services/orchestra-control/test/dispatch.test.ts).
+const fixture = JSON.parse(readFileSync(join(import.meta.dir, "fixtures", "dispatches.json"), "utf8")) as {
+  summaries: { items: Dispatch[] };
+  detail: { items: DispatchDetail[] };
+};
 
 const NOW = Date.parse("2026-12-15T12:00:00Z");
 const at = (hoursAgo: number) => new Date(NOW - hoursAgo * 3_600_000).toISOString();
@@ -15,13 +25,12 @@ const thread = (id: string, owner: string, state: LeadThread["state"], hoursAgo:
   kind: "work", createdAt: at(hoursAgo + 1), lastActivityAt: at(hoursAgo), children: [], openRequests: Array.from({ length: openRequests }, () => ({})) as never,
 } as unknown as LeadThread);
 
-const dispatch = (id: string, state: DispatchDetail["state"], runs: { started: number; ended: number | null }[], prs: string[] = []): DispatchDetail => ({
-  id, projectId: "p1", itemId: `w-${id}`, title: `Item ${id}`, state, result: null, tries: runs.length, sessionId: null, requestedBy: "u1",
-  createdAt: at(100), updatedAt: at(runs[0]?.started ?? 50),
-  runs: runs.map((run, index) => ({ try: index + 1, sessionId: `s${index}`, startedAt: at(run.started), endedAt: run.ended === null ? null : at(run.ended), endCode: null })),
-  openRequests: [],
-  pullRequests: prs.map((url) => ({ url, repository: url.split("#")[0]!, number: Number(url.split("#")[1]), head: "h", base: "main", draft: false })),
-} as unknown as DispatchDetail);
+/** `GET /v1/projects/{id}/dispatches`: the summaries (also what an older server answers to `?detail=1`). */
+const summaries = fixture.summaries.items;
+/** `GET /v1/projects/{id}/dispatches?detail=1`: an active dispatch (a question, a pull request) and a cancelled one. */
+const details = fixture.detail.items;
+/** One hour after the fixture's runs started. */
+const FIXTURE_NOW = Date.parse("2026-11-28T13:00:00Z");
 
 describe("the views", () => {
   test("threads: mine by the viewer's id, open by default, newest first", () => {
@@ -43,20 +52,35 @@ describe("the views", () => {
   });
 
   test("agent runs: running ones and recent ended ones, newest first", () => {
-    const dispatches = [dispatch("a", "active", [{ started: 400, ended: 390 }, { started: 2, ended: null }]), dispatch("b", "settled", [{ started: 30, ended: 29 }])];
-    const all = agentRunsView(dispatches, { days: 14, state: "all", limit: 50 }, NOW) as { dispatchId: string; try: number; running: boolean }[];
-    expect(all.map((r) => [r.dispatchId, r.try])).toEqual([["a", 2], ["b", 1]]);
-    expect((agentRunsView(dispatches, { state: "running" }, NOW) as unknown[]).length).toBe(1);
+    const all = agentRunsView(details, { days: 14, state: "all", limit: 50 }, FIXTURE_NOW) as { title: string; try: number; running: boolean; waiting: number }[];
+    expect(all.map((run) => [run.title, run.try, run.running, run.waiting])).toEqual([["Add the export button", 1, true, 1], ["Fix the login page", 1, false, 0]]);
+    expect((agentRunsView(details, { state: "running" }, FIXTURE_NOW) as { title: string }[]).map((run) => run.title)).toEqual(["Add the export button"]);
+    // Three weeks later the ended run is out of the 14 days; the running one stays.
+    expect((agentRunsView(details, { days: 14 }, FIXTURE_NOW + 21 * 86_400_000) as { title: string }[]).map((run) => run.title)).toEqual(["Add the export button"]);
   });
 
   test("pull requests are deduplicated; repo health counts the open ones of active work", () => {
-    const dispatches = [dispatch("a", "active", [{ started: 1, ended: null }], ["org/app#4", "org/lib#2"]), dispatch("b", "settled", [{ started: 9, ended: 8 }], ["org/app#4", "org/app#3"])];
-    expect((pullRequestsView(dispatches, { limit: 50 }) as { url: string; active: boolean }[]).map((p) => [p.url, p.active])).toEqual([["org/app#4", true], ["org/lib#2", true], ["org/app#3", false]]);
-    const repos = [{ repo: "org/lib", baseBranch: null, defaultBranch: "main", verified: false, position: 1 }, { repo: "org/app", baseBranch: "dev", defaultBranch: "main", verified: true, position: 0 }] as unknown as ProjectRepo[];
-    expect(repoHealthView(repos, dispatches)).toEqual([
-      { repo: "org/app", name: "app", baseBranch: "dev", verified: true, openPullRequests: 1, ci: null, live: null },
-      { repo: "org/lib", name: "lib", baseBranch: "main", verified: false, openPullRequests: 1, ci: null, live: null },
+    const twice = [...details, { ...details[1]!, id: "dispatch-again" }];
+    expect((pullRequestsView(twice, { limit: 50 }) as { url: string; active: boolean }[]).map((p) => [p.url, p.active])).toEqual([
+      ["https://github.com/acme/api/pull/4", true], ["https://github.com/acme/api/pull/3", false],
     ]);
+    const repos = [{ repo: "acme/web", baseBranch: null, defaultBranch: "main", verified: false, position: 1 }, { repo: "Acme/API", baseBranch: "dev", defaultBranch: "main", verified: true, position: 0 }] as unknown as ProjectRepo[];
+    expect(repoHealthView(repos, details)).toEqual([
+      { repo: "Acme/API", name: "API", baseBranch: "dev", verified: true, openPullRequests: 1, ci: null, live: null },
+      { repo: "acme/web", name: "web", baseBranch: "main", verified: false, openPullRequests: 0, ci: null, live: null },
+    ]);
+  });
+
+  test("the summaries have no detail: read as detail they show no runs and no pull requests (an older server)", () => {
+    // The defect: the summaries were typed as detail, and the views threw on `runs` and `pullRequests`.
+    expect(() => agentRunsView(summaries as unknown as DispatchDetail[], {}, FIXTURE_NOW)).toThrow();
+    const older = summaries.map(withDetailFields);
+    expect(agentRunsView(older, {}, FIXTURE_NOW)).toEqual([]);
+    expect(pullRequestsView(older, {})).toEqual([]);
+    expect(repoHealthView([{ repo: "acme/api", baseBranch: null, defaultBranch: "main", verified: true, position: 0 }] as unknown as ProjectRepo[], older))
+      .toMatchObject([{ openPullRequests: 0 }]);
+    // The detail of a newer server goes through unchanged.
+    expect(details.map(withDetailFields)).toEqual(details);
   });
 
   test("the inbox shows only the cards of the page's project", () => {
@@ -77,9 +101,98 @@ describe("the views", () => {
       await source.options.queryFn();
     }
     expect(asked).toEqual([
-      "workItems(p1)", "leadThreads(p1,all)", "dispatches(p1)", "dispatches(p1)", "needsYou()", "repositories(p1)", "dispatches(p1)",
+      "workItems(p1)", "leadThreads(p1,all)", "dispatchDetails(p1)", "dispatchDetails(p1)", "needsYou()", "repositories(p1)", "dispatchDetails(p1)",
       "projectMemory(p1)", "workHistory(p1,7)", "completedByAgent(p1,7,day)",
     ]);
+  });
+});
+
+describe("the dispatch detail from the server", () => {
+  const auth: Auth = {
+    mode: "dev", signedIn: true, sandApiUrl: null, sandWebUrl: null, sandSessionConfigured: false,
+    token: async () => "dev:test", silentSandToken: async () => null, sandToken: async () => null,
+    connectSand: async () => {}, start: async () => {}, signOut: () => {},
+  };
+  const withServer = async (answer: unknown, work: (api: OrchestraApi, urls: string[]) => Promise<void>) => {
+    const originalFetch = globalThis.fetch;
+    const urls: string[] = [];
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      urls.push(typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url);
+      return Response.json(answer);
+    }) as typeof fetch;
+    try {
+      await work(new OrchestraApi(auth, () => {}), urls);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  };
+
+  test("a server with ?detail=1 gives the runs, the open requests and the pull requests", async () => {
+    await withServer(fixture.detail, async (api, urls) => {
+      expect(await api.dispatchDetails("p 1")).toEqual(details);
+      expect(urls).toEqual(["/v1/projects/p%201/dispatches?detail=1&limit=50"]);
+    });
+  });
+
+  test("an older server answers with the summaries: the In flight panel shows its empty text", async () => {
+    await withServer(fixture.summaries, async (api) => {
+      const older = await api.dispatchDetails("p1");
+      expect(older.map((dispatch) => [dispatch.title, dispatch.runs, dispatch.openRequests, dispatch.pullRequests])).toEqual([
+        ["Fix the login page", [], [], []], ["Add the export button", [], [], []],
+      ]);
+      const source = canvasQuerySource("agentRuns", {}, { api, projectId: "p1", meId: null, now: () => FIXTURE_NOW });
+      expect(source.view(await source.options.queryFn())).toEqual([]);
+    });
+  });
+
+  test("the summary list is typed and read as summaries", async () => {
+    await withServer(fixture.summaries, async (api, urls) => {
+      const list = await api.dispatches("p1");
+      expect(list).toEqual(summaries);
+      expect(urls).toEqual(["/v1/projects/p1/dispatches"]);
+      for (const dispatch of list) expect("runs" in dispatch).toBe(false);
+    });
+  });
+});
+
+describe("the host side of a canvas query", () => {
+  /** Watches a source until the first result reaches the frame; no timer: the promise resolves on the push. */
+  const firstResult = (source: CanvasQuerySource) => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const reports: string[] = [];
+    const { promise, resolve } = Promise.withResolvers<QueryResult>();
+    const stop = observeCanvasQuery(client, source, resolve, describeError, (message) => reports.push(message));
+    return promise.then((result) => {
+      stop();
+      client.clear();
+      return { result, reports };
+    });
+  };
+
+  test("a view that throws pushes an error and reports it, so the panel does not stay on Loading", async () => {
+    // The data of the defect: the summaries, read by the In flight view.
+    const { result, reports } = await firstResult({
+      options: { queryKey: ["test", "throws"], queryFn: async () => summaries },
+      view: (data) => agentRunsView(data as DispatchDetail[], {}, FIXTURE_NOW),
+    });
+    expect(result.ok).toBe(false);
+    expect(!result.ok && result.error).toStartWith("the data of the query could not be read: ");
+    expect(reports).toEqual([!result.ok ? result.error : ""]);
+  });
+
+  test("a view that reads its data pushes the data; a failed query pushes its error", async () => {
+    const good = await firstResult({
+      options: { queryKey: ["test", "good"], queryFn: async () => details },
+      view: (data) => agentRunsView(data as DispatchDetail[], { state: "running" }, FIXTURE_NOW),
+    });
+    expect(good.result).toMatchObject({ ok: true, data: [{ title: "Add the export button", waiting: 1 }] });
+    expect(good.reports).toEqual([]);
+    const failed = await firstResult({
+      options: { queryKey: ["test", "failed"], queryFn: async () => { throw new Error("the service did not answer"); } },
+      view: (data) => data,
+    });
+    expect(failed.result).toEqual({ ok: false, error: "the service did not answer" });
+    expect(failed.reports).toEqual([]);
   });
 });
 

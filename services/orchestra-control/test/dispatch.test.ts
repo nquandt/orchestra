@@ -7,7 +7,9 @@ import { DispatchStore } from "../src/dispatch.ts";
 import { createApp } from "../src/app.ts";
 import { OrchestraError, type Caller, OrchestraStore } from "../src/store.ts";
 import { WorkStore } from "../src/work.ts";
-import type { DispatchSettingsBody } from "@orchestra/orchestra-contract";
+import { Dispatch, type DispatchSettingsBody } from "@orchestra/orchestra-contract";
+import { readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 
 const START = Date.parse("2026-11-28T12:00:00.000Z");
 
@@ -1085,5 +1087,83 @@ describe("the pull requests of a Sand session", () => {
     for (const value of ["http://github.com/acme/api/pull/7", "javascript:alert(1)", "data:text/html,x", "https://a:b@github.com/x", "not a url", 7, null]) {
       expect(safePullRequestUrl(value)).toBeNull();
     }
+  });
+});
+
+describe("the dispatch list with detail (?detail=1)", () => {
+  /**
+   * The web tests read the answers of this server from a fixture (apps/orchestra-web/test/fixtures/dispatches.json), so
+   * that they never test a shape the server does not send. This test checks the fixture against the real answers; with
+   * ORCHESTRA_WRITE_FIXTURES=1 it writes the fixture again from them.
+   */
+  const FIXTURE = join(import.meta.dir, "..", "..", "..", "apps", "orchestra-web", "test", "fixtures", "dispatches.json");
+
+  test("the open dispatches first, then the newest settled ones, with runs, open requests and pull requests", async () => {
+    const e = await environment();
+    const app = createApp({
+      store: e.store, work: e.work, dispatch: e.dispatch,
+      auth: { mode: "dev", authenticate: async () => e.owner }, webConfig: { mode: "dev" },
+    });
+    const get = async (query: string) => {
+      const response = await app(new Request(`http://orchestra.test/v1/projects/${e.project.id}/dispatches${query}`, { headers: { authorization: "Bearer test" } }));
+      return { status: response.status, body: await response.json() as { items: Record<string, unknown>[] } };
+    };
+    const pullRequest = (number: number) => ({
+      host: "github.com", repository: "acme/api", number, url: `https://github.com/acme/api/pull/${number}`,
+      head: `orchestra/fix-${number}`, base: "main", draft: true, sandboxId: "sbx-1",
+    });
+    const feed = (dispatch: { id: string; sessionId: string | null; promptId: string | null }, extra: Partial<ServiceEvent> & { type: ServiceEvent["type"] }) => {
+      const cursor = (e.sand.feedEvents.at(-1)?.cursor ?? 0) + 1;
+      e.sand.feedEvents.push({ ...dispatchEvent(dispatch, cursor, extra.type), ...extra } as ServiceEvent);
+    };
+
+    // An ended dispatch with a pull request, an active one that opened a pull request and asks a question, an item
+    // with no dispatch.
+    const ended = await e.readyItem("Fix the login page");
+    const endedDispatch = await e.dispatch.start(e.owner, e.project.id, ended.id);
+    feed(endedDispatch, { type: "pull_request.opened", pullRequest: pullRequest(3) } as never);
+    await e.dispatch.consumeEventsOnce();
+    e.advance(60_000);
+    await e.dispatch.cancel(e.owner, e.project.id, ended.id);
+    e.advance(60_000);
+    const running = await e.readyItem("Add the export button");
+    const runningDispatch = await e.dispatch.start(e.owner, e.project.id, running.id);
+    e.advance(60_000);
+    feed(runningDispatch, { type: "pull_request.opened", pullRequest: pullRequest(4) } as never);
+    const { promptId: _promptId, ...question } = dispatchEvent(runningDispatch, (e.sand.feedEvents.at(-1)?.cursor ?? 0) + 1, "request.opened");
+    e.sand.feedEvents.push({ ...question, requestId: "req-1", requestKind: "question" });
+    await e.dispatch.consumeEventsOnce();
+    await e.readyItem("Write the docs");
+
+    const summaries = await get("");
+    const detail = await get("?detail=1");
+    expect(summaries.status).toBe(200);
+    expect(detail.status).toBe(200);
+    // The summaries have no detail fields (the cause of the Overview defect: the web app read them as detail).
+    for (const item of summaries.body.items) expect(Object.keys(item).sort()).toEqual(Object.keys(Dispatch.shape).sort());
+    expect(summaries.body.items.map((item) => item.title)).toEqual(["Fix the login page", "Add the export button"]);
+    expect(detail.body.items.map((item) => item.title)).toEqual(["Add the export button", "Fix the login page"]);
+    expect(detail.body.items[0]).toMatchObject({
+      state: "active", runs: [{ try: 1, endedAt: null }], openRequests: [{ requestId: "req-1", kind: "question" }], pullRequests: [{ number: 4 }],
+    });
+    expect(detail.body.items[1]).toMatchObject({ state: "settled", result: "cancelled", openRequests: [], pullRequests: [{ number: 3 }] });
+    // The same detail as the item lookup.
+    expect(detail.body.items[0]).toEqual(JSON.parse(JSON.stringify(await e.dispatch.getForItem(e.owner, e.project.id, running.id))));
+    expect(detail.body.items[1]).toEqual(JSON.parse(JSON.stringify(await e.dispatch.getForItem(e.owner, e.project.id, ended.id))));
+    expect((await get("?detail=1&limit=1")).body.items.map((item) => item.title)).toEqual(["Add the export button"]);
+    for (const bad of ["?detail=1&limit=0", "?detail=1&limit=201", "?detail=1&limit=x", "?detail=true", "?detail=1&state=active"]) {
+      expect((await get(bad)).status).toBe(400);
+    }
+
+    // The fixture of the web tests: the real answers, with the random ids replaced by names.
+    const names: [string, string][] = [
+      [e.project.id, "project-1"], [ended.id, "item-ended"], [running.id, "item-running"],
+      [endedDispatch.id, "dispatch-ended"], [runningDispatch.id, "dispatch-running"],
+    ];
+    let text = JSON.stringify({ summaries: summaries.body, detail: detail.body }, null, 2);
+    for (const [id, name] of names) text = text.replaceAll(id, name);
+    if (process.env.ORCHESTRA_WRITE_FIXTURES === "1") writeFileSync(FIXTURE, `${text}\n`);
+    expect(JSON.parse(text)).toEqual(JSON.parse(readFileSync(FIXTURE, "utf8")));
+    await e.db.close();
   });
 });
