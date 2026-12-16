@@ -64,8 +64,16 @@ export interface SessionConfigState {
   configError?: string | undefined;
 }
 
-/** A model that the account can use (GET /v1/models). `id` is "<provider>/<model>". */
-export interface ModelChoice { id: string; provider: string; label: string }
+/** A model that the account can use (GET /v1/models). */
+export interface ModelChoice {
+  id: string;
+  provider: string;
+  label: string;
+  /** Thinking levels the model reports for new sessions. */
+  thinkingLevels?: string[];
+  /** Some Sand model catalogs report the same available levels as effort levels. */
+  effortLevels?: string[];
+}
 export interface ModelChoices {
   models: ModelChoice[];
   /** The model of a new chat when the person selects none. Null: no model is available. */

@@ -1081,6 +1081,31 @@ describe("the pull requests of a Sand session", () => {
       }],
     });
   });
+  test("reads Sand thinking capabilities and configures only the selected level", async () => {
+    const calls: { method: string; path: string; person: string | null; body: unknown }[] = [];
+    const api = new HttpSandApi({
+      baseUrl: "https://sand.example.test",
+      tokenProvider: { getToken: async () => "test-token" },
+      fetch: async (url, init) => {
+        calls.push({
+          method: init.method ?? "GET", path: new URL(url).pathname,
+          person: new Headers(init.headers).get("x-sand-on-behalf-of"),
+          body: typeof init.body === "string" ? JSON.parse(init.body) as unknown : null,
+        });
+        return init.method === "POST" ? new Response(null, { status: 204 }) : Response.json({
+          session: { status: "running", capabilities: ["config.thinking"], config: { thinkingLevels: ["low", "medium"] } },
+        });
+      },
+    });
+    expect(await api.getSessionState("person-1", "session-1")).toEqual({
+      status: "running", capabilities: ["config.thinking"], thinkingLevels: ["low", "medium"],
+    });
+    await api.configureSession("person-1", "session-1", { thinking: "medium" });
+    expect(calls).toEqual([
+      { method: "GET", path: "/v1/sessions/session-1", person: "person-1", body: null },
+      { method: "POST", path: "/v1/sessions/session-1/configure", person: "person-1", body: { thinking: "medium" } },
+    ]);
+  });
 
   test("only an https address with no user name or password can be a link", () => {
     expect(safePullRequestUrl("https://github.com/acme/api/pull/7")).toBe("https://github.com/acme/api/pull/7");

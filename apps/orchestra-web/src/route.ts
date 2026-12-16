@@ -151,14 +151,30 @@ export function paneFallbackRoute(route: Route, pane: boolean): Route | null {
   return thread && !pane ? { page: "thread", ...thread } : null;
 }
 
+export type RouteLeaveGuard = (nextHash: string) => boolean;
+let routeLeaveGuard: RouteLeaveGuard | null = null;
+
+export function registerRouteLeaveGuard(guard: RouteLeaveGuard): () => void {
+  routeLeaveGuard = guard;
+  return () => { if (routeLeaveGuard === guard) routeLeaveGuard = null; };
+}
+
+export function clearRouteLeaveGuard(): void {
+  routeLeaveGuard = null;
+}
+
+const blockedByDraft = (hash: string): boolean => routeLeaveGuard?.(hash) === true;
+
 export const go = (route: Route) => {
-  location.hash = routeHash(route);
+  const hash = routeHash(route);
+  if (location.hash === hash || blockedByDraft(hash)) return;
+  location.hash = hash;
 };
 
 /** Go to a route with no new history entry (j/k in the work item flyout): the page reads the new hash at once. */
 export const replaceRoute = (route: Route) => {
   const hash = routeHash(route);
-  if (location.hash === hash) return;
+  if (location.hash === hash || blockedByDraft(hash)) return;
   history.replaceState(history.state, "", hash);
   dispatchEvent(new HashChangeEvent("hashchange"));
 };
@@ -166,7 +182,12 @@ export const replaceRoute = (route: Route) => {
 export function useRoute(): Route {
   const [hash, setHash] = useState(location.hash);
   useEffect(() => {
-    const onChange = () => {
+    const onChange = (event?: HashChangeEvent) => {
+      if (event && routeLeaveGuard && blockedByDraft(location.hash)) {
+        const previous = new URL(event.oldURL || location.href, location.href);
+        history.replaceState(history.state, "", `${previous.pathname}${previous.search}${previous.hash}`);
+        return;
+      }
       const canonical = canonicalHash(location.hash);
       if (canonical) history.replaceState(history.state, "", canonical);
       setHash(location.hash);

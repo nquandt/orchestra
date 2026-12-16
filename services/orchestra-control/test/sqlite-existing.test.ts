@@ -37,8 +37,9 @@ const isRecordedWork = ({ name }: { name: string }) =>
     || name === "work_labels" || name === "work_item_labels" || name.startsWith("work_labels_") || name.startsWith("work_item_labels_")
     || name === "sqlite_autoindex_work_labels_1" || name === "sqlite_autoindex_work_labels_2" || name === "sqlite_autoindex_work_item_labels_1"
     || name === "person_work_comments" || name === "person_work_comments_item" || name.startsWith("sqlite_autoindex_person_work_comments_")
-    // The preferences of a person: new since the fixture.
+    // The preferences of a person and project lead defaults are new since the fixture.
     || name === "person_preferences" || name === "sqlite_autoindex_person_preferences_1"
+    || name === "project_lead_defaults" || name === "sqlite_autoindex_project_lead_defaults_1"
     || name.startsWith("canvas") || name.startsWith("sqlite_autoindex_canvas")
     // The context of a canvas thread of the lead (canvas-lead.ts).
     || name.startsWith("lead_thread_contexts") || name === "sqlite_autoindex_lead_thread_contexts_1";
@@ -59,6 +60,15 @@ function unchangedRows(rows: Snapshot["rows"], excluded: readonly string[]): Rec
 }
 
 
+/** A thread row without the columns added later: visibility, kind and Sand thinking. */
+function withoutThreadVisibility(row: unknown): unknown {
+  if (!row || typeof row !== "object" || Array.isArray(row)) return row;
+  const copy: Record<string, unknown> = { ...row };
+  delete copy.visibility;
+  delete copy.kind;
+  delete copy.thinking;
+  return copy;
+}
 /**
  * The canvas objects: seven tables (with canvas_proposals), three indexes, and the seven indexes of their keys; and
  * lead_thread_contexts with its index and the index of its key.
@@ -88,14 +98,6 @@ function withoutProjectKind(row: unknown): unknown {
 }
 
 const trackingMode = (row: unknown): unknown => row && typeof row === "object" && "tracking_mode" in row ? row.tracking_mode : null;
-/** A thread row without the columns that later versions added: visibility and kind. */
-function withoutThreadVisibility(row: unknown): unknown {
-  if (!row || typeof row !== "object" || Array.isArray(row)) return row;
-  const copy: Record<string, unknown> = { ...row };
-  delete copy.visibility;
-  delete copy.kind;
-  return copy;
-}
 
 function threadKind(row: unknown): unknown {
   return row && typeof row === "object" && "kind" in row ? row.kind : undefined;
@@ -164,7 +166,7 @@ test("an existing SQLite store adds workspace and chat visibility without changi
       !(type === "table" && ["projects", "lead_threads", "work_items"].includes(name))
         && !(type === "index" && name === "projects_workspace") && !isRecordedWork({ name })))
       .toEqual(before.objects.filter(({ type, name }) => !(type === "table" && ["projects", "lead_threads", "work_items"].includes(name))));
-    expect(after.objects).toHaveLength(before.objects.length + 5 + CANVAS_OBJECTS + 7 + 4);
+    expect(after.objects).toHaveLength(before.objects.length + 5 + CANVAS_OBJECTS + 7 + 4 + 2);
     expect(after.objects.find(({ type, name }) => type === "table" && name === "projects")?.sql).toContain("tracking_mode TEXT NOT NULL DEFAULT 'workflow'");
     expect(after.rows.projects?.map(trackingMode)).toEqual(["workflow"]);
     expect(after.rows.person_preferences).toEqual([]);
@@ -177,6 +179,7 @@ test("an existing SQLite store adds workspace and chat visibility without changi
     expect(after.rows.lead_threads?.map(threadVisibility)).toEqual(["private"]);
     expect(after.rows.lead_threads?.map(threadKind)).toEqual(["work"]);
     expect(after.objects.find(({ type, name }) => type === "table" && name === "lead_threads")?.sql).toContain("work_item_id TEXT, state");
+    expect(after.objects.find(({ type, name }) => type === "table" && name === "lead_threads")?.sql).toContain("thinking TEXT");
     expect(after.objects.find(({ type, name }) => type === "index" && name === "lead_threads_owner")).toBeDefined();
     expect(after.objects.find(({ type, name }) => type === "table" && name === "work_items")?.sql).toContain("sponsor_user_id TEXT");
     expect(after.objects.find(({ type, name }) => type === "table" && name === "work_items")?.sql).toContain("agent_assignee TEXT");
@@ -219,6 +222,8 @@ test("the selected store upgrades legacy projects and threads, and can migrate a
     // Thread kinds: the old thread is a work thread with its item; a quick thread has none; a work thread needs one.
     expect(await db.get("SELECT kind, work_item_id FROM lead_threads WHERE id = 'legacy-thread'")).toEqual({ kind: "work", work_item_id: "legacy-work" });
     expect(await db.get("SELECT \"notnull\" AS required FROM pragma_table_info('lead_threads') WHERE name = 'work_item_id'")).toEqual({ required: 0 });
+    expect(await db.all<{ name: string }>("SELECT name FROM pragma_table_info('lead_threads')")).toContainEqual({ name: "thinking" });
+    expect(await db.get("SELECT thinking FROM lead_threads WHERE id = 'legacy-thread'")).toEqual({ thinking: null });
     await db.run(QUICK_THREAD);
     expect(await db.get("SELECT kind, work_item_id FROM lead_threads WHERE id = 'quick-thread'")).toEqual({ kind: "quick", work_item_id: null });
     await expect(db.run(WORK_WITHOUT_ITEM)).rejects.toThrow();
@@ -237,8 +242,8 @@ test("the writer's migration (plain SQLite) makes thread kinds once and keeps th
     for (const sql of LEGACY_THREADS) db.run(sql);
     migrateSqlite(db);
     migrateSqlite(db);
-    expect(all(db, "SELECT id, kind, work_item_id, visibility FROM lead_threads")).toEqual([
-      { id: "legacy-thread", kind: "work", work_item_id: "legacy-work", visibility: "private" },
+    expect(all(db, "SELECT id, kind, work_item_id, visibility, thinking FROM lead_threads")).toEqual([
+      { id: "legacy-thread", kind: "work", work_item_id: "legacy-work", visibility: "private", thinking: null },
     ]);
     db.run(QUICK_THREAD);
     expect(() => db.run(WORK_WITHOUT_ITEM)).toThrow();
@@ -267,8 +272,8 @@ test("a new store keeps earlier schema objects apart from the workspace, chat vi
   // The new objects: the index projects_workspace and the table work_submission_pull_requests.
   // And the table person_preferences, and the canvas tables (canvases with its two indexes, canvas_versions,
   // canvas_choices, canvas_project_defaults, canvas_trust, canvas_state), and the lead edit of a canvas
-  // (lead_thread_contexts and canvas_proposals, each with an index).
-  expect(now).toHaveLength(before.length + 3 + 8 + 4 + 4 + 2);
+  // (lead_thread_contexts and canvas_proposals, each with an index), and project_lead_defaults.
+  expect(now).toHaveLength(before.length + 3 + 8 + 4 + 4 + 2 + 1);
   expect(now.find(({ type, name }) => type === "table" && name === "projects")?.sql).toContain("tracking_mode TEXT NOT NULL DEFAULT 'workflow'");
   expect(now.find(({ type, name }) => type === "table" && name === "person_preferences")).toBeDefined();
   expect(now.find(({ type, name }) => type === "table" && name === "projects")?.sql).toContain("kind TEXT NOT NULL DEFAULT 'project'");
@@ -279,6 +284,7 @@ test("a new store keeps earlier schema objects apart from the workspace, chat vi
   expect(now.find(({ type, name }) => type === "table" && name === "work_item_labels")).toBeDefined();
   expect(now.find(({ type, name }) => type === "table" && name === "work_items")?.sql).toContain("sponsor_user_id TEXT");
   expect(now.find(({ type, name }) => type === "table" && name === "work_items")?.sql).toContain("agent_assignee TEXT");
+  expect(now.find(({ type, name }) => type === "table" && name === "project_lead_defaults")).toBeDefined();
 });
 
 
@@ -339,7 +345,7 @@ test("the first handover migrates workspace kind and adds handoff_position", asy
       !(type === "table" && ["projects", "lead_threads", "work_items", "handoff_position"].includes(name))
         && !(type === "index" && name === "projects_workspace") && !isRecordedWork({ name })))
       .toEqual(before.objects.filter(({ type, name }) => !(type === "table" && ["projects", "lead_threads", "work_items"].includes(name))));
-    expect(now.objects).toHaveLength(before.objects.length + 6 + CANVAS_OBJECTS + 7 + 4);
+    expect(now.objects).toHaveLength(before.objects.length + 6 + CANVAS_OBJECTS + 7 + 4 + 2);
     expect(now.rows.projects?.map(trackingMode)).toEqual(["workflow"]);
     expect(now.rows.projects?.map(withoutProjectKind)).toEqual(before.rows.projects);
     expect(now.rows.projects?.map((row) => row && typeof row === "object" && "kind" in row ? row.kind : null)).toEqual(["project"]);

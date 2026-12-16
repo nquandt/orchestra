@@ -42,6 +42,9 @@ class FakeSand implements SandApi {
   readonly createCalls: CreateSandSessionInput[] = [];
   readonly stopCalls: { personId: string; sessionId: string; clientRequestId: string }[] = [];
   readonly sendCalls: { personId: string; sessionId: string; clientRequestId: string; content: string }[] = [];
+  readonly configureCalls: { personId: string; sessionId: string; thinking: string }[] = [];
+  readonly sessionCapabilities: string[] = [];
+  readonly sessionThinkingLevels: string[] = [];
   readonly sessionItemCalls: { personId: string; sessionId: string }[] = [];
   readonly feedEvents: ServiceEvent[] = [];
   readonly items = new Map<string, SandTranscriptItem[]>();
@@ -50,7 +53,6 @@ class FakeSand implements SandApi {
   private readonly sentPrompts = new Map<string, string>();
 
   nextCreateError: unknown = null;
-
   async createSession(input: CreateSandSessionInput): Promise<{ sessionId: string; promptId: string }> {
     this.createCalls.push(structuredClone(input));
     if (this.nextCreateError !== null) {
@@ -74,7 +76,16 @@ class FakeSand implements SandApi {
   async getSessionState(_personId: string, sessionId: string): Promise<SandSessionState> {
     const states = [...this.results.entries()].filter(([key]) => key.startsWith(`${sessionId}:`)).map(([, value]) => value);
     if (!states.length) throw new Error("unknown fake Sand session");
-    return { status: states.some((value) => value.prompt.status === "running") ? "running" : "archived" };
+    const status = states.some((value) => value.prompt.status === "running") ? "running" : "archived";
+    return {
+      status,
+      ...(this.sessionCapabilities.length ? { capabilities: [...this.sessionCapabilities] } : {}),
+      ...(this.sessionThinkingLevels.length ? { thinkingLevels: [...this.sessionThinkingLevels] } : {}),
+    };
+  }
+
+  async configureSession(personId: string, sessionId: string, settings: { thinking: string }): Promise<void> {
+    this.configureCalls.push({ personId, sessionId, thinking: settings.thinking });
   }
 
   async waitPrompt(_personId: string, sessionId: string, promptId: string): Promise<SandPromptState> {
@@ -319,6 +330,83 @@ describe("project leads", () => {
       expect(busy.status).toBe(409);
       expect((await e.call("POST", `/v1/projects/${e.project.id}/lead/threads`, "alice", { ...body, clientThreadId: "work-thread-0003", workItemId: "wi_missing" })).status).toBe(404);
       expect(threadItems(await e.call("GET", `/v1/projects/${e.project.id}/lead/threads`, "alice")).map((row) => row.kind)).toEqual(["work"]);
+    } finally {
+      await e.close();
+    }
+  });
+
+  test("creates work threads from their prompt and applies thinking only when Sand reports it", async () => {
+    const e = await environment();
+    try {
+      const defaultsBefore = Lead.parse((await e.call("GET", `/v1/projects/${e.project.id}/lead`, "alice")).body);
+      expect(defaultsBefore).toMatchObject({ defaultKind: "quick", defaultThinking: "medium", instructions: "", projectSettingsVersion: 1 });
+      await e.call("GET", "/v1/me", "bob");
+      await e.store.setMember(e.owner, e.project.id, "bob", "member");
+      const memberLead = Lead.parse((await e.call("GET", `/v1/projects/${e.project.id}/lead`, "bob")).body);
+
+      const settings = {
+        autoStart: true, model: null, defaultKind: "work" as const, defaultThinking: "high",
+        instructions: "Keep the release notes current.", expectedVersion: defaultsBefore.projectSettingsVersion!,
+        expectedLeadVersion: defaultsBefore.version,
+      };
+      const denied = await e.call("PUT", `/v1/projects/${e.project.id}/lead/settings`, "bob", settings);
+      expect(denied.status).toBe(403);
+      const tooLong = await e.call("PUT", `/v1/projects/${e.project.id}/lead/settings`, "alice", { ...settings, instructions: "x".repeat(4001) });
+      expect(tooLong.status).toBe(400);
+      const secret = await e.call("PUT", `/v1/projects/${e.project.id}/lead/settings`, "alice", {
+        ...settings, instructions: `api_key = ${"X".repeat(16)}`,
+      });
+      expect(secret.status).toBe(400);
+      expect(secret.body).toMatchObject({ error: { code: "secret_detected" } });
+
+      const saved = await e.call("PUT", `/v1/projects/${e.project.id}/lead/settings`, "alice", settings);
+      expect(saved.status).toBe(200);
+      expect(Lead.parse(saved.body)).toMatchObject({
+        defaultKind: "work", defaultThinking: "high", instructions: "Keep the release notes current.", projectSettingsVersion: 2,
+      });
+      const sharedDefaults = Lead.parse((await e.call("GET", `/v1/projects/${e.project.id}/lead`, "bob")).body);
+      expect(sharedDefaults).toMatchObject({
+        defaultKind: "work", defaultThinking: "high", instructions: "Keep the release notes current.", projectSettingsVersion: 2,
+      });
+      expect(sharedDefaults.version).toBe(memberLead.version);
+      const stale = await e.call("PUT", `/v1/projects/${e.project.id}/lead/settings`, "alice", {
+        ...settings, expectedVersion: defaultsBefore.projectSettingsVersion!, expectedLeadVersion: Lead.parse(saved.body).version,
+      });
+      expect(stale.status).toBe(409);
+
+      const prompt = "Refresh the example data\nKeep the quickstart in sync.";
+      const body = { clientThreadId: "start-work-thread-0001", title: "Refresh example data", kind: "work", thinking: "high", prompt };
+      const created = await e.call("POST", `/v1/projects/${e.project.id}/lead/threads`, "alice", body);
+      expect(created.status).toBe(201);
+      const thread = LeadThread.parse(created.body);
+      expect(thread).toMatchObject({ kind: "work", state: "open" });
+      expect(thread).not.toHaveProperty("thinking");
+      const item = await e.work.get(e.owner, e.project.id, thread.workItemId!);
+      expect(item).toMatchObject({ title: "Refresh the example data", description: prompt, state: "in_work", claimHolder: thread.sessionId });
+      const createdSession = e.sand.createCalls.find((call) => call.labels["orchestra.thread"] === thread.id)!;
+      expect(createdSession.itemId).toBe(item.id);
+      expect(createdSession.prompt).toContain("## Project lead instructions");
+      expect(createdSession.prompt).toContain("<project-lead-instructions>\nKeep the release notes current.\n</project-lead-instructions>");
+      expect(e.sand.configureCalls).toEqual([]);
+      expect(await e.db.get<{ thinking: string | null }>("SELECT thinking FROM lead_threads WHERE id = ?", thread.id)).toEqual({ thinking: null });
+      expect((await e.call("POST", `/v1/projects/${e.project.id}/lead/threads`, "alice", { ...body, clientThreadId: "start-work-thread-0001" })).body)
+        .toMatchObject({ id: thread.id, workItemId: item.id });
+      expect((await e.work.list(e.owner, e.project.id)).map((row) => row.id)).toEqual([item.id]);
+
+      e.sand.sessionCapabilities.push("config.thinking");
+      e.sand.sessionThinkingLevels.push("low", "high");
+      const supported = await e.call("POST", `/v1/projects/${e.project.id}/lead/threads`, "alice", {
+        clientThreadId: "thinking-thread-0001", kind: "quick", thinking: "high", prompt: "Check the release plan.",
+      });
+      expect(supported.status).toBe(201);
+      const thinkingThread = LeadThread.parse(supported.body);
+      expect(thinkingThread.thinking).toBe("high");
+      expect(e.sand.configureCalls).toEqual([{ personId: "alice", sessionId: thinkingThread.sessionId!, thinking: "high" }]);
+
+      const invalidKind = await e.call("POST", `/v1/projects/${e.project.id}/lead/threads`, "alice", {
+        clientThreadId: "quick-with-item-0001", kind: "quick", workItemId: item.id, prompt: "This combination is invalid.",
+      });
+      expect(invalidKind.status).toBe(400);
     } finally {
       await e.close();
     }
@@ -645,6 +733,9 @@ describe("project leads", () => {
         autoStart: false, model: null, expectedVersion: 1,
       });
       expect(settings.status).toBe(200);
+      expect(Lead.parse(settings.body)).toMatchObject({
+        defaultKind: "quick", defaultThinking: "medium", instructions: "", projectSettingsVersion: 1,
+      });
       const thread = await e.createThread("manual-thread-0001");
       const proposed = await e.delegate(thread, "manual-delegate-01");
       const view = proposed.view!;

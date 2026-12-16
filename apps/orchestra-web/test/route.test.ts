@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { canonicalHash, paneFallbackRoute, paneThread, parseRoute, routeHash, threadOpenRoute, withPaneThread, type Route } from "../src/route.ts";
+import { canonicalHash, go, paneFallbackRoute, paneThread, parseRoute, registerRouteLeaveGuard, routeHash, threadOpenRoute, withPaneThread, type Route } from "../src/route.ts";
 
 test("the start page, Inbox, My threads, projects, settings and detail routes parse", () => {
   expect(parseRoute("#/")).toEqual({ page: "home" });
@@ -21,6 +21,22 @@ test("the start page, Inbox, My threads, projects, settings and detail routes pa
   expect(parseRoute("#/projects/p/sessions/new")).toEqual({ page: "project", id: "p", tab: "work" });
   expect(parseRoute("#/projects/p/threads/thread%20one")).toEqual({ page: "thread", projectId: "p", threadId: "thread one" });
   expect(parseRoute("#/projects/p/work/w")).toEqual({ page: "item", projectId: "p", itemId: "w" });
+});
+test("an unsaved settings draft can stop route actions before the hash changes", () => {
+  const original = Object.getOwnPropertyDescriptor(globalThis, "location");
+  const fakeLocation = { hash: "#/projects/sample/settings" };
+  Object.defineProperty(globalThis, "location", { configurable: true, writable: true, value: fakeLocation });
+  let attempted: string | null = null;
+  const unregister = registerRouteLeaveGuard((hash) => { attempted = hash; return true; });
+  try {
+    go({ page: "projects" });
+    expect(fakeLocation.hash).toBe("#/projects/sample/settings");
+    expect(attempted).toBe("#/projects");
+  } finally {
+    unregister();
+    if (original) Object.defineProperty(globalThis, "location", original);
+    else Reflect.deleteProperty(globalThis, "location");
+  }
 });
 
 test("every route gives a hash that parses back to it", () => {

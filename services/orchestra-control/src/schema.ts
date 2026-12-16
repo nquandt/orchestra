@@ -261,6 +261,12 @@ const STATEMENTS = [
   `CREATE INDEX IF NOT EXISTS work_item_labels_label ON work_item_labels (label_id, item_id)`,
   `ALTER TABLE work_items ADD COLUMN sponsor_user_id TEXT`,
   `ALTER TABLE work_items ADD COLUMN agent_assignee TEXT`,
+  // Shared defaults for new lead threads. `version` protects the project's draft settings from stale saves.
+  `CREATE TABLE IF NOT EXISTS project_lead_defaults (
+    project_id TEXT PRIMARY KEY, default_kind TEXT NOT NULL DEFAULT 'quick' CHECK (default_kind IN ('quick', 'work')),
+    default_thinking TEXT DEFAULT 'medium', instructions TEXT NOT NULL DEFAULT '', version INTEGER NOT NULL DEFAULT 1)`,
+  // Thinking stays pending until the created Sand session confirms and accepts `config.thinking`.
+  `ALTER TABLE lead_threads ADD COLUMN thinking TEXT`,
 ];
 
 /** The columns of lead_threads before thread kinds, in their order (the copy of LEAD_THREAD_KINDS). */
@@ -327,11 +333,20 @@ export async function migrate(db: Db): Promise<void> {
        UNION ALL SELECT 'lead_threads' AS table_name, name FROM pragma_table_info('lead_threads')
        UNION ALL SELECT 'work_items' AS table_name, name FROM pragma_table_info('work_items')`, 
     )).map((row) => `${row.table_name}.${row.name}`));
+    const migrateThreadKinds = !present.has("lead_threads.kind");
+    const thinkingColumn = STATEMENTS.find((statement) => {
+      const column = addedColumn(statement);
+      return column?.table === "lead_threads" && column.column === "thinking";
+    });
     const statements = STATEMENTS.filter((statement) => {
       const column = addedColumn(statement);
+      if (migrateThreadKinds && column?.table === "lead_threads" && column.column === "thinking") return false;
       return column === null || !present.has(`${column.table}.${column.column}`);
     });
-    if (!present.has("lead_threads.kind")) statements.push(...LEAD_THREAD_KINDS);
+    if (migrateThreadKinds) {
+      statements.push(...LEAD_THREAD_KINDS);
+      if (thinkingColumn) statements.push(thinkingColumn);
+    }
     await tx.batch(statements.map((sql) => ({ sql })));
   });
 }
@@ -345,9 +360,22 @@ export interface SqliteMigrationDb {
 
 /** The same statements on a plain SQLite database: the handoff runs it when this copy becomes the writer (main.ts). */
 export function migrateSqlite(db: SqliteMigrationDb): void {
-  for (const statement of STATEMENTS) applySqlite(db, statement);
+  const before = db.query("SELECT name FROM pragma_table_info('lead_threads')").all() as { name: string }[];
+  const migrateThreadKinds = !before.some((column) => column.name === "kind");
+  const thinkingColumn = STATEMENTS.find((statement) => {
+    const column = addedColumn(statement);
+    return column?.table === "lead_threads" && column.column === "thinking";
+  });
+  for (const statement of STATEMENTS) {
+    const column = addedColumn(statement);
+    if (migrateThreadKinds && column?.table === "lead_threads" && column.column === "thinking") continue;
+    applySqlite(db, statement);
+  }
   const columns = db.query("SELECT name FROM pragma_table_info('lead_threads')").all() as { name: string }[];
   if (!columns.some((column) => column.name === "kind")) {
-    db.transaction(() => { for (const statement of LEAD_THREAD_KINDS) db.exec(statement); })();
+    db.transaction(() => {
+      for (const statement of LEAD_THREAD_KINDS) db.exec(statement);
+      if (thinkingColumn) applySqlite(db, thinkingColumn);
+    })();
   }
 }

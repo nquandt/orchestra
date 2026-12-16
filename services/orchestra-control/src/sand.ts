@@ -191,6 +191,8 @@ export interface SandTranscriptItem {
 
 export interface SandSessionState {
   status: string;
+  capabilities?: string[];
+  thinkingLevels?: string[];
   /** The pull requests of the session (Sand: the release after 0.35.0). Absent on Sand 0.35.0 and older. */
   pullRequests?: SandPullRequest[];
 }
@@ -228,6 +230,8 @@ export interface SandApi {
   stopSession(personId: string, sessionId: string, clientRequestId: string): Promise<void>;
   sessionItems(personId: string, sessionId: string): Promise<SandTranscriptItem[]>;
   sendPrompt(personId: string, sessionId: string, clientRequestId: string, content: string): Promise<string>;
+  /** Configure thinking only when Sand reports `config.thinking` for the started session. */
+  configureSession?(personId: string, sessionId: string, settings: { thinking: string }): Promise<void>;
   /** Empty label omits the filter and requests the global stream for the shared cursor. */
   events(after: number, label: string, wait: number): Promise<SandEventPage>;
   checkRepo(onBehalfOf: string, repo: string): Promise<RepositoryCheck>;
@@ -394,15 +398,27 @@ export class HttpSandApi implements SandApi {
   }
 
   getSessionState(personId: string, sessionId: string): Promise<SandSessionState> {
-    return this.request<{ session?: { status?: unknown; pullRequests?: unknown } }>(personId, "GET", `/v1/sessions/${encodeURIComponent(sessionId)}`)
-      .then((answer: { session?: { status?: unknown; pullRequests?: unknown } }) => {
+    return this.request<{
+      session?: { status?: unknown; pullRequests?: unknown; capabilities?: unknown; config?: { thinkingLevels?: unknown } };
+    }>(personId, "GET", `/v1/sessions/${encodeURIComponent(sessionId)}`)
+      .then((answer) => {
         if (typeof answer.session?.status !== "string") throw new Error("Sand returned an invalid session state");
-        const raw = answer.session.pullRequests;
-        // An entry that is not valid is left out; the state stays usable.
-        if (!Array.isArray(raw)) return { status: answer.session.status };
-        const pullRequests = raw.map(sandPullRequest).filter((entry): entry is SandPullRequest => entry !== null);
-        return { status: answer.session.status, pullRequests };
+        const state: SandSessionState = { status: answer.session.status };
+        if (Array.isArray(answer.session.capabilities)) {
+          state.capabilities = answer.session.capabilities.filter((value): value is string => typeof value === "string");
+        }
+        if (Array.isArray(answer.session.config?.thinkingLevels)) {
+          state.thinkingLevels = answer.session.config.thinkingLevels.filter((value): value is string => typeof value === "string");
+        }
+        if (Array.isArray(answer.session.pullRequests)) {
+          // An entry that is not valid is left out; the state stays usable.
+          state.pullRequests = answer.session.pullRequests.map(sandPullRequest).filter((entry): entry is SandPullRequest => entry !== null);
+        }
+        return state;
       });
+  }
+  async configureSession(personId: string, sessionId: string, settings: { thinking: string }): Promise<void> {
+    await this.request(personId, "POST", `/v1/sessions/${encodeURIComponent(sessionId)}/configure`, { thinking: settings.thinking });
   }
 
   waitPrompt(personId: string, sessionId: string, promptId: string): Promise<SandPromptState> {
