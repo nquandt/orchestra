@@ -35,7 +35,7 @@ The web app says **thread** for a conversation with the project lead (the API an
 | Hash | Page |
 | --- | --- |
 | `#/` | Start page |
-| `#/inbox` | Inbox (needs-you cards) |
+| `#/inbox` | Inbox: two panes, a list (Needs you, Updates, All) and a preview with the context and the actions of the entry; keys j/k, Enter, E (done) and H (snooze until tomorrow 08:00). Done and snooze marks are kept per person in the browser (`localStorage`), and the sidebar count leaves them out |
 | `#/threads` | My threads, across projects |
 | `#/new-thread`, `#/new-thread/{project}` | New thread |
 | `#/projects` | All projects |
@@ -219,6 +219,7 @@ Owners and members can read, create, update, manage dependencies, promote, cance
 | `POST .../{itemId}/dependencies`, `DELETE .../{itemId}/dependencies/{dependsOnId}` | Add or remove a same-project dependency (50 maximum, no cycles) |
 | `POST .../{itemId}/claim`, `/claim/renew`, `/claim/release`, `/submit` | Claim lifecycle; claim calls include session id and claim number |
 | `GET /v1/projects/{id}/queue/next?count=...` | Return ready, unblocked items in queue order |
+| `GET /v1/updates?limit=` | The caller's updates of the last 14 days, newest first (limit 1 to 200, default 50): `work_done` (an item of a project of the caller is done), `run_done` and `run_failed` (a dispatch that the caller started is submitted for review, or failed to start or waits for a retry), `child_done` and `child_failed` (a child of the caller's own lead thread ended). Each has the item, the thread, the session and the pull requests that Orchestra knows. A web app reads 404 from an older service as "no updates" |
 | `GET /v1/needs-you` | List the cards of the caller's projects: `return_limit` (parked at the return limit), `timed_out` (pickup or review), `dispatch_held` and `sand_grant` (a held dispatch), `dispatch_question` (the agent of a dispatch that the caller started waits for an answer in Sand), and `lead_question` (the caller's lead or one of its running children waits for an answer in Sand) |
 | `GET` / `PUT /v1/projects/{id}/settings/work-return-limit` | Read or set the owner-controlled return limit |
 

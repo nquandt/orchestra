@@ -23,6 +23,7 @@ import {
   type Role,
   type WebConfig,
   type NeedsYouCard,
+  type InboxUpdate,
   type WorkItem,
   type WorkItemDetail,
   type WorkState,
@@ -312,6 +313,18 @@ export class OrchestraApi {
   stopLeadDelegation = (delegationId: string) =>
     this.call<LeadDelegation>("POST", `/v1/lead/delegations/${encodeURIComponent(delegationId)}/stop`, {});
   needsYou = () => this.call<{ items: NeedsYouCard[] }>("GET", "/v1/needs-you").then((r) => r.items);
+  /**
+   * The Updates of the Inbox (`GET /v1/updates`), newest first; null when the service is older than this route (its
+   * 404 "no such route"), so that the page can say so.
+   */
+  updates = async (): Promise<InboxUpdate[] | null> => {
+    try {
+      return (await this.call<{ items: InboxUpdate[] }>("GET", "/v1/updates")).items;
+    } catch (error) {
+      if (error instanceof ApiFailure && error.status === 404) return null;
+      throw error;
+    }
+  };
   updateWorkItem = (projectId: string, itemId: string, input: { expectedVersion: number; title: string; description: string; priority: number }) =>
     this.call<WorkItem>("PATCH", `/v1/projects/${encodeURIComponent(projectId)}/work/${encodeURIComponent(itemId)}`, input);
   createWorkItem = (projectId: string, title: string, state: "proposed" | "ready" = "proposed") =>

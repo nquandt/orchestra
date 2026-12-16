@@ -43,3 +43,37 @@ export function countNeedsYouCards(cards: readonly NeedsYouCard[], states: Reado
     return !dismissed.has(needsYouCardKey(card)) && !needsYouItemIsTerminal(state as WorkItem["state"] | undefined);
   }).length;
 }
+
+/** The local storage key prefix of the person's snoozed Inbox entries (the key ends with the person's ID). */
+export const NEEDS_YOU_SNOOZED_PREFIX = "orchestra.needs-you.snoozed.";
+
+/**
+ * The snoozed entry keys and the time (ms) until which each is snoozed, from their saved JSON (`{ key: until }`);
+ * anything else is no snooze. A snooze is local to the browser, as a dismiss.
+ */
+export function parseSnoozedNeedsYou(saved: string | null): Map<string, number> {
+  try {
+    const value: unknown = JSON.parse(saved ?? "{}");
+    if (typeof value !== "object" || value === null || Array.isArray(value)) return new Map();
+    return new Map(Object.entries(value).filter((entry): entry is [string, number] => typeof entry[1] === "number" && Number.isFinite(entry[1])));
+  } catch { return new Map(); }
+}
+
+/** The JSON to save of the snoozes that have not ended at `now` (an ended snooze is dropped). */
+export function serializeSnoozedNeedsYou(snoozed: ReadonlyMap<string, number>, now: number): string {
+  return JSON.stringify(Object.fromEntries([...snoozed].filter(([, until]) => until > now)));
+}
+
+/** The keys that the Inbox hides at `now`: the dismissed ones and the ones snoozed until later. */
+export function hiddenNeedsYouKeys(dismissed: ReadonlySet<string>, snoozed: ReadonlyMap<string, number>, now: number): Set<string> {
+  const hidden = new Set(dismissed);
+  for (const [key, until] of snoozed) if (until > now) hidden.add(key);
+  return hidden;
+}
+
+/** The first time after `now` at which a snooze ends, or null: the Inbox and its count show the entry again then. */
+export function nextSnoozeEnd(snoozed: ReadonlyMap<string, number>, now: number): number | null {
+  let next: number | null = null;
+  for (const until of snoozed.values()) if (until > now && (next === null || until < next)) next = until;
+  return next;
+}

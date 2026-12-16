@@ -9,5 +9,6 @@ export * from "./session.ts";
 export * from "./lead.ts";
 export * from "./lead-prompt.ts";
 export * from "./agent-tools.ts";
+export * from "./updates.ts";
 
 export * from "./api.ts";

@@ -67,6 +67,8 @@ export const keys = {
   dispatchSettings: (projectId: string) => ["settings", projectId, "dispatch"] as const,
   /** `GET /v1/needs-you`. */
   needsYou: () => ["needs-you"] as const,
+  /** `GET /v1/updates`: the Updates of the Inbox. */
+  updates: () => ["updates"] as const,
   /** The model choices of a Sand harness. */
   models: (harness: string) => ["models", harness] as const,
   /** Whether the person has a Sand sign-in. Never persisted: it is about the sign-in, not data. */
@@ -91,6 +93,7 @@ export const PERSISTED_RESOURCES: ReadonlySet<string> = new Set([
   "memory",
   "settings",
   "needs-you",
+  "updates",
   "models",
 ]);
 
