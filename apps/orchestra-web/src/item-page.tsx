@@ -211,6 +211,7 @@ export function ItemPage({ api, projectId, itemId, mode = "page", editRequest = 
   const note = work.submission?.kind === "external" ? recordNote(commentItems, work.submission.ref) : null;
   const open = work.state !== "done" && work.state !== "cancelled";
   const sponsorMember = memberList.find((member) => member.userId === work.sponsorUserId);
+  const requester = dispatch.value ? requesterLabel(dispatch.value.requestedBy, memberList) : null;
   const saveMetadata = (metadata: { labelIds?: string[]; sponsorUserId?: string | null; agentAssignee?: string | null }) => {
     if (!writable || busy) return;
     void run(() => updateWorkItem.mutateAsync({ item: work, input: {
@@ -224,7 +225,7 @@ export function ItemPage({ api, projectId, itemId, mode = "page", editRequest = 
         : <><Avatar kind="person" size="sm" initials="?" label="Project member" /><span className="truncate text-muted-foreground">Project member</span></>)}
       {work.agentAssignee && <><Avatar kind="agent" size="sm" label={work.agentAssignee} /><span className="truncate">{work.agentAssignee}</span></>}
     </span>
-    : assignedToAgent ? <><Avatar kind="agent" size="sm" label="Agent run" />{assigneeText(dispatch.value?.state, null)}</>
+    : assignedToAgent ? <><Avatar kind="agent" size="sm" label="Agent run" />{assigneeText(dispatch.value?.state, requester)}</>
       : <span className="text-muted-foreground">Unassigned</span>;
   const threadButton = writable && canStartWorkThread(work) && !live &&
     <Button variant="outline" size="sm" disabled={busy} title="A work thread with the project lead, bound to this item" onClick={startThread}>Ask the lead</Button>;
@@ -241,7 +242,6 @@ export function ItemPage({ api, projectId, itemId, mode = "page", editRequest = 
     const tracking = trackingModeOf(project.value);
     const label = (state: WorkItem["state"]) => statusText(state, tracking, WORK_STATE_LABELS);
     const moves = writable ? statusMoves(work.state, tracking) : [];
-    const requester = dispatch.value ? requesterLabel(dispatch.value.requestedBy, memberList) : null;
     const itemThreads = threads.value?.filter((thread) => thread.workItemId === work.id) ?? [];
     const primaryThread = itemThreads[0];
     const threadStatus = primaryThread && <Status state={primaryThread.openRequests.length > 0 ? "needsYou" : primaryThread.state === "archived" ? "settled" : "running"}
