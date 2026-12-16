@@ -30,6 +30,19 @@ export function allows(role: Role | null | undefined, level: Level): boolean {
 export const ProjectKind = z.enum(["project", "workspace"]);
 export type ProjectKind = z.infer<typeof ProjectKind>;
 
+/**
+ * How a project tracks work. threads: no work items, the lead and the threads hold the work. simple: open or closed items,
+ * no states and no board. workflow: the work states and the board. A new project starts as simple; a project made before
+ * this setting is workflow. The work items keep their states when the mode changes.
+ */
+export const TRACKING_MODES = ["threads", "simple", "workflow"] as const;
+export const TrackingMode = z.enum(TRACKING_MODES);
+export type TrackingMode = z.infer<typeof TrackingMode>;
+
+/** `PUT /v1/projects/{id}/settings/tracking-mode`: only an owner. */
+export const SetTrackingModeBody = z.strictObject({ trackingMode: TrackingMode });
+export type SetTrackingModeBody = z.infer<typeof SetTrackingModeBody>;
+
 /** The project states (PRJ-5). The only move is active to archived. */
 export const ProjectState = z.enum(["active", "archived"]);
 export type ProjectState = z.infer<typeof ProjectState>;
@@ -90,6 +103,8 @@ export const Project = z.object({
   updatedAt: z.string(),
   archivedAt: z.string().nullable(),
   role: Role,
+  /** How the project tracks work. An older server sends none: then it is workflow. */
+  trackingMode: TrackingMode.default("workflow"),
 });
 export type Project = z.infer<typeof Project>;
 

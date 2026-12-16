@@ -2,6 +2,7 @@
 // orchestra-control checks its inputs and outputs with them; orchestra-web reads the same types.
 // Sand code never imports this package (test/boundary.test.ts).
 export * from "./projects.ts";
+export * from "./preferences.ts";
 export * from "./work.ts";
 export * from "./agent-records.ts";
 export * from "./dispatch.ts";

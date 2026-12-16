@@ -13,12 +13,17 @@ import { describe, type OrchestraApi } from "./api.ts";
 
 import { DelayedPending } from "./pending.tsx";
 
-import { sandSettingsStatusQuery } from "./queries.ts";
+import { projectsQuery, sandSettingsStatusQuery } from "./queries.ts";
+import { PreferencesTable } from "./settings-layers.tsx";
 
 export function SettingsPage({ api, me, onSignOut }: { api: OrchestraApi; me: Me; onSignOut: () => void }) {
   const status = useQuery(sandSettingsStatusQuery(api));
   const sand = status.data ?? (status.error ? { silent: false, connected: false, error: describe(status.error) } : undefined);
   const [signInError, setSignInError] = useState<string | null>(null);
+  // My preferences: the defaults, and the values of one project that the person picks.
+  const projects = useQuery(projectsQuery(api));
+  const [preferenceProjectId, setPreferenceProjectId] = useState<string | null>(null);
+  const preferenceProject = projects.data?.find((project) => project.id === preferenceProjectId) ?? null;
   return (
     <SettingsPageFrame appName="Orchestra" version={__APP_VERSION__} baseUrl={import.meta.env.BASE_URL}
       back={<a href="#/" aria-label="Back to the start page" className="flex size-10 items-center justify-center rounded-md hover:bg-accent"><ArrowLeft className="size-5" /></a>}
@@ -27,6 +32,9 @@ export function SettingsPage({ api, me, onSignOut }: { api: OrchestraApi; me: Me
         {sand ? <p className="text-[13px]">{sand.connected ? "Connected" : "Not connected"}</p> : <DelayedPending label="Checking Sand connection…" />}
         {(sand?.error || signInError) && <ErrorState>{signInError ?? sand?.error}</ErrorState>}
         {sand && !sand.silent && api.sandSessionConfigured && <Button className="min-h-10" onClick={() => void api.connectSand().catch((failure: unknown) => setSignInError(describe(failure)))}><LogIn />Sign in to Sand</Button>}
+      </SettingsSection>
+      <SettingsSection title="My preferences">
+        <PreferencesTable api={api} project={preferenceProject} projects={projects.data ?? []} onProjectChange={setPreferenceProjectId} />
       </SettingsSection>
     </SettingsPageFrame>
   );

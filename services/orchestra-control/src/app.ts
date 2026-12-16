@@ -12,6 +12,8 @@ import {
   DispatchSettingsBody,
   ProjectListQuery,
   RenameProjectBody,
+  SetPreferencesBody,
+  SetTrackingModeBody,
   SetMemberBody,
   UserId,
   type ErrorCode,
@@ -404,6 +406,21 @@ export function createApp(options: AppOptions): (request: Request) => Promise<Re
         const input = await body(request, WorkReturnLimitBody);
         return json(await work.setReturnLimit(caller, id!, input.workReturnLimit));
       },
+    },
+    {
+      method: "PUT", pattern: new RegExp(`^/v1/projects/${P}/settings/tracking-mode$`),
+      handler: async (request, caller, [id]) => {
+        const input = await body(request, SetTrackingModeBody);
+        return json(await store.setTrackingMode(caller, id!, input.trackingMode));
+      },
+    },
+    {
+      method: "GET", pattern: /^\/v1\/me\/preferences$/,
+      handler: async (_r, caller) => json(await store.getPreferences(caller)),
+    },
+    {
+      method: "PUT", pattern: /^\/v1\/me\/preferences$/,
+      handler: async (request, caller) => json(await store.setPreferences(caller, await body(request, SetPreferencesBody))),
     },
     {
       method: "GET", pattern: /^\/v1\/projects$/,

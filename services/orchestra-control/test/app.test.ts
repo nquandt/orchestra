@@ -117,6 +117,29 @@ describe("orchestra-control HTTP", () => {
 
 
 
+  test("tracking mode and preferences over HTTP", async () => {
+    const { call } = await app();
+    const created = await call("POST", "/v1/projects", "alice", { name: "Modes", clientProjectId: "modes" });
+    expect(created.body.trackingMode).toBe("simple");
+    const id = created.body.id as string;
+    const path = `/v1/projects/${id}/settings/tracking-mode`;
+    expect((await call("PUT", path, "alice", { trackingMode: "board" })).status).toBe(400);
+    expect((await call("PUT", path, "alice", { trackingMode: "workflow", extra: 1 })).status).toBe(400);
+    expect((await call("PUT", path, "bob", { trackingMode: "workflow" })).status).toBe(404);
+    expect(await call("PUT", path, "alice", { trackingMode: "workflow" })).toMatchObject({ status: 200, body: { trackingMode: "workflow", version: 2 } });
+    expect((await call("GET", `/v1/projects/${id}`, "alice")).body.trackingMode).toBe("workflow");
+
+    expect(await call("GET", "/v1/me/preferences", "alice")).toMatchObject({ status: 200, body: { defaults: {}, projects: {} } });
+    expect((await call("PUT", "/v1/me/preferences", "alice", { values: { workView: "grid" } })).status).toBe(400);
+    expect((await call("PUT", "/v1/me/preferences", "alice", { values: { unknown: 1 } })).status).toBe(400);
+    expect((await call("PUT", "/v1/me/preferences", "bob", { projectId: id, values: { workView: "board" } })).status).toBe(404);
+    expect(await call("PUT", "/v1/me/preferences", "alice", { projectId: id, values: { workView: "board", showCancelled: true } })).toMatchObject({
+      status: 200, body: { defaults: {}, projects: { [id]: { workView: "board", showCancelled: true } } },
+    });
+    expect((await call("PUT", "/v1/me/preferences", "alice", { projectId: null, values: { threadDetail: "verbose" } })).body.defaults).toEqual({ threadDetail: "verbose" });
+    expect((await call("GET", "/v1/me/preferences", "bob")).body).toEqual({ defaults: {}, projects: {} });
+  });
+
   test("the project flow and the owner-scoped rights over HTTP", async () => {
     const { call } = await app();
     const created = await call("POST", "/v1/projects", "alice", { name: "Shop", clientProjectId: "c1" });

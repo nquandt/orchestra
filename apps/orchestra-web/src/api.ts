@@ -16,7 +16,10 @@ import {
   type Me,
   type Member,
   type MemberList,
+  type PreferenceDocument,
   type Project,
+  type SetPreferencesBody,
+  type TrackingMode,
   type ProjectList,
   type ProjectRepo,
   type ProjectRepoList,
@@ -269,6 +272,11 @@ export class OrchestraApi {
   project = (id: string) => this.call<Project>("GET", `/v1/projects/${encodeURIComponent(id)}`);
   rename = (id: string, name: string) => this.call<Project>("PATCH", `/v1/projects/${encodeURIComponent(id)}`, { name });
   archive = (id: string) => this.call<Project>("POST", `/v1/projects/${encodeURIComponent(id)}/archive`, { reason: "owner_request" });
+  setTrackingMode = (id: string, trackingMode: TrackingMode) =>
+    this.call<Project>("PUT", `/v1/projects/${encodeURIComponent(id)}/settings/tracking-mode`, { trackingMode });
+  /** The person's preferences: the defaults and the values per project. */
+  preferences = () => this.call<PreferenceDocument>("GET", "/v1/me/preferences");
+  setPreferences = (body: SetPreferencesBody) => this.call<PreferenceDocument>("PUT", "/v1/me/preferences", body);
   members = (id: string) => this.call<MemberList>("GET", `/v1/projects/${encodeURIComponent(id)}/members`).then((r) => r.items);
   setMember = (id: string, ref: string, role: Role) =>
     this.call<Member>("PUT", `/v1/projects/${encodeURIComponent(id)}/members/${encodeURIComponent(ref)}`, { role });

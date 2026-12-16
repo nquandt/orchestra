@@ -193,6 +193,14 @@ const STATEMENTS = [
   `CREATE TABLE IF NOT EXISTS work_submission_pull_requests (
     item_id TEXT NOT NULL, position INTEGER NOT NULL, repository TEXT NOT NULL, number INTEGER NOT NULL, url TEXT NOT NULL,
     PRIMARY KEY (item_id, position))`,
+  // How a project tracks work (threads, simple or workflow). Old projects keep the states and the board: workflow.
+  // A new project is made with simple (store.ts).
+  `ALTER TABLE projects ADD COLUMN tracking_mode TEXT NOT NULL DEFAULT 'workflow' CHECK (tracking_mode IN ('threads', 'simple', 'workflow'))`,
+  // The preferences of one person (@orchestra/orchestra-contract preferences.ts). `project_id` '' holds the defaults;
+  // `value` is JSON. Only that person reads and writes the rows.
+  `CREATE TABLE IF NOT EXISTS person_preferences (
+    tenant_id TEXT NOT NULL, user_id TEXT NOT NULL, project_id TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL,
+    updated_at TEXT NOT NULL, PRIMARY KEY (tenant_id, user_id, project_id, key))`,
 ];
 
 /** SQLite has no ADD COLUMN IF NOT EXISTS: a repeated ALTER TABLE fails, and only that duplicate-column error is ignored. */

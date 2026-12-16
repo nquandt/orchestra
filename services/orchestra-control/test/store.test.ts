@@ -235,4 +235,63 @@ describe("orchestra store", () => {
     // A member that is not an owner cannot look up who signed in.
     expect(await code(store.resolveUser(bob, project.id, "alice@example.com"))).toBe("forbidden");
   });
+  test("tracking mode: a new project and a workspace are simple; only an owner changes it", async () => {
+    const { alice, bob } = people();
+    expect((await store.ensureWorkspace(alice)).trackingMode).toBe("simple");
+    const { project } = await store.createProject(alice, { name: "Modes" });
+    expect(project).toMatchObject({ trackingMode: "simple", version: 1 });
+    await store.setMember(alice, project.id, "bob", "member");
+    expect(await code(store.setTrackingMode(bob, project.id, "workflow"))).toBe("forbidden");
+    expect((await store.auditOf(project.id)).map((a) => `${a.action}:${a.result}`)).toContain("denied:forbidden");
+    expect(await code(store.setTrackingMode(alice, "prj_nothing", "workflow"))).toBe("not_found");
+    const workflow = await store.setTrackingMode(alice, project.id, "workflow");
+    expect(workflow).toMatchObject({ trackingMode: "workflow", version: 2 });
+    // The same mode again changes nothing.
+    expect((await store.setTrackingMode(alice, project.id, "workflow")).version).toBe(2);
+    expect((await store.getProject(bob, project.id)).trackingMode).toBe("workflow");
+    expect((await store.listProjects(bob)).find((p) => p.id === project.id)?.trackingMode).toBe("workflow");
+    await store.setTrackingMode(alice, project.id, "threads");
+    expect((await store.getProject(alice, project.id)).trackingMode).toBe("threads");
+    const updates = (await store.auditOf(project.id)).filter((a) => a.action === "project.updated").map((a) => JSON.parse(a.details));
+    expect(updates).toEqual([{ fields: "tracking_mode", trackingMode: "workflow" }, { fields: "tracking_mode", trackingMode: "threads" }]);
+    await store.archiveProject(alice, project.id, "owner_request");
+    expect(await code(store.setTrackingMode(alice, project.id, "simple"))).toBe("invalid_state");
+    expect(await code(store.setTrackingMode(alice, project.id, "board" as never))).toBe("invalid_input");
+  });
+
+  test("tracking mode: the database refuses a value that is not a mode", async () => {
+    const { alice } = people();
+    const { project } = await store.createProject(alice, { name: "Unknown mode" });
+    await expect(db.run("UPDATE projects SET tracking_mode = 'board' WHERE id = ?", project.id)).rejects.toThrow();
+  });
+
+  test("preferences: defaults and project values per person; null clears; other people and lost projects stay apart", async () => {
+    const { alice, bob } = people();
+    const { project } = await store.createProject(alice, { name: "Prefs" });
+    expect(await store.getPreferences(alice)).toEqual({ defaults: {}, projects: {} });
+    await store.setPreferences(alice, { values: { workView: "board", density: "compact", inboxNotify: ["questions", "failed-runs"] } });
+    const set = await store.setPreferences(alice, { projectId: project.id, values: { workView: "list", startPage: "overview" } });
+    expect(set).toEqual({
+      defaults: { workView: "board", density: "compact", inboxNotify: ["questions", "failed-runs"] },
+      projects: { [project.id]: { workView: "list", startPage: "overview" } },
+    });
+    // Another person sees none of them.
+    expect(await store.getPreferences(bob)).toEqual({ defaults: {}, projects: {} });
+    // A project the caller does not see is not_found, and nothing is written.
+    expect(await code(store.setPreferences(bob, { projectId: project.id, values: { workView: "board" } }))).toBe("not_found");
+    expect(await code(store.setPreferences(alice, { values: { workView: "grid" as never } }))).toBe("invalid_input");
+    expect(await code(store.setPreferences(alice, { values: { colour: "red" } as never }))).toBe("invalid_input");
+    // null clears one value; the keys not sent stay.
+    expect(await store.setPreferences(alice, { values: { density: null } })).toMatchObject({ defaults: { workView: "board", inboxNotify: ["questions", "failed-runs"] } });
+    expect((await store.getPreferences(alice)).defaults).not.toHaveProperty("density");
+    // A stored value that is no longer valid is left out.
+    await db.run(`UPDATE person_preferences SET value = '"grid"' WHERE user_id = ? AND tenant_id = ? AND key = 'workView' AND project_id = ''`, alice.id, alice.tenant);
+    expect((await store.getPreferences(alice)).defaults).toEqual({ inboxNotify: ["questions", "failed-runs"] });
+    // Bob's values in a project he loses go out of his document.
+    await store.setMember(alice, project.id, "bob", "viewer");
+    await store.setPreferences(bob, { projectId: project.id, values: { groupBy: "none" } });
+    expect((await store.getPreferences(bob)).projects).toEqual({ [project.id]: { groupBy: "none" } });
+    await store.removeMember(alice, project.id, "bob");
+    expect((await store.getPreferences(bob)).projects).toEqual({});
+  });
 });
