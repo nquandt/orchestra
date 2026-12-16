@@ -80,10 +80,12 @@ export function frameSrcdoc(runtime: string, document: { markup: string; script?
     "<!DOCTYPE html>",
     `<html class="${theme.dark ? "dark" : "light"}"><head><meta charset="utf-8">`,
     `<meta http-equiv="Content-Security-Policy" content="${CANVAS_CSP}">`,
+    // The scripts run after the root element exists.
+    "</head><body><div id=\"root\"></div>",
     `<script type="application/json" id="orchestra-canvas">${jsonForScript({ markup: document.markup, needs: document.needs, name: document.name })}</script>`,
     "<script>globalThis.__orchestraErrors=[];addEventListener('error',function(e){globalThis.__orchestraErrors.push(String(e.message||e))});</script>",
     script ? `<script>try{${escapeScript(script)}\n}catch(e){globalThis.__orchestraErrors.push('script: '+(e&&e.message||e))}</script>` : "",
     `<script>${escapeScript(runtime)}</script>`,
-    "</head><body><div id=\"root\"></div></body></html>",
+    "</body></html>",
   ].join("");
 }

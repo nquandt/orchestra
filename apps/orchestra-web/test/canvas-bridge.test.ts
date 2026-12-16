@@ -39,6 +39,8 @@ describe("the frame", () => {
     const csp = doc.indexOf("Content-Security-Policy");
     expect(csp).toBeGreaterThan(0);
     expect(csp).toBeLessThan(doc.indexOf("<script"));
+    // The runtime looks up the root element when it starts.
+    expect(doc.indexOf('<div id="root"></div>')).toBeLessThan(doc.indexOf("/*runtime*/"));
     // The only `</script>` are the ones that end the host's own four script elements.
     expect(doc.match(/<\/script>/gi)?.length).toBe(4);
     expect(doc).toContain("globalThis.__orchestraCanvas =");
@@ -123,6 +125,14 @@ describe("the bridge host", () => {
     const count = h.posted.length;
     h.watches[0]!.push({ ok: true, data: [] });
     expect(h.posted.length).toBe(count);
+  });
+
+  test("a result that the handler pushes at once (from the cache) reaches the frame", () => {
+    const posted: HostEnvelope[] = [];
+    const handlers = { query: (_name: string, _params: unknown, push: (result: QueryResult) => void) => { push({ ok: true, data: [1] }); return () => {}; } } as unknown as BridgeHandlers;
+    const host = new CanvasBridgeHost(["inbox"], (message) => posted.push(message), handlers, () => 0);
+    host.receive({ channel: CANVAS_CHANNEL, t: "subscribe", sub: 1, name: "inbox" });
+    expect(posted).toEqual([{ channel: CANVAS_CHANNEL, t: "data", sub: 1, ok: true, data: [1], loading: false }]);
   });
 
   test("a frame watches at most a fixed number of queries", () => {

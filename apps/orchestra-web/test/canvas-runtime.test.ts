@@ -85,6 +85,13 @@ describe("the components", () => {
     expect(invoked).toEqual([{ action: "$navigate", args: [{ thread: "t1" }] }, { action: "$navigate", args: [{ workItem: "w1" }] }]);
   });
 
+  test("o-ask-lead is not a form (the sandbox has no allow-forms, so a form would never submit)", () => {
+    const { html } = render(`<o-ask-lead prompt="Ask the {{ p }} lead…"></o-ask-lead>`, { p: "<x>" });
+    expect(html).not.toContain("<form");
+    expect(html).toContain('data-o-ask-submit="1"');
+    expect(html).toContain('placeholder="Ask the &lt;x&gt; lead…"');
+  });
+
   test("o-panel shows only when it is open", () => {
     const markup = `<o-panel name="detail" title="Detail">{{ $panel.props.id }}</o-panel>`;
     expect(render(markup, { $panel: null }).html).toBe("");

@@ -118,6 +118,7 @@ for (const type of ["click", "input", "change", "keydown"]) {
       const link = event.target.closest("a[href]");
       if (link && !(link.getAttribute("href") ?? "").startsWith("#")) event.preventDefault();
     }
+    if (askLead(event, type)) return;
     const handler = handlerFor(event.target, type);
     if (handler) {
       handler(frameEvent(event));
@@ -130,17 +131,24 @@ for (const type of ["click", "input", "change", "keydown"]) {
   });
 }
 
-// <o-ask-lead>: the form sends its prompt to the host, which opens a thread after the person confirms.
-root.addEventListener("submit", (event) => {
+/**
+ * <o-ask-lead>: Enter in its input or a click on its button sends the prompt to the host, which opens a thread after
+ * the person confirms. Not a form: the sandbox has no `allow-forms`, so a form never submits.
+ */
+function askLead(event: Event, type: string): boolean {
+  if (!(event.target instanceof Element)) return false;
+  const box = event.target.closest("[data-o-ask]");
+  if (!box) return false;
+  const send = (type === "click" && event.target.closest("[data-o-ask-submit]")) || (type === "keydown" && (event as KeyboardEvent).key === "Enter" && event.target instanceof HTMLInputElement);
+  if (!send) return false;
   event.preventDefault();
-  const form = event.target as HTMLFormElement;
-  if (!form.hasAttribute("data-o-ask")) return;
-  const input = form.querySelector("input");
+  const input = box.querySelector("input");
   const prompt = input?.value.trim() ?? "";
-  if (!prompt || !runner) return;
+  if (!prompt || !runner) return true;
   runner.invoke("$askLead", [prompt]);
-  form.reset();
-});
+  input!.value = "";
+  return true;
+}
 
 // The height of the page, so that the host sizes the frame to it.
 let lastHeight = 0;

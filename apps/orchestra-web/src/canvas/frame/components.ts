@@ -152,8 +152,8 @@ const components: Record<string, Component> = {
   },
 
   "o-ask-lead": (props) =>
-    `<form class="${cls("o-ask", props)}" data-o-ask="1"><input name="prompt" autocomplete="off" aria-label="${e(str(props.label, "Ask the lead"))}" placeholder="${e(str(props.prompt, "Ask the lead…"))}">`
-    + `<button type="submit" class="o-button o-primary">${e(str(props.button, "Ask"))}</button></form>`,
+    `<div class="${cls("o-ask", props)}" data-o-ask="1" role="search"><input name="prompt" autocomplete="off" aria-label="${e(str(props.label, "Ask the lead"))}" placeholder="${e(str(props.prompt, "Ask the lead…"))}">`
+    + `<button type="button" data-o-ask-submit="1" class="o-button o-primary">${e(str(props.button, "Ask"))}</button></div>`,
 
   "o-button": (props, slot) => {
     const variant = props.variant === "primary" ? " o-primary" : props.variant === "ghost" ? " o-ghost" : "";

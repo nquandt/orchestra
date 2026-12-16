@@ -148,6 +148,8 @@ export class CanvasBridgeHost {
     if (this.watches.size >= FRAME_MAX_SUBSCRIPTIONS) return refuse(`a canvas watches at most ${FRAME_MAX_SUBSCRIPTIONS} queries at once`);
     const parsed = CANVAS_QUERY_PARAMS[name as CanvasQueryName].safeParse(params ?? {});
     if (!parsed.success) return refuse(`the parameters of ${name}: ${issues(parsed.error)}`);
+    // Registered before the handler runs: a cached result is pushed at once, during the call.
+    this.watches.set(sub, () => {});
     const stop = this.handlers.query(name as CanvasQueryName, parsed.data as Record<string, unknown>, (result) => {
       if (!this.watches.has(sub)) return;
       this.send(result.ok ? { t: "data", sub, ok: true, data: result.data, loading: false } : { t: "data", sub, ok: false, error: result.error });
