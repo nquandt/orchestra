@@ -2,6 +2,11 @@ import type { DispatchState, WorkComment, WorkItem, WorkState, WorkSubmission } 
 
 const DONE_RECENT_MS = 7 * 24 * 60 * 60 * 1_000;
 
+/** The visible dependency count, with the singular form for one item. */
+export function dependencyCountText(count: number): string {
+  return `${count} ${count === 1 ? "dependency" : "dependencies"}`;
+}
+
 export function workBoardColumns(showCancelled: boolean): WorkState[] {
   return showCancelled
     ? ["proposed", "ready", "in_work", "in_review", "done", "cancelled"]

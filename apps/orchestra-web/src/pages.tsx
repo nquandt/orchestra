@@ -6,7 +6,7 @@ import { EmptyState } from "@orchestra/ui-session/components/app-state.tsx";
 import { Button } from "@orchestra/ui-session/components/ui/button.tsx";
 import { Input } from "@orchestra/ui-session/components/ui/input.tsx";
 import { Meta } from "@orchestra/ui-session/components/ui/meta.tsx";
-import { PageColumn, PageHeader, StableLabel, WIDTH_CLASS } from "./layout.tsx";
+import { PageColumn, PageHeader, QuietProjectSkeleton, StableLabel, WIDTH_CLASS } from "./layout.tsx";
 import { relTime } from "@orchestra/ui-session/lib/utils.ts";
 import { describe, type OrchestraApi } from "./api.ts";
 import { go, type Route } from "./route.ts";
@@ -138,10 +138,10 @@ export function ProjectPage({ api, route, id, tab = DEFAULT_PROJECT_TAB, item = 
   if (!p) return <DelayedPending label="Loading…" className="m-4" />;
   const activeTab = PROJECT_TABS.find((candidate) => candidate.id === tab) ?? PROJECT_TABS[0]!;
   const content = {
-    overview: <Suspense fallback={<DelayedPending label="Loading the overview…" />}><ProjectOverview api={api} project={p} /></Suspense>,
+    overview: <Suspense fallback={<QuietProjectSkeleton kind="overview" />}><ProjectOverview api={api} project={p} /></Suspense>,
     threads: <LeadProjectPage api={api} project={p} focusComposerRequest={focusComposerRequest} onComposerFocusHandled={onComposerFocusHandled}
       threadList={threads && <ProjectThreadList projectId={p.id} context={threads} density={density} pane={threadPane.control} />} />,
-    work: <Suspense fallback={<DelayedPending label="Loading the board…" />}><WorkBoard key={personId} api={api} project={p} personId={personId} flyoutItemId={item}
+    work: <Suspense fallback={<QuietProjectSkeleton kind="work" />}><WorkBoard key={personId} api={api} project={p} personId={personId} flyoutItemId={item}
       onNewWorkItem={onNewWorkItem && ((status) => onNewWorkItem(p.id, status))} onFocusedWorkItemChange={onFocusedWorkItemChange} /></Suspense>,
     settings: <Suspense fallback={<DelayedPending label="Loading settings…" />}><ProjectSettings api={api} project={p} /></Suspense>,
   };

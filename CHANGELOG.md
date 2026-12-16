@@ -4,6 +4,8 @@ Orchestra releases on a tag `v<version>`, the version in the root `package.json`
 
 ## Unreleased
 
+- Web: the v4.4 inset panel, Start greeting and status lists, and quiet Overview/Work loading skeletons match the locked shell; dependency counts use singular grammar for one.
+
 ## 5.17.0
 
 The v4.4 screen design (docs/design/screens/2026-12-16-v4.4/) on all pages. No API change.

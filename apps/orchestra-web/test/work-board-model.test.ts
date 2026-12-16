@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { isOldSession, recordNote, workBoardColumns, workCardRepository, workCardSessionChip, workItemsForColumn } from "../src/work-board-model.ts";
+import { dependencyCountText, isOldSession, recordNote, workBoardColumns, workCardRepository, workCardSessionChip, workItemsForColumn } from "../src/work-board-model.ts";
 
 const now = Date.parse("2026-12-15T12:00:00.000Z");
 const items = [
@@ -15,6 +15,10 @@ test("the board hides cancelled items and keeps only the last seven days of Done
   expect(workItemsForColumn(items, "done", false, now).map(({ id }) => id)).toEqual(["recent"]);
   expect(workItemsForColumn(items, "done", true, now).map(({ id }) => id)).toEqual(["recent", "old"]);
   expect(workBoardColumns(true).at(-1)).toBe("cancelled");
+});
+
+test("dependency counts use singular grammar for one", () => {
+  expect([1, 2].map(dependencyCountText)).toEqual(["1 dependency", "2 dependencies"]);
 });
 
 test("a card shows a session chip only for a live session or one that needs the person", () => {

@@ -6,6 +6,24 @@
 /* The primitives of @orchestra/ui-session are outside this app: Tailwind gets their classes from there. */
 @source "../../../packages/ui-session/src";
 
+/* The app frame stays on the canvas; its content area is the inset v4.4 panel. */
+#root > .flex.h-dvh > .flex.min-h-0.flex-1 > aside.hidden {
+  border-right: 0;
+}
+
+#root > .flex.h-dvh > .flex.min-h-0.flex-1 > .flex.min-h-0.min-w-0.flex-1.flex-col > main {
+  margin: 8px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--background);
+}
+
+@media (min-width: 768px) {
+  #root > .flex.h-dvh > .flex.min-h-0.flex-1 > .flex.min-h-0.min-w-0.flex-1.flex-col > main {
+    margin: 8px 8px 8px 0;
+  }
+}
+
 @media (pointer: coarse) {
   input,
   select,

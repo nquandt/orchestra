@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import type { NeedsYouCard, Project } from "@orchestra/orchestra-contract";
 import {
-  lastUsedProjectId, moveHighlight, overviewStartProjectId, recentThreads, repoCountText, repoSummary, slashRowCount, slashState, starterCards,
+  firstNameFromLogin, lastUsedProjectId, moveHighlight, overviewStartProjectId, recentThreads, repoCountText, repoSummary, slashRowCount, slashState,
   startProjectId, waitingThreads, writableProjects,
 } from "../src/start-page-model.ts";
 
@@ -72,12 +72,13 @@ test("the repo line shows one base branch, a mixed one, or none, and the repo co
   expect([0, 1, 7].map(repoCountText)).toEqual(["No repos", "1 repo", "7 repos"]);
 });
 
-test("the starter cards fill the composer; the review card names the project", () => {
-  const cards = starterCards("Platform");
-  expect(cards.map((card) => card.title)).toEqual(["Plan a feature", "Ask about the board", "Review open pull requests"]);
-  expect(cards[2]!.prompt).toBe("Review the open pull requests in Platform.");
-  expect(starterCards(undefined)[2]!.prompt).toBe("Review the open pull requests.");
+test("the greeting uses the first login name when present", () => {
+  expect(firstNameFromLogin("Mira Chen")).toBe("Mira");
+  expect(firstNameFromLogin("mira.chen")).toBe("Mira");
+  expect(firstNameFromLogin(null)).toBeNull();
+  expect(firstNameFromLogin("1234")).toBeNull();
 });
+
 
 const models = [{ id: "anthropic/opus", provider: "anthropic", label: "Opus" }, { id: "openai/gpt", provider: "openai", label: "GPT" }];
 const context = { projects: [project("web", { name: "Web app" }), workspace], models };
