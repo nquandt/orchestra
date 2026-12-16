@@ -4,6 +4,8 @@ Orchestra releases on a tag `v<version>`, the version in the root `package.json`
 
 ## Unreleased
 
+## 5.14.1
+
 - Web: the Overview's In flight panel no longer stays on "Loading…", and the Repos panel counts the open pull requests. Both read `GET /v1/projects/{id}/dispatches`, which gives summaries with no runs and no pull requests; the views threw on them. They now read the new `?detail=1&limit=N` (additive: the open dispatches, then the newest settled ones, with runs, open requests and pull requests); with an older server the panels show their empty text. A canvas view that throws now gives the panel an error and reports it, instead of no result.
 
 ## 5.14.0
