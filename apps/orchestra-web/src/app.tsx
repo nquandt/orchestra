@@ -615,7 +615,7 @@ function Shell({ api, me, onSignOut }: { api: OrchestraApi; me: Me; onSignOut: (
         </div>}
         {newItem && <NewWorkItemDialog key={`${newItem.projectId}:${newItem.status ?? ""}`} api={api} projects={newItemProjects(projects ?? [])}
           projectId={newItem.projectId} status={newItem.status} onClose={() => setNewItem(null)} />}
-        <CommandMenu open={commandMenuOpen} entries={registry} context={context} onClose={() => setCommandMenuOpen(false)} />
+        <CommandMenu open={commandMenuOpen} entries={registry} context={context} projectName={currentProject?.name ?? null} onClose={() => setCommandMenuOpen(false)} />
         <ShortcutSheet open={shortcutSheetOpen} entries={registry} context={context} onClose={() => setShortcutSheetOpen(false)} />
       </div>
     </SandUiProvider>
