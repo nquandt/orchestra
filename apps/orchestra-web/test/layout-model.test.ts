@@ -32,7 +32,7 @@ test("each page has its width", () => {
   expect(projectTabWidth("work", "list")).toBe("list");
   expect(projectTabWidth("work", "simple")).toBe("list");
   expect(projectTabWidth("threads", "board")).toBe("list");
-  expect(projectTabWidth("settings", "list")).toBe("reading");
+  expect(projectTabWidth("settings", "list")).toBe("list");
 });
 
 test("a project's header and tab row keep one width on all its tabs: the widest of its tabs", () => {
@@ -46,7 +46,7 @@ test("a project's header and tab row keep one width on all its tabs: the widest 
   // A project that tracks work in threads only has no Work tab; the Overview still makes it wide.
   expect(projectChromeWidth(["overview", "threads", "settings"], "threads")).toBe("wide");
   expect(projectChromeWidth(["threads", "settings"], "list")).toBe("list");
-  expect(projectChromeWidth(["settings"], "list")).toBe("reading");
+  expect(projectChromeWidth(["settings"], "list")).toBe("list");
 });
 
 test("a side panel covers the page below 1440 px, is a column from 1440 px and a pane from 1920 px", () => {

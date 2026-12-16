@@ -31,7 +31,8 @@ export type WorkLayoutKind = "threads" | "simple" | "list" | "board";
 export function projectTabWidth(tab: ProjectTab, work: WorkLayoutKind): PageWidth {
   if (tab === "overview") return "wide";
   if (tab === "work") return work === "board" ? "wide" : "list";
-  if (tab === "settings") return "reading";
+  // Settings have a section nav and a label column (v4.4: a 1000 px box), so the reading width is too narrow.
+  if (tab === "settings") return "list";
   return "list";
 }
 

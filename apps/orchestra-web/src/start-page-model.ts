@@ -105,7 +105,10 @@ export function repoCountText(count: number): string {
 }
 /** Use the first part of the signed-in login as the greeting name; an absent or non-name login stays unnamed. */
 export function firstNameFromLogin(login: string | null | undefined): string | null {
-  const local = login?.trim().split("@", 1)[0]?.trim() ?? "";
+  const trimmed = login?.trim() ?? "";
+  const local = trimmed.split("@", 1)[0]?.trim() ?? "";
+  // One word before the @ of an email (for example a handle) is not known to be a first name: no greeting name.
+  if (trimmed.includes("@") && !/[^\p{L}\p{N}]/u.test(local)) return null;
   const first = local.split(/[^\p{L}\p{N}]+/u, 1)[0] ?? "";
   if (!/\p{L}/u.test(first)) return null;
   return `${first[0]!.toUpperCase()}${first.slice(1)}`;
