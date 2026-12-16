@@ -6,7 +6,7 @@ import type { SessionSnapshot } from "@orchestra/client-core/types.ts";
 import { EmptyState, ErrorState } from "@orchestra/ui-session/components/app-state.tsx";
 import { Button } from "@orchestra/ui-session/components/ui/button.tsx";
 import { ModelSelect } from "@orchestra/ui-session/components/model-select.tsx";
-import { PageColumn, PageHeader } from "./layout.tsx";
+import { PageColumn, PageHeader, StableLabel } from "./layout.tsx";
 import { pageWidth } from "./layout-model.ts";
 import { SessionConversation, useSessionStore, type SessionChatApi } from "@orchestra/ui-session/components/session-chat.tsx";
 import { userMessageText, type PromptText } from "@orchestra/ui-session/lib/prompt-text.ts";
@@ -37,7 +37,7 @@ function waitingForAnswer(thread: LeadThread): boolean {
 export function LeadListLayout({ children, composer }: { children: ReactNode; composer: ReactNode }) {
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-x-hidden">
-      <div className="scrollbar-thin min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain">{children}</div>
+      <div className="scrollbar-thin gutter-stable-both min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain">{children}</div>
       <div className="shrink-0 bg-background pt-3 pb-4"><PageColumn width="reading">{composer}</PageColumn></div>
     </div>
   );
@@ -272,7 +272,7 @@ function DetailSwitch({ value, onChange }: { value: ThreadDetail; onChange: (lev
       {THREAD_DETAIL_LEVELS.map((level) => (
         <button key={level.id} type="button" role="radio" aria-checked={value === level.id} onClick={() => onChange(level.id)}
           className={`min-h-8 rounded px-2 text-xs ${value === level.id ? "bg-accent font-medium text-foreground" : "text-muted-foreground hover:text-foreground"}`}>
-          {level.label}
+          <StableLabel text={level.label} />
         </button>
       ))}
     </div>
@@ -313,7 +313,7 @@ function ThreadContextColumn({ api, project, thread, session, selectedId, onSele
   const projectName = project.kind === "workspace" ? "Workspace" : project.name;
   const heading = "text-[11px] font-semibold uppercase tracking-wide text-muted-foreground";
   return (
-    <aside aria-label="Thread context" className="scrollbar-thin hidden w-72 shrink-0 flex-col gap-6 overflow-y-auto border-l border-border bg-background p-4 text-xs panel:flex">
+    <aside aria-label="Thread context" className="scrollbar-thin gutter-stable hidden w-72 shrink-0 flex-col gap-6 overflow-y-auto border-l border-border bg-background p-4 text-xs panel:flex">
       <h2 className="type-section-title">Thread context</h2>
       <section className="flex flex-col gap-1">
         <h3 className={heading}>Project</h3>
@@ -381,7 +381,7 @@ export function DelegationPeek({ api, child, projectId, canAct, autoStart, busy,
         </div>
         <button type="button" onClick={onClose} aria-label="Close child session" title="Close (Esc)" className="rounded-md p-2 text-muted-foreground hover:bg-accent"><X className="size-4" /></button>
       </header>
-      <div className="scrollbar-thin flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-3">
+      <div className="scrollbar-thin gutter-stable flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-3">
         {canAct && <div className="flex flex-wrap items-center gap-2">
           {!autoStart && child.state === "proposed" && <>
             <Button size="sm" className="min-h-10" disabled={busy} onClick={() => onAction(child.id, "approve")}>Approve</Button>
@@ -421,7 +421,7 @@ export function LeadReadOnlyContent({ thread, items, loading, error, selectedChi
     <div className="flex min-h-0 min-w-0 flex-1 flex-col">
       <DelegationSteps thread={thread} autoStart canAct={false} busy={false} selectedId={selectedChildId ?? null}
         onSelect={(id) => onSelectChild?.(id)} onAction={() => {}} className={inPane ? "" : "panel:hidden"} />
-      <div className="scrollbar-thin min-h-0 flex-1 overflow-y-auto overscroll-contain">
+      <div className="scrollbar-thin gutter-stable-both min-h-0 flex-1 overflow-y-auto overscroll-contain">
         <PageColumn width="reading" className="flex min-w-0 flex-col gap-4 py-4">
           <p className="rounded-md border bg-muted/40 p-3 text-sm">Read-only: this lead uses {thread.ownerName}’s inference.</p>
           {waitingForAnswer(thread) && <p role="status" className="rounded-md border p-3 text-sm">Waiting for an answer from {thread.ownerName} in Sand.</p>}

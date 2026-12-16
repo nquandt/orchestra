@@ -78,7 +78,7 @@ export function SettingsPageFrame({ appName, version, baseUrl, back, appContent,
   return (
     <div className="flex h-full min-h-0 flex-col">
       <PageHeader back={back} title="Settings" innerClassName="mx-auto max-w-reading" />
-      <div className="scrollbar-thin min-h-0 flex-1 overflow-y-auto px-4 [scrollbar-gutter:stable_both-edges] sm:px-6">
+      <div className="scrollbar-thin min-h-0 flex-1 overflow-y-auto gutter-stable-both px-4 sm:px-6">
         <div className="mx-auto max-w-reading space-y-8 py-6">
           <Section title="Theme"><ThemeChoices /></Section>
           <Section title="The app" hint="Build information and cache-clearing reload.">

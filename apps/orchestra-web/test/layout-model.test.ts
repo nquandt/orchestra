@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   boardFlyoutInset, clampPaneWidth, LIST_MIN_WIDTH, PAGE_WIDTHS, PANE_DEFAULT_WIDTH, PANE_KEY_STEP, PANE_MIN_WIDTH, PANEL_COLUMN_MIN, pageLayout, pageWidth,
-  paneWidthAfterDrag, paneWidthAfterKey, projectTabWidth, readPaneWidth, sidePanelMode, SIDE_PANEL_WIDTH, SPLIT_PANE_MIN, writePaneWidth,
+  paneWidthAfterDrag, paneWidthAfterKey, projectChromeWidth, projectTabWidth, readPaneWidth, sidePanelMode, SIDE_PANEL_WIDTH, SPLIT_PANE_MIN, writePaneWidth,
 } from "../src/layout-model.ts";
 
 const tokens = readFileSync(join(import.meta.dir, "../../../packages/ui-session/src/tokens.css"), "utf8");
@@ -33,6 +33,20 @@ test("each page has its width", () => {
   expect(projectTabWidth("work", "simple")).toBe("list");
   expect(projectTabWidth("threads", "board")).toBe("list");
   expect(projectTabWidth("settings", "list")).toBe("reading");
+});
+
+test("a project's header and tab row keep one width on all its tabs: the widest of its tabs", () => {
+  const all = ["overview", "threads", "work", "settings"] as const;
+  for (const work of ["threads", "simple", "list", "board"] as const) {
+    const chrome = projectChromeWidth(all, work);
+    // The same answer whichever tab is open: the function does not take the active tab.
+    expect(chrome).toBe("wide");
+    for (const tab of all) expect(PAGE_WIDTHS[projectTabWidth(tab, work)]).toBeLessThanOrEqual(PAGE_WIDTHS[chrome]);
+  }
+  // A project that tracks work in threads only has no Work tab; the Overview still makes it wide.
+  expect(projectChromeWidth(["overview", "threads", "settings"], "threads")).toBe("wide");
+  expect(projectChromeWidth(["threads", "settings"], "list")).toBe("list");
+  expect(projectChromeWidth(["settings"], "list")).toBe("reading");
 });
 
 test("a side panel covers the page below 1440 px, is a column from 1440 px and a pane from 1920 px", () => {

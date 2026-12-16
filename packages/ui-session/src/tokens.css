@@ -162,6 +162,33 @@
 .px-safe { padding-left: max(var(--safe-left), 0px); padding-right: max(var(--safe-right), 0px); }
 .scrollbar-thin { overscroll-behavior: contain; }
 
+/*
+ * A scroll box that holds page content keeps room for its scroll bar, so the page does not move sideways when the bar
+ * comes and goes (docs/architecture.md, "Layout"). gutter-stable: the room is on the scroll bar side (a box that holds
+ * its own header, or left-aligned content). gutter-stable-both: the same room on both sides, so a column centred in
+ * the box stays centred under a header outside it. An overlay scroll bar takes no room: both are no-ops there.
+ */
+@utility gutter-stable { scrollbar-gutter: stable; }
+@utility gutter-stable-both { scrollbar-gutter: stable both-edges; }
+
+/*
+ * A label whose weight goes up when it is selected (a tab, a segmented switch): it takes the width of its bold form at
+ * all times, so selecting it moves nothing next to it. Give the element data-text with the same text as its label.
+ */
+@utility label-stable {
+  display: inline-flex;
+  flex-direction: column;
+  &::after {
+    content: attr(data-text);
+    height: 0;
+    overflow: hidden;
+    visibility: hidden;
+    user-select: none;
+    pointer-events: none;
+    font-weight: 500;
+  }
+}
+
 @media (pointer: coarse) {
   button { min-width: 40px; min-height: 40px; }
 }

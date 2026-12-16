@@ -112,7 +112,7 @@ export function Sidebar({
         <button ref={closeButtonRef} type="button" aria-label="Close sidebar" onClick={onCloseMobile} className="ml-auto rounded-md p-1.5 text-muted-foreground hover:bg-accent md:hidden"><X className="size-4" /></button>
       </header>
 
-      <nav aria-label="Main" className={`scrollbar-thin min-h-0 flex-1 overflow-y-auto p-2 ${collapsed ? "space-y-2" : "space-y-4"}`}>
+      <nav aria-label="Main" className={`scrollbar-thin gutter-stable min-h-0 flex-1 overflow-y-auto p-2 ${collapsed ? "space-y-2" : "space-y-4"}`}>
         <div className="space-y-1">
           <button type="button" disabled={!canCreateThread} onClick={() => { onNewThread(); onCloseMobile(); }} title="New thread (N)"
             className={`group/new flex items-center rounded-md text-left text-sm font-medium disabled:opacity-50 ${collapsed ? RAIL_ROW : "min-h-10 w-full gap-3 bg-primary px-3 text-primary-foreground hover:opacity-90"}`}>

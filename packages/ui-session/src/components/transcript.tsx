@@ -115,7 +115,7 @@ export function Transcript({ store, focusId, className, onOpenPane, before, view
       <OpenPaneCtx.Provider value={onOpenPane}>
       <div className={cn("relative flex min-h-0 flex-1 flex-col", className)}>
         {before}
-        <div ref={scrollRef} className="scrollbar-thin min-h-0 flex-1 overflow-y-auto [overflow-anchor:none]" data-testid="transcript">
+        <div ref={scrollRef} className="scrollbar-thin gutter-stable-both min-h-0 flex-1 overflow-y-auto [overflow-anchor:none]" data-testid="transcript">
           <div ref={contentRef} style={{ height: v.getTotalSize(), position: "relative" }}>
             <div style={{ position: "absolute", top: 0, left: 0, width: "100%", transform: `translateY(${visible[0]?.start ?? 0}px)` }}>
               {visible.map((r) => {

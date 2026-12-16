@@ -12,6 +12,7 @@ import { Input, Label, Select } from "@orchestra/ui-session/components/ui/input.
 import { RepositoryPicker } from "@orchestra/ui-session/components/repository-picker.tsx";
 import { ApiFailure, describe, type OrchestraApi } from "./api.ts";
 import { projectMemberLabel } from "./project-tabs.tsx";
+import { StableLabel } from "./layout.tsx";
 import { DelayedPending, Problem } from "./pending.tsx";
 import { PreferencesTable, ProjectSettingsSummary, TrackingModeSection } from "./settings-layers.tsx";
 import { availableReposQuery, dispatchSettingsQuery, membersQuery, reposQuery, useProjectChange, useRenameProject } from "./queries.ts";
@@ -42,9 +43,9 @@ export function ProjectSettings({ api, project: p }: { api: OrchestraApi; projec
   const layers = <div className="flex flex-wrap items-center gap-2">
     <div role="tablist" aria-label="Settings layers" className="inline-flex rounded-md border border-border p-0.5 text-sm">
       <button type="button" role="tab" aria-selected={layer === "project"} onClick={() => setLayer("project")}
-        className={`rounded px-3 py-1 ${layer === "project" ? "bg-accent font-medium" : "text-muted-foreground hover:text-foreground"}`}>{p.kind === "workspace" ? "Workspace settings" : `Project settings: ${projectName}`}</button>
+        className={`rounded px-3 py-1 ${layer === "project" ? "bg-accent font-medium" : "text-muted-foreground hover:text-foreground"}`}><StableLabel text={p.kind === "workspace" ? "Workspace settings" : `Project settings: ${projectName}`} /></button>
       <button type="button" role="tab" aria-selected={layer === "mine"} onClick={() => setLayer("mine")}
-        className={`rounded px-3 py-1 ${layer === "mine" ? "bg-accent font-medium" : "text-muted-foreground hover:text-foreground"}`}>My preferences</button>
+        className={`rounded px-3 py-1 ${layer === "mine" ? "bg-accent font-medium" : "text-muted-foreground hover:text-foreground"}`}><StableLabel text="My preferences" /></button>
     </div>
     <span className="ml-auto text-xs text-muted-foreground">{layer === "project" ? `Applies to everyone in ${projectName}` : "Applies to you only"}</span>
   </div>;

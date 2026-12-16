@@ -127,7 +127,7 @@ interface PagesProps {
 
 /** A page with its own width and padding, in a scroll box. */
 function Scroll({ children }: { children: ReactNode }) {
-  return <div className="scrollbar-thin h-full min-h-0 overflow-y-auto overscroll-contain">{children}</div>;
+  return <div className="scrollbar-thin gutter-stable h-full min-h-0 overflow-y-auto overscroll-contain">{children}</div>;
 }
 
 function PageSwitch({ api, route, me, onSignOut, projects, projectsError, threads, focusComposerRequest, onComposerFocusHandled, focusNewProjectRequest, onNewProjectFocusHandled, onNewWorkItem, onFocusedWorkItemChange, onChatViewChange, onArchiveChat, onArchivePaneChat }: PagesProps) {
@@ -143,7 +143,8 @@ function PageSwitch({ api, route, me, onSignOut, projects, projectsError, thread
     return <Scroll><StartPage key={routeProjectId ?? ""} api={api} projects={projects} projectsError={projectsError} personId={me.id}
       routeProjectId={routeProjectId} threads={threads} focusComposerRequest={focusComposerRequest} onComposerFocusHandled={onComposerFocusHandled} /></Scroll>;
   }
-  if (route.page === "inbox") return <Scroll><InboxPage api={api} projects={projects} projectsError={projectsError} personId={me.id} /></Scroll>;
+  // A tool page: its panes scroll on their own, the box around them never does.
+  if (route.page === "inbox") return <div className="h-full min-h-0 overflow-hidden"><InboxPage api={api} projects={projects} projectsError={projectsError} personId={me.id} /></div>;
   if (route.page === "threads") return <Scroll><MyThreadsPage api={api} route={route} personId={me.id} threads={threads} projectsError={projectsError}
     onChatViewChange={onChatViewChange} onArchiveChat={onArchivePaneChat} /></Scroll>;
   if (route.page === "thread") return <LeadThreadPage key={`${route.projectId}:${route.threadId}`} api={api} projectId={route.projectId} threadId={route.threadId}
@@ -594,9 +595,9 @@ function Shell({ api, me, onSignOut }: { api: OrchestraApi; me: Me; onSignOut: (
             <main className="relative flex min-h-0 min-w-0 flex-1 overflow-hidden">
               <SidePanelSlot.Provider value={sidePanelSlot}>
                 {route.page === "project"
-                  ? <div className={`h-full min-h-0 min-w-0 flex-1 ${route.tab === "threads" ? "overflow-hidden" : "overflow-x-hidden overflow-y-auto overscroll-contain pb-12"}`}><Pages {...pageProps} /></div>
+                  ? <div className={`gutter-stable h-full min-h-0 min-w-0 flex-1 ${route.tab === "threads" ? "overflow-hidden" : "overflow-x-hidden overflow-y-auto overscroll-contain pb-12"}`}><Pages {...pageProps} /></div>
                   : immersive ? <div className="flex h-full min-h-0 min-w-0 flex-1 flex-col"><Pages {...pageProps} /></div>
-                    : <div className="h-full min-w-0 flex-1 overflow-y-auto overscroll-contain pb-12"><Pages {...pageProps} /></div>}
+                    : <div className="gutter-stable h-full min-w-0 flex-1 overflow-y-auto overscroll-contain pb-12"><Pages {...pageProps} /></div>}
               </SidePanelSlot.Provider>
               <div ref={setSidePanelSlot} className="contents" />
             </main>
