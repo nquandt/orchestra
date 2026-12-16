@@ -4,6 +4,7 @@ Orchestra releases on a tag `v<version>`, the version in the root `package.json`
 
 ## Unreleased
 
+- Web UI: v4.4 shared tokens now match the locked dark/light palette; shared Status, segmented/filter controls, key caps, tags, avatars and metadata components provide the common screen primitives. Inputs and composers use the field fill and control border, and buttons use 28 px controls.
 - Web: the setup row shows a failed step. A setup notice of level warn or error (for example a clone that could not resolve its host) before the agent's first output now joins the setup row instead of a separate red line. The row then shows a warning glyph and tone in place of the green check, names the count ("Setup · 8 steps · 1 failed", or "1 warning"), and keeps the failed step's message on one line under the summary in the danger tone, at every detail level (Compact too); opened, it lists each step with its own state (`setupSummary` in `packages/ui-session/src/lib/detail.ts`). The client accepts a `warn` notice level (additive). No API change.
 
 ## 5.16.1

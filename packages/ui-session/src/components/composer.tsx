@@ -89,38 +89,39 @@ export function Composer({ session, queue: allQueued, promptText, usage, models,
             ))}
           </div>
         )}
-        <form className="rounded-xl border border-input bg-card field-focus" onSubmit={(e) => { e.preventDefault(); send(); }}>
+        <form className="field-focus rounded-lg border border-input bg-field" onSubmit={(e) => { e.preventDefault(); send(); }}>
           <textarea ref={ref} value={text} rows={fixedHeight ? 3 : 1} onChange={(e) => setText(e.target.value)} placeholder={placeholder} aria-label="Prompt"
             onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey && !("ontouchstart" in window)) { e.preventDefault(); send(); } }}
-            className={cn("block w-full resize-none bg-transparent", fixedHeight ? "h-[4.25rem] overflow-y-auto" : "max-h-[200px]", "px-3 pt-2.5 pb-1 text-[14px] leading-5 placeholder:text-muted-foreground")} />
+            className={cn("block w-full resize-none bg-transparent", fixedHeight ? "h-[4.25rem] overflow-y-auto" : "max-h-[200px]", "px-3 pt-2.5 pb-1 text-[13px] leading-5 placeholder:text-faint")} />
           <div className="flex flex-wrap items-center gap-1 px-1.5 pb-1.5">
-            {caps.has("prompt.image") && <Button variant="ghost" size="iconSm" className="min-h-10 min-w-10" aria-label="Add an image" title="Add an image (mock)"><ImagePlus /></Button>}
+            {caps.has("prompt.image") && <Button variant="ghost" size="iconSm" className="min-h-7 min-w-7" aria-label="Add an image" title="Add an image (mock)"><ImagePlus /></Button>}
             {caps.has("session.configure") && choices.length > 0 && (
               <ModelSelect label="Model" value={model} models={choices} onChange={choose}
-                className="min-h-10 max-w-[10rem] rounded-md bg-transparent px-1.5 text-xs text-muted-foreground hover:bg-accent" />
+                className="h-7 min-h-7 max-w-[10rem] rounded-md bg-transparent px-1.5 text-xs text-muted-foreground hover:bg-field-hover" />
             )}
             <ApprovalModeSelect value={approvalMode} onChange={chooseApprovalMode}
-              className="w-[4.75rem] px-1 text-xs" />
+              className="h-7 min-h-7 w-[4.75rem] px-1 text-xs" />
             {pending && <span role="status" className="text-[11px] text-muted-foreground">Waiting for the agent…</span>}
             {approvalPending && <span role="status" className="text-[11px] text-muted-foreground">Updating approval…</span>}
             {caps.has("config.thinking") && session.config.thinkingLevels && (
-              <select aria-label="Thinking" value={thinking} onChange={(e) => setThinking(e.target.value)} className="min-h-10 rounded-md bg-transparent px-1.5 text-xs text-muted-foreground hover:bg-accent">
+              <select aria-label="Thinking" value={thinking} onChange={(e) => setThinking(e.target.value)} className="h-7 min-h-7 rounded-md bg-transparent px-1.5 text-xs text-muted-foreground hover:bg-field-hover">
                 {session.config.thinkingLevels.map((t) => <option key={t} value={t}>think: {t}</option>)}
               </select>
             )}
             {ctx !== undefined && <span className="hidden px-1 text-[11px] text-muted-foreground tabular-nums sm:inline" title={`${fmtTokens(usage.contextUsed ?? 0)} of ${fmtTokens(usage.contextSize ?? 0)} tokens`}>ctx {ctx}%</span>}
             <div className="ml-auto flex items-center gap-1">
               {canSteer && (
-                <div role="radiogroup" aria-label="Delivery" className="flex rounded-md bg-muted p-0.5 text-[11px]">
+                <div role="radiogroup" aria-label="Delivery" className="flex rounded-md border border-border bg-field p-0.5 text-[11px]">
                   {(["steer", "queue"] as const).map((k) => (
                     <button key={k} type="button" role="radio" aria-checked={intent === k} onClick={() => setIntent(k)}
-                      className={cn("flex min-h-10 items-center gap-1 rounded px-1.5 py-0.5", intent === k ? "bg-card font-medium shadow-sm" : "text-muted-foreground")}>
+                      className={cn("flex min-h-7 items-center gap-1 rounded px-1.5 py-0.5", intent === k ? "bg-segment-on font-medium text-foreground shadow-[0_0_0_1px_var(--color-input),0_1px_1px_rgba(16,18,24,0.04)] dark:shadow-none" : "text-muted-foreground")}>
                       {k === "steer" ? <Navigation className="size-3" /> : <ListPlus className="size-3" />}{k === "steer" ? "Steer" : "Queue"}
                     </button>
                   ))}
                 </div>
               )}
-              <Button type="submit" variant="default" size="iconSm" disabled={!text.trim()} aria-label={effective === "steer" ? "Steer" : running ? "Queue" : "Send"} className="min-h-10 min-w-10 rounded-lg">
+              <Button type="submit" variant="default" size="iconSm" disabled={!text.trim()} aria-label={effective === "steer" ? "Steer" : running ? "Queue" : "Send"}
+                className={cn("min-h-7 min-w-7 rounded-md", text.trim() ? "bg-primary" : "bg-field-hover disabled:opacity-100")}>
                 <ArrowUp />
               </Button>
             </div>

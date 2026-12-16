@@ -14,7 +14,7 @@ export function ApprovalModeSelect({ value, onChange, disabled, className, compa
       value={value}
       disabled={disabled}
       onChange={(event) => onChange(event.currentTarget.value as ApprovalMode)}
-      className={cn(compact ? "h-7 min-h-7 rounded-md bg-transparent px-1 text-xs text-muted-foreground hover:bg-accent" : "min-h-10 rounded-md bg-transparent px-1.5 text-xs text-muted-foreground hover:bg-accent", className)}
+      className={cn(compact ? "h-7 min-h-7 rounded-md bg-transparent px-1 text-xs text-muted-foreground hover:bg-field-hover" : "h-7 min-h-7 rounded-md bg-transparent px-1.5 text-xs text-muted-foreground hover:bg-field-hover", className)}
     >
       <option value="auto">Auto</option>
       <option value="ask">Ask</option>
