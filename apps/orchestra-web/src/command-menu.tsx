@@ -61,11 +61,11 @@ export function CommandMenu({ open, entries, context, onClose }: {
   if (!open) return null;
   return (
     <div className="fixed inset-0 z-[70] flex items-start justify-center bg-black/40 px-3 pt-[12vh]" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}>
-      <section role="dialog" aria-modal="true" aria-label="Command menu" className="flex max-h-[min(34rem,calc(100dvh-3rem))] w-full max-w-xl flex-col overflow-hidden rounded-xl border border-border bg-background shadow-2xl">
+      <section role="dialog" aria-modal="true" aria-label="Command menu" className="field-focus flex max-h-[min(34rem,calc(100dvh-3rem))] w-full max-w-xl flex-col overflow-hidden rounded-xl border border-border bg-background shadow-2xl">
         <div className="flex h-12 shrink-0 items-center gap-3 border-b border-border px-4">
           <Search aria-hidden="true" className="size-4 text-muted-foreground" />
-          <input ref={inputRef} role="combobox" aria-expanded="true" aria-controls="command-results" aria-autocomplete="list" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search commands… (p projects, t threads, w work, > commands)" className="h-full min-w-0 flex-1 bg-transparent text-sm outline-none placeholder:text-muted-foreground" />
-          <button type="button" aria-label="Close command menu" onClick={onClose} className="rounded p-1 text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"><X className="size-4" /></button>
+          <input ref={inputRef} role="combobox" aria-expanded="true" aria-controls="command-results" aria-autocomplete="list" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search commands… (p projects, t threads, w work, > commands)" className="h-full min-w-0 flex-1 bg-transparent text-sm placeholder:text-muted-foreground" />
+          <button type="button" aria-label="Close command menu" onClick={onClose} className="rounded p-1 text-muted-foreground hover:bg-accent hover:text-foreground"><X className="size-4" /></button>
         </div>
         <div id="command-results" role="listbox" aria-label="Commands" className="scrollbar-thin min-h-0 flex-1 overflow-y-auto p-2">
           {results.length === 0 && <p className="px-3 py-8 text-center text-sm text-muted-foreground">No matching commands.</p>}
@@ -76,7 +76,7 @@ export function CommandMenu({ open, entries, context, onClose }: {
               <h2 className="px-3 py-1.5 text-[11px] font-semibold tracking-wide text-muted-foreground uppercase">{group}</h2>
               {groupEntries.map((entry) => (
                 <button key={entry.id} type="button" role="option" aria-selected={entry.id === activeId} onMouseEnter={() => setActiveId(entry.id)} onClick={() => { entry.run(); onClose(); }}
-                  className={`flex min-h-10 w-full items-center gap-3 rounded-md px-3 text-left text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${entry.id === activeId ? "bg-accent text-foreground" : "hover:bg-accent/70"}`}>
+                  className={`flex min-h-10 w-full items-center gap-3 rounded-md px-3 text-left text-sm ${entry.id === activeId ? "bg-accent text-foreground" : "hover:bg-accent/70"}`}>
                   <span className="min-w-0 flex-1 truncate">{entry.label}</span>
                   {entry.keys.length > 0 && <kbd className="shrink-0 rounded border border-border bg-muted px-1.5 py-0.5 text-[11px] text-muted-foreground">{entry.keys.map(formatShortcut).join(" / ")}</kbd>}
                 </button>
@@ -127,7 +127,7 @@ export function ShortcutSheet({ open, entries, context, onClose }: {
       <section role="dialog" aria-modal="true" aria-labelledby="shortcut-sheet-title" className="flex max-h-full w-full max-w-2xl flex-col overflow-hidden rounded-xl border border-border bg-background shadow-2xl">
         <header className="flex shrink-0 items-center gap-3 border-b border-border px-5 py-4">
           <div className="min-w-0 flex-1"><h2 id="shortcut-sheet-title" className="font-semibold">Keyboard shortcuts</h2><p className="mt-1 text-xs text-muted-foreground">Shortcuts are inactive while you type in a text field.</p></div>
-          <button ref={closeButtonRef} type="button" aria-label="Close keyboard shortcuts" onClick={onClose} className="rounded-md p-2 text-muted-foreground hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"><X className="size-4" /></button>
+          <button ref={closeButtonRef} type="button" aria-label="Close keyboard shortcuts" onClick={onClose} className="rounded-md p-2 text-muted-foreground hover:bg-accent"><X className="size-4" /></button>
         </header>
         <ul className="scrollbar-thin min-h-0 flex-1 divide-y overflow-y-auto px-5">
           {shortcuts.map((entry) => <li key={entry.id} className="flex min-h-11 items-center gap-4 py-2">

@@ -14,6 +14,10 @@
   --border: oklch(0.91 0.004 260);
   --input: oklch(0.88 0.004 260);
   --ring: oklch(0.6 0.12 250);
+  /* The border of a focused text field box: a 3.2:1 change against --input (3.6:1 against --border). */
+  --field-focus: oklch(0.56 0.01 260);
+  /* The ring of the Strong focus rings preference: 6:1 against the background. */
+  --focus-strong: oklch(0.5 0.16 255);
   --primary: oklch(0.25 0.01 260);
   --primary-foreground: oklch(0.98 0 0);
   --accent: oklch(0.955 0.006 260);
@@ -42,6 +46,8 @@
   --border: oklch(0.28 0.006 260);
   --input: oklch(0.33 0.006 260);
   --ring: oklch(0.65 0.12 250);
+  --field-focus: oklch(0.62 0.01 260); /* 3.4:1 against --input */
+  --focus-strong: oklch(0.78 0.13 250); /* 9.6:1 against the background */
   --primary: oklch(0.93 0.004 260);
   --primary-foreground: oklch(0.18 0.005 260);
   --accent: oklch(0.24 0.007 260);
@@ -67,6 +73,8 @@
   --color-border: var(--border);
   --color-input: var(--input);
   --color-ring: var(--ring);
+  --color-field-focus: var(--field-focus);
+  --color-focus-strong: var(--focus-strong);
   --color-primary: var(--primary);
   --color-primary-foreground: var(--primary-foreground);
   --color-accent: var(--accent);
@@ -116,9 +124,38 @@
     -webkit-font-smoothing: antialiased;
     -webkit-tap-highlight-color: transparent;
   }
-  :focus-visible { outline: 2px solid var(--color-ring); outline-offset: 1px; }
   button { cursor: pointer; }
+
+  /*
+   * Focus: one mark per control, never two (docs/architecture.md, "Focus marks"). Buttons, links, tabs, rows and chips
+   * show a ring on keyboard focus only (:focus-visible, never after a click). A text field has no outline of its own:
+   * its box (`field-focus`, below) brightens its border. Components add no focus rings or outline overrides of their own.
+   */
+  :focus-visible { outline: 2px solid var(--color-ring); outline-offset: 1px; }
+  :where(input:not([type="checkbox"], [type="radio"], [type="range"], [type="button"], [type="submit"], [type="reset"], [type="color"], [type="file"]), textarea, [contenteditable="true"], [contenteditable=""]):focus-visible {
+    outline: none;
+  }
+
+  /* The Strong focus rings preference (data-focus-rings="strong" on the root): a clear 2 px ring with an offset. */
+  [data-focus-rings="strong"] :focus-visible { outline: 2px solid var(--color-focus-strong); outline-offset: 2px; }
+  /* A text field in a box: the box carries the ring. */
+  [data-focus-rings="strong"] .field-focus :where(input:not([type="checkbox"], [type="radio"]), textarea, [contenteditable]):focus-visible { outline: none; }
 }
+
+/*
+ * The box of a text field (a composer, a search box, an input with its own border): its border brightens while a text
+ * field in it (or the box itself, for an input) has focus. With Strong focus rings, the box gets the ring.
+ */
+@utility field-focus {
+  &:is(:focus, :has(:is(input:not([type="checkbox"], [type="radio"]), textarea, [contenteditable]):focus)) { border-color: var(--color-field-focus); }
+  [data-focus-rings="strong"] &:is(:focus, :has(:is(input:not([type="checkbox"], [type="radio"]), textarea, [contenteditable]):focus)) {
+    outline: 2px solid var(--color-focus-strong);
+    outline-offset: 2px;
+  }
+}
+
+/* A row in a clipped list (overflow hidden or a scroller): the ring sits inside the row. */
+@utility focus-inset { outline-offset: -2px; }
 
 .pt-safe { padding-top: max(var(--safe-top), 0px); }
 .pb-safe { padding-bottom: max(var(--safe-bottom), 0px); }

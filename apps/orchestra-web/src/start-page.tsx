@@ -67,7 +67,7 @@ export function StartPage({ api, projects, projectsError, personId, routeProject
         <section aria-label="Starters" className="grid grid-cols-1 gap-3 sm:grid-cols-3">
           {starterCards(project ? projectLabel(project) : undefined).map((card) => (
             <button key={card.title} type="button" onClick={() => { setDraft(card.prompt); promptRef.current?.focus(); }}
-              className="flex flex-col gap-1 rounded-lg border border-border bg-card p-4 text-left hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+              className="flex flex-col gap-1 rounded-lg border border-border bg-card p-4 text-left hover:bg-accent">
               <span className="text-sm font-medium">{card.title}</span>
               <span className="text-[13px] text-muted-foreground">{card.text}</span>
             </button>
@@ -96,7 +96,7 @@ function WaitingRow({ row, projectName }: { row: WaitingThread; projectName: str
   return (
     <li>
       <a href={`#/projects/${encodeURIComponent(row.projectId)}/threads/${encodeURIComponent(row.threadId)}`}
-        className="flex min-w-0 items-center gap-3 px-3 py-2 text-sm hover:bg-accent/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+        className="flex min-w-0 items-center gap-3 px-3 py-2 text-sm hover:bg-accent/60">
         <span aria-hidden="true" className="size-2 shrink-0 rounded-full bg-amber-500" />
         <span className="min-w-0 flex-1 truncate">
           <span className="font-medium">{row.title}</span>
@@ -108,7 +108,7 @@ function WaitingRow({ row, projectName }: { row: WaitingThread; projectName: str
   );
 }
 
-const CHIP = "inline-flex h-8 max-w-56 items-center gap-1.5 rounded-md px-2.5 text-[13px] hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50";
+const CHIP = "inline-flex h-8 max-w-56 items-center gap-1.5 rounded-md px-2.5 text-[13px] hover:bg-accent disabled:opacity-50";
 
 function Composer({ api, projects, project, personId, draft, setDraft, promptRef, onPickProject, focusComposerRequest, onComposerFocusHandled }: {
   api: OrchestraApi;
@@ -236,7 +236,7 @@ function Composer({ api, projects, project, personId, draft, setDraft, promptRef
   return (
     <form onSubmit={(event) => void send(event)} className="relative flex flex-col gap-2">
       {error && <ErrorState>{error}</ErrorState>}
-      <div className="flex flex-col rounded-xl border border-input bg-card px-3.5 pt-3.5 pb-2.5 shadow-lg focus-within:ring-2 focus-within:ring-ring">
+      <div className="flex flex-col rounded-xl border border-input bg-card px-3.5 pt-3.5 pb-2.5 shadow-lg field-focus">
         {title && <div className="mb-1 flex min-w-0 items-center gap-2 text-xs text-muted-foreground">
           <span className="min-w-0 truncate">Name: <span className="text-foreground">{title}</span></span>
           <button type="button" className="rounded px-1 hover:bg-accent" aria-label="Remove the name" onClick={() => setTitle("")}>×</button>
@@ -247,7 +247,7 @@ function Composer({ api, projects, project, personId, draft, setDraft, promptRef
           role={slash ? "combobox" : undefined} aria-expanded={slash ? true : undefined} aria-controls={slash ? "start-commands" : undefined}
           aria-activedescendant={slash ? `start-command-${active}` : undefined}
           placeholder="Ask the lead, or describe a task. Type / for commands."
-          className="min-h-16 w-full resize-none bg-transparent text-[15px] outline-none placeholder:text-muted-foreground" />
+          className="min-h-16 w-full resize-none bg-transparent text-[15px] placeholder:text-muted-foreground" />
         <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
           <Menu align="start" trigger={({ toggle, open }) => (
             <button type="button" onClick={toggle} aria-haspopup="menu" aria-expanded={open} disabled={sending}
@@ -269,12 +269,12 @@ function Composer({ api, projects, project, personId, draft, setDraft, promptRef
             <ModelSelect value={leadSettings.model ?? undefined} models={modelChoices} disabled={sending || saveLead.isPending}
               placeholder={models.data?.default ? `Default (${models.data.default})` : "Default model"}
               onChange={(model) => void saveModel(model)}
-              className="max-w-48 cursor-pointer appearance-none truncate bg-transparent pr-4 outline-none" />
+              className="max-w-48 cursor-pointer appearance-none truncate bg-transparent pr-4" />
             <ChevronDown aria-hidden="true" className="pointer-events-none absolute right-2 size-3 text-muted-foreground" />
           </label>}
           <span className="flex-1" />
           <button type="submit" aria-label="Send" disabled={!project || !draft.trim() || sending}
-            className="flex size-8 items-center justify-center rounded-md bg-primary text-primary-foreground hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:bg-muted disabled:text-muted-foreground">
+            className="flex size-8 items-center justify-center rounded-md bg-primary text-primary-foreground hover:opacity-90 disabled:bg-muted disabled:text-muted-foreground">
             <ArrowUp className="size-4" />
           </button>
         </div>

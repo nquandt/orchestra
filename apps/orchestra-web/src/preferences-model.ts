@@ -39,7 +39,13 @@ export const PREFERENCE_TEXT: { [K in Exclude<PreferenceKey, "showCancelled" | "
   threadDetail: { label: "Thread detail level", hint: "How much of a thread shows.", values: { compact: "Compact", detailed: "Detailed", verbose: "Verbose" } },
   density: { label: "Density", hint: "Rows and cards.", values: { comfortable: "Comfortable", compact: "Compact" } },
   startPage: { label: "Start page", hint: "The page that opens first.", values: { "new-thread": "New thread", overview: "Overview" } },
+  focusRings: { label: "Focus rings", hint: "Strong: a clear ring on every focused control, text fields included.", values: { subtle: "Subtle", strong: "Strong" } },
 };
+
+/** The value of the focus-rings attribute on the document root: the person's default (a project value does not apply). */
+export function focusRingsOf(document: Pick<PreferenceDocument, "defaults">): Preferences["focusRings"] {
+  return document.defaults.focusRings === "strong" ? "strong" : "subtle";
+}
 
 /** The Inbox choices (as in the draft): questions, approvals and reviews by default, and failed runs on request. */
 export const INBOX_NOTIFY_CHOICES: { value: string; label: string; kinds: Preferences["inboxNotify"] }[] = [

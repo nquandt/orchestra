@@ -89,10 +89,10 @@ export function Composer({ session, queue: allQueued, promptText, usage, models,
             ))}
           </div>
         )}
-        <form className="rounded-xl border border-input bg-card focus-within:border-ring" onSubmit={(e) => { e.preventDefault(); send(); }}>
+        <form className="rounded-xl border border-input bg-card field-focus" onSubmit={(e) => { e.preventDefault(); send(); }}>
           <textarea ref={ref} value={text} rows={fixedHeight ? 3 : 1} onChange={(e) => setText(e.target.value)} placeholder={placeholder} aria-label="Prompt"
             onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey && !("ontouchstart" in window)) { e.preventDefault(); send(); } }}
-            className={cn("block w-full resize-none bg-transparent", fixedHeight ? "h-[4.25rem] overflow-y-auto" : "max-h-[200px]", "px-3 pt-2.5 pb-1 text-[14px] leading-5 placeholder:text-muted-foreground focus:outline-none")} />
+            className={cn("block w-full resize-none bg-transparent", fixedHeight ? "h-[4.25rem] overflow-y-auto" : "max-h-[200px]", "px-3 pt-2.5 pb-1 text-[14px] leading-5 placeholder:text-muted-foreground")} />
           <div className="flex flex-wrap items-center gap-1 px-1.5 pb-1.5">
             {caps.has("prompt.image") && <Button variant="ghost" size="iconSm" className="min-h-10 min-w-10" aria-label="Add an image" title="Add an image (mock)"><ImagePlus /></Button>}
             {caps.has("session.configure") && choices.length > 0 && (

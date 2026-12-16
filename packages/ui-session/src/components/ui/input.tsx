@@ -2,13 +2,14 @@ import { forwardRef, type InputHTMLAttributes, type SelectHTMLAttributes, type T
 import { ChevronDown } from "lucide-react";
 import { cn } from "../../lib/utils.ts";
 
-const field = "w-full rounded-md border border-input bg-background px-2.5 text-[13px] placeholder:text-muted-foreground focus-visible:outline-2 focus-visible:outline-ring";
+// A text field marks focus by its border (field-focus); a select shows the shared keyboard ring (tokens.css).
+const field = "w-full rounded-md border border-input bg-background px-2.5 text-[13px] placeholder:text-muted-foreground";
 
 export const Input = forwardRef<HTMLInputElement, InputHTMLAttributes<HTMLInputElement>>(function Input({ className, ...p }, ref) {
-  return <input ref={ref} className={cn(field, "h-10", className)} {...p} />;
+  return <input ref={ref} className={cn(field, "field-focus h-10", className)} {...p} />;
 });
 export const Textarea = forwardRef<HTMLTextAreaElement, TextareaHTMLAttributes<HTMLTextAreaElement>>(function Textarea({ className, ...p }, ref) {
-  return <textarea ref={ref} className={cn(field, "py-2 leading-5", className)} {...p} />;
+  return <textarea ref={ref} className={cn(field, "field-focus py-2 leading-5", className)} {...p} />;
 });
 export function Select({ className, children, ...p }: SelectHTMLAttributes<HTMLSelectElement>) {
   return (

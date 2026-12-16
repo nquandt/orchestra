@@ -85,13 +85,13 @@ function LeadComposer({ api, project, currentUserId, focusComposerRequest, onCom
     // One box: the title, the goal and the send button are fields of one composer, with no box inside it.
     <form onSubmit={createThread} className="flex w-full flex-col gap-2">
       {createError && <ErrorState>{createError}</ErrorState>}
-      <div className="flex min-w-0 flex-col rounded-md border border-input bg-background focus-within:ring-2 focus-within:ring-ring">
+      <div className="flex min-w-0 flex-col rounded-md border border-input bg-background field-focus">
         <label className="sr-only" htmlFor="lead-title">Thread title (optional)</label>
         <input id="lead-title" value={title} onChange={(event) => setTitle(event.target.value)} maxLength={200} disabled={!writable || creating}
-          placeholder="Thread title (optional)" className="min-h-10 border-b border-border bg-transparent px-3 text-sm text-foreground outline-none" />
+          placeholder="Thread title (optional)" className="min-h-10 border-b border-border bg-transparent px-3 text-sm text-foreground" />
         <label className="sr-only" htmlFor="lead-prompt">What should the lead work on?</label>
         <textarea ref={promptRef} id="lead-prompt" value={prompt} onChange={(event) => setPrompt(event.target.value)} maxLength={16 * 1024} rows={4}
-          disabled={!writable || creating} placeholder="Give the lead a goal…" className="min-h-24 min-w-0 w-full resize-y bg-transparent px-3 py-2 text-sm outline-none" />
+          disabled={!writable || creating} placeholder="Give the lead a goal…" className="min-h-24 min-w-0 w-full resize-y bg-transparent px-3 py-2 text-sm" />
         <div className="flex items-center justify-end gap-2 px-2 pb-2">
           <Button type="submit" variant="default" disabled={!writable || creating || !prompt.trim()}>{creating ? "Starting…" : "Start thread"}</Button>
         </div>
@@ -215,7 +215,7 @@ export function DelegationSteps({ thread, autoStart, canAct, busy, selectedId, o
           return (
             <li key={child.id} className="flex min-w-0 items-center gap-1">
               <button type="button" onClick={() => onSelect(child.id)} aria-pressed={selectedId === child.id}
-                className={`flex min-h-9 min-w-0 flex-1 items-center gap-2 rounded-md px-2 text-left text-xs hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${selectedId === child.id ? "bg-accent" : ""}`}>
+                className={`flex min-h-9 min-w-0 flex-1 items-center gap-2 rounded-md px-2 text-left text-xs hover:bg-accent ${selectedId === child.id ? "bg-accent" : ""}`}>
                 <StateDot state={state} className="w-32 text-muted-foreground" />
                 <span className="min-w-0 flex-1 truncate font-medium">{child.title}</span>
               </button>
@@ -245,7 +245,7 @@ export function LeadReadOnlyTranscript({ items, speaker = "Lead", level = "detai
           const open = openSteps.has(row.key);
           const count = row.items.length;
           return <li key={row.key} className="min-w-0">
-            <button type="button" aria-expanded={open} className="rounded px-1 text-xs text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            <button type="button" aria-expanded={open} className="rounded px-1 text-xs text-muted-foreground hover:text-foreground"
               onClick={() => setOpenSteps((current) => { const next = new Set(current); if (open) next.delete(row.key); else next.add(row.key); return next; })}>
               {`${count} ${count === 1 ? "step" : "steps"} · ${open ? "hide" : "show"}`}
             </button>
@@ -271,7 +271,7 @@ function DetailSwitch({ value, onChange }: { value: ThreadDetail; onChange: (lev
     <div role="radiogroup" aria-label="Detail" className="hidden items-center rounded-md border border-border p-0.5 sm:flex">
       {THREAD_DETAIL_LEVELS.map((level) => (
         <button key={level.id} type="button" role="radio" aria-checked={value === level.id} onClick={() => onChange(level.id)}
-          className={`min-h-8 rounded px-2 text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${value === level.id ? "bg-accent font-medium text-foreground" : "text-muted-foreground hover:text-foreground"}`}>
+          className={`min-h-8 rounded px-2 text-xs ${value === level.id ? "bg-accent font-medium text-foreground" : "text-muted-foreground hover:text-foreground"}`}>
           {level.label}
         </button>
       ))}
@@ -289,7 +289,7 @@ function TaskCard({ child, onOpen }: { child: LeadDelegation; onOpen: (id: strin
         <span className="shrink-0 text-[11px] font-medium uppercase tracking-wide text-muted-foreground">Task</span>
         <span className="min-w-0 flex-1 truncate text-sm font-medium">{child.title}</span>
       </div>
-      <button type="button" onClick={() => onOpen(child.id)} className="flex min-h-8 items-center gap-2 self-start rounded px-1 -mx-1 text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+      <button type="button" onClick={() => onOpen(child.id)} className="flex min-h-8 items-center gap-2 self-start rounded px-1 -mx-1 text-muted-foreground hover:bg-accent hover:text-foreground">
         <span>Agent run</span><StateDot state={state} />
       </button>
       {pullRequests.length > 0 && <div className="text-muted-foreground"><PullRequestList pullRequests={pullRequests} /></div>}
@@ -335,7 +335,7 @@ function ThreadContextColumn({ api, project, thread, session, selectedId, onSele
           {thread.children.map((child) => (
             <li key={child.id}>
               <button type="button" onClick={() => onSelect(child.id)} aria-pressed={selectedId === child.id}
-                className={`flex min-h-8 w-full min-w-0 items-center gap-2 rounded-md px-1.5 text-left hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${selectedId === child.id ? "bg-accent" : ""}`}>
+                className={`flex min-h-8 w-full min-w-0 items-center gap-2 rounded-md px-1.5 text-left hover:bg-accent ${selectedId === child.id ? "bg-accent" : ""}`}>
                 <span className="min-w-0 flex-1 truncate">{child.title}</span>
                 <StateDot state={delegationStepState(child)} className="text-muted-foreground" />
               </button>
@@ -379,7 +379,7 @@ export function DelegationPeek({ api, child, projectId, canAct, autoStart, busy,
           <h2 className="truncate text-sm font-semibold">{child.title}</h2>
           <StateDot state={state} className="text-[11px] text-muted-foreground" />
         </div>
-        <button type="button" onClick={onClose} aria-label="Close child session" title="Close (Esc)" className="rounded-md p-2 text-muted-foreground hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"><X className="size-4" /></button>
+        <button type="button" onClick={onClose} aria-label="Close child session" title="Close (Esc)" className="rounded-md p-2 text-muted-foreground hover:bg-accent"><X className="size-4" /></button>
       </header>
       <div className="scrollbar-thin flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-3">
         {canAct && <div className="flex flex-wrap items-center gap-2">
@@ -476,7 +476,7 @@ function ChatMenu({ items }: { items: MenuItem[] }) {
       {open && <div role="menu" aria-label="Thread actions" className="absolute right-0 top-full z-30 mt-1 w-56 rounded-lg border border-border bg-card p-1.5 shadow-xl">
         {items.map((item) => (
           <button key={item.label} type="button" role="menuitem" disabled={item.disabled} onClick={() => { setOpen(false); item.onSelect(); }}
-            className={`flex min-h-10 w-full items-center gap-3 rounded-md px-2.5 text-left text-sm hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50 ${item.danger ? "text-danger" : ""}`}>
+            className={`flex min-h-10 w-full items-center gap-3 rounded-md px-2.5 text-left text-sm hover:bg-accent disabled:pointer-events-none disabled:opacity-50 ${item.danger ? "text-danger" : ""}`}>
             <span className="flex-1">{item.label}</span>
             {item.hint && <kbd className="text-[11px] text-muted-foreground">{item.hint}</kbd>}
           </button>
@@ -504,11 +504,11 @@ function ChatTitle({ title, canRename, renaming, onStartRename, onRename, onCanc
         if (event.key === "Enter") { event.preventDefault(); onRename(draft); }
         else if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); onCancel(); }
       }}
-      className="h-7 w-full max-w-xl rounded-md border border-input bg-background px-2 text-sm font-semibold outline-none focus-visible:ring-2 focus-visible:ring-ring" />
+      className="field-focus h-7 w-full max-w-xl rounded-md border border-input bg-background px-2 text-sm font-semibold" />
   );
   if (!canRename) return <span className="truncate">{title}</span>;
   return (
-    <button type="button" onClick={onStartRename} title="Rename thread" className="max-w-full truncate rounded px-1 -mx-1 text-left hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">{title}</button>
+    <button type="button" onClick={onStartRename} title="Rename thread" className="max-w-full truncate rounded px-1 -mx-1 text-left hover:bg-accent">{title}</button>
   );
 }
 

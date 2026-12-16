@@ -15,7 +15,7 @@ export function newItemProjects(projects: readonly Project[]): Project[] {
   return projects.filter((project) => project.state === "active" && allows(project.role, "write") && trackingModeOf(project) !== "threads");
 }
 
-const CHIP = "h-7 rounded-md border border-border bg-muted/50 px-2 text-[13px] text-foreground hover:border-foreground/30 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
+const CHIP = "h-7 rounded-md border border-border bg-muted/50 px-2 text-[13px] text-foreground hover:border-foreground/30";
 
 export function NewWorkItemDialog({ api, projects, projectId, status, onClose }: {
   api: OrchestraApi;
@@ -79,11 +79,11 @@ export function NewWorkItemDialog({ api, projects, projectId, status, onClose }:
   return (
     <div className="fixed inset-0 z-[70] flex items-start justify-center bg-black/40 px-3 pt-[12vh]" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}>
       <section role="dialog" aria-modal="true" aria-label="New work item" onKeyDown={onKeyDown}
-        className="flex max-h-[calc(100dvh-3rem)] w-full max-w-[720px] flex-col overflow-y-auto rounded-xl border border-border bg-background shadow-2xl">
+        className="field-focus flex max-h-[calc(100dvh-3rem)] w-full max-w-[720px] flex-col overflow-y-auto rounded-xl border border-border bg-background shadow-2xl">
         <header className="flex items-center gap-2 px-4 pt-3 pb-1 text-[13px] text-muted-foreground">
           {projects.length > 1
             ? <select aria-label="Project" value={chosenProjectId} onChange={(event) => setChosenProjectId(event.target.value)}
-              className="max-w-56 truncate rounded-md bg-transparent py-0.5 pr-1 text-foreground hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+              className="max-w-56 truncate rounded-md bg-transparent py-0.5 pr-1 text-foreground hover:bg-accent">
               {projects.map((candidate) => <option key={candidate.id} value={candidate.id}>{candidate.kind === "workspace" ? "Workspace" : candidate.name}</option>)}
             </select>
             : <span className="text-foreground">{project ? (project.kind === "workspace" ? "Workspace" : project.name) : "No project"}</span>}
@@ -96,10 +96,10 @@ export function NewWorkItemDialog({ api, projects, projectId, status, onClose }:
             <div className="flex flex-col gap-1.5 px-4 pt-1 pb-3">
               <input ref={titleRef} aria-label="Title" placeholder="Title" maxLength={200} value={title} onChange={(event) => setTitle(event.target.value)}
                 onKeyDown={(event) => { if (event.key === "Enter" && !event.metaKey && !event.ctrlKey) { event.preventDefault(); void submit(false); } }}
-                className="bg-transparent text-xl font-semibold outline-none placeholder:text-muted-foreground" />
+                className="bg-transparent text-xl font-semibold placeholder:text-muted-foreground" />
               <textarea aria-label="Brief" rows={5} maxLength={16 * 1024} placeholder="Brief: what to change, and how to check it. List lines are the acceptance items."
                 value={brief} onChange={(event) => setBrief(event.target.value)}
-                className="resize-none bg-transparent text-sm outline-none placeholder:text-muted-foreground" />
+                className="resize-none bg-transparent text-sm placeholder:text-muted-foreground" />
             </div>
             <div className="flex flex-wrap gap-1.5 px-4 pb-3">
               {statusOptions.length > 0 && <select aria-label="Status" className={CHIP} value={itemStatus} onChange={(event) => setItemStatus(event.target.value as "proposed" | "ready")}>
@@ -115,7 +115,7 @@ export function NewWorkItemDialog({ api, projects, projectId, status, onClose }:
         <footer className="flex flex-wrap items-center gap-2.5 border-t border-border px-4 py-2.5">
           <span className="flex-1" />
           <button type="button" role="switch" aria-checked={createMore} onClick={() => setCreateMore((value) => !value)}
-            className="flex items-center gap-2 rounded-md text-[13px] text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+            className="flex items-center gap-2 rounded-md text-[13px] text-muted-foreground hover:text-foreground">
             <span aria-hidden="true" className={`relative inline-block h-4 w-7 rounded-full transition-colors ${createMore ? "bg-info" : "bg-muted-foreground/40"}`}>
               <span className={`absolute top-0.5 size-3 rounded-full bg-background transition-all ${createMore ? "left-3.5" : "left-0.5"}`} />
             </span>

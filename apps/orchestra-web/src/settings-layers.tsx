@@ -60,7 +60,7 @@ export function TrackingModeSection({ api, project }: { api: OrchestraApi; proje
           const selected = mode === current;
           return <button key={mode} type="button" role="radio" aria-checked={selected} disabled={!editable || setMode.isPending}
             onClick={() => { if (!selected) setMode.mutate(mode); }}
-            className={`flex flex-col gap-1 rounded-md border p-3 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-default ${selected ? "border-foreground bg-accent/50" : "border-border hover:bg-accent/40"} ${!editable && !selected ? "opacity-60" : ""}`}>
+            className={`flex flex-col gap-1 rounded-md border p-3 text-left disabled:cursor-default ${selected ? "border-foreground bg-accent/50" : "border-border hover:bg-accent/40"} ${!editable && !selected ? "opacity-60" : ""}`}>
             <span className="text-sm font-medium">{TRACKING_MODE_TEXT[mode].title}</span>
             <span className="text-xs text-muted-foreground">{TRACKING_MODE_TEXT[mode].text}</span>
           </button>;
@@ -192,6 +192,32 @@ export function PreferencesTable({ api, project, projects, onProjectChange }: {
         </table>
       </div>}
       <p className="text-xs text-muted-foreground">Work view, group by and density apply on the Work page. The thread detail level, the start page and the Inbox choices are saved for those pages.</p>
+    </section>
+  );
+}
+
+/**
+ * "Accessibility" in My preferences: focus rings, Subtle (built-in) or Strong. The person's default only: it applies on
+ * every page, so it has no project value.
+ */
+export function AccessibilityPreferences({ api }: { api: OrchestraApi }) {
+  const personal = usePreferences(api);
+  const text = PREFERENCE_TEXT.focusRings;
+  const chosen = personal.document.defaults.focusRings;
+  return (
+    <section className="flex flex-col gap-2" aria-labelledby="accessibility-title">
+      <h3 id="accessibility-title" className="type-section-title">Accessibility</h3>
+      <label className="flex flex-wrap items-center gap-x-6 gap-y-2 text-[13px]">
+        <span className="flex flex-col">
+          <span>{text.label}</span>
+          <span className="text-xs text-muted-foreground">{text.hint}</span>
+        </span>
+        <Select aria-label={text.label} className="h-8 w-48" value={chosen ?? ""} disabled={personal.loading}
+          onChange={(event) => void personal.save({ focusRings: event.target.value === "" ? null : event.target.value as Preferences["focusRings"] }, null).catch(() => undefined)}>
+          <option value="">{text.values[PREFERENCE_DEFAULTS.focusRings]} (built-in)</option>
+          {Object.entries(text.values).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+        </Select>
+      </label>
     </section>
   );
 }

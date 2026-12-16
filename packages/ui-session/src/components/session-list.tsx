@@ -103,7 +103,7 @@ export function SessionListPane({ activeId, search, wide, onSearch, projectGroup
           <Search className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground" />
           <input value={q} onChange={(e) => onSearch({ q: e.target.value })} placeholder="Search sessions and transcripts"
             aria-label="Search sessions and transcripts"
-            className="h-10 w-full rounded-lg border border-transparent bg-muted pr-8 pl-8 text-[13px] placeholder:text-muted-foreground focus-visible:outline-2 focus-visible:outline-ring" />
+            className="field-focus h-10 w-full rounded-lg border border-transparent bg-muted pr-8 pl-8 text-[13px] placeholder:text-muted-foreground" />
           {q && <button aria-label="Clear search" onClick={() => onSearch({ q: undefined })} className="absolute top-1/2 right-2 -translate-y-1/2 text-muted-foreground"><X className="size-3.5" /></button>}
         </div>
         {!hideFilters && <div className="flex gap-2">

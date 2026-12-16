@@ -83,7 +83,7 @@ export function ProjectsPage({ api, focusNewProjectRequest = null, onNewProjectF
           {/* Plain rows with a hairline between them, no box around each. */}
           <ul className="divide-y divide-border border-y border-border">
             {projects?.map((project) => <li key={project.id}>
-              <a href={`#/projects/${encodeURIComponent(project.id)}`} className="flex min-h-11 items-center gap-3 px-3 py-2 hover:bg-accent/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+              <a href={`#/projects/${encodeURIComponent(project.id)}`} className="flex min-h-11 items-center gap-3 px-3 py-2 hover:bg-accent/60">
                 <span className="min-w-0 flex-1 truncate font-medium">{project.name}</span>
                 <Badge tone={project.role === "owner" ? "info" : "outline"}>{project.role}</Badge>
                 <span className="w-24 text-right text-xs text-muted-foreground">{relTime(Date.parse(project.updatedAt))}</span>

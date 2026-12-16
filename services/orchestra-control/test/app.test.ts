@@ -140,6 +140,16 @@ describe("orchestra-control HTTP", () => {
     expect((await call("GET", "/v1/me/preferences", "bob")).body).toEqual({ defaults: {}, projects: {} });
   });
 
+  test("the focusRings preference: the contract lists it, so the server keeps it; a value outside the list is refused", async () => {
+    const { call } = await app();
+    expect((await call("PUT", "/v1/me/preferences", "alice", { values: { focusRings: "loud" } })).status).toBe(400);
+    expect(await call("PUT", "/v1/me/preferences", "alice", { values: { focusRings: "strong" } })).toMatchObject({
+      status: 200, body: { defaults: { focusRings: "strong" } },
+    });
+    expect((await call("GET", "/v1/me/preferences", "alice")).body.defaults).toEqual({ focusRings: "strong" });
+    expect((await call("PUT", "/v1/me/preferences", "alice", { values: { focusRings: null } })).body.defaults).toEqual({});
+  });
+
   test("the project flow and the owner-scoped rights over HTTP", async () => {
     const { call } = await app();
     const created = await call("POST", "/v1/projects", "alice", { name: "Shop", clientProjectId: "c1" });

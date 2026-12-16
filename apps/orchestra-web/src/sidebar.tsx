@@ -101,21 +101,21 @@ export function Sidebar({
     <div className="flex h-full min-h-0 w-full min-w-0 flex-col bg-background">
       <header className={`flex h-12 shrink-0 items-center border-b border-border ${collapsed ? "justify-center" : "gap-2 px-3"}`}>
         {/* The rail has no room for the logo and the expand button side by side: it shows only the expand button. */}
-        {!collapsed && <a href="#/" aria-label="Orchestra start page" onClick={onCloseMobile} className="flex min-w-0 items-center gap-2 rounded-md p-1 text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+        {!collapsed && <a href="#/" aria-label="Orchestra start page" onClick={onCloseMobile} className="flex min-w-0 items-center gap-2 rounded-md p-1 text-foreground">
           <OrchestraMark className="size-6 shrink-0" />
           <span className="truncate text-sm font-semibold">Orchestra</span>
         </a>}
         <button type="button" title={collapsed ? "Expand sidebar ([)" : "Collapse sidebar ([)"} aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"} onClick={onToggleCollapsed}
-          className={`hidden items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring md:inline-flex ${collapsed ? "size-10" : "ml-auto size-8"}`}>
+          className={`hidden items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground md:inline-flex ${collapsed ? "size-10" : "ml-auto size-8"}`}>
           {collapsed ? <PanelLeftOpen className="size-4" /> : <PanelLeftClose className="size-4" />}
         </button>
-        <button ref={closeButtonRef} type="button" aria-label="Close sidebar" onClick={onCloseMobile} className="ml-auto rounded-md p-1.5 text-muted-foreground hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring md:hidden"><X className="size-4" /></button>
+        <button ref={closeButtonRef} type="button" aria-label="Close sidebar" onClick={onCloseMobile} className="ml-auto rounded-md p-1.5 text-muted-foreground hover:bg-accent md:hidden"><X className="size-4" /></button>
       </header>
 
       <nav aria-label="Main" className={`scrollbar-thin min-h-0 flex-1 overflow-y-auto p-2 ${collapsed ? "space-y-2" : "space-y-4"}`}>
         <div className="space-y-1">
           <button type="button" disabled={!canCreateThread} onClick={() => { onNewThread(); onCloseMobile(); }} title="New thread (N)"
-            className={`group/new flex items-center rounded-md text-left text-sm font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50 ${collapsed ? RAIL_ROW : "min-h-10 w-full gap-3 bg-primary px-3 text-primary-foreground hover:opacity-90"}`}>
+            className={`group/new flex items-center rounded-md text-left text-sm font-medium disabled:opacity-50 ${collapsed ? RAIL_ROW : "min-h-10 w-full gap-3 bg-primary px-3 text-primary-foreground hover:opacity-90"}`}>
             {/* On the rail the mark is a 32 px square like every other rail row; the 40 px row is the hit area. */}
             {collapsed
               ? <span aria-hidden="true" className={RAIL_MARK + " bg-primary text-primary-foreground group-hover/new:opacity-90"}><Plus className="size-4" /></span>
@@ -149,13 +149,13 @@ export function Sidebar({
                   <a ref={index === 0 ? firstProjectRef : undefined} href={routeHash({ page: "project", id: project.id })} onClick={onCloseMobile} title={label}
                     aria-current={inProject && collapsed ? "page" : undefined}
                     onPointerEnter={() => onPrefetchProject(project.id)} onFocus={() => onPrefetchProject(project.id)}
-                    className={`flex items-center rounded-md text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${inProject ? "font-medium" : ""} ${inProject && collapsed ? "bg-accent" : ""} ${collapsed ? `${RAIL_ROW} hover:bg-accent` : "min-h-9 min-w-0 flex-1 gap-2 px-2 pr-9"}`}>
+                    className={`flex items-center rounded-md text-sm ${inProject ? "font-medium" : ""} ${inProject && collapsed ? "bg-accent" : ""} ${collapsed ? `${RAIL_ROW} hover:bg-accent` : "min-h-9 min-w-0 flex-1 gap-2 px-2 pr-9"}`}>
                     <span className={`flex shrink-0 items-center justify-center font-semibold ${collapsed ? `${RAIL_MARK} text-xs` : "size-5 rounded text-[10px]"} ${inProject && collapsed ? "bg-background text-foreground" : "bg-muted text-muted-foreground"}`}>{label.trim().slice(0, 1).toUpperCase() || "P"}</span>
                     <span className={collapsed ? "sr-only" : "min-w-0 flex-1 truncate"}>{label}</span>
                     {!collapsed && <span className="shrink-0 text-[10px] text-muted-foreground">{runningSessionCounts.get(project.id) ?? 0} running</span>}
                   </a>
                   {!collapsed && <button type="button" aria-expanded={open} aria-controls={pagesId} aria-label={open ? `Close ${label}` : `Open ${label}`} onClick={() => toggleProject(project.id)}
-                    className="absolute right-1 rounded p-1.5 text-muted-foreground hover:bg-background hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+                    className="absolute right-1 rounded p-1.5 text-muted-foreground hover:bg-background hover:text-foreground">
                     {open ? <ChevronDown className="size-3.5" /> : <ChevronRight className="size-3.5" />}
                   </button>}
                 </div>
@@ -165,7 +165,7 @@ export function Sidebar({
                     return <li key={tab.id}>
                       <a href={routeHash({ page: "project", id: project.id, tab: tab.id })} onClick={onCloseMobile} aria-current={current ? "page" : undefined}
                         onPointerEnter={tab.id === "work" ? () => onPrefetchProject(project.id) : undefined}
-                        className={`flex min-h-8 items-center rounded-md px-2 text-sm hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${current ? "bg-accent font-medium" : "text-muted-foreground"}`}>
+                        className={`flex min-h-8 items-center rounded-md px-2 text-sm hover:bg-accent ${current ? "bg-accent font-medium" : "text-muted-foreground"}`}>
                         {tab.label}
                       </a>
                     </li>;
@@ -198,7 +198,7 @@ function NavRow({ href, label, icon, current, collapsed, onNavigate, title, dot 
 }) {
   return (
     <a href={href} aria-current={current ? "page" : undefined} onClick={onNavigate} title={title ?? label}
-      className={`relative flex items-center rounded-md text-sm hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${current ? "bg-accent font-medium" : ""} ${collapsed ? RAIL_ROW : "min-h-10 gap-3 px-3"}`}>
+      className={`relative flex items-center rounded-md text-sm hover:bg-accent ${current ? "bg-accent font-medium" : ""} ${collapsed ? RAIL_ROW : "min-h-10 gap-3 px-3"}`}>
       {collapsed
         ? <span aria-hidden="true" className={RAIL_MARK + " relative"}>{icon}{dot && <span className={RAIL_DOT + " bg-warn"} />}</span>
         : <span aria-hidden="true" className="shrink-0">{icon}</span>}
@@ -248,27 +248,27 @@ function AccountMenu({ accountName, collapsed, onSettings, onShortcuts, onSignOu
   return (
     <div ref={wrapper} className="relative shrink-0 border-t border-border p-2">
       {open && <div role="menu" aria-label="Account menu" className="absolute bottom-full left-2 z-50 mb-2 w-60 rounded-lg border border-border bg-card p-1.5 shadow-xl">
-        <button type="button" role="menuitem" onClick={() => { setOpen(false); onSettings(); }} className="flex min-h-10 w-full items-center gap-3 rounded-md px-2.5 text-left text-sm hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+        <button type="button" role="menuitem" onClick={() => { setOpen(false); onSettings(); }} className="flex min-h-10 w-full items-center gap-3 rounded-md px-2.5 text-left text-sm hover:bg-accent">
           <Settings className="size-4 text-muted-foreground" />Settings
         </button>
-        <button type="button" role="menuitem" onClick={() => { setOpen(false); onShortcuts(); }} className="flex min-h-10 w-full items-center gap-3 rounded-md px-2.5 text-left text-sm hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+        <button type="button" role="menuitem" onClick={() => { setOpen(false); onShortcuts(); }} className="flex min-h-10 w-full items-center gap-3 rounded-md px-2.5 text-left text-sm hover:bg-accent">
           <Command className="size-4 text-muted-foreground" />Keyboard shortcuts<kbd className="ml-auto text-xs text-muted-foreground">?</kbd>
         </button>
-        <button type="button" role="menuitem" aria-haspopup="true" aria-expanded={showThemes} onClick={() => setShowThemes((value) => !value)} className="flex min-h-10 w-full items-center gap-3 rounded-md px-2.5 text-left text-sm hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+        <button type="button" role="menuitem" aria-haspopup="true" aria-expanded={showThemes} onClick={() => setShowThemes((value) => !value)} className="flex min-h-10 w-full items-center gap-3 rounded-md px-2.5 text-left text-sm hover:bg-accent">
           <Sun className="size-4 text-muted-foreground" />Theme<span className="ml-auto text-xs text-muted-foreground">{THEMES.find((theme) => theme.value === choice)?.label}<ChevronDown className="ml-1 inline size-3" /></span>
         </button>
         {showThemes && <div role="radiogroup" aria-label="Theme" className="mb-1 ml-7 border-l border-border pl-2">
-          {THEMES.map(({ value, label, Icon }) => <button key={value} type="button" role="radio" aria-checked={choice === value} onClick={() => setTheme(value)} className="flex min-h-9 w-full items-center gap-2 rounded-md px-2 text-left text-xs hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+          {THEMES.map(({ value, label, Icon }) => <button key={value} type="button" role="radio" aria-checked={choice === value} onClick={() => setTheme(value)} className="flex min-h-9 w-full items-center gap-2 rounded-md px-2 text-left text-xs hover:bg-accent">
             <Icon className="size-3.5 text-muted-foreground" />{label}{choice === value && <span className="ml-auto text-muted-foreground">Current</span>}
           </button>)}
         </div>}
         <div className="my-1 border-t border-border" />
-        <button type="button" role="menuitem" onClick={() => { setOpen(false); onSignOut(); }} className="flex min-h-10 w-full items-center gap-3 rounded-md px-2.5 text-left text-sm hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+        <button type="button" role="menuitem" onClick={() => { setOpen(false); onSignOut(); }} className="flex min-h-10 w-full items-center gap-3 rounded-md px-2.5 text-left text-sm hover:bg-accent">
           <LogOut className="size-4 text-muted-foreground" />Sign out
         </button>
       </div>}
       <button type="button" aria-haspopup="menu" aria-expanded={open} aria-label={`Account menu for ${accountName}`} title={accountName} onClick={() => { setOpen((value) => !value); setShowThemes(false); }}
-        className={`flex items-center rounded-md hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${collapsed ? RAIL_ROW : "min-h-10 w-full gap-3 px-2"}`}>
+        className={`flex items-center rounded-md hover:bg-accent ${collapsed ? RAIL_ROW : "min-h-10 w-full gap-3 px-2"}`}>
         <span aria-hidden="true" className="flex size-7 shrink-0 items-center justify-center rounded-full bg-accent text-[11px] font-semibold">{initials}</span>
         {!collapsed && <><span className="min-w-0 flex-1 truncate text-left text-sm font-medium">{accountName}</span><ChevronDown className="size-4 text-muted-foreground" /></>}
       </button>
