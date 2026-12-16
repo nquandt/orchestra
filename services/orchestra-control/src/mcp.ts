@@ -20,6 +20,8 @@ import {
   agentToolsFor,
   type AgentToolDefinition,
   type AgentToolError,
+  type WorkItem,
+  type WorkState,
 } from "@orchestra/orchestra-contract";
 import type { z } from "zod";
 import { AgentMemoryStore } from "./agent-memory.ts";
@@ -100,6 +102,51 @@ async function requireSessionLink(tx: Tx, caller: Caller, projectId: string, ite
   if (!linked) throw new OrchestraError("forbidden", "this session is not linked to the work item");
 }
 
+/** One row of work_list: the board card of an item, without its brief. Work items have no type, labels or person assignee. */
+export interface WorkListRow {
+  id: string;
+  title: string;
+  state: WorkState;
+  priority: number;
+  /** The session that holds the claim of the item, or null. */
+  assignee: string | null;
+  updatedAt: string;
+  pullRequests: number;
+}
+
+const workListCursor = (item: { updatedAt: string; id: string }) => `${item.updatedAt}|${item.id}`;
+
+/**
+ * A page of work_list from the items of the project list (WorkStore.list, as GET /v1/projects/{id}/work): newest change
+ * first, then by id. The cursor is the place of the last row, so a page stays in order when items change.
+ */
+export function workListPage(
+  items: readonly WorkItem[],
+  args: { state?: WorkState | WorkState[]; query?: string; limit: number; cursor?: string },
+): { items: WorkListRow[]; next: string | null } {
+  const at = args.cursor?.indexOf("|") ?? -1;
+  if (args.cursor !== undefined && (at <= 0 || at === args.cursor.length - 1)) {
+    throw new OrchestraError("invalid_input", "the cursor is not a work_list cursor");
+  }
+  const after = args.cursor === undefined ? null : { updatedAt: args.cursor.slice(0, at), id: args.cursor.slice(at + 1) };
+  const states = args.state === undefined ? null : new Set(Array.isArray(args.state) ? args.state : [args.state]);
+  const query = args.query?.toLowerCase();
+  const sorted = items
+    .filter((item) => (!states || states.has(item.state)) && (!query || item.title.toLowerCase().includes(query)))
+    .sort((a, b) => (a.updatedAt === b.updatedAt ? (a.id < b.id ? 1 : a.id > b.id ? -1 : 0) : a.updatedAt < b.updatedAt ? 1 : -1));
+  const rest = after
+    ? sorted.filter((item) => item.updatedAt < after.updatedAt || (item.updatedAt === after.updatedAt && item.id < after.id))
+    : sorted;
+  const page = rest.slice(0, args.limit);
+  return {
+    items: page.map((item) => ({
+      id: item.id, title: item.title, state: item.state, priority: item.priority, assignee: item.claimHolder,
+      updatedAt: item.updatedAt, pullRequests: item.submission?.pullRequests.length ?? 0,
+    })),
+    next: rest.length > page.length ? workListCursor(page.at(-1)!) : null,
+  };
+}
+
 export function createRelayHandler(options: RelayOptions): (request: Request) => Promise<Response> {
   const { auth, db, work, lead } = options;
   const now = options.now ?? (() => new Date());
@@ -172,6 +219,11 @@ export function createRelayHandler(options: RelayOptions): (request: Request) =>
         return addWorkComment(db, caller, projectId, sessionId, args.clientId, { itemId: args.itemId, text: args.text });
       case "work_get":
         return work.get(caller, projectId, args.itemId);
+      case "work_list": {
+        // The project of the capability only; the store checks that the person may read it (a viewer may).
+        const one = typeof args.state === "string" ? args.state as WorkState : undefined;
+        return workListPage(await work.list(caller, projectId, one), args as never);
+      }
       case "memory_add":
         return memory.add(caller, projectId, sessionId, args.clientId, args.text);
       case "memory_list":

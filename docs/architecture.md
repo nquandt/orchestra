@@ -261,6 +261,7 @@ An agent in a sandbox that Orchestra started calls Orchestra tools over MCP. The
 | `work_update` (title/description, or `in_work` / `in_review`) | all | yes |
 | `work_comment` | all | yes |
 | `work_get` | all | no |
+| `work_list` (`state` one or a list, `query` in the title, `limit` 1 to 200, default 50, `cursor`; the session's own project, newest change first, no brief) | lead | no |
 | `memory_add` | all | yes |
 | `memory_list` (`limit` 1 to 50, default 20; `before`) | all | no |
 | `lead_delegate`, `lead_steer`, `thread_rename` | lead | yes |
