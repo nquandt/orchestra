@@ -63,6 +63,28 @@ describe("agent tools over the Sand relay", () => {
     }
   });
 
+  test("the lead of a quick thread has no work item and creates one when asked", async () => {
+    const e = await environment();
+    try {
+      const { thread, session } = await e.createThread("mcp-quick-0001", "quick");
+      expect(thread.workItemId).toBeNull();
+      expect(session.labels["orchestra.work"]).toBeUndefined();
+      expect(await e.work.list(e.owner, e.project.id)).toEqual([]);
+      const capability = await e.db.get<{ item_id: string | null }>("SELECT item_id FROM agent_capabilities WHERE kind = 'lead' AND ref_id = ?", thread.id);
+      expect(capability).toEqual({ item_id: null });
+      ok(await e.tool(session, "memory_list", {}));
+      expect(await e.db.all("SELECT item_id FROM agent_work_links WHERE session_id = ?", session.sessionId)).toEqual([]);
+
+      const created = ok(await e.tool(session, "work_create", { clientId: "quick-create-0001", title: "Asked for" }));
+      expect(created).toMatchObject({ title: "Asked for", state: "proposed" });
+      expect(ok(await e.tool(session, "work_get", { itemId: created.id })).id).toBe(created.id);
+      ok(await e.tool(session, "work_comment", { clientId: "quick-comment-0001", itemId: created.id, text: "Made on request." }));
+      expect((await e.work.list(e.owner, e.project.id)).map((item) => item.id)).toEqual([created.id]);
+    } finally {
+      await e.close();
+    }
+  });
+
   test("each lead tool, with lead limits", async () => {
     const e = await environment();
     try {

@@ -14,6 +14,7 @@ function thread(id: string, lastActivityAt: string, patch: Partial<LeadThread> =
     title: id,
     sessionId: null,
     sandboxName: null,
+    kind: "work",
     workItemId: "work-1",
     state: "open",
     visibility: "private",

@@ -203,6 +203,34 @@ const STATEMENTS = [
     updated_at TEXT NOT NULL, PRIMARY KEY (tenant_id, user_id, project_id, key))`,
 ];
 
+/** The columns of lead_threads before thread kinds, in their order (the copy of LEAD_THREAD_KINDS). */
+const THREAD_COLUMNS = "id, lead_id, project_id, client_thread_id, title, session_id, sandbox_name, work_item_id, state, model, "
+  + "initial_prompt, first_prompt_id, next_attempt_at, created_at, last_activity_at, visibility";
+
+/**
+ * Thread kinds: the column `lead_threads.kind` (`quick`, `work`; `run` is kept for the threads of automations, not built
+ * yet) and a nullable `work_item_id` (a quick thread has no work item). SQLite cannot drop a NOT NULL constraint, so the
+ * table is made again, once, in the transaction of the migration: the rows are copied with their rowid, and each
+ * existing thread is a `work` thread (it has its work item). It runs when lead_threads has no column `kind` (also on a
+ * new store, after the statements above). No row and no work item is deleted. An older image keeps working on the new
+ * table: its inserts get the default `work`, with their work item.
+ */
+const LEAD_THREAD_KINDS = [
+  `CREATE TABLE lead_threads_kinds (
+    id TEXT PRIMARY KEY, lead_id TEXT NOT NULL, project_id TEXT NOT NULL, client_thread_id TEXT NOT NULL,
+    title TEXT NOT NULL, session_id TEXT, sandbox_name TEXT, work_item_id TEXT, state TEXT NOT NULL,
+    model TEXT, initial_prompt TEXT NOT NULL, first_prompt_id TEXT, next_attempt_at TEXT,
+    created_at TEXT NOT NULL, last_activity_at TEXT NOT NULL,
+    visibility TEXT NOT NULL DEFAULT 'private' CHECK (visibility IN ('private', 'project')),
+    kind TEXT NOT NULL DEFAULT 'work' CHECK (kind IN ('quick', 'work', 'run')),
+    CHECK (kind <> 'work' OR work_item_id IS NOT NULL),
+    UNIQUE (lead_id, client_thread_id))`,
+  `INSERT INTO lead_threads_kinds (rowid, ${THREAD_COLUMNS}, kind) SELECT rowid, ${THREAD_COLUMNS}, 'work' FROM lead_threads ORDER BY rowid`,
+  `DROP TABLE lead_threads`,
+  `ALTER TABLE lead_threads_kinds RENAME TO lead_threads`,
+  `CREATE INDEX IF NOT EXISTS lead_threads_owner ON lead_threads (lead_id, created_at, id)`,
+];
+
 /** SQLite has no ADD COLUMN IF NOT EXISTS: a repeated ALTER TABLE fails, and only that duplicate-column error is ignored. */
 function isDuplicateColumn(error: unknown, column: string): boolean {
   if (typeof error !== "object" || error === null) return false;
@@ -238,14 +266,27 @@ export async function migrate(db: Db): Promise<void> {
        UNION ALL SELECT 'projects' AS table_name, name FROM pragma_table_info('projects')
        UNION ALL SELECT 'lead_threads' AS table_name, name FROM pragma_table_info('lead_threads')`,
     )).map((row) => `${row.table_name}.${row.name}`));
-    await tx.batch(STATEMENTS.filter((statement) => {
+    const statements = STATEMENTS.filter((statement) => {
       const column = addedColumn(statement);
       return column === null || !present.has(`${column.table}.${column.column}`);
-    }).map((sql) => ({ sql })));
+    });
+    if (!present.has("lead_threads.kind")) statements.push(...LEAD_THREAD_KINDS);
+    await tx.batch(statements.map((sql) => ({ sql })));
   });
 }
 
+/** A plain SQLite database (bun:sqlite): `exec`, a read, and a transaction. */
+export interface SqliteMigrationDb {
+  exec(statement: string): unknown;
+  query(sql: string): { all(): unknown[] };
+  transaction(run: () => void): () => void;
+}
+
 /** The same statements on a plain SQLite database: the handoff runs it when this copy becomes the writer (main.ts). */
-export function migrateSqlite(db: { exec(statement: string): unknown }): void {
+export function migrateSqlite(db: SqliteMigrationDb): void {
   for (const statement of STATEMENTS) applySqlite(db, statement);
+  const columns = db.query("SELECT name FROM pragma_table_info('lead_threads')").all() as { name: string }[];
+  if (!columns.some((column) => column.name === "kind")) {
+    db.transaction(() => { for (const statement of LEAD_THREAD_KINDS) db.exec(statement); })();
+  }
 }

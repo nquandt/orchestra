@@ -157,17 +157,21 @@ export async function environment(options: { relay?: boolean } = {}) {
   const tool = (session: { sessionId: string; labels: Record<string, string> }, name: string, args: unknown, headers = {}) =>
     mcp(session, { jsonrpc: "2.0", id: nextId++, method: "tools/call", params: { name, arguments: args } }, headers);
 
-  const createThread = async (clientThreadId: string) => {
-    const reply = await call("POST", `/v1/projects/${project.id}/lead/threads`, "alice", {
-      clientThreadId, title: "Plan", prompt: "Plan the next safe change.",
-    });
-    if (reply.status !== 201) throw new Error(`thread create failed: ${JSON.stringify(reply.body)}`);
-    return { thread: reply.body as { id: string; sessionId: string; workItemId: string }, session: sand.sessionWith("orchestra.thread", reply.body.id) };
-  };
   const readyItem = async (clientItemId: string) => {
     const item = await work.create(owner, project.id, { title: `Item ${clientItemId}`, description: "", priority: 0, clientItemId, dependencies: [] });
     return work.promote(owner, item.id, item.version, "person_promoted");
   };
+  /** A work thread about a new ready item (its lead session claims the item), or a quick thread with no work item. */
+  async function createThread(clientThreadId: string, kind?: "work"): Promise<{ thread: { id: string; sessionId: string; workItemId: string }; session: ReturnType<typeof sand.sessionWith> }>;
+  async function createThread(clientThreadId: string, kind: "quick"): Promise<{ thread: { id: string; sessionId: string; workItemId: null }; session: ReturnType<typeof sand.sessionWith> }>;
+  async function createThread(clientThreadId: string, kind: "work" | "quick" = "work") {
+    const workItemId = kind === "work" ? (await readyItem(`thread-item:${clientThreadId}`)).id : undefined;
+    const reply = await call("POST", `/v1/projects/${project.id}/lead/threads`, "alice", {
+      clientThreadId, title: "Plan", prompt: "Plan the next safe change.", ...(workItemId ? { workItemId } : {}),
+    });
+    if (reply.status !== 201) throw new Error(`thread create failed: ${JSON.stringify(reply.body)}`);
+    return { thread: reply.body, session: sand.sessionWith("orchestra.thread", reply.body.id) };
+  }
 
   return {
     db, store, work, owner, project, sand, lead, dispatch, call, mcp, tool, sign, token, allowed, now,

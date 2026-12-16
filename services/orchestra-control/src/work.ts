@@ -882,7 +882,7 @@ export class WorkStore {
         kind: "timed_out", projectId: row.project_id, itemId: row.item_id, title: row.title, reason: row.reason, since: row.since,
         submission: row.reason === "review" ? submissions.get(row.item_id) ?? null : null,
       });
-      return cards.sort((a, b) => a.since.localeCompare(b.since) || a.projectId.localeCompare(b.projectId) || a.itemId.localeCompare(b.itemId));
+      return cards.sort((a, b) => a.since.localeCompare(b.since) || a.projectId.localeCompare(b.projectId) || (a.itemId ?? "").localeCompare(b.itemId ?? ""));
     });
   }
 

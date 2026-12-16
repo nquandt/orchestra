@@ -1,4 +1,5 @@
 // An existing SQLite store migrates additively: projects.kind defaults old rows to `project` and keeps the existing data.
+// lead_threads is made again once (thread kinds: a nullable work_item_id); its rows stay, each one a `work` thread.
 // The fixture is a store that the code of main made before the PostgreSQL store was removed.
 
 import { Database } from "bun:sqlite";
@@ -9,7 +10,7 @@ import { join } from "node:path";
 import { openDb, openReplicatedDb } from "../src/main.ts";
 import type { Lock, Replica } from "@orchestra/handoff/handoff.ts";
 import { openTestDb } from "./test-db.ts";
-import { migrate } from "../src/schema.ts";
+import { migrate, migrateSqlite } from "../src/schema.ts";
 import { OrchestraStore } from "../src/store.ts";
 import { pullRequestsOf } from "../src/sand-pull-requests.ts";
 
@@ -59,12 +60,33 @@ function withoutProjectKind(row: unknown): unknown {
 }
 
 const trackingMode = (row: unknown): unknown => row && typeof row === "object" && "tracking_mode" in row ? row.tracking_mode : null;
+/** A thread row without the columns that later versions added: visibility and kind. */
 function withoutThreadVisibility(row: unknown): unknown {
-  if (!row || typeof row !== "object" || Array.isArray(row) || !("visibility" in row)) return row;
+  if (!row || typeof row !== "object" || Array.isArray(row)) return row;
   const copy: Record<string, unknown> = { ...row };
   delete copy.visibility;
+  delete copy.kind;
   return copy;
 }
+
+function threadKind(row: unknown): unknown {
+  return row && typeof row === "object" && "kind" in row ? row.kind : undefined;
+}
+
+/** The legacy lead_threads table (before visibility and kinds) with one thread and its work item. */
+const LEGACY_THREADS = [
+  `CREATE TABLE lead_threads (
+    id TEXT PRIMARY KEY, lead_id TEXT NOT NULL, project_id TEXT NOT NULL, client_thread_id TEXT NOT NULL,
+    title TEXT NOT NULL, session_id TEXT, sandbox_name TEXT, work_item_id TEXT NOT NULL, state TEXT NOT NULL,
+    model TEXT, initial_prompt TEXT NOT NULL, first_prompt_id TEXT, next_attempt_at TEXT,
+    created_at TEXT NOT NULL, last_activity_at TEXT NOT NULL, UNIQUE (lead_id, client_thread_id))`,
+  `INSERT INTO lead_threads (id, lead_id, project_id, client_thread_id, title, work_item_id, state, initial_prompt, created_at, last_activity_at)
+    VALUES ('legacy-thread', 'legacy-lead', 'legacy', 'legacy-client', 'Legacy chat', 'legacy-work', 'open', 'Initial request', '2026-01-01', '2026-01-01')`,
+];
+const QUICK_THREAD = `INSERT INTO lead_threads (id, lead_id, project_id, client_thread_id, title, work_item_id, kind, state, initial_prompt, created_at, last_activity_at)
+  VALUES ('quick-thread', 'legacy-lead', 'legacy', 'quick-client', 'Quick', NULL, 'quick', 'open', 'Hi', '2026-01-02', '2026-01-02')`;
+const WORK_WITHOUT_ITEM = `INSERT INTO lead_threads (id, lead_id, project_id, client_thread_id, title, work_item_id, kind, state, initial_prompt, created_at, last_activity_at)
+  VALUES ('broken-thread', 'legacy-lead', 'legacy', 'broken-client', 'Broken', NULL, 'work', 'open', 'Hi', '2026-01-02', '2026-01-02')`;
 
 function threadVisibility(row: unknown): unknown {
   if (!row || typeof row !== "object" || Array.isArray(row) || !("visibility" in row)) return undefined;
@@ -122,6 +144,9 @@ test("an existing SQLite store adds workspace and chat visibility without changi
     expect(after.rows.projects?.map((row) => row && typeof row === "object" && "kind" in row ? row.kind : null)).toEqual(["project"]);
     expect(after.rows.lead_threads?.map(withoutThreadVisibility)).toEqual(before.rows.lead_threads);
     expect(after.rows.lead_threads?.map(threadVisibility)).toEqual(["private"]);
+    expect(after.rows.lead_threads?.map(threadKind)).toEqual(["work"]);
+    expect(after.objects.find(({ type, name }) => type === "table" && name === "lead_threads")?.sql).toContain("work_item_id TEXT, state");
+    expect(after.objects.find(({ type, name }) => type === "index" && name === "lead_threads_owner")).toBeDefined();
     expect(after.rows.work_submission_pull_requests).toEqual([]);
     expect(Object.fromEntries(Object.entries(after.rows).filter(([name]) => name !== "projects" && name !== "lead_threads" && !isRecordedWork({ name })))).toEqual(
       Object.fromEntries(Object.entries(before.rows).filter(([name]) => name !== "projects" && name !== "lead_threads")),
@@ -145,13 +170,7 @@ test("the selected store upgrades legacy projects and threads, and can migrate a
         created_at TEXT NOT NULL, updated_at TEXT NOT NULL, archived_at TEXT, archive_reason TEXT)` },
       { sql: `INSERT INTO projects (id, tenant_id, name, owner_user_id, client_project_id, state, version, created_at, updated_at)
         VALUES ('legacy', 'test-tenant', 'Legacy', 'owner', 'legacy-client', 'active', 1, '2026-01-01', '2026-01-01')` },
-      { sql: `CREATE TABLE lead_threads (
-        id TEXT PRIMARY KEY, lead_id TEXT NOT NULL, project_id TEXT NOT NULL, client_thread_id TEXT NOT NULL,
-        title TEXT NOT NULL, session_id TEXT, sandbox_name TEXT, work_item_id TEXT NOT NULL, state TEXT NOT NULL,
-        model TEXT, initial_prompt TEXT NOT NULL, first_prompt_id TEXT, next_attempt_at TEXT,
-        created_at TEXT NOT NULL, last_activity_at TEXT NOT NULL, UNIQUE (lead_id, client_thread_id))` },
-      { sql: `INSERT INTO lead_threads (id, lead_id, project_id, client_thread_id, title, work_item_id, state, initial_prompt, created_at, last_activity_at)
-        VALUES ('legacy-thread', 'legacy-lead', 'legacy', 'legacy-client', 'Legacy chat', 'legacy-work', 'open', 'Initial request', '2026-01-01', '2026-01-01')` },
+      ...LEGACY_THREADS.map((sql) => ({ sql })),
     ]);
     await migrate(db);
     await migrate(db);
@@ -160,8 +179,37 @@ test("the selected store upgrades legacy projects and threads, and can migrate a
     expect(await db.all<{ name: string }>("SELECT name FROM pragma_table_info('projects')")).toContainEqual({ name: "kind" });
     expect(await db.get<{ visibility: string }>("SELECT visibility FROM lead_threads WHERE id = 'legacy-thread'")).toEqual({ visibility: "private" });
     expect(await db.all<{ name: string }>("SELECT name FROM pragma_table_info('lead_threads')")).toContainEqual({ name: "visibility" });
+    // Thread kinds: the old thread is a work thread with its item; a quick thread has none; a work thread needs one.
+    expect(await db.get("SELECT kind, work_item_id FROM lead_threads WHERE id = 'legacy-thread'")).toEqual({ kind: "work", work_item_id: "legacy-work" });
+    expect(await db.get("SELECT \"notnull\" AS required FROM pragma_table_info('lead_threads') WHERE name = 'work_item_id'")).toEqual({ required: 0 });
+    await db.run(QUICK_THREAD);
+    expect(await db.get("SELECT kind, work_item_id FROM lead_threads WHERE id = 'quick-thread'")).toEqual({ kind: "quick", work_item_id: null });
+    await expect(db.run(WORK_WITHOUT_ITEM)).rejects.toThrow();
+    await migrate(db);
+    expect(await db.all("SELECT id, kind FROM lead_threads ORDER BY id")).toEqual([{ id: "legacy-thread", kind: "work" }, { id: "quick-thread", kind: "quick" }]);
+    expect(await db.all("SELECT name FROM sqlite_master WHERE name LIKE 'lead_threads%' ORDER BY name"))
+      .toEqual([{ name: "lead_threads" }, { name: "lead_threads_owner" }]);
   } finally {
     await db.close();
+  }
+});
+
+test("the writer's migration (plain SQLite) makes thread kinds once and keeps the legacy thread", () => {
+  const db = new Database(":memory:", { strict: true });
+  try {
+    for (const sql of LEGACY_THREADS) db.run(sql);
+    migrateSqlite(db);
+    migrateSqlite(db);
+    expect(all(db, "SELECT id, kind, work_item_id, visibility FROM lead_threads")).toEqual([
+      { id: "legacy-thread", kind: "work", work_item_id: "legacy-work", visibility: "private" },
+    ]);
+    db.run(QUICK_THREAD);
+    expect(() => db.run(WORK_WITHOUT_ITEM)).toThrow();
+    migrateSqlite(db);
+    expect(all(db, "SELECT id, kind FROM lead_threads ORDER BY id")).toEqual([{ id: "legacy-thread", kind: "work" }, { id: "quick-thread", kind: "quick" }]);
+    expect(all(db, "PRAGMA integrity_check")).toEqual([{ integrity_check: "ok" }]);
+  } finally {
+    db.close();
   }
 });
 
@@ -243,6 +291,7 @@ test("the first handover migrates workspace kind and adds handoff_position", asy
     expect(now.rows.projects?.map(withoutProjectKind)).toEqual(before.rows.projects);
     expect(now.rows.projects?.map((row) => row && typeof row === "object" && "kind" in row ? row.kind : null)).toEqual(["project"]);
     expect(now.rows.lead_threads?.map(withoutThreadVisibility)).toEqual(before.rows.lead_threads);
+    expect(now.rows.lead_threads?.every((row) => threadKind(row) === "work")).toBe(true);
     expect(now.rows.handoff_position).toEqual([{ id: 1, epoch: 7 }]);
     expect(now.rows.work_submission_pull_requests).toEqual([]);
     expect(Object.fromEntries(Object.entries(now.rows).filter(([name]) => name !== "projects" && name !== "lead_threads" && name !== "handoff_position" && !isRecordedWork({ name })))).toEqual(

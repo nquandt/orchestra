@@ -190,6 +190,8 @@ describe("project leads", () => {
     try {
       await e.store.setMember(e.owner, e.project.id, "bob", "member");
       const thread = await e.createThread("asks-thread-0001");
+      // A quick thread: its card has no work item.
+      expect(thread.workItemId).toBeNull();
       const labels = { "orchestra.project": e.project.id, "orchestra.thread": thread.id };
       const at = (cursor: number) => new Date(START + cursor * 1000).toISOString();
       e.sand.feedEvents.push(
@@ -245,6 +247,78 @@ describe("project leads", () => {
       view = LeadThread.parse((await e.call("GET", `/v1/lead/threads/${thread.id}`, "alice")).body);
       expect(view.openRequests).toEqual([]);
       expect((await e.call("GET", "/v1/needs-you", "alice")).body).toEqual({ items: [] });
+    } finally {
+      await e.close();
+    }
+  });
+
+  test("a quick thread makes no work item; its lead starts with no item, label or claim", async () => {
+    const e = await environment();
+    try {
+      const thread = await e.createThread("quick-thread-0001", "alice", "Quick question");
+      expect(thread).toMatchObject({ kind: "quick", workItemId: null, state: "open" });
+      expect(await e.work.list(e.owner, e.project.id)).toEqual([]);
+      const create = e.sand.createCalls.find((call) => call.labels["orchestra.thread"] === thread.id)!;
+      expect(create.itemId).toBeNull();
+      expect(create.labels).toEqual({ "orchestra.project": e.project.id, "orchestra.thread": thread.id, "orchestra.lead": thread.leadId });
+      expect(create.prompt).toContain("This is a quick thread: it has no work item.");
+      expect(create.policy).toEqual({ git: "none", repositories: [] });
+      expect(await e.db.get("SELECT item_id FROM agent_capabilities WHERE kind = 'lead' AND ref_id = ?", thread.id)).toEqual({ item_id: null });
+      expect(await e.db.get("SELECT kind, work_item_id FROM lead_threads WHERE id = ?", thread.id)).toEqual({ kind: "quick", work_item_id: null });
+      const audit = await e.db.get<{ details: string }>("SELECT details FROM audit WHERE action = 'lead.thread.created' AND target = ?", thread.id);
+      expect(JSON.parse(audit!.details)).toEqual({ kind: "quick" });
+
+      // A retry returns the same thread and makes no second session; other content is a conflict.
+      const again = await e.createThread("quick-thread-0001", "alice", "Quick question");
+      expect(again.id).toBe(thread.id);
+      expect(e.sand.createCalls.filter((call) => call.labels["orchestra.thread"] === thread.id)).toHaveLength(1);
+      expect((await e.call("POST", `/v1/projects/${e.project.id}/lead/threads`, "alice", {
+        clientThreadId: "quick-thread-0001", title: "Quick question", prompt: "Something else.",
+      })).status).toBe(409);
+
+      // The list and the detail carry the kind. A delegation still makes the child's own work item.
+      expect(threadItems(await e.call("GET", `/v1/projects/${e.project.id}/lead/threads`, "alice")).map((item) => [item.id, item.kind, item.workItemId]))
+        .toEqual([[thread.id, "quick", null]]);
+      const child = (await e.delegate(thread, "quick-child-0001", "Child of a quick thread")).view!;
+      expect((await e.work.list(e.owner, e.project.id)).map((item) => item.id)).toEqual([child.workItemId]);
+    } finally {
+      await e.close();
+    }
+  });
+
+  test("a work thread binds a proposed or ready item; its lead session claims the item", async () => {
+    const e = await environment();
+    try {
+      const proposed = await e.work.create(e.owner, e.project.id, {
+        title: "Talk about this", description: "The brief.", priority: 0, clientItemId: "work-thread-item", dependencies: [],
+      });
+      const body = { clientThreadId: "work-thread-0001", title: "Talk about this", workItemId: proposed.id, prompt: "Help me plan this item." };
+      const response = await e.call("POST", `/v1/projects/${e.project.id}/lead/threads`, "alice", body);
+      expect(response.status).toBe(201);
+      const thread = LeadThread.parse(response.body);
+      expect(thread).toMatchObject({ kind: "work", workItemId: proposed.id, state: "open" });
+      const create = e.sand.createCalls.find((call) => call.labels["orchestra.thread"] === thread.id)!;
+      expect(create.itemId).toBe(proposed.id);
+      expect(create.labels).toEqual({
+        "orchestra.project": e.project.id, "orchestra.work": proposed.id, "orchestra.thread": thread.id, "orchestra.lead": thread.leadId,
+      });
+      expect(create.prompt).toContain(`This is a work thread about the work item ${proposed.id}`);
+      const item = await e.work.get(e.owner, e.project.id, proposed.id);
+      expect(item).toMatchObject({ state: "in_work", claimHolder: thread.sessionId });
+      expect(item.transitions.find((transition) => transition.to === "ready")).toMatchObject({ from: "proposed", cause: "lead_promoted" });
+      expect(await e.db.get("SELECT item_id FROM agent_capabilities WHERE kind = 'lead' AND ref_id = ?", thread.id)).toEqual({ item_id: proposed.id });
+      // No other work item was made.
+      expect((await e.work.list(e.owner, e.project.id)).map((row) => row.id)).toEqual([proposed.id]);
+
+      // A retry returns the thread, though its item is claimed now.
+      const retry = await e.call("POST", `/v1/projects/${e.project.id}/lead/threads`, "alice", body);
+      expect(retry.status).toBe(201);
+      expect(LeadThread.parse(retry.body).id).toBe(thread.id);
+      // An item in work (here: claimed by that lead) cannot start another work thread.
+      const busy = await e.call("POST", `/v1/projects/${e.project.id}/lead/threads`, "alice", { ...body, clientThreadId: "work-thread-0002" });
+      expect(busy.status).toBe(409);
+      expect((await e.call("POST", `/v1/projects/${e.project.id}/lead/threads`, "alice", { ...body, clientThreadId: "work-thread-0003", workItemId: "wi_missing" })).status).toBe(404);
+      expect(threadItems(await e.call("GET", `/v1/projects/${e.project.id}/lead/threads`, "alice")).map((row) => row.kind)).toEqual(["work"]);
     } finally {
       await e.close();
     }
@@ -452,11 +526,10 @@ describe("project leads", () => {
       });
       expect(childCreate.prompt).toContain(`push only to branches that start with "orchestra/${detail.workItemId}/"`);
       expect(childCreate.prompt).toContain("You can open only a draft pull request (`draft: true`); you cannot merge it.");
-      // Orchestra promotes the item of the thread and of the child for the lead: the cause stays lead_promoted.
-      for (const itemId of [thread.workItemId, detail.workItemId]) {
-        const item = await e.work.get(e.owner, e.project.id, itemId);
-        expect(item.transitions.find((transition) => transition.to === "ready")).toMatchObject({ from: "proposed", cause: "lead_promoted" });
-      }
+      // Orchestra promotes the item of the child for the lead: the cause stays lead_promoted. The quick thread has none.
+      expect(thread).toMatchObject({ kind: "quick", workItemId: null });
+      const item = await e.work.get(e.owner, e.project.id, detail.workItemId);
+      expect(item.transitions.find((transition) => transition.to === "ready")).toMatchObject({ from: "proposed", cause: "lead_promoted" });
     } finally {
       await e.close();
     }

@@ -33,6 +33,7 @@ const thread: LeadThread = {
   ownerName: "Alex Example",
   sessionId: "lead-session-1",
   sandboxName: null,
+  kind: "work",
   workItemId: "work-1",
   state: "open",
   visibility: "project",

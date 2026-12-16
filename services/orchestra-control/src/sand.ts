@@ -120,7 +120,8 @@ export interface CreateSandSessionInput {
   personId: string;
   clientRequestId: string;
   projectId: string;
-  itemId: string;
+  /** The work item of the session; null for the lead of a quick thread. */
+  itemId: string | null;
   dispatchId: string;
   labels: Record<string, string>;
   title: string;

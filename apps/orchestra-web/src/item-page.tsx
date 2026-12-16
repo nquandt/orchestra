@@ -23,7 +23,9 @@ import { SubmissionLinks } from "./submission.tsx";
 import { isOldSession, recordNote } from "./work-board-model.ts";
 
 import { DelayedPending, loaded, Problem } from "./pending.tsx";
-import { settleWork } from "./queries.ts";
+import { settleWork, useCreateThread } from "./queries.ts";
+import { routeHash } from "./route.ts";
+import { canStartWorkThread, workThreadInput } from "./thread-kind.ts";
 import { itemDispatchQuery, liveChatApi, membersQuery, projectQuery, sandSignInQuery, sessionSnapshotQuery, useDispatchAction, useLiveSnapshot, useUpdateWorkItem, useWorkAction, workCommentsQuery, workItemQuery, workSessionsQuery, type DispatchAction, type WorkAction } from "./queries.ts";
 
 export function ItemPage({ api, projectId, itemId, mode = "page", editRequest = null, onClosePeek, onOpenFull, onChanged, onQueueCancel }: {
@@ -48,6 +50,7 @@ export function ItemPage({ api, projectId, itemId, mode = "page", editRequest = 
   const workAction = useWorkAction(api, projectId);
   const dispatchAction = useDispatchAction(api, projectId);
   const updateWorkItem = useUpdateWorkItem(api, projectId);
+  const createThread = useCreateThread(api);
   const [problem, setProblem] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [editing, setEditing] = useState(false);
@@ -70,6 +73,11 @@ export function ItemPage({ api, projectId, itemId, mode = "page", editRequest = 
   };
   const act = (action: WorkAction) => () => void run(() => workAction.mutateAsync({ action, item: item.value! }));
   const session = (action: DispatchAction) => () => void run(() => dispatchAction.mutateAsync({ action, itemId }));
+  // "Start a thread about this": a work thread bound to this item (its lead session claims the item), then its page.
+  const startThread = () => void run(async () => {
+    const thread = await createThread.mutateAsync({ projectId, input: workThreadInput(item.value!, crypto.randomUUID()) });
+    location.hash = routeHash({ page: "thread", projectId, threadId: thread.id });
+  });
 
   const boardHref = `#/projects/${encodeURIComponent(projectId)}/work`;
   const backToBoard = <a href={boardHref} aria-label="Back to work board" className="flex size-10 items-center justify-center rounded-md hover:bg-accent"><ArrowLeft className="size-5" /></a>;
@@ -99,6 +107,8 @@ export function ItemPage({ api, projectId, itemId, mode = "page", editRequest = 
   const recorder = work.submission?.kind === "external" ? personLabel(work.submission.ref, memberList) : undefined;
   const note = work.submission?.kind === "external" ? recordNote(comments.value, work.submission.ref) : null;
   const open = work.state !== "done" && work.state !== "cancelled";
+  const threadButton = writable && canStartWorkThread(work) && !live &&
+    <Button variant="outline" size="sm" disabled={busy} title="A work thread with the project lead, bound to this item" onClick={startThread}>Start a thread about this</Button>;
   const editor = <WorkItemEditor work={work} busy={busy} onCancel={() => setEditing(false)}
     onSave={(input) => void run(async () => { await updateWorkItem.mutateAsync({ item: work, input }); setEditing(false); })} />;
   const stateBadge = <Badge tone={work.state === "done" ? "ok" : work.state === "cancelled" ? "neutral" : "outline"}>{WORK_STATE_LABELS[work.state]}</Badge>;
@@ -143,6 +153,7 @@ export function ItemPage({ api, projectId, itemId, mode = "page", editRequest = 
           {writable && !editing && open && <div className="flex flex-wrap gap-2">
             {work.state === "proposed" && <Button size="sm" variant="outline" disabled={busy} onClick={act("promote")}>Promote</Button>}
             {work.state === "ready" && !dispatch.value && dispatchKnown && api.dispatchEnabled && <Button size="sm" disabled={busy} onClick={session("start")}>Start session</Button>}
+            {threadButton}
             {work.state === "in_review" && <>
               <Button size="sm" variant="outline" disabled={busy} onClick={act("complete")}>Done</Button>
               <Button size="sm" variant="ghost" disabled={busy} onClick={act("return")}>Return</Button>
@@ -189,6 +200,7 @@ export function ItemPage({ api, projectId, itemId, mode = "page", editRequest = 
             </>}
             {linkedSessions.value && linkedSessions.value.length > 0 && (work.state === "ready" || work.state === "in_work") && work.claimHolder === null &&
               <Button size="sm" variant="outline" disabled={busy} onClick={act("review")}>Move to In review</Button>}
+            {threadButton}
             {open && <Button variant="outline" size="sm" disabled={busy} onClick={() => setEditing(true)}>Edit</Button>}
             {open && <Button variant="ghost" size="sm" disabled={busy} onClick={act("cancel")}>Cancel work item</Button>}
           </div>}
