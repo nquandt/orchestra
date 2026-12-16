@@ -5,7 +5,7 @@ import { Badge } from "@orchestra/ui-session/components/ui/badge.tsx";
 import { EmptyState } from "@orchestra/ui-session/components/app-state.tsx";
 import { Button } from "@orchestra/ui-session/components/ui/button.tsx";
 import { Input } from "@orchestra/ui-session/components/ui/input.tsx";
-import { PageColumn, PageHeader, WIDTH_CLASS } from "./layout.tsx";
+import { PageColumn, PageHeader, StableLabel, WIDTH_CLASS } from "./layout.tsx";
 import { relTime } from "@orchestra/ui-session/lib/utils.ts";
 import { describe, type OrchestraApi } from "./api.ts";
 import { go, type Route } from "./route.ts";
@@ -20,7 +20,7 @@ import { ProjectThreadList, type ThreadListContext } from "./thread-list.tsx";
 import { projectQuery, projectsQuery, useCreateProject } from "./queries.ts";
 import { usePreferences } from "./use-preferences.ts";
 import { trackingModeOf, workLayout } from "./work-view-model.ts";
-import { projectTabWidth } from "./layout-model.ts";
+import { projectChromeWidth, projectTabWidth } from "./layout-model.ts";
 
 // The large parts load as their own chunks, on the first open (or a hover of their link).
 const WorkBoard = lazy(() => import("./work-board.tsx").then((module) => ({ default: module.WorkBoard })));
@@ -142,18 +142,22 @@ export function ProjectPage({ api, route, id, tab = DEFAULT_PROJECT_TAB, item = 
     settings: <Suspense fallback={<DelayedPending label="Loading settings…" />}><ProjectSettings api={api} project={p} /></Suspense>,
   };
 
-  // The width of the tab (docs/architecture.md, "Layout"); the header and the tabs line up with it.
-  const width = projectTabWidth(activeTab.id, workLayout(trackingModeOf(p), preferences));
+  // The width of the tab's content, and the one width of the header and the tabs on every tab of the project
+  // (docs/architecture.md, "Layout"): switching tabs never moves the title or the tab row.
+  const tabs = projectTabsFor(p);
+  const work = workLayout(trackingModeOf(p), preferences);
+  const width = projectTabWidth(activeTab.id, work);
+  const chrome = projectChromeWidth(tabs.map((candidate) => candidate.id), work);
 
   return (
     <div className={activeTab.id === "threads" ? "flex h-full min-h-0 flex-col" : "flex flex-col"}>
-      <PageHeader width={width} title={p.name} sub={`${p.state} · you: ${p.role}`} back={back} />
+      <PageHeader width={chrome} title={p.name} sub={`${p.state} · you: ${p.role}`} back={back} />
       <nav aria-label={`${p.name} project sections`} className="shrink-0 border-b border-border px-4 sm:px-6">
-        <div role="tablist" className={`mx-auto flex w-full min-w-0 gap-1 overflow-x-auto overflow-y-hidden ${WIDTH_CLASS[width]}`}>
-          {projectTabsFor(p).map((projectTab) => (
+        <div role="tablist" className={`mx-auto flex w-full min-w-0 gap-1 overflow-x-auto overflow-y-hidden ${WIDTH_CLASS[chrome]}`}>
+          {tabs.map((projectTab) => (
             <a key={projectTab.id} href={`#/projects/${encodeURIComponent(id)}/${projectTab.id}`} role="tab" aria-selected={projectTab.id === activeTab.id}
               className={`flex min-h-11 shrink-0 items-center border-b-2 px-3 text-sm first:-ml-3 ${projectTab.id === activeTab.id ? "border-foreground font-medium" : "border-transparent text-muted-foreground hover:text-foreground"}`}>
-              {projectTab.label}
+              <StableLabel text={projectTab.label} />
             </a>
           ))}
         </div>

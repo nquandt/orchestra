@@ -99,7 +99,7 @@ export function SidePanel({ snapshot, selected, onSelect, onClose, modal }: { sn
         </div>
         <Button variant="ghost" size="iconSm" onClick={onClose} aria-label="Close the panel"><X /></Button>
       </div>
-      <div className="scrollbar-thin min-h-0 flex-1 overflow-y-auto p-2" role="tabpanel">
+      <div className="scrollbar-thin gutter-stable min-h-0 flex-1 overflow-y-auto p-2" role="tabpanel">
         {pane && <pane.Component snapshot={snapshot} />}
       </div>
     </div>

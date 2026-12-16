@@ -164,7 +164,7 @@ export function InboxPage({ api, projects, projectsError, personId }: { api: Orc
           })}
         </div>
       </header>
-      <div className="scrollbar-thin min-h-0 flex-1 overflow-y-auto p-1">
+      <div className="scrollbar-thin gutter-stable min-h-0 flex-1 overflow-y-auto p-1">
         <Problem message={projectsError} />
         <Problem message={error} />
         {loading && <DelayedPending label="Loading the Inbox…" className="m-2" />}
@@ -280,7 +280,7 @@ function InboxPreview({ api, entry, where, threadTitle, onBack, onDone, onSnooze
         </Menu>
         <Button size="sm" variant="outline" onClick={onDone}>Done <kbd className="ml-1.5 text-muted-foreground">E</kbd></Button>
       </header>
-      <div className="scrollbar-thin min-h-0 flex-1 overflow-y-auto">
+      <div className="scrollbar-thin gutter-stable min-h-0 flex-1 overflow-y-auto">
         {/* A left-aligned reading column. */}
         <div className="flex max-w-reading flex-col gap-4 px-6 py-6">
           <p className="text-sm">{entry.line}</p>

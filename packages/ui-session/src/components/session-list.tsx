@@ -128,7 +128,7 @@ export function SessionListPane({ activeId, search, wide, onSearch, projectGroup
         </div>}
       </div>
 
-      <div className="scrollbar-thin min-h-0 flex-1 space-y-2.5 overflow-y-auto bg-muted/40 p-3">
+      <div className="scrollbar-thin gutter-stable min-h-0 flex-1 space-y-2.5 overflow-y-auto bg-muted/40 p-3">
         {!list && error && <div role="alert" className="p-4 text-xs text-danger">The list did not load: {error}</div>}
         {!list && !error && <div className="p-4 text-xs text-muted-foreground">Loading…</div>}
         {(list || projectGroups) && cards.map((g) => {

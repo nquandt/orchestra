@@ -24,12 +24,29 @@ export function pageLayout(page: LayoutPage): PageLayout {
 /** The list pane of a tool page, in px, next to the sidebar; the preview pane takes the rest. */
 export const TOOL_LIST_WIDTH = 400;
 
+export type ProjectTab = "overview" | "threads" | "work" | "settings";
+export type WorkLayoutKind = "threads" | "simple" | "list" | "board";
+
 /** Overview and the Work board are wide; Threads and the Work list (or simple issues) are lists; Settings is reading. */
-export function projectTabWidth(tab: "overview" | "threads" | "work" | "settings", work: "threads" | "simple" | "list" | "board"): PageWidth {
+export function projectTabWidth(tab: ProjectTab, work: WorkLayoutKind): PageWidth {
   if (tab === "overview") return "wide";
   if (tab === "work") return work === "board" ? "wide" : "list";
   if (tab === "settings") return "reading";
   return "list";
+}
+
+/**
+ * The width of a project's chrome (its header and its tab row): the widest width of its tabs, the same on every tab,
+ * so the title and the tabs do not move when the person switches tabs. The content of a tab keeps its own width,
+ * centred on the same axis.
+ */
+export function projectChromeWidth(tabs: readonly ProjectTab[], work: WorkLayoutKind): PageWidth {
+  let widest: PageWidth = "reading";
+  for (const tab of tabs) {
+    const width = projectTabWidth(tab, work);
+    if (PAGE_WIDTHS[width] > PAGE_WIDTHS[widest]) widest = width;
+  }
+  return widest;
 }
 
 /** From this viewport width a side panel is a column of its own; below it the panel may cover the content. */

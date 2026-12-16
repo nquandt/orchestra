@@ -36,6 +36,7 @@ import { personLabel } from "./project-tabs.tsx";
 import { keys } from "./query-keys.ts";
 import { meQuery, membersQuery } from "./queries.ts";
 import { go } from "./route.ts";
+import { StableLabel } from "./layout.tsx";
 
 const BUILTIN = "builtin";
 
@@ -117,7 +118,7 @@ export function ProjectOverview({ api, project }: { api: OrchestraApi; project: 
           {tabs.map((tab) => (
             <button key={tab.id} role="tab" aria-selected={tab.id === activeId} onClick={() => { setSelected(tab.id); setEditing(false); }}
               className={cn("rounded-md px-2.5 py-1 text-[13px]", tab.id === activeId ? "bg-accent font-medium" : "text-muted-foreground hover:bg-accent")}>
-              {tab.label}{tab.hint && <span className="ml-1.5 text-xs text-muted-foreground">{tab.hint}</span>}
+              <StableLabel text={tab.label} />{tab.hint && <span className="ml-1.5 text-xs text-muted-foreground">{tab.hint}</span>}
             </button>
           ))}
         </div>

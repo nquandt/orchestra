@@ -25,6 +25,14 @@ export function PageColumn({ width, className, children }: { width: PageWidth; c
   );
 }
 
+/**
+ * The label of a tab or a segmented switch whose weight goes up when it is selected: it keeps the width of its bold
+ * form at all times, so selecting it does not move the labels after it (the label-stable utility of tokens.css).
+ */
+export function StableLabel({ text }: { text: string }) {
+  return <span className="label-stable" data-text={text}>{text}</span>;
+}
+
 /** The page header: its title and actions line up with the page column of the same width. */
 export function PageHeader({ width, ...props }: {
   width: PageWidth;
@@ -111,7 +119,7 @@ export function SidePanel({ label, personId, fill = false, children }: {
         title="Drag to resize (arrow keys too)"
         onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={onPointerUp} onPointerCancel={onPointerUp} onKeyDown={onKeyDown}
         className="absolute inset-y-0 -left-1 z-10 w-2 cursor-col-resize touch-none hover:bg-ring/30 focus-visible:bg-ring/40 focus-visible:outline-none" />}
-      <div className={fill ? "flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden" : "scrollbar-thin flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain"}>{children}</div>
+      <div className={fill ? "flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden" : "scrollbar-thin gutter-stable flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain"}>{children}</div>
     </aside>
   );
   return slot ? createPortal(panel, slot) : panel;
