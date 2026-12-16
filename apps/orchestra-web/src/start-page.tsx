@@ -11,7 +11,7 @@ import { relTime } from "@orchestra/ui-session/lib/utils.ts";
 import { describe, type OrchestraApi } from "./api.ts";
 import { chatRowKey } from "./chat-view-model.ts";
 import { DelayedPending, Problem } from "./pending.tsx";
-import { PageColumn } from "./layout.tsx";
+import { PageColumn, PageHeader } from "./layout.tsx";
 import { pageWidth } from "./layout-model.ts";
 import { leadSettingsQuery, modelsQuery, needsYouQuery, reposQuery, useCreateThread, useSaveLeadSettings } from "./queries.ts";
 import { requestKindText } from "./requests.tsx";
@@ -54,40 +54,43 @@ export function StartPage({ api, projects, projectsError, personId, routeProject
   const promptRef = useRef<HTMLTextAreaElement>(null);
 
   return (
-    <PageColumn width={pageWidth("home")} className="flex flex-col gap-8 pt-[12vh] pb-12">
-      <h1 className="text-center text-2xl font-medium tracking-tight sm:text-[28px]">What should we build next?</h1>
-      <Problem message={projectsError} />
-      {!projects && !projectsError && <DelayedPending label="Loading projects…" />}
-      {projects && writable.length === 0 && <p className="text-center text-sm text-muted-foreground">You need write access to an active project to start a thread.</p>}
-      {projects && writable.length > 0 && <Composer api={api} projects={writable} project={project} personId={personId}
-        draft={draft} setDraft={setDraft} promptRef={promptRef} onPickProject={setPickedProjectId}
-        focusComposerRequest={focusComposerRequest} onComposerFocusHandled={onComposerFocusHandled} />}
+    <div className="flex h-full min-h-0 flex-col">
+      <PageHeader width="wide" title={<span className="text-[13px] leading-5 font-medium tracking-normal">New thread</span>} />
+      <PageColumn width={pageWidth("home")} className="flex flex-col gap-8 pt-[12vh] pb-12">
+        <h1 className="text-center text-2xl font-medium tracking-tight sm:text-[28px]">What should we build next?</h1>
+        <Problem message={projectsError} />
+        {!projects && !projectsError && <DelayedPending label="Loading projects…" />}
+        {projects && writable.length === 0 && <p className="text-center text-sm text-muted-foreground">You need write access to an active project to start a thread.</p>}
+        {projects && writable.length > 0 && <Composer api={api} projects={writable} project={project} personId={personId}
+          draft={draft} setDraft={setDraft} promptRef={promptRef} onPickProject={setPickedProjectId}
+          focusComposerRequest={focusComposerRequest} onComposerFocusHandled={onComposerFocusHandled} />}
 
-      {newPerson && writable.length > 0 && (
-        <section aria-label="Starters" className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-          {starterCards(project ? projectLabel(project) : undefined).map((card) => (
-            <button key={card.title} type="button" onClick={() => { setDraft(card.prompt); promptRef.current?.focus(); }}
-              className="flex flex-col gap-1 rounded-lg border border-border bg-card p-4 text-left hover:bg-accent">
-              <span className="text-sm font-medium">{card.title}</span>
-              <span className="text-[13px] text-muted-foreground">{card.text}</span>
-            </button>
-          ))}
-        </section>
-      )}
+        {newPerson && writable.length > 0 && (
+          <section aria-label="Starters" className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+            {starterCards(project ? projectLabel(project) : undefined).map((card) => (
+              <button key={card.title} type="button" onClick={() => { setDraft(card.prompt); promptRef.current?.focus(); }}
+                className="flex flex-col gap-1 rounded-lg border border-border bg-card p-4 text-left hover:bg-accent">
+                <span className="text-sm font-medium">{card.title}</span>
+                <span className="text-[13px] text-muted-foreground">{card.text}</span>
+              </button>
+            ))}
+          </section>
+        )}
 
-      {!newPerson && (
-        <div className="flex flex-col gap-4">
-          {waiting.length > 0 && <section aria-labelledby="start-waiting" className="flex flex-col gap-0.5">
-            <h2 id="start-waiting" className="px-3 pb-1 type-meta">Waiting for you</h2>
-            <ul className="divide-y divide-border">{waiting.map((row) => <WaitingRow key={row.threadId} row={row} projectName={projectNames.get(row.projectId)} />)}</ul>
-          </section>}
-          {(recent.length > 0 || !threads.data.loaded || threads.data.loadError) && <section aria-labelledby="start-recent" className="flex flex-col gap-0.5">
-            <h2 id="start-recent" className="px-3 pb-1 type-meta">Recent</h2>
-            <ThreadList threads={recent} context={threads} label="Recent threads" empty="No recent threads." />
-          </section>}
-        </div>
-      )}
-    </PageColumn>
+        {!newPerson && (
+          <div className="flex flex-col gap-4">
+            {waiting.length > 0 && <section aria-labelledby="start-waiting" className="flex flex-col gap-0.5">
+              <h2 id="start-waiting" className="px-3 pb-1 type-meta">Waiting for you</h2>
+              <ul className="divide-y divide-border">{waiting.map((row) => <WaitingRow key={row.threadId} row={row} projectName={projectNames.get(row.projectId)} />)}</ul>
+            </section>}
+            {(recent.length > 0 || !threads.data.loaded || threads.data.loadError) && <section aria-labelledby="start-recent" className="flex flex-col gap-0.5">
+              <h2 id="start-recent" className="px-3 pb-1 type-meta">Recent</h2>
+              <ThreadList threads={recent} context={threads} label="Recent threads" empty="No recent threads." />
+            </section>}
+          </div>
+        )}
+      </PageColumn>
+    </div>
   );
 }
 

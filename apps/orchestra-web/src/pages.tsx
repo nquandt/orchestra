@@ -5,6 +5,7 @@ import { Badge } from "@orchestra/ui-session/components/ui/badge.tsx";
 import { EmptyState } from "@orchestra/ui-session/components/app-state.tsx";
 import { Button } from "@orchestra/ui-session/components/ui/button.tsx";
 import { Input } from "@orchestra/ui-session/components/ui/input.tsx";
+import { Meta } from "@orchestra/ui-session/components/ui/meta.tsx";
 import { PageColumn, PageHeader, StableLabel, WIDTH_CLASS } from "./layout.tsx";
 import { relTime } from "@orchestra/ui-session/lib/utils.ts";
 import { describe, type OrchestraApi } from "./api.ts";
@@ -12,15 +13,17 @@ import { go, type Route } from "./route.ts";
 import type { ChatViewHandle } from "./lead.tsx";
 import type { RegistryChat, RegistryCurrentChat } from "./shortcut-registry.ts";
 import { ThreadPane, useThreadPane } from "./thread-pane.tsx";
-import { PROJECT_TABS, projectTabsFor, type ProjectTabId, DEFAULT_PROJECT_TAB } from "./project-tabs.tsx";
+import { AUTOMATIONS_PROPOSAL_TAB, PROJECT_TABS, projectTabsFor, type ProjectTabId, DEFAULT_PROJECT_TAB } from "./project-tabs.tsx";
 import { LeadProjectPage } from "./lead.tsx";
 import type { CurrentWorkItemChange } from "./item-page.tsx";
 import { DelayedPending, Problem } from "./pending.tsx";
 import { ProjectThreadList, type ThreadListContext } from "./thread-list.tsx";
-import { projectQuery, projectsQuery, useCreateProject } from "./queries.ts";
+import { projectQuery, projectsQuery, reposQuery, useCreateProject } from "./queries.ts";
 import { usePreferences } from "./use-preferences.ts";
 import { trackingModeOf, workLayout } from "./work-view-model.ts";
 import { projectChromeWidth, projectTabWidth } from "./layout-model.ts";
+
+const TRACKING_MODE_LABELS = { threads: "Threads", simple: "Simple", workflow: "Workflow" } as const;
 
 // The large parts load as their own chunks, on the first open (or a hover of their link).
 const WorkBoard = lazy(() => import("./work-board.tsx").then((module) => ({ default: module.WorkBoard })));
@@ -117,6 +120,7 @@ export function ProjectPage({ api, route, id, tab = DEFAULT_PROJECT_TAB, item = 
   onArchiveChat: (chat: RegistryChat) => void;
 }) {
   const project = useQuery(projectQuery(api, id));
+  const repos = useQuery(reposQuery(api, id));
   const threadPane = useThreadPane(route);
   const preferences = usePreferences(api, id).preferences;
   const density = preferences.density;
@@ -151,15 +155,22 @@ export function ProjectPage({ api, route, id, tab = DEFAULT_PROJECT_TAB, item = 
 
   return (
     <div className={activeTab.id === "threads" ? "flex h-full min-h-0 flex-col" : "flex flex-col"}>
-      <PageHeader width={chrome} title={p.name} sub={`${p.state} · you: ${p.role}`} back={back} />
+      <PageHeader width={chrome} title={p.name}
+        leading={<span className="flex size-[18px] shrink-0 items-center justify-center rounded-[5px] border border-border bg-muted text-[10px] font-medium text-muted-foreground">{p.name.trim().slice(0, 1).toUpperCase() || "P"}</span>}
+        meta={<Meta parts={[...(repos.data ? [`${repos.data.length} ${repos.data.length === 1 ? "repo" : "repos"}`] : []), TRACKING_MODE_LABELS[p.trackingMode]]} />}
+        className="border-b-0" back={back} />
       <nav aria-label={`${p.name} project sections`} className="shrink-0 border-b border-border px-4 sm:px-6">
-        <div role="tablist" className={`mx-auto flex w-full min-w-0 gap-1 overflow-x-auto overflow-y-hidden ${WIDTH_CLASS[chrome]}`}>
+        <div role="tablist" className={`mx-auto flex h-9 w-full min-w-0 gap-6 overflow-x-auto overflow-y-hidden ${WIDTH_CLASS[chrome]}`}>
           {tabs.map((projectTab) => (
             <a key={projectTab.id} href={`#/projects/${encodeURIComponent(id)}/${projectTab.id}`} role="tab" aria-selected={projectTab.id === activeTab.id}
-              className={`flex min-h-11 shrink-0 items-center border-b-2 px-3 text-sm first:-ml-3 ${projectTab.id === activeTab.id ? "border-foreground font-medium" : "border-transparent text-muted-foreground hover:text-foreground"}`}>
+              className={`flex h-9 shrink-0 items-center border-b-2 text-[13px] leading-5 first:ml-0 ${projectTab.id === activeTab.id ? "border-foreground font-medium text-foreground" : "border-transparent font-medium text-muted-foreground hover:text-foreground"}`}>
               <StableLabel text={projectTab.label} />
             </a>
           ))}
+          <button type="button" disabled role="tab" aria-selected="false" aria-label={`${AUTOMATIONS_PROPOSAL_TAB.label}, proposal`}
+            className="flex h-9 shrink-0 items-center gap-1.5 border-b-2 border-transparent text-[13px] leading-5 font-medium text-muted-foreground">
+            <StableLabel text={AUTOMATIONS_PROPOSAL_TAB.label} /><span className="text-xs leading-4 font-normal text-faint">proposal</span>
+          </button>
         </div>
       </nav>
       {activeTab.id === "threads"

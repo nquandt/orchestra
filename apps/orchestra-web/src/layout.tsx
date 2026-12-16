@@ -34,15 +34,24 @@ export function StableLabel({ text }: { text: string }) {
 }
 
 /** The page header: its title and actions line up with the page column of the same width. */
-export function PageHeader({ width, ...props }: {
+export function PageHeader({ width, title, leading, meta, ...props }: {
   width: PageWidth;
   title: ReactNode;
+  leading?: ReactNode;
+  meta?: ReactNode;
   sub?: ReactNode;
   back?: ReactNode;
   actions?: ReactNode;
   className?: string;
 }) {
-  return <HeaderBar {...props} innerClassName={cn("mx-auto", WIDTH_CLASS[width])} />;
+  const headerTitle = leading || meta ? (
+    <span className="flex min-w-0 items-center gap-2 text-[13px] leading-5 font-medium tracking-normal">
+      {leading}
+      <span className="min-w-0 truncate">{title}</span>
+      {meta}
+    </span>
+  ) : title;
+  return <HeaderBar {...props} title={headerTitle} innerClassName={cn("mx-auto", WIDTH_CLASS[width])} />;
 }
 
 function subscribeResize(changed: () => void) {
