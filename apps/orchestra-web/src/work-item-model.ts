@@ -1,5 +1,5 @@
 // What the work item flyout and the New work item dialog show: plain functions, so that `bun test` checks them.
-import type { DispatchState, TrackingMode, WorkState, WorkSubmission, WorkTransition } from "@orchestra/orchestra-contract";
+import type { DispatchState, TrackingMode, WorkComment, WorkState, WorkSubmission, WorkTransition } from "@orchestra/orchestra-contract";
 
 /**
  * The short key of a work item for the flyout header and the command menu. Work items have no project key and number:
@@ -83,7 +83,7 @@ export function agentRunAction(input: {
 }
 
 export type ActivityTone = "info" | "warn" | "danger" | "ok" | "neutral";
-export interface ActivityRow { key: string; text: string; at: string; tone: ActivityTone; href?: string }
+export interface ActivityRow { key: string; text: string; at: string; tone: ActivityTone; href?: string; commentAuthor?: string }
 
 const RUN_WORDS: Record<DispatchState, { text: string; tone: ActivityTone }> = {
   requested: { text: "starting", tone: "info" },
@@ -105,6 +105,7 @@ export function flyoutActivity(input: {
   statusLabel: (state: WorkState) => string;
   causeText: (cause: string) => string;
   limit?: number;
+  comments?: readonly WorkComment[];
 }): ActivityRow[] {
   const rows: ActivityRow[] = [];
   const { dispatch } = input;
@@ -121,6 +122,12 @@ export function flyoutActivity(input: {
       ? `Created · ${input.statusLabel(transition.to)}`
       : `${input.statusLabel(transition.from)} → ${input.statusLabel(transition.to)} · ${input.causeText(transition.cause)}`;
     rows.push({ key: `move:${index}`, text, at: transition.at, tone: "neutral" });
+  }
+  for (const comment of input.comments ?? []) {
+    rows.push({
+      key: `comment:${comment.id}`, text: comment.text, at: comment.createdAt, tone: "neutral",
+      commentAuthor: comment.author,
+    });
   }
   // Newest first; a row with no time (a pull request of an old submission) after the rows that have one.
   const time = (row: ActivityRow) => row.at ? Date.parse(row.at) : -Infinity;

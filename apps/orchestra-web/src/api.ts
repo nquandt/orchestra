@@ -37,6 +37,8 @@ import {
   type AvailableProjectRepoList,
   type SessionWorkLink,
   type WorkCommentList,
+  type WorkComment,
+  type PersonWorkCommentBody,
   type RecordWorkItemBody,
   type ProjectMemoryList,
   type Lead,
@@ -393,7 +395,9 @@ export class OrchestraApi {
   reviewSessionWork = (projectId: string, itemId: string, expectedVersion: number) =>
     this.call<WorkItem>("POST", `/v1/projects/${encodeURIComponent(projectId)}/work/${encodeURIComponent(itemId)}/review`, { expectedVersion });
   workComments = (projectId: string, itemId: string) =>
-    this.call<WorkCommentList>("GET", `/v1/projects/${encodeURIComponent(projectId)}/work/${encodeURIComponent(itemId)}/comments`).then((r) => r.items);
+    this.call<WorkCommentList>("GET", `/v1/projects/${encodeURIComponent(projectId)}/work/${encodeURIComponent(itemId)}/comments`);
+  addWorkComment = (projectId: string, itemId: string, input: PersonWorkCommentBody) =>
+    this.call<WorkComment>("POST", `/v1/projects/${encodeURIComponent(projectId)}/work/${encodeURIComponent(itemId)}/comments`, input);
   projectMemory = (projectId: string, before?: string) =>
     this.call<ProjectMemoryList>("GET", `/v1/projects/${encodeURIComponent(projectId)}/memory${before ? `?before=${encodeURIComponent(before)}` : ""}`);
   dispatchForItem = (projectId: string, itemId: string) =>

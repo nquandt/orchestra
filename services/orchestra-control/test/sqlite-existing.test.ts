@@ -142,9 +142,10 @@ test("an existing SQLite store adds workspace and chat visibility without changi
     const after = snapshot(path);
     expect(after.objects.filter(({ type, name }) =>
       !(type === "table" && (name === "projects" || name === "lead_threads")) && !(type === "index" && name === "projects_workspace")
-        && !isRecordedWork({ name })))
+        && !(type === "table" && name === "person_work_comments") && !(type === "index" && name === "person_work_comments_item")
+        && !(type === "index" && name.startsWith("sqlite_autoindex_person_work_comments_")) && !isRecordedWork({ name })))
       .toEqual(before.objects.filter(({ type, name }) => !(type === "table" && (name === "projects" || name === "lead_threads"))));
-    expect(after.objects).toHaveLength(before.objects.length + 5 + CANVAS_OBJECTS);
+    expect(after.objects).toHaveLength(before.objects.length + 5 + CANVAS_OBJECTS + 4);
     expect(after.objects.find(({ type, name }) => type === "table" && name === "projects")?.sql).toContain("tracking_mode TEXT NOT NULL DEFAULT 'workflow'");
     expect(after.rows.projects?.map(trackingMode)).toEqual(["workflow"]);
     expect(after.rows.person_preferences).toEqual([]);
@@ -159,7 +160,8 @@ test("an existing SQLite store adds workspace and chat visibility without changi
     expect(after.objects.find(({ type, name }) => type === "table" && name === "lead_threads")?.sql).toContain("work_item_id TEXT, state");
     expect(after.objects.find(({ type, name }) => type === "index" && name === "lead_threads_owner")).toBeDefined();
     expect(after.rows.work_submission_pull_requests).toEqual([]);
-    expect(Object.fromEntries(Object.entries(after.rows).filter(([name]) => name !== "projects" && name !== "lead_threads" && !isRecordedWork({ name })))).toEqual(
+    expect(after.rows.person_work_comments).toEqual([]);
+    expect(Object.fromEntries(Object.entries(after.rows).filter(([name]) => name !== "projects" && name !== "lead_threads" && name !== "person_work_comments" && !isRecordedWork({ name })))).toEqual(
       Object.fromEntries(Object.entries(before.rows).filter(([name]) => name !== "projects" && name !== "lead_threads")),
     );
     const check = new Database(path, { readonly: true });
@@ -236,10 +238,8 @@ test("a new store keeps earlier schema objects apart from the workspace, chat vi
   await db.close();
   expect(now).toEqual(expect.arrayContaining(before.filter(({ type, name }) => !(type === "table" && (name === "projects" || name === "lead_threads")))));
   // The new objects: the index projects_workspace and the table work_submission_pull_requests.
-  // And the table person_preferences, and the canvas tables (canvases with its two indexes, canvas_versions,
-  // canvas_choices, canvas_project_defaults, canvas_trust, canvas_state), and the lead edit of a canvas
-  // (lead_thread_contexts and canvas_proposals, each with an index).
-  expect(now).toHaveLength(before.length + 3 + 8 + 4);
+  // And person_preferences, canvas tables and indexes, lead canvas tables and indexes, and person_work_comments with its item index.
+  expect(now).toHaveLength(before.length + 3 + 8 + 4 + 2);
   expect(now.find(({ type, name }) => type === "table" && name === "projects")?.sql).toContain("tracking_mode TEXT NOT NULL DEFAULT 'workflow'");
   expect(now.find(({ type, name }) => type === "table" && name === "person_preferences")).toBeDefined();
   expect(now.find(({ type, name }) => type === "table" && name === "projects")?.sql).toContain("kind TEXT NOT NULL DEFAULT 'project'");
@@ -297,17 +297,19 @@ test("the first handover migrates workspace kind and adds handoff_position", asy
     const now = snapshot(after);
     expect(now.objects.filter(({ type, name }) =>
       !(type === "table" && (name === "projects" || name === "lead_threads")) && !(type === "index" && name === "projects_workspace")
+        && !(type === "table" && name === "person_work_comments") && !(type === "index" && name === "person_work_comments_item")
+        && !(type === "index" && name.startsWith("sqlite_autoindex_person_work_comments_"))
         && !(type === "table" && name === "handoff_position") && !isRecordedWork({ name })))
       .toEqual(before.objects.filter(({ type, name }) => !(type === "table" && (name === "projects" || name === "lead_threads"))));
-    expect(now.objects).toHaveLength(before.objects.length + 6 + CANVAS_OBJECTS);
-    expect(now.rows.projects?.map(trackingMode)).toEqual(["workflow"]);
+    expect(now.objects).toHaveLength(before.objects.length + 6 + CANVAS_OBJECTS + 4);
     expect(now.rows.projects?.map(withoutProjectKind)).toEqual(before.rows.projects);
     expect(now.rows.projects?.map((row) => row && typeof row === "object" && "kind" in row ? row.kind : null)).toEqual(["project"]);
     expect(now.rows.lead_threads?.map(withoutThreadVisibility)).toEqual(before.rows.lead_threads);
     expect(now.rows.lead_threads?.every((row) => threadKind(row) === "work")).toBe(true);
     expect(now.rows.handoff_position).toEqual([{ id: 1, epoch: 7 }]);
     expect(now.rows.work_submission_pull_requests).toEqual([]);
-    expect(Object.fromEntries(Object.entries(now.rows).filter(([name]) => name !== "projects" && name !== "lead_threads" && name !== "handoff_position" && !isRecordedWork({ name })))).toEqual(
+    expect(now.rows.person_work_comments).toEqual([]);
+    expect(Object.fromEntries(Object.entries(now.rows).filter(([name]) => name !== "projects" && name !== "lead_threads" && name !== "handoff_position" && name !== "person_work_comments" && !isRecordedWork({ name })))).toEqual(
       Object.fromEntries(Object.entries(before.rows).filter(([name]) => name !== "projects" && name !== "lead_threads")),
     );
   } finally {

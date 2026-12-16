@@ -40,6 +40,10 @@ test("GET /v1/updates lists done work, the person's runs and the children of the
     clock = START + 3 * HOUR;
     item = await work.complete(alice, item.id, item.version);
 
+    await db.run(
+      `INSERT INTO person_work_comments (id, project_id, item_id, user_id, client_comment_id, text, created_at)
+       VALUES ('comment-bob', ?, ?, 'alice', 'comment-client-1', 'A person comment.', ?)`, project.id, item.id, iso(START + 2 * HOUR),
+    );
     // Alice's run: submitted at +1 h (with a pull request of its session), a failed try at +2 h.
     await db.run(
       `INSERT INTO dispatches (id, project_id, item_id, state, result, tries, requested_by, start_limit_ms, created_at, updated_at, version)
@@ -99,8 +103,10 @@ test("GET /v1/updates lists done work, the person's runs and the children of the
     // The limit keeps the newest.
     expect((await call("alice", "?limit=2")).body!.items.map((update) => update.kind)).toEqual(["child_failed", "child_done"]);
     expect((await call("alice", "?limit=0")).status).toBe(400);
-    // Bob is a member: he sees the done work, not Alice's runs or her private threads.
-    expect((await call("bob")).body!.items.map((update) => update.kind)).toEqual(["work_done"]);
+    // Bob is a member: he sees the work transition and Alice's comment, not Alice's runs or private threads.
+    const bobUpdates = (await call("bob")).body!.items;
+    expect(bobUpdates.map((update) => update.kind)).toEqual(["work_done", "work_comment"]);
+    expect(bobUpdates[1]).toMatchObject({ id: "work_comment:comment-bob", title: "Ship it", summary: "A person comment." });
     // Carol is not a member: nothing.
     expect((await call("carol")).body!.items).toEqual([]);
     // Fifteen days later, the window is empty.

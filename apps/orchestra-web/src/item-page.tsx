@@ -1,13 +1,14 @@
 // The page and the flyout of a work item: its own chunk (React.lazy), loaded on the first open.
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type FormEvent } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type FormEvent, type KeyboardEvent } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowLeft, Flag, GitBranch, GitPullRequest, MessageCircle, X } from "lucide-react";
-import { allows, type WorkItem, type WorkItemDetail } from "@orchestra/orchestra-contract";
+import { ArrowLeft, ChevronRight, Flag, GitBranch, GitPullRequest, MessageCircle, X } from "lucide-react";
+import { allows, type WorkComment, type WorkCommentList, type WorkItem, type WorkItemDetail } from "@orchestra/orchestra-contract";
 import { SessionStore } from "@orchestra/client-core/store.ts";
 import type { RequestDecision, SessionSnapshot, StreamEvent } from "@orchestra/client-core/types.ts";
 import type { SessionWorkLink } from "@orchestra/orchestra-contract";
 import { Avatar, Status, type StatusState } from "@orchestra/ui-session";
 import { Button } from "@orchestra/ui-session/components/ui/button.tsx";
+import { KeyCap } from "@orchestra/ui-session/components/ui/key-cap.tsx";
 import { RequestCard } from "@orchestra/ui-session/components/requests.tsx";
 import { Transcript, type TranscriptView } from "@orchestra/ui-session/components/transcript.tsx";
 import { sessionPromptText } from "./chat-view-model.ts";
@@ -17,16 +18,19 @@ import { Input, Label, Textarea } from "@orchestra/ui-session/components/ui/inpu
 
 import { PageColumn, PageHeader } from "./layout.tsx";
 import { relTime } from "@orchestra/ui-session/lib/utils.ts";
-import { describe, type OrchestraApi } from "./api.ts";
+import { ApiFailure, describe, type OrchestraApi } from "./api.ts";
 
-import { latestAgentMessage, personLabel, requesterLabel, WORK_STATE_LABELS, workCardPullRequests, workCauseText } from "./project-tabs.tsx";
+import { latestAgentMessage, personLabel, projectTabsFor, requesterLabel, WORK_STATE_LABELS, workCardPullRequests, workCauseText } from "./project-tabs.tsx";
+import { ProjectChrome } from "./project-chrome.tsx";
+import { usePreferences } from "./use-preferences.ts";
 
 import { heldReasonText, WaitingForAnswer } from "./requests.tsx";
 import { pullRequestHref, pullRequestText, SubmissionLinks } from "./submission.tsx";
 import { recordNote } from "./work-board-model.ts";
 import type { WorkItemShortcut, WorkItemView } from "./shortcut-registry.ts";
-import { trackingModeOf } from "./work-view-model.ts";
-import { agentRunAction, assigneeText, flyoutActivity, itemRepositories, priorityText, statusMoves, statusText, workItemKey, workItemLink, type StatusAction } from "./work-item-model.ts";
+import { trackingModeOf, workLayout } from "./work-view-model.ts";
+import { agentRunAction, assigneeText, flyoutActivity, itemRepositories, priorityText, statusMoves, statusText, workItemKey, workItemLink, type ActivityRow, type StatusAction } from "./work-item-model.ts";
+import { projectChromeWidth } from "./layout-model.ts";
 
 import { DelayedPending, loaded, Problem } from "./pending.tsx";
 import { settleWork, useCreateThread } from "./queries.ts";
@@ -59,7 +63,7 @@ const ACTIVITY_STATUS: Record<"info" | "warn" | "danger" | "ok" | "neutral", Sta
   neutral: "settled",
 };
 
-export function ItemPage({ api, projectId, itemId, mode = "page", editRequest = null, onClosePeek, onChanged, onQueueCancel, onCurrentWorkItemChange }: {
+export function ItemPage({ api, projectId, itemId, mode = "page", editRequest = null, onClosePeek, onChanged, onQueueCancel, onCurrentWorkItemChange, onNewWorkItem }: {
   api: OrchestraApi;
   projectId: string;
   itemId: string;
@@ -70,10 +74,12 @@ export function ItemPage({ api, projectId, itemId, mode = "page", editRequest = 
   onQueueCancel?: (work: WorkItem) => void;
   /** The page (not the flyout) gives the shell its item, so that Ctrl+K lists "This work item". */
   onCurrentWorkItemChange?: CurrentWorkItemChange;
+  onNewWorkItem?: (projectId: string, status: "proposed" | "ready" | null) => void;
 }) {
   const queryClient = useQueryClient();
   const item = loaded(useQuery(workItemQuery(api, projectId, itemId)));
   const project = loaded(useQuery(projectQuery(api, projectId)));
+  const preferences = usePreferences(api, projectId).preferences;
   const members = loaded(useQuery(membersQuery(api, projectId)));
   const threads = loaded(useQuery(threadsQuery(api, projectId)));
   const comments = loaded(useQuery(workCommentsQuery(api, projectId, itemId)));
@@ -171,6 +177,8 @@ export function ItemPage({ api, projectId, itemId, mode = "page", editRequest = 
   }
   if (!item.value || !project.value) return <DelayedPending label="Loading item…" className={mode === "page" ? "m-4 text-sm" : "p-4 text-sm"} />;
   const work = item.value as WorkItemDetail;
+  const projectChrome = projectChromeWidth(projectTabsFor(project.value).map((tab) => tab.id), workLayout(trackingModeOf(project.value), preferences));
+  const projectBack = <a href="#/projects" aria-label="Back to projects" className="flex size-10 items-center justify-center rounded-md hover:bg-accent"><ArrowLeft className="size-5" /></a>;
   const repositories = itemRepositories(work.submission);
   const workPullRequests = workCardPullRequests(work.submission);
   const writable = project.value.state === "active" && allows(project.value.role, "write");
@@ -178,9 +186,21 @@ export function ItemPage({ api, projectId, itemId, mode = "page", editRequest = 
   const live = !!dispatch.value && dispatch.value.state !== "settled";
   const asking = dispatch.value?.state === "active" && dispatch.value.openRequests.length > 0;
   const heldHint = held ? heldReasonText(dispatch.value?.result ?? null) : null;
+  const hasSessionDetails = Boolean(dispatch.value || linkedSessions.value?.length || linkedSessions.error);
   const memberList = members.value ?? [];
+  const commentItems = comments.value?.items ?? [];
+  const activity = flyoutActivity({
+    transitions: work.transitions,
+    dispatch: dispatch.value ? { state: dispatch.value.state, updatedAt: dispatch.value.updatedAt, result: dispatch.value.result, asking } : null,
+    pullRequests: workPullRequests.map((pullRequest) => ({ url: pullRequestHref(pullRequest.url), text: `Pull request ${pullRequestText(pullRequest)}` })),
+    submittedAt: work.submission?.submittedAt ?? null,
+    statusLabel: (state) => statusText(state, trackingModeOf(project.value!), WORK_STATE_LABELS),
+    causeText: workCauseText,
+    comments: commentItems,
+    limit: mode === "peek" ? 6 : Number.MAX_SAFE_INTEGER,
+  });
   const recorder = work.submission?.kind === "external" ? personLabel(work.submission.ref, memberList) : undefined;
-  const note = work.submission?.kind === "external" ? recordNote(comments.value, work.submission.ref) : null;
+  const note = work.submission?.kind === "external" ? recordNote(commentItems, work.submission.ref) : null;
   const open = work.state !== "done" && work.state !== "cancelled";
   const threadButton = writable && canStartWorkThread(work) && !live &&
     <Button variant="outline" size="sm" disabled={busy} title="A work thread with the project lead, bound to this item" onClick={startThread}>Ask the lead</Button>;
@@ -197,14 +217,6 @@ export function ItemPage({ api, projectId, itemId, mode = "page", editRequest = 
     const tracking = trackingModeOf(project.value);
     const label = (state: WorkItem["state"]) => statusText(state, tracking, WORK_STATE_LABELS);
     const moves = writable ? statusMoves(work.state, tracking) : [];
-    const activity = flyoutActivity({
-      transitions: work.transitions,
-      dispatch: dispatch.value ? { state: dispatch.value.state, updatedAt: dispatch.value.updatedAt, result: dispatch.value.result, asking } : null,
-      pullRequests: workPullRequests.map((pullRequest) => ({ url: pullRequestHref(pullRequest.url), text: `Pull request ${pullRequestText(pullRequest)}` })),
-      submittedAt: work.submission?.submittedAt ?? null,
-      statusLabel: label,
-      causeText: workCauseText,
-    });
     const requester = dispatch.value ? requesterLabel(dispatch.value.requestedBy, memberList) : null;
     const itemThreads = threads.value?.filter((thread) => thread.workItemId === work.id) ?? [];
     const primaryThread = itemThreads[0];
@@ -265,15 +277,10 @@ export function ItemPage({ api, projectId, itemId, mode = "page", editRequest = 
         <section className="flex flex-col gap-1 border-t border-border pt-3 text-[13px]">
           <h3 className="flex h-8 items-center border-b border-border text-xs font-medium">Activity</h3>
           <ol className="flex flex-col">
-            {activity.map((row) => <li key={row.key} className="flex min-h-8 items-center gap-3 border-b border-border">
-              <span className="min-w-0 flex-1">
-                {row.href ? <a href={row.href} target="_blank" rel="noreferrer" className="hover:underline"><Status state={ACTIVITY_STATUS[row.tone]} label={row.text} /></a>
-                  : <Status state={ACTIVITY_STATUS[row.tone]} label={row.text} />}
-              </span>
-              {row.at && <span className="shrink-0 text-xs text-muted-foreground">{relTime(Date.parse(row.at))}</span>}
-            </li>)}
+            {activity.map((row) => <ActivityRowItem key={row.key} row={row} members={memberList} compact />)}
           </ol>
         </section>
+        {writable && comments.value && <CommentComposer api={api} projectId={projectId} itemId={itemId} authorId={memberList.find((member) => member.you)?.userId ?? "You"} canComment={comments.value.canComment === true} />}
       </div>
     </div>;
   }
@@ -290,7 +297,10 @@ export function ItemPage({ api, projectId, itemId, mode = "page", editRequest = 
 
   return (
     <div className="flex flex-col">
-      <PageColumn width="reading" className="flex flex-col py-5">
+      <ProjectChrome api={api} project={project.value} tab="work" width={projectChrome} back={projectBack}
+        onAskLead={writable ? () => { location.hash = routeHash({ page: "new-thread", projectId }); } : undefined}
+        onNewWorkItem={writable && onNewWorkItem ? () => onNewWorkItem(projectId, null) : undefined} />
+      <PageColumn width="reading" className="flex flex-col px-6 py-5">
         <div className="mb-2 flex items-center gap-1.5 text-xs text-muted-foreground">
           <a href={boardHref} className="inline-flex items-center gap-1 hover:text-foreground hover:underline"><ArrowLeft className="size-3.5" />Work</a>
           <span aria-hidden="true">/</span><span className="font-mono">{workItemKey(work.id)}</span>
@@ -299,6 +309,7 @@ export function ItemPage({ api, projectId, itemId, mode = "page", editRequest = 
           <Status state={WORK_STATUS[work.state]} label={pageStatus} glyphOnly />
           <h1 className="min-w-0 flex-1 break-words text-[22px] leading-7 font-medium">{work.title}</h1>
           {open && writable && <Button variant="ghost" size="sm" disabled={busy} onClick={() => setEditing(true)}>Edit</Button>}
+          {work.state === "proposed" && writable && <Button variant="outline" size="sm" disabled={busy} onClick={act("promote")}>Promote</Button>}
           {threadButton}
           {runAction && <Button variant={runAction.kind === "cancel" ? "outline" : "default"} disabled={busy} onClick={session(runAction.kind)}>
             {runAction.kind === "start" ? "Start agent run" : runAction.kind === "resume" ? "Resume agent run" : "Cancel agent run"}
@@ -334,7 +345,6 @@ export function ItemPage({ api, projectId, itemId, mode = "page", editRequest = 
             : work.description.trim()
               ? <Markdown text={work.description} streaming={false} html={false} className="text-sm" />
               : <p className="text-sm text-muted-foreground">No description. The description is the brief of a session: add one before you start a session.</p>}
-          {work.priority !== 0 && <p className="text-xs text-muted-foreground">priority {work.priority}</p>}
           <Problem message={problem} />
           {writable && !editing && <div className="flex flex-wrap gap-2">
             {work.state === "in_review" && <>
@@ -387,16 +397,19 @@ export function ItemPage({ api, projectId, itemId, mode = "page", editRequest = 
           {!dispatch.value && dispatchKnown && <p className="py-2 text-xs text-muted-foreground">No agent runs yet.</p>}
           {!dispatch.value && !dispatchKnown && <p className="py-2 text-xs text-muted-foreground">Agent run status is unavailable.</p>}
         </section>
-        <section className={SECTION}>
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <h2 className={HEADING}>Session details</h2>
-            {dispatchStatus}
-          </div>
+        {asking && dispatch.value?.sessionId && <WaitingForAnswer api={api} sessionId={dispatch.value.sessionId} requests={dispatch.value.openRequests} who="The person who started the agent run" />}
+        {heldHint && <p className="text-xs text-danger">{heldHint}</p>}
+        {hasSessionDetails && <details className="group border-y border-border py-2">
+          <summary className="flex h-8 cursor-pointer list-none items-center gap-2 text-xs font-medium text-muted-foreground">
+            <ChevronRight className="size-3.5 text-faint transition-transform group-open:rotate-90" />Session details
+          </summary>
+          <div className="flex flex-col gap-2 pb-2">
+        <section className="flex flex-col gap-2">
+          <div className="flex justify-end">{dispatchStatus}</div>
           <Problem message={dispatch.error} />
           {dispatch.value && <>
             <p className="text-xs text-muted-foreground">{dispatch.value.result ? `Result: ${dispatch.value.result}` : `${dispatch.value.tries} session attempt${dispatch.value.tries === 1 ? "" : "s"}`} · requested by <span>{requesterLabel(dispatch.value.requestedBy, memberList)}</span></p>
             {dispatch.value.nextAt && <p className="text-xs text-muted-foreground">Retry after {new Date(dispatch.value.nextAt).toLocaleString()}.</p>}
-            {asking && dispatch.value.sessionId && <WaitingForAnswer api={api} sessionId={dispatch.value.sessionId} requests={dispatch.value.openRequests} who="The person who started the session" />}
             {dispatch.value.runs.length > 0
               ? <ul className="flex flex-col text-xs">
                 {dispatch.value.runs.map((run) => <li key={run.try} className="flex flex-wrap items-center gap-2 py-1">
@@ -414,52 +427,135 @@ export function ItemPage({ api, projectId, itemId, mode = "page", editRequest = 
           {writable && !dispatch.value && dispatchKnown && work.state === "ready" && !api.dispatchEnabled &&
             <p className="text-xs text-muted-foreground">This Orchestra has no Sand connection, so it cannot start a session. The operator sets the Sand connection at the deploy.</p>}
           {writable && work.state === "proposed" && <p className="text-xs text-muted-foreground">A proposed item waits for a person. Promote it to Ready, then start a session.</p>}
-          {heldHint && <p className="text-xs text-danger">{heldHint}</p>}
-          {writable && <div className="flex flex-wrap gap-2">
-            {!dispatch.value && dispatchKnown && work.state === "ready" && api.dispatchEnabled &&
-              <Button size="sm" disabled={busy} onClick={session("start")}>Start session</Button>}
-            {work.state === "proposed" && <Button size="sm" variant="outline" disabled={busy} onClick={act("promote")}>Promote</Button>}
-            {dispatch.value && held && <Button size="sm" disabled={busy} onClick={session("resume")}>Resume session</Button>}
-            {live && <Button size="sm" variant="danger" disabled={busy} onClick={session("cancel")}>Cancel session</Button>}
-          </div>}
-        </section>
-        <section className={SECTION}>
-          <h2 className={HEADING}>Comments</h2>
-          <Problem message={comments.error} />
-          <ol className="flex flex-col divide-y divide-border">
-            {comments.value?.map((comment) => {
-              const author = personLabel(comment.author, memberList);
-              return <li key={comment.id} className="flex flex-col gap-1 py-2 text-xs">
-                <p className="whitespace-pre-wrap">{comment.text}</p>
-                <p className="text-muted-foreground"><span title={author.full}>{author.text}</span> · {new Date(comment.createdAt).toLocaleString()}</p>
-              </li>;
-            })}
-          </ol>
-          {comments.value?.length === 0 && <p className="text-xs text-muted-foreground">No comments yet.</p>}
         </section>
         <section className={SECTION}>
           <h2 className={HEADING}>Session timeline</h2>
           <ol className="flex flex-col divide-y divide-border">
-            <li className="py-1.5 text-xs"><span className="font-medium">Created</span><span className="ml-2 text-muted-foreground">{new Date(work.createdAt).toLocaleString()}</span></li>
             {linkedSessions.value?.map((link) => <LinkedSessionRow key={link.sessionId} api={api} projectId={projectId} link={link} />)}
             {linkedSessions.error && <li className="py-1.5 text-xs text-danger">Session links could not be loaded: {linkedSessions.error}</li>}
           </ol>
         </section>
+          </div>
+        </details>}
         <section className={SECTION}>
-          <h2 className={HEADING}>History</h2>
-          <ol className="flex flex-col divide-y divide-border">
-            {work.transitions.map((transition, index) => <li key={`${transition.at}:${index}`} className="flex min-h-9 flex-wrap items-center gap-2 text-xs">
-              <Status state={WORK_STATUS[transition.to]} label={WORK_STATE_LABELS[transition.to]} />
-              <span className="text-muted-foreground">{transition.from ? `${WORK_STATE_LABELS[transition.from]} → ` : ""}{workCauseText(transition.cause)}</span>
-              <span className="ml-auto text-muted-foreground">{relTime(Date.parse(transition.at))}</span>
-            </li>)}
+          <div className="flex h-8 items-center gap-2 border-b border-border">
+            <h2 className={HEADING}>Activity</h2><span className="text-xs text-muted-foreground">{activity.length}</span>
+          </div>
+          <Problem message={comments.error} />
+          <ol className="flex flex-col">
+            {activity.map((row) => <ActivityRowItem key={row.key} row={row} members={memberList} />)}
           </ol>
+          {activity.length === 0 && <p className="py-2 text-xs text-muted-foreground">No activity yet.</p>}
+          {writable && comments.value && <CommentComposer api={api} projectId={projectId} itemId={itemId} authorId={memberList.find((member) => member.you)?.userId ?? "You"} canComment={comments.value.canComment === true} />}
         </section>
       </PageColumn>
     </div>
   );
 }
 
+
+function ActivityRowItem({ row, members, compact = false }: {
+  row: ActivityRow;
+  members: readonly { userId: string; login: string | null; you: boolean }[];
+  compact?: boolean;
+}) {
+  const author = row.commentAuthor === undefined ? null : personLabel(row.commentAuthor, members);
+  return (
+    <li className={`flex min-h-8 gap-3 border-b border-border ${author ? "items-start py-2" : "items-center"}`}>
+      <div className="min-w-0 flex-1">
+        {author
+          ? <div className="flex min-w-0 items-start gap-2">
+            <Status state={ACTIVITY_STATUS[row.tone]} label={`Comment by ${author.text}`} glyphOnly />
+            <div className="min-w-0 flex-1 break-words">
+              <p className="text-[13px] font-medium" title={author.full}>{author.text}</p>
+              <Markdown text={row.text} streaming={false} html={false} className={compact ? "text-[13px]" : "text-sm"} />
+            </div>
+          </div>
+          : row.href
+            ? <a href={row.href} target="_blank" rel="noreferrer" className="hover:underline"><Status state={ACTIVITY_STATUS[row.tone]} label={row.text} /></a>
+            : <Status state={ACTIVITY_STATUS[row.tone]} label={row.text} />}
+      </div>
+      {row.at && <span className="shrink-0 text-xs text-muted-foreground">{relTime(Date.parse(row.at))}</span>}
+    </li>
+  );
+}
+
+function CommentComposer({ api, projectId, itemId, authorId, canComment }: {
+  api: OrchestraApi;
+  projectId: string;
+  itemId: string;
+  authorId: string;
+  canComment: boolean;
+}) {
+  const queryClient = useQueryClient();
+  const [text, setText] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [problem, setProblem] = useState<string | null>(null);
+  const [unavailable, setUnavailable] = useState(false);
+  const retry = useRef<{ text: string; id: string } | null>(null);
+  const sending = useRef(false);
+  const queryKey = workCommentsQuery(api, projectId, itemId).queryKey;
+
+  const submit = async () => {
+    const commentText = text.trim();
+    if (!commentText || sending.current) return;
+    const clientCommentId = retry.current?.text === commentText ? retry.current.id : crypto.randomUUID();
+    sending.current = true;
+    retry.current = { text: commentText, id: clientCommentId };
+    setBusy(true);
+    setProblem(null);
+    const optimistic: WorkComment = {
+      id: `pending:${clientCommentId}`, projectId, itemId, author: authorId, sessionId: "", authorKind: "person",
+      text: commentText, createdAt: new Date().toISOString(),
+    };
+    queryClient.setQueryData<WorkCommentList>(queryKey, (current) => current && ({ ...current, items: [...current.items, optimistic] }));
+    try {
+      const saved = await api.addWorkComment(projectId, itemId, { clientCommentId, text: commentText });
+      queryClient.setQueryData<WorkCommentList>(queryKey, (current) => current && ({
+        ...current, items: current.items.map((comment) => comment.id === optimistic.id ? saved : comment),
+      }));
+      retry.current = null;
+      setText("");
+    } catch (error) {
+      queryClient.setQueryData<WorkCommentList>(queryKey, (current) => current && ({
+        ...current, items: current.items.filter((comment) => comment.id !== optimistic.id),
+      }));
+      if (error instanceof ApiFailure && error.status === 404) setUnavailable(true);
+      else setProblem(describe(error));
+    } finally {
+      sending.current = false;
+      setBusy(false);
+      void queryClient.invalidateQueries({ queryKey });
+    }
+  };
+
+  const onSubmit = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    void submit();
+  };
+  const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
+    if ((event.ctrlKey || event.metaKey) && event.key === "Enter" && !event.shiftKey) {
+      event.preventDefault();
+      void submit();
+    }
+  };
+
+  if (!canComment || unavailable) return <p className="text-xs text-muted-foreground">Comments are not available on this server.</p>;
+  return (
+    <form onSubmit={onSubmit} className="flex flex-col gap-2 pt-2">
+      <div className="field-focus rounded-md border border-input bg-field px-2.5 py-2">
+        <textarea aria-label="Comment" rows={2} maxLength={4000} value={text} onChange={(event) => setText(event.target.value)} onKeyDown={onKeyDown}
+          placeholder="Leave a comment. Markdown works." className="block w-full resize-none bg-transparent text-[13px] leading-5 text-foreground placeholder:text-faint focus-visible:outline-none" />
+      </div>
+      <Problem message={problem} />
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="flex-1" />
+        <span className="inline-flex items-center gap-1 text-xs text-muted-foreground"><KeyCap>Ctrl</KeyCap>+<KeyCap>Enter</KeyCap> to send</span>
+        <Button type="submit" size="sm" disabled={busy || text.trim().length === 0}>{busy ? "Sending…" : "Comment"}</Button>
+      </div>
+    </form>
+  );
+}
 
 /** One level of sections: a heading and a thin divider between sections (the parent's `divide-y`), no box in a box. */
 const SECTION = "flex flex-col gap-2 py-4";

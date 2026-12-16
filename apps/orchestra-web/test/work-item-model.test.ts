@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import type { WorkState, WorkTransition } from "@orchestra/orchestra-contract";
+import type { WorkComment, WorkState, WorkTransition } from "@orchestra/orchestra-contract";
 import {
   agentRunAction, assigneeText, flyoutActivity, itemRepositories, newItemRequest, newItemStatusOptions,
   priorityText, statusMoves, statusText, workItemKey, workItemLink,
@@ -92,6 +92,21 @@ test("the activity lists the run, the pull requests and the moves, newest first"
     pullRequests: [], submittedAt: null, statusLabel: (state) => LABELS[state], causeText: (cause) => cause, limit: 1,
   });
   expect(ended).toEqual([{ key: "run", text: "Agent run · ended (cancelled)", at: "2026-12-01T12:00:00.000Z", tone: "neutral" }]);
+});
+test("person comments appear in the same newest-first activity stream as work history", () => {
+  const transitions: WorkTransition[] = [
+    { from: null, to: "proposed", cause: "created", actor: "owner", at: "2026-12-01T10:00:00.000Z" },
+  ];
+  const comments: WorkComment[] = [{
+    id: "comment-1", projectId: "project-1", itemId: "item-1", author: "member-1", sessionId: "",
+    authorKind: "person", text: "A note.", createdAt: "2026-12-01T11:00:00.000Z",
+  }];
+  const rows = flyoutActivity({
+    transitions, dispatch: null, pullRequests: [], submittedAt: null, comments,
+    statusLabel: (state) => LABELS[state], causeText: (cause) => cause,
+  });
+  expect(rows.map(({ key }) => key)).toEqual(["comment:comment-1", "move:0"]);
+  expect(rows[0]).toMatchObject({ text: "A note.", commentAuthor: "member-1" });
 });
 
 test("the New work item dialog offers a status only in a workflow project", () => {

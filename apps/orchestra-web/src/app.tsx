@@ -149,7 +149,7 @@ function PageSwitch({ api, route, me, onSignOut, projects, projectsError, thread
     onChatViewChange={onChatViewChange} onArchiveChat={onArchivePaneChat} /></Scroll>;
   if (route.page === "thread") return <LeadThreadPage key={`${route.projectId}:${route.threadId}`} api={api} projectId={route.projectId} threadId={route.threadId}
     onChatViewChange={onChatViewChange} onArchiveChat={onArchiveChat} />;
-  if (route.page === "item") return <ItemPage key={`${route.projectId}:${route.itemId}`} api={api} projectId={route.projectId} itemId={route.itemId} onCurrentWorkItemChange={onFocusedWorkItemChange} />;
+  if (route.page === "item") return <ItemPage key={`${route.projectId}:${route.itemId}`} api={api} projectId={route.projectId} itemId={route.itemId} onCurrentWorkItemChange={onFocusedWorkItemChange} onNewWorkItem={onNewWorkItem} />;
   if (route.page === "session") return <ProjectSessionPage key={`${route.projectId}:${route.sessionId}`} api={api} projectId={route.projectId} sessionId={route.sessionId} />;
   if (route.page === "project") return <ProjectPage key={route.id} api={api} route={route} id={route.id} tab={route.tab} item={route.item ?? null} personId={me.id} threads={threads}
     focusComposerRequest={route.tab === "threads" ? focusComposerRequest : null} onComposerFocusHandled={onComposerFocusHandled}

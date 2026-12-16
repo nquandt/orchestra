@@ -39,9 +39,13 @@ test("the gutter and stable-label utilities exist in the shared tokens", () => {
   expect(tokens).toMatch(/@utility label-stable \{/);
 });
 
-test("the project header and tab row take the chrome width, and the tab labels keep their bold width", () => {
+test("the shared project chrome keeps one width and stable labels on project and item pages", () => {
+  const chrome = readFileSync(join(root, "apps/orchestra-web/src/project-chrome.tsx"), "utf8");
   const pages = readFileSync(join(root, "apps/orchestra-web/src/pages.tsx"), "utf8");
-  expect(pages).toContain("<PageHeader width={chrome} title={p.name}");
-  expect(pages).toContain("WIDTH_CLASS[chrome]");
-  expect(pages).toContain("<StableLabel text={projectTab.label} />");
+  const itemPage = readFileSync(join(root, "apps/orchestra-web/src/item-page.tsx"), "utf8");
+  expect(chrome).toContain("<PageHeader width={width} title={project.name}");
+  expect(chrome).toContain("WIDTH_CLASS[width]");
+  expect(chrome).toContain("<StableLabel text={projectTab.label} />");
+  expect(pages).toContain("<ProjectChrome api={api} project={p} tab={activeTab.id} width={chrome}");
+  expect(itemPage).toContain("<ProjectChrome api={api} project={project.value} tab=\"work\" width={projectChrome}");
 });

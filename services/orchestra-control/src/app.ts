@@ -38,6 +38,7 @@ import {
   LeadThreadCreateBody,
   LeadThreadVisibilityBody,
   ThreadTitleArgs,
+  PersonWorkCommentBody,
 } from "@orchestra/orchestra-contract";
 import { CreateSessionWorkItemBody, InboxUpdateQuery, LinkProjectSessionBody, ProjectMemoryQuery } from "@orchestra/orchestra-contract";
 import { AgentMemoryStore } from "./agent-memory.ts";
@@ -66,7 +67,7 @@ import { DispatchStore } from "./dispatch.ts";
 import { SandApiError, type SandApi } from "./sand.ts";
 import { WorkStore } from "./work.ts";
 import { SessionWorkStore } from "./session-work.ts";
-import { listWorkComments } from "./work-comments.ts";
+import { addPersonWorkComment, listWorkCommentFeed } from "./work-comments.ts";
 import { LeadStore } from "./lead.ts";
 import type { SandRelayAuth } from "./auth.ts";
 import { createRelayHandler } from "./mcp.ts";
@@ -433,7 +434,11 @@ export function createApp(options: AppOptions): (request: Request) => Promise<Re
     },
     {
       method: "GET", pattern: new RegExp(`^/v1/projects/${P}/work/${P}/comments$`),
-      handler: async (_request, caller, [id, itemId]) => json({ items: await listWorkComments(store.db, caller, id!, itemId!) }),
+      handler: async (_request, caller, [id, itemId]) => json(await listWorkCommentFeed(store.db, caller, id!, itemId!)),
+    },
+    {
+      method: "POST", pattern: new RegExp(`^/v1/projects/${P}/work/${P}/comments$`),
+      handler: async (request, caller, [id, itemId]) => json(await addPersonWorkComment(store.db, caller, id!, itemId!, await body(request, PersonWorkCommentBody)), 201),
     },
     {
       method: "GET", pattern: new RegExp(`^/v1/projects/${P}/work$`),
