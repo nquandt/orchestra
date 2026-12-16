@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import type { NeedsYouCard, Project } from "@orchestra/orchestra-contract";
 import {
-  lastUsedProjectId, moveHighlight, recentThreads, repoCountText, repoSummary, slashRowCount, slashState, starterCards,
+  lastUsedProjectId, moveHighlight, overviewStartProjectId, recentThreads, repoCountText, repoSummary, slashRowCount, slashState, starterCards,
   startProjectId, waitingThreads, writableProjects,
 } from "../src/start-page-model.ts";
 
@@ -120,4 +120,14 @@ test("the arrow keys wrap around the popover rows", () => {
   expect(moveHighlight(2, 3, 1)).toBe(0);
   expect(moveHighlight(0, 3, -1)).toBe(2);
   expect(moveHighlight(0, 0, 1)).toBe(0);
+});
+
+test("the start page Overview opens the last used project, else the Workspace, else the first active project", () => {
+  const web = project("web");
+  const old = project("old", { state: "archived" });
+  expect(overviewStartProjectId([web, workspace], "web")).toBe("web");
+  expect(overviewStartProjectId([web, workspace, old], "old")).toBe("ws");
+  expect(overviewStartProjectId([web, workspace])).toBe("ws");
+  expect(overviewStartProjectId([web])).toBe("web");
+  expect(overviewStartProjectId([old])).toBeUndefined();
 });

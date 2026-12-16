@@ -20,10 +20,11 @@ import { LeadThreadPage, type ChatViewHandle } from "./lead.tsx";
 import { useOrchestraSidebarData } from "./session-list.tsx";
 import { leadThreadDisplayTitle } from "./session-list-model.ts";
 import { tagProjectSession } from "./session-groups.ts";
-import { go, useRoute, type Route } from "./route.ts";
+import { go, routeHash, useRoute, type Route } from "./route.ts";
 import { defaultCreateProjectId, defaultGoToProjectId, projectIdForRoute } from "./navigation.ts";
 import type { ThreadListContext } from "./thread-list.tsx";
-import { writableProjects } from "./start-page-model.ts";
+import { lastUsedProjectId, overviewStartProjectId, writableProjects } from "./start-page-model.ts";
+import { usePreferences } from "./use-preferences.ts";
 import { OrchestraMark } from "@orchestra/ui-session/components/brand.tsx";
 import { Sidebar, useNeedsYouCount } from "./sidebar.tsx";
 import { CommandMenu, ShortcutSheet } from "./command-menu.tsx";
@@ -126,9 +127,14 @@ function Scroll({ children }: { children: ReactNode }) {
 
 function PageSwitch({ api, route, me, onSignOut, projects, projectsError, threads, focusComposerRequest, onComposerFocusHandled, focusNewProjectRequest, onNewProjectFocusHandled, onNewWorkItem, onFocusedWorkItemChange, onChatViewChange, onArchiveChat }: PagesProps) {
   if (route.page === "settings") return <SettingsPage api={api} me={me} onSignOut={onSignOut} />;
+  // `#/` (and the app start): the start page, or the Overview of the last used project (My preferences, Start page).
+  if (route.page === "home") return <HomePage api={api} me={me} projects={projects} threads={threads}>
+    <Scroll><StartPage api={api} projects={projects} projectsError={projectsError} personId={me.id}
+      threads={threads} focusComposerRequest={focusComposerRequest} onComposerFocusHandled={onComposerFocusHandled} /></Scroll>
+  </HomePage>;
   // The start page is also New thread: `#/new-thread/{project}` preselects the project.
-  if (route.page === "home" || route.page === "new-thread") {
-    const routeProjectId = route.page === "new-thread" ? route.projectId : undefined;
+  if (route.page === "new-thread") {
+    const routeProjectId = route.projectId;
     return <Scroll><StartPage key={routeProjectId ?? ""} api={api} projects={projects} projectsError={projectsError} personId={me.id}
       routeProjectId={routeProjectId} threads={threads} focusComposerRequest={focusComposerRequest} onComposerFocusHandled={onComposerFocusHandled} /></Scroll>;
   }
@@ -142,6 +148,22 @@ function PageSwitch({ api, route, me, onSignOut, projects, projectsError, thread
     focusComposerRequest={route.tab === "threads" ? focusComposerRequest : null} onComposerFocusHandled={onComposerFocusHandled}
     onNewWorkItem={onNewWorkItem} onFocusedWorkItemChange={onFocusedWorkItemChange} />;
   return <ProjectsPage api={api} focusNewProjectRequest={focusNewProjectRequest} onNewProjectFocusHandled={onNewProjectFocusHandled} />;
+}
+
+/**
+ * `#/`: with the start page Overview, the Overview of the project the person used last (the address changes, with no
+ * new history entry); else the start page. It waits for the preferences and the thread lists (from the cache at once).
+ */
+function HomePage({ api, me, projects, threads, children }: { api: OrchestraApi; me: Me; projects: Project[] | null; threads: ThreadListContext; children: ReactNode }) {
+  const preferences = usePreferences(api);
+  const overview = preferences.preferences.startPage === "overview";
+  const waiting = preferences.loading || (overview && (projects === null || (!threads.data.loaded && !threads.data.loadError)));
+  const projectId = overview && !waiting ? overviewStartProjectId(projects ?? [], lastUsedProjectId(threads.data.orderedThreads, me.id)) : undefined;
+  useEffect(() => {
+    if (projectId) location.replace(routeHash({ page: "project", id: projectId, tab: "overview" }));
+  }, [projectId]);
+  if (waiting || projectId) return <DelayedPending label="Loading…" className="m-4" />;
+  return <>{children}</>;
 }
 
 function Center({ children }: { children: ReactNode }) {
@@ -219,7 +241,8 @@ function Shell({ api, me, onSignOut }: { api: OrchestraApi; me: Me; onSignOut: (
   // New thread opens the start page; on a project page with that project selected (`#/new-thread/{project}`).
   const openNewThread = useCallback((projectId?: string) => {
     setComposerFocus((current) => ({ projectId: projectId ?? "", request: (current?.request ?? 0) + 1 }));
-    go(projectId ? { page: "new-thread", projectId } : { page: "home" });
+    // Not `#/`: with the start page Overview, `#/` opens the Overview.
+    go(projectId ? { page: "new-thread", projectId } : { page: "new-thread" });
   }, []);
   const onComposerFocusHandled = useCallback((request: number) => {
     setComposerFocus((current) => current?.request === request ? null : current);
@@ -504,10 +527,12 @@ function Shell({ api, me, onSignOut }: { api: OrchestraApi; me: Me; onSignOut: (
     ? composerFocus?.request ?? null
     : route.page === "project" && route.tab === "threads" && composerFocus?.projectId === route.id ? composerFocus.request : null;
   const projectNames = useMemo(() => new Map((projects ?? []).map((project) => [project.id, project.kind === "workspace" ? "Workspace" : project.name] as const)), [projects]);
+  // The row density of the thread lists: the person's default (a project's Threads page uses the project's value).
+  const density = usePreferences(api).preferences.density;
   const threads = useMemo<ThreadListContext>(() => ({
     data: sidebarData, projectNames, hiddenKeys: hiddenChatKeys, preview: chatPreview,
-    onRowFocus: onChatRowFocus, onRowBlur: onChatRowBlur, onPrefetch: prefetchChatRow,
-  }), [sidebarData, projectNames, hiddenChatKeys, chatPreview, onChatRowFocus, onChatRowBlur, prefetchChatRow]);
+    onRowFocus: onChatRowFocus, onRowBlur: onChatRowBlur, onPrefetch: prefetchChatRow, density,
+  }), [sidebarData, projectNames, hiddenChatKeys, chatPreview, onChatRowFocus, onChatRowBlur, prefetchChatRow, density]);
   const focusProjectRequest = route.page === "projects" && newProjectFocusRequest > 0 ? newProjectFocusRequest : null;
   const pageProps = {
     api, route, me, onSignOut, projects, projectsError, threads,

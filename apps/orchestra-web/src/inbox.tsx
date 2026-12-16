@@ -45,6 +45,7 @@ import {
   type WorkAction,
 } from "./queries.ts";
 import { shouldHandleShortcutInTarget } from "./shortcut-registry.ts";
+import { usePreferences } from "./use-preferences.ts";
 
 /** The colors of a kind mark, by tone (the shared tokens). */
 const MARK_TONE: Record<string, string> = {
@@ -77,8 +78,10 @@ export function InboxPage({ api, projects, projectsError, personId }: { api: Orc
   const [showPreview, setShowPreview] = useState(false);
   const root = useRef<HTMLDivElement>(null);
 
-  const groups = useMemo(() => inboxEntries({ cards: cards ?? [], updates: updates.data ?? null, itemStates, hidden: marks.hidden }),
-    [cards, updates.data, itemStates, marks.hidden]);
+  // The person's notify kinds (My preferences): which cards show in Needs you; failed runs too when set.
+  const notify = usePreferences(api).preferences.inboxNotify;
+  const groups = useMemo(() => inboxEntries({ cards: cards ?? [], updates: updates.data ?? null, itemStates, hidden: marks.hidden, notify }),
+    [cards, updates.data, itemStates, marks.hidden, notify]);
   const entries = entriesOfTab(groups, tab);
   const current = keepSelection(entries, selected);
   const entry = entries.find((candidate) => candidate.key === current) ?? null;

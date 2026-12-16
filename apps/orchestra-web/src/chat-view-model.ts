@@ -1,4 +1,5 @@
-import type { LeadDelegation, LeadThread, LeadTranscript, LeadTranscriptItem } from "@orchestra/orchestra-contract";
+import type { LeadDelegation, LeadThread, LeadTranscript, LeadTranscriptItem, SessionPullRequest, ThreadDetail } from "@orchestra/orchestra-contract";
+import { leadRolePrompt } from "@orchestra/orchestra-contract/lead-prompt.ts";
 
 /** The tone of a state dot. The word next to the dot always says the state too (never color alone). */
 export type StateTone = "attention" | "running" | "failed" | "done" | "idle";
@@ -128,3 +129,106 @@ export function renamedTitle(current: string, draft: string): string | null {
   const cut = title.slice(0, 200);
   return /[\uD800-\uDBFF]$/.test(cut) ? cut.slice(0, -1) : cut;
 }
+
+/** The first line of the lead role prompt: the first message of every lead session starts with it. */
+const LEAD_ROLE_OPENING = leadRolePrompt({ projectName: "", repos: [], tools: false }).split("\n", 1)[0]!;
+const INITIAL_REQUEST_MARKER = "\n\nInitial request:\n";
+
+/**
+ * The text of a user message of a lead session that the person may see. The first message is the role prompt with the
+ * person's goal after its "Initial request:" line: only the goal shows. A role prompt with no goal shows nothing (null).
+ * Any other message shows as it is.
+ */
+export function leadVisibleUserText(text: string): string | null {
+  if (!text.trimStart().startsWith(LEAD_ROLE_OPENING)) return text;
+  const at = text.lastIndexOf(INITIAL_REQUEST_MARKER);
+  if (at === -1) return null;
+  const goal = text.slice(at + INITIAL_REQUEST_MARKER.length).trim();
+  return goal || null;
+}
+
+/** A tool call that delegates work to a child session (`lead_delegate`, with or without a server prefix). */
+export function isLeadTaskTool(name: string): boolean {
+  return /(?:^|[^a-z])lead_delegate$/i.test(name);
+}
+
+/**
+ * The child session of a `lead_delegate` tool call: the child whose ID is in the tool output (the tool returns the
+ * delegation), else the oldest child with the title of the tool input. Null: none (the call failed or is still running).
+ */
+export function taskDelegation(detail: { type: string; input?: unknown; output?: unknown }, children: readonly LeadDelegation[]): LeadDelegation | null {
+  if (detail.type !== "other") return null;
+  let output = "";
+  try { output = typeof detail.output === "string" ? detail.output : JSON.stringify(detail.output ?? ""); } catch { output = ""; }
+  const byId = children.find((child) => output.includes(`"${child.id}"`));
+  if (byId) return byId;
+  const input = detail.input as { title?: unknown } | undefined;
+  const title = typeof input?.title === "string" ? input.title.trim() : "";
+  if (!title) return null;
+  return [...children].sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt)).find((child) => child.title.trim() === title) ?? null;
+}
+
+/** The pull requests of the thread's child sessions, oldest first, each once. */
+export function threadPullRequests(thread: Pick<LeadThread, "children">): SessionPullRequest[] {
+  const seen = new Set<string>();
+  const out: SessionPullRequest[] = [];
+  for (const child of thread.children) {
+    for (const pr of child.pullRequests ?? []) {
+      if (seen.has(pr.url)) continue;
+      seen.add(pr.url);
+      out.push(pr);
+    }
+  }
+  return out;
+}
+
+/** The sandbox line of the context column, from the Sand session of the lead (null: not known to the page). */
+export function sandboxStateText(thread: Pick<LeadThread, "state" | "sandboxName">, session: { status: LeadSessionState["status"]; sandboxId?: string } | null): string {
+  if (thread.state === "archived") return "Stopped: the thread is archived.";
+  if (thread.state === "starting") return "Starting.";
+  if (!session) return thread.sandboxName ? "Not known: open the thread with your Sand sign-in." : "No sandbox yet.";
+  switch (session.status) {
+    case "starting": return "Starting.";
+    case "running": return "Running: the lead works.";
+    case "moving": return "Moving to new compute.";
+    case "failed": return "Failed.";
+    case "archived": return "Stopped.";
+    case "paused": return "Paused.";
+    default: return session.sandboxId ? "Ready: the lead waits for you." : "Saved, no compute: the next message starts it again.";
+  }
+}
+
+/** A row of the read-only transcript: one item, or (compact) a run of tool lines as one line. */
+export type ReadOnlyRow =
+  | { type: "item"; item: LeadTranscriptItem }
+  | { type: "steps"; key: string; items: LeadTranscriptItem[] };
+
+/** The rows of a read-only transcript: the role prompt shows only its goal; compact folds each run of tool lines. */
+export function readOnlyRows(items: readonly LeadTranscriptItem[], level: ThreadDetail): ReadOnlyRow[] {
+  const rows: ReadOnlyRow[] = [];
+  let steps: Extract<ReadOnlyRow, { type: "steps" }> | null = null;
+  for (const item of items) {
+    if (item.kind === "user") {
+      const text = leadVisibleUserText(item.text);
+      if (text === null) continue;
+      steps = null;
+      rows.push({ type: "item", item: text === item.text ? item : { ...item, text } });
+      continue;
+    }
+    if (item.kind === "tool" && level === "compact") {
+      if (!steps) rows.push(steps = { type: "steps", key: `steps:${item.id}`, items: [] });
+      steps.items.push(item);
+      continue;
+    }
+    steps = null;
+    rows.push({ type: "item", item });
+  }
+  return rows;
+}
+
+/** The detail levels in the order of the switch, with their words. */
+export const THREAD_DETAIL_LEVELS: readonly { id: ThreadDetail; label: string }[] = [
+  { id: "compact", label: "Compact" },
+  { id: "detailed", label: "Detailed" },
+  { id: "verbose", label: "Verbose" },
+];

@@ -4,7 +4,7 @@ import type { ApprovalMode, ModelChoice, RequestDecision, SessionSnapshot, Strea
 import { Composer } from "./composer.tsx";
 import { FailurePanel } from "./failure-panel.tsx";
 import { RequestCard } from "./requests.tsx";
-import { Transcript } from "./transcript.tsx";
+import { Transcript, type TranscriptView } from "./transcript.tsx";
 
 /** The live operations shared by Sand and apps that host Sand sessions. */
 export interface SessionChatApi {
@@ -42,6 +42,8 @@ export function SessionConversation({
   requestsAboveComposer = false,
   aboveComposer,
   composerFixedHeight = false,
+  view,
+  requestsTitle,
 }: {
   store: SessionStore;
   api: SessionChatApi;
@@ -56,12 +58,17 @@ export function SessionConversation({
   aboveComposer?: ReactNode;
   /** The prompt box keeps one height and scrolls, so the composer does not grow while typing. */
   composerFixedHeight?: boolean;
+  /** The detail level of the transcript and its hooks (transcript.tsx). */
+  view?: TranscriptView;
+  /** A heading over the open requests, for example "The lead asks you". */
+  requestsTitle?: string;
 }) {
   const id = store.session.id;
   const ended = store.session.status === "archived";
   const requests = store.requests.length > 0 && !ended && (
     <div className={`scrollbar-thin max-h-[55%] shrink-0 space-y-2 overflow-y-auto ${requestsAboveComposer ? "border-t" : "border-b"} border-border bg-background p-2 sm:px-4`} aria-label="Open requests">
       <div className="mx-auto max-w-[820px] space-y-2">
+        {requestsTitle && <h2 className="text-xs font-medium text-warn">{requestsTitle}</h2>}
         {store.requests.map((request) => (
           <RequestCard key={request.id} req={request} onAnswer={(decision) => void api.answerRequest(id, request.id, decision)}
             onShow={request.toolCallItemId ? () => onShowItem?.(request.toolCallItemId) : undefined} />
@@ -72,7 +79,7 @@ export function SessionConversation({
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col">
       {!requestsAboveComposer && requests}
-      <Transcript store={store} focusId={focusId} onOpenPane={onOpenPane} before={beforeTranscript} />
+      <Transcript store={store} focusId={focusId} onOpenPane={onOpenPane} before={beforeTranscript} view={view} />
       {requestsAboveComposer && requests}
       {aboveComposer}
       {!ended && (

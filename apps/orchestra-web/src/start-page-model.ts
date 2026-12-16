@@ -40,6 +40,16 @@ export function startProjectId(projects: readonly ProjectFacts[], routeProjectId
   return writable.find((project) => project.kind === "workspace")?.id ?? (writable.length === 1 ? writable[0]!.id : undefined);
 }
 
+/**
+ * The project whose Overview opens first when the person's start page is Overview: the project they used last, else
+ * the Workspace, else the first active project. Undefined: no active project (then the start page opens).
+ */
+export function overviewStartProjectId(projects: readonly Pick<Project, "id" | "kind" | "state">[], lastUsed?: string): string | undefined {
+  const active = projects.filter((project) => project.state === "active");
+  if (lastUsed && active.some((project) => project.id === lastUsed)) return lastUsed;
+  return active.find((project) => project.kind === "workspace")?.id ?? active[0]?.id;
+}
+
 /** One thread where the lead (or one of its child sessions) waits for the person. */
 export interface WaitingThread {
   threadId: string;
@@ -114,7 +124,7 @@ export interface StartCommand { name: StartCommandName; text: string }
 
 /**
  * The commands of the start page, each one that works here. /model only when the person can set the model of their
- * lead in the project. (/detail waits for the detail levels of the thread page.)
+ * lead in the project. (The detail level is the switch in the thread header.)
  */
 export const START_COMMANDS: readonly StartCommand[] = [
   { name: "/new", text: "Start over with an empty thread" },

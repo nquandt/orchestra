@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { allows, type Project } from "@orchestra/orchestra-contract";
+import { allows, type Project, type ThreadDetail } from "@orchestra/orchestra-contract";
 import { ArrowLeft, MoreHorizontal, X } from "lucide-react";
 import type { SessionSnapshot } from "@orchestra/client-core/types.ts";
 import { EmptyState, ErrorState } from "@orchestra/ui-session/components/app-state.tsx";
@@ -8,16 +8,22 @@ import { Button } from "@orchestra/ui-session/components/ui/button.tsx";
 import { ModelSelect } from "@orchestra/ui-session/components/model-select.tsx";
 import { PageHeader } from "@orchestra/ui-session/components/settings-page.tsx";
 import { SessionConversation, useSessionStore, type SessionChatApi } from "@orchestra/ui-session/components/session-chat.tsx";
+import type { TranscriptView } from "@orchestra/ui-session/components/transcript.tsx";
+import type { Item } from "@orchestra/client-core/types.ts";
+
+type ToolCallItem = Extract<Item, { kind: "tool_call" }>;
+type UserMessage = Extract<Item, { kind: "user_message" }>;
 import { describe, type OrchestraApi } from "./api.ts";
 import { DelayedPending } from "./pending.tsx";
 import { keys } from "./query-keys.ts";
-import { delegationTranscriptQuery, leadSettingsQuery, liveChatApi, meQuery, modelsQuery, projectQuery, sandStatusQuery, sessionsQuery, threadQuery, threadTranscriptQuery, useCreateThread, useDelegationAction, useLiveSnapshot, useRenameThread, useSaveLeadSettings, useThreadVisibility } from "./queries.ts";
+import { delegationTranscriptQuery, workItemQuery, leadSettingsQuery, liveChatApi, meQuery, modelsQuery, projectQuery, sandStatusQuery, sessionsQuery, threadQuery, threadTranscriptQuery, useCreateThread, useDelegationAction, useLiveSnapshot, useRenameThread, useSaveLeadSettings, useThreadVisibility } from "./queries.ts";
 import type { Lead, LeadDelegation, LeadSettingsBody, LeadThread, LeadTranscriptItem } from "@orchestra/orchestra-contract";
 import { leadThreadTitleFromGoal } from "./session-list-model.ts";
 import { ThreadKindLabel } from "./session-list.tsx";
 import { threadWorkItemHref } from "./thread-kind.ts";
 import type { RegistryChat, RegistryCurrentChat } from "./shortcut-registry.ts";
-import { chatHeaderState, delegationStepState, ESCAPE_STOP_WINDOW_MS, leadCanStop, pressEscape, renamedTitle, STATE_DOT, type LeadSessionState, type StateLabel } from "./chat-view-model.ts";
+import { chatHeaderState, delegationStepState, ESCAPE_STOP_WINDOW_MS, isLeadTaskTool, leadCanStop, leadVisibleUserText, pressEscape, readOnlyRows, renamedTitle, sandboxStateText, STATE_DOT, taskDelegation, THREAD_DETAIL_LEVELS, threadPullRequests, type LeadSessionState, type StateLabel } from "./chat-view-model.ts";
+import { usePreferences } from "./use-preferences.ts";
 import { requestKindText } from "./requests.tsx";
 import { PullRequestList } from "./submission.tsx";
 
@@ -187,8 +193,10 @@ export function StateDot({ state, className = "" }: { state: StateLabel; classNa
 type DelegationAction = "approve" | "reject" | "stop";
 
 /** Each child session is one step: its state dot and word and its title. A click opens it in the peek panel. */
-export function DelegationSteps({ thread, autoStart, canAct, busy, selectedId, onSelect, onAction }: {
+export function DelegationSteps({ thread, autoStart, canAct, busy, selectedId, onSelect, onAction, className = "" }: {
   thread: LeadThread;
+  /** For example `xl:hidden`: the context column lists the child sessions on wide screens. */
+  className?: string;
   autoStart: boolean;
   canAct: boolean;
   busy: boolean;
@@ -198,7 +206,7 @@ export function DelegationSteps({ thread, autoStart, canAct, busy, selectedId, o
 }) {
   if (thread.children.length === 0) return null;
   return (
-    <section aria-label="Child sessions" className="scrollbar-thin max-h-48 shrink-0 overflow-y-auto border-b border-border bg-background px-2 py-1.5 sm:px-4">
+    <section aria-label="Child sessions" className={`${className} scrollbar-thin max-h-48 shrink-0 overflow-y-auto border-b border-border bg-background px-2 py-1.5 sm:px-4`}>
       <ol className="mx-auto flex max-w-[820px] min-w-0 flex-col">
         {thread.children.map((child) => {
           const state = delegationStepState(child);
@@ -221,19 +229,124 @@ export function DelegationSteps({ thread, autoStart, canAct, busy, selectedId, o
   );
 }
 
-export function LeadReadOnlyTranscript({ items, speaker = "Lead" }: { items: LeadTranscriptItem[]; speaker?: string }) {
-  if (items.length === 0) return <EmptyState>No transcript messages yet.</EmptyState>;
+/** A transcript read from Orchestra (another person's lead, a child): the role prompt shows only the person's goal. */
+export function LeadReadOnlyTranscript({ items, speaker = "Lead", level = "detailed" }: { items: LeadTranscriptItem[]; speaker?: string; level?: ThreadDetail }) {
+  const [openSteps, setOpenSteps] = useState<ReadonlySet<string>>(() => new Set());
+  const rows = useMemo(() => readOnlyRows(items, level), [items, level]);
+  if (rows.length === 0) return <EmptyState>No transcript messages yet.</EmptyState>;
+  const toolLine = (item: Extract<LeadTranscriptItem, { kind: "tool" }>) =>
+    <li key={item.id} className="min-w-0 truncate px-1 text-xs text-muted-foreground">{item.toolName ?? "Tool"} · {item.summary ?? "Tool activity"}</li>;
   return (
     <ol aria-label="Read-only transcript" className="flex min-w-0 flex-col gap-2">
-      {items.map((item) => item.kind === "tool"
-        ? <li key={item.id} className="min-w-0 truncate px-1 text-xs text-muted-foreground">{item.toolName ?? "Tool"} · {item.summary ?? "Tool activity"}</li>
-        : (
+      {rows.map((row) => {
+        if (row.type === "steps") {
+          const open = openSteps.has(row.key);
+          const count = row.items.length;
+          return <li key={row.key} className="min-w-0">
+            <button type="button" aria-expanded={open} className="rounded px-1 text-xs text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              onClick={() => setOpenSteps((current) => { const next = new Set(current); if (open) next.delete(row.key); else next.add(row.key); return next; })}>
+              {`${count} ${count === 1 ? "step" : "steps"} · ${open ? "hide" : "show"}`}
+            </button>
+            {open && <ol className="mt-1 flex flex-col gap-1">{row.items.map((step) => step.kind === "tool" ? toolLine(step) : null)}</ol>}
+          </li>;
+        }
+        const item = row.item;
+        if (item.kind === "tool") return toolLine(item);
+        return (
           <li key={item.id} className={`min-w-0 rounded-md p-2.5 ${item.kind === "user" ? "self-end bg-user" : "border bg-background"}`}>
             <div className="text-[11px] font-medium text-muted-foreground">{item.kind === "assistant" ? speaker : "User"}</div>
             {item.text && <p className="mt-1 whitespace-pre-wrap break-words text-sm">{item.text}</p>}
           </li>
-        ))}
+        );
+      })}
     </ol>
+  );
+}
+
+/** The detail switch of the thread header: Compact, Detailed or Verbose (the `threadDetail` preference of the project). */
+function DetailSwitch({ value, onChange }: { value: ThreadDetail; onChange: (level: ThreadDetail) => void }) {
+  return (
+    <div role="radiogroup" aria-label="Detail" className="hidden items-center rounded-md border border-border p-0.5 sm:flex">
+      {THREAD_DETAIL_LEVELS.map((level) => (
+        <button key={level.id} type="button" role="radio" aria-checked={value === level.id} onClick={() => onChange(level.id)}
+          className={`min-h-8 rounded px-2 text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${value === level.id ? "bg-accent font-medium text-foreground" : "text-muted-foreground hover:text-foreground"}`}>
+          {level.label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+/** The card of a delegation in the transcript (Detailed and Verbose): the task, its agent run and pull requests. */
+function TaskCard({ child, onOpen }: { child: LeadDelegation; onOpen: (id: string) => void }) {
+  const state = delegationStepState(child);
+  const pullRequests = child.pullRequests ?? [];
+  return (
+    <div className="my-1 flex min-w-0 flex-col gap-1.5 rounded-md border border-border bg-background p-2.5 text-xs">
+      <div className="flex min-w-0 items-center gap-2">
+        <span className="shrink-0 text-[11px] font-medium uppercase tracking-wide text-muted-foreground">Task</span>
+        <span className="min-w-0 flex-1 truncate text-sm font-medium">{child.title}</span>
+      </div>
+      <button type="button" onClick={() => onOpen(child.id)} className="flex min-h-8 items-center gap-2 self-start rounded px-1 -mx-1 text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+        <span>Agent run</span><StateDot state={state} />
+      </button>
+      {pullRequests.length > 0 && <div className="text-muted-foreground"><PullRequestList pullRequests={pullRequests} /></div>}
+    </div>
+  );
+}
+
+/** The right column of a thread on wide screens: its project, work item, pull requests, agent runs and sandbox. */
+function ThreadContextColumn({ api, project, thread, session, selectedId, onSelect }: {
+  api: OrchestraApi;
+  project: Project;
+  thread: LeadThread;
+  /** The lead's Sand session, when the page has it (the person's own thread). */
+  session: { status: LeadSessionState["status"]; sandboxId?: string } | null;
+  selectedId: string | null;
+  onSelect: (id: string) => void;
+}) {
+  const workItemHref = threadWorkItemHref(thread);
+  const workItem = useQuery({ ...workItemQuery(api, thread.projectId, thread.workItemId ?? ""), enabled: workItemHref !== null });
+  const pullRequests = threadPullRequests(thread);
+  const projectName = project.kind === "workspace" ? "Workspace" : project.name;
+  const heading = "text-[11px] font-semibold uppercase tracking-wide text-muted-foreground";
+  return (
+    <aside aria-label="Thread context" className="scrollbar-thin hidden w-72 shrink-0 flex-col gap-5 overflow-y-auto border-l border-border bg-background p-4 text-xs xl:flex">
+      <h2 className="text-sm font-semibold">Thread context</h2>
+      <section className="flex flex-col gap-1">
+        <h3 className={heading}>Project</h3>
+        <a href={`#/projects/${encodeURIComponent(project.id)}/overview`} className="truncate text-sm underline-offset-2 hover:underline">{projectName}</a>
+      </section>
+      <section className="flex flex-col gap-1">
+        <h3 className={heading}>Work item</h3>
+        {workItemHref
+          ? <a href={workItemHref} className="text-sm underline-offset-2 hover:underline">{workItem.data?.title ?? "Open the work item"}</a>
+          : <p className="text-muted-foreground">A quick thread: no work item.</p>}
+      </section>
+      <section className="flex flex-col gap-1">
+        <h3 className={heading}>Pull requests</h3>
+        {pullRequests.length > 0 ? <PullRequestList pullRequests={pullRequests} /> : <p className="text-muted-foreground">None yet.</p>}
+      </section>
+      <section className="flex flex-col gap-1">
+        <h3 className={heading}>Agent runs</h3>
+        {thread.children.length === 0 ? <p className="text-muted-foreground">None yet.</p> : <ol className="flex flex-col">
+          {thread.children.map((child) => (
+            <li key={child.id}>
+              <button type="button" onClick={() => onSelect(child.id)} aria-pressed={selectedId === child.id}
+                className={`flex min-h-8 w-full min-w-0 items-center gap-2 rounded-md px-1.5 text-left hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${selectedId === child.id ? "bg-accent" : ""}`}>
+                <span className="min-w-0 flex-1 truncate">{child.title}</span>
+                <StateDot state={delegationStepState(child)} className="text-muted-foreground" />
+              </button>
+            </li>
+          ))}
+        </ol>}
+      </section>
+      <section className="flex flex-col gap-1">
+        <h3 className={heading}>Sandbox</h3>
+        {thread.sandboxName && <code className="truncate">{thread.sandboxName}</code>}
+        <p className="text-muted-foreground">{sandboxStateText(thread, session)}</p>
+      </section>
+    </aside>
   );
 }
 
@@ -289,8 +402,9 @@ export function DelegationPeek({ api, child, projectId, canAct, autoStart, busy,
   );
 }
 
-export function LeadReadOnlyContent({ thread, items, loading, error, selectedChildId, onSelectChild }: {
+export function LeadReadOnlyContent({ thread, items, loading, error, selectedChildId, onSelectChild, level = "detailed" }: {
   thread: LeadThread;
+  level?: ThreadDetail;
   items: LeadTranscriptItem[];
   loading: boolean;
   error: string | null;
@@ -300,7 +414,7 @@ export function LeadReadOnlyContent({ thread, items, loading, error, selectedChi
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col">
       <DelegationSteps thread={thread} autoStart canAct={false} busy={false} selectedId={selectedChildId ?? null}
-        onSelect={(id) => onSelectChild?.(id)} onAction={() => {}} />
+        onSelect={(id) => onSelectChild?.(id)} onAction={() => {}} className="xl:hidden" />
       <div className="scrollbar-thin min-h-0 flex-1 overflow-y-auto overscroll-contain">
         <div className="mx-auto flex w-full max-w-[820px] min-w-0 flex-col gap-4 p-3 sm:px-4">
           <p className="rounded-md border bg-muted/40 p-3 text-sm">Read-only: this lead uses {thread.ownerName}’s inference.</p>
@@ -308,7 +422,7 @@ export function LeadReadOnlyContent({ thread, items, loading, error, selectedChi
           <section aria-label="Lead transcript" className="flex min-w-0 flex-col gap-2">
             {error && <ErrorState>{error}</ErrorState>}
             {loading && items.length === 0 && <DelayedPending label="Loading transcript…" />}
-            <LeadReadOnlyTranscript items={items} />
+            <LeadReadOnlyTranscript items={items} level={level} />
           </section>
         </div>
       </div>
@@ -466,6 +580,12 @@ export function LeadThreadPage({ api, projectId, threadId, onChatViewChange, onA
   const readOnlyError = transcript.error ? describe(transcript.error) : null;
   const refreshReadOnlyTranscript = useCallback(() => { void transcript.refetch(); }, [transcript.refetch]);
 
+  // The detail level of the transcript: the project's `threadDetail`; the header switch saves it for the project.
+  const preferences = usePreferences(api, projectId);
+  const level = preferences.preferences.threadDetail;
+  const savePreferences = preferences.save;
+  const setLevel = useCallback((next: ThreadDetail) => { void savePreferences({ threadDetail: next }, projectId).catch(() => undefined); }, [savePreferences, projectId]);
+
   const delegationAction = useDelegationAction(api, { id: threadId, projectId });
   const renameThread = useRenameThread(api);
   const threadVisibility = useThreadVisibility(api);
@@ -591,21 +711,28 @@ export function LeadThreadPage({ api, projectId, threadId, onChatViewChange, onA
         {workItemHref && <a href={workItemHref} className="shrink-0 underline-offset-2 hover:text-foreground hover:underline">Work item</a>}</span>}
       actions={mine
         ? <div className="flex items-center gap-1">
+          <DetailSwitch value={level} onChange={setLevel} />
           {canChangeVisibility && <Button variant="outline" className="min-h-10" disabled={busyId !== null}
             aria-keyshortcuts="Shift+S" title={thread.visibility === "project" ? "Make private (Shift+S)" : "Share with project (Shift+S)"}
             onClick={() => void changeVisibility()}>{thread.visibility === "project" ? "Make private" : "Share with project"}</Button>}
           <ChatMenu items={menuItems} />
         </div>
-        : <Button variant="outline" className="min-h-10" disabled={readOnlyLoading} onClick={refreshReadOnlyTranscript}>Refresh transcript</Button>} />
+        : <div className="flex items-center gap-1">
+          <DetailSwitch value={level} onChange={setLevel} />
+          <Button variant="outline" className="min-h-10" disabled={readOnlyLoading} onClick={refreshReadOnlyTranscript}>Refresh transcript</Button>
+        </div>} />
   );
   const peekChild = peekChildId ? thread.children.find((child) => child.id === peekChildId) ?? null : null;
   const peek = peekChild && <DelegationPeek key={peekChild.id} api={api} child={peekChild} projectId={project.id} canAct={mine}
     autoStart={lead?.autoStart ?? true} busy={busyId !== null} onAction={(id, action) => void runChildAction(id, action)} onClose={() => setPeekChildId(null)} />;
   const selectChild = (id: string) => setPeekChildId((current) => current === id ? null : id);
+  const contextColumn = <ThreadContextColumn api={api} project={project} thread={thread}
+    session={mine && listed ? { status: listed.status, sandboxId: listed.sandboxId } : null} selectedId={peekChildId} onSelect={selectChild} />;
+  // The peek of a child replaces the context column while it is open.
   const withPeek = (content: ReactNode) => (
     <div className="relative flex min-h-0 min-w-0 flex-1 overflow-hidden">
       <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">{content}</div>
-      {peek}
+      {peek ?? contextColumn}
     </div>
   );
 
@@ -613,7 +740,7 @@ export function LeadThreadPage({ api, projectId, threadId, onChatViewChange, onA
     <div className="flex h-full min-h-0 min-w-0 flex-col overflow-hidden">
       {pageHeader}
       {withPeek(<LeadReadOnlyContent thread={thread} items={readOnlyItems} loading={readOnlyLoading} error={readOnlyError}
-        selectedChildId={peekChildId} onSelectChild={selectChild} />)}
+        selectedChildId={peekChildId} onSelectChild={selectChild} level={level} />)}
     </div>
   );
   if (thread.state === "starting" || !thread.sessionId) return <div className="flex h-full min-h-0 flex-col">{pageHeader}<DelayedPending label="Starting lead session…" className="m-4" /></div>;
@@ -650,15 +777,27 @@ export function LeadThreadPage({ api, projectId, threadId, onChatViewChange, onA
       {pageHeader}
       {actionError && <ErrorState className="mx-3 my-1 shrink-0">{actionError}</ErrorState>}
       {withPeek(<LeadChat key={`${sessionId}:${live.generation}`} api={api} snapshot={snapshot} onResync={resync}
-        leadQuestion={thread.openRequests[0]?.kind ?? null} notices={notices}
-        beforeTranscript={<DelegationSteps thread={thread} autoStart={lead?.autoStart ?? true} canAct busy={busyId !== null}
+        leadQuestion={thread.openRequests[0]?.kind ?? null} notices={notices} level={level} delegations={thread.children} onOpenChild={selectChild}
+        beforeTranscript={<DelegationSteps thread={thread} autoStart={lead?.autoStart ?? true} canAct busy={busyId !== null} className="xl:hidden"
           selectedId={peekChildId} onSelect={selectChild} onAction={(id, action) => void runChildAction(id, action)} />} />)}
     </div>
   );
 }
 
-function LeadChat({ api, snapshot, onResync, leadQuestion, notices, beforeTranscript }: {
+function isTaskCall(item: ToolCallItem): boolean {
+  return isLeadTaskTool(item.name);
+}
+
+function visibleUserText(item: UserMessage): string | null {
+  return leadVisibleUserText(item.text);
+}
+
+function LeadChat({ api, snapshot, onResync, leadQuestion, notices, beforeTranscript, level, delegations, onOpenChild }: {
   api: OrchestraApi;
+  level: ThreadDetail;
+  /** The child sessions of the thread: each delegation in the transcript shows as the card of its child. */
+  delegations: readonly LeadDelegation[];
+  onOpenChild: (id: string) => void;
   snapshot: SessionSnapshot;
   onResync: () => void;
   /** The kind of the open request of the lead in Orchestra, shown when the live session has not delivered it yet. */
@@ -676,12 +815,28 @@ function LeadChat({ api, snapshot, onResync, leadQuestion, notices, beforeTransc
   const models = modelsResult.data?.models ?? [];
   const modelError = modelsResult.error && !modelsResult.data ? describe(modelsResult.error) : null;
   const { status } = store.session;
+  // The view of the transcript: the detail level, the role prompt hidden, and a delegation as its task card.
+  const childrenRef = useRef(delegations);
+  childrenRef.current = delegations;
+  const openRef = useRef(onOpenChild);
+  openRef.current = onOpenChild;
+  const childrenKey = delegations.map((child) => `${child.id}:${child.state}:${child.pullRequests?.length ?? 0}`).join(",");
+  const view = useMemo<TranscriptView>(() => ({
+    level,
+    isTask: isTaskCall,
+    userText: visibleUserText,
+    renderTask: (item) => {
+      const child = taskDelegation(item.detail, childrenRef.current);
+      return child ? <TaskCard child={child} onOpen={(id) => openRef.current(id)} /> : null;
+    },
+    // childrenKey: a new card state renders the rows again.
+  }), [level, childrenKey]);
 
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
       {modelError && <ErrorState className="shrink-0 px-3 py-1">{modelError}</ErrorState>}
-      <SessionConversation store={store} api={chatApi} models={models} beforeTranscript={beforeTranscript}
-        requestsAboveComposer composerFixedHeight
+      <SessionConversation store={store} api={chatApi} models={models} beforeTranscript={beforeTranscript} view={view}
+        requestsAboveComposer composerFixedHeight requestsTitle="The lead asks you"
         aboveComposer={<>
           {leadQuestion && store.requests.length === 0 && status !== "archived" && <p role="status" className="shrink-0 border-t border-amber-500/40 bg-amber-500/10 px-3 py-2 text-center text-xs">The lead asks {requestKindText(leadQuestion)}. It shows here when the session delivers it.</p>}
           {notices}

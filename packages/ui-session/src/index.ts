@@ -25,6 +25,7 @@ export * from "./components/ui/button.tsx";
 export * from "./components/ui/input.tsx";
 export * from "./components/ui/menu.tsx";
 export * from "./components/ui/sheet.tsx";
+export * from "./lib/detail.ts";
 export * from "./lib/estimate.ts";
 export * from "./lib/follow.ts";
 export * from "./lib/grouping.ts";

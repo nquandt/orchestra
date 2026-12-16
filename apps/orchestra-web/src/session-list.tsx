@@ -1,6 +1,6 @@
 import { useMemo } from "react";
 import { useQueries, useQuery } from "@tanstack/react-query";
-import type { LeadThread, Project } from "@orchestra/orchestra-contract";
+import type { Density, LeadThread, Project } from "@orchestra/orchestra-contract";
 import { relTime } from "@orchestra/ui-session/lib/utils.ts";
 import type { OrchestraApi } from "./api.ts";
 import { RAIL_DOT, RAIL_MARK } from "./rail.ts";
@@ -85,7 +85,7 @@ function firstMessageOf(transcript: TranscriptCache | undefined): string | null 
   return firstTool?.kind === "tool" ? firstTool.summary : null;
 }
 
-export function OrchestraLeadThreadEntry({ thread, projectName, active, unavailableSessionIds, sessionStates, firstMessage, collapsed = false, preview = null, onNavigate, onRowFocus, onRowBlur, onPrefetch }: {
+export function OrchestraLeadThreadEntry({ thread, projectName, active, unavailableSessionIds, sessionStates, firstMessage, collapsed = false, density = "comfortable", preview = null, onNavigate, onRowFocus, onRowBlur, onPrefetch }: {
   thread: LeadThread;
   projectName: string;
   active: boolean;
@@ -93,6 +93,8 @@ export function OrchestraLeadThreadEntry({ thread, projectName, active, unavaila
   sessionStates?: ReadonlyMap<string, LeadSessionState>;
   firstMessage: string | null;
   collapsed?: boolean;
+  /** Comfortable: two lines (title and time; state, kind and project). Compact: one line (My preferences, Density). */
+  density?: Density;
   /** The last message, shown under the row after Space. */
   preview?: string | null;
   onNavigate?: () => void;
@@ -119,12 +121,21 @@ export function OrchestraLeadThreadEntry({ thread, projectName, active, unavaila
         className={collapsed
           // The rail: one square per chat, the initial of its title, its state as a corner dot; the title is the tooltip.
           ? `relative mx-auto flex size-10 items-center justify-center rounded-md hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${active ? "bg-accent" : ""}`
-          : `block min-w-0 rounded-md px-2.5 py-2 hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${active ? "bg-accent" : ""}`}>
+          : `block min-w-0 rounded-md px-2.5 ${density === "compact" ? "py-1" : "py-2"} hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${active ? "bg-accent" : ""}`}>
         {collapsed ? <>
           <span aria-hidden="true" className={`${RAIL_MARK} relative text-xs font-semibold ${active ? "bg-background text-foreground" : "bg-muted text-muted-foreground"}`}>
             {railInitial(title)}
             <span className={`${RAIL_DOT} ${STATUS_DOT[status]}`} />
           </span>
+        </> : density === "compact" ? <>
+          <div className="flex min-w-0 items-center gap-2">
+            <span aria-hidden="true" className={`size-2 shrink-0 rounded-full ${STATUS_DOT[status]}`} />
+            <span className="min-w-0 flex-1 truncate text-sm font-medium">{title}</span>
+            <span className="shrink-0 text-[11px] text-muted-foreground">{status}</span>
+            <ThreadKindLabel thread={thread} />
+            <time className="w-14 shrink-0 text-right text-[11px] text-muted-foreground" dateTime={thread.lastActivityAt}>{activityTime}</time>
+          </div>
+          {preview !== null && <p aria-live="polite" className="mt-1 line-clamp-3 break-words pl-4 text-[11px] text-muted-foreground">{preview}</p>}
         </> : <>
           <div className="flex min-w-0 items-center gap-2">
             <span aria-hidden="true" className={`size-2 shrink-0 rounded-full ${STATUS_DOT[status]}`} />
