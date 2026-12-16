@@ -3,7 +3,9 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { allows, type Project, type WorkItem } from "@orchestra/orchestra-contract";
 
-import { Badge } from "@orchestra/ui-session/components/ui/badge.tsx";
+import { Columns3, Filter, GitBranch, GitPullRequest, Hash, List, SlidersHorizontal, UsersRound } from "lucide-react";
+import { Avatar, FilterButton, SegmentedGroup, Status, Tag, type StatusState } from "@orchestra/ui-session";
+import { MenuItem } from "@orchestra/ui-session/components/ui/menu.tsx";
 import { Button } from "@orchestra/ui-session/components/ui/button.tsx";
 
 import { describe, type OrchestraApi } from "./api.ts";
@@ -16,6 +18,7 @@ import { dropLegacyWorkBoardPreferences, legacyValuesToMove, readLegacyWorkBoard
 import { usePreferences } from "./use-preferences.ts";
 import { isClosed, simpleIssueGroups, trackingModeOf, workLayout, workListGroups, type WorkGroup } from "./work-view-model.ts";
 import type { WorkItemShortcut } from "./shortcut-registry.ts";
+import { workItemKey } from "./work-item-model.ts";
 import { DelayedPending, Problem } from "./pending.tsx";
 import { settleWork } from "./queries.ts";
 import { needsYouQuery, prefetchWorkItem, submissionsQuery, useCreateThread, useDispatchAction, useWorkAction, workBoardQuery, workItemQuery } from "./queries.ts";
@@ -33,7 +36,17 @@ export function latestDispatchForItem<T extends { itemId: string }>(dispatches: 
   return undefined;
 }
 
-const SESSION_CHIP_DOT: Record<WorkCardSessionTone, string> = { info: "bg-info", warn: "bg-warn", danger: "bg-danger" };
+const WORK_STATUS: Record<WorkItem["state"], StatusState> = {
+  proposed: "proposed",
+  ready: "ready",
+  in_work: "running",
+  in_review: "inReview",
+  done: "done",
+  cancelled: "failed",
+};
+
+const SESSION_STATUS: Record<WorkCardSessionTone, StatusState> = { info: "running", warn: "needsYou", danger: "failed" };
+
 
 export function WorkBoard({ api, project, personId, flyoutItemId = null, onNewWorkItem, onFocusedWorkItemChange }: {
   api: OrchestraApi;
@@ -82,6 +95,9 @@ export function WorkBoard({ api, project, personId, flyoutItemId = null, onNewWo
   const personal = usePreferences(api, project.id);
   const preferences = personal.preferences;
   const layout = workLayout(trackingModeOf(project), preferences);
+  const [stateFilter, setStateFilter] = useState<WorkItem["state"] | null>(null);
+  const [assigneeFilter, setAssigneeFilter] = useState<"agent" | "unassigned" | null>(null);
+  const [repoFilter, setRepoFilter] = useState<string | null>(null);
   const compact = preferences.density === "compact";
   const cardRefs = useRef(new Map<string, HTMLElement>());
   const writable = project.state === "active" && allows(project.role, "write");
@@ -94,7 +110,19 @@ export function WorkBoard({ api, project, personId, flyoutItemId = null, onNewWo
     if (layout === "list") return workListGroups(all, preferences, WORK_STATE_LABELS);
     return columns.map((state) => ({ key: state, label: WORK_STATE_LABELS[state], state, items: workItemsForColumn(all, state, preferences.showOlderDone) }));
   }, [layout, columns, items, preferences]);
-  const visibleItems = useMemo(() => groups.flatMap(({ items: groupItems }) => groupItems), [groups]);
+  const filteredGroups = useMemo(() => groups.map((group) => ({
+    ...group,
+    items: group.items.filter((item) => {
+      if (stateFilter && item.state !== stateFilter) return false;
+      if (repoFilter && workCardRepository(item) !== repoFilter) return false;
+      const dispatch = latestDispatchForItem(dispatches, item.id);
+      const hasAgentAssignee = item.claimHolder !== null || Boolean(dispatch && dispatch.state !== "settled");
+      if (assigneeFilter === "agent" && !hasAgentAssignee) return false;
+      if (assigneeFilter === "unassigned" && hasAgentAssignee) return false;
+      return true;
+    }),
+  })), [groups, stateFilter, repoFilter, assigneeFilter, dispatches]);
+  const visibleItems = useMemo(() => filteredGroups.flatMap(({ items: groupItems }) => groupItems), [filteredGroups]);
   // A new item: Proposed or Ready in a workflow project; in simple issues an open item is Ready.
   const createStateOf = (group: WorkGroup<WorkItem>): "proposed" | "ready" | null =>
     layout === "simple" ? (group.key === "open" ? "ready" : null)
@@ -241,8 +269,17 @@ export function WorkBoard({ api, project, personId, flyoutItemId = null, onNewWo
     const pullRequests = workCardPullRequests(item.submission);
     const firstPullRequest = pullRequests[0];
     const firstPullRequestUrl = firstPullRequest ? pullRequestHref(firstPullRequest.url) : null;
-    // The pull request chip already names its repository: show the repository only once.
+    // The pull request icon already names its repository: show the repository only once.
     const repository = firstPullRequest && workCardRepository(item) === firstPullRequest.repository ? null : workCardRepository(item);
+    const hasAgentAssignee = item.claimHolder !== null || Boolean(dispatch && dispatch.state !== "settled");
+    const statusGlyph = layout === "simple" ? null : <Status state={layout === "board" && sessionChip ? SESSION_STATUS[sessionChip.tone] : WORK_STATUS[item.state]} label={layout === "board" && sessionChip ? sessionChip.label : WORK_STATE_LABELS[item.state]} glyphOnly />;
+    const sessionStatus = sessionChip && <Status state={SESSION_STATUS[sessionChip.tone]} label={sessionChip.label} />;
+    const repositoryTag = repository && <Tag className="max-w-full truncate font-mono" title={repository}>{repository}</Tag>;
+    const pullRequest = firstPullRequest && (firstPullRequestUrl
+      ? <a href={firstPullRequestUrl} target="_blank" rel="noreferrer" onClick={(event) => event.stopPropagation()} title={pullRequestText(firstPullRequest)} aria-label={`Pull request ${pullRequestText(firstPullRequest)}`} className="inline-flex items-center gap-1 whitespace-nowrap text-xs text-muted-foreground hover:text-foreground">
+        <GitPullRequest className="size-3 shrink-0" /><span>#{firstPullRequest.number}</span>
+      </a>
+      : <span title="Pull request address unavailable" className="inline-flex items-center gap-1 whitespace-nowrap text-xs text-muted-foreground"><GitPullRequest className="size-3 shrink-0" /><span>#{firstPullRequest.number}</span></span>);
     const nextAction: { label: string; action: WorkItemShortcut } | null = !writable ? null
       : item.state === "proposed" ? { label: "Promote", action: "promote" }
         : item.state === "ready" && api.dispatchEnabled && (!dispatch || dispatch.state === "held" || dispatch.state === "settled")
@@ -254,22 +291,16 @@ export function WorkBoard({ api, project, personId, flyoutItemId = null, onNewWo
     if (writable && item.state !== "done" && item.state !== "cancelled") {
       moreActions.push({ label: "Edit", action: "edit" }, { label: "Cancel", action: "cancel" });
     }
-    // A list that does not group by state says the state of each item; simple issues show no states.
-    const stateChip = showStateChip ? WORK_STATE_LABELS[item.state] : null;
-    const hasChips = stateChip !== null || item.priority !== 0 || sessionChip !== null || firstPullRequest !== undefined || repository !== null || item.dependencyCount > 0;
+    const stateResult = showStateChip && <Status state={WORK_STATUS[item.state]} label={WORK_STATE_LABELS[item.state]} />;
     const selected = focusedId === item.id || flyoutItemId === item.id;
-    // The board draws a card for each item; the list draws a plain row with a hairline under it (the list's divide-y)
-    // and a hover background, the title first and the chips on the same line.
     const row = layout !== "board";
-    const chips = hasChips && <div className={row ? "flex shrink-0 items-center gap-1" : "flex flex-wrap items-center gap-1"}>
-      {stateChip && <Badge tone="outline">{stateChip}</Badge>}
-      {item.priority !== 0 && <Badge tone="outline">priority {item.priority}</Badge>}
-      {sessionChip && <span className="inline-flex max-w-full items-center gap-1 rounded border border-border px-1.5 py-px text-[11px] leading-4" aria-label={`Session ${sessionChip.label}`}><span aria-hidden="true" className={`size-1.5 shrink-0 rounded-full ${SESSION_CHIP_DOT[sessionChip.tone]}`} />{sessionChip.label}</span>}
-      {firstPullRequest && (firstPullRequestUrl
-        ? <a className="max-w-full truncate rounded border border-border px-1.5 py-px text-[11px] leading-4 underline" href={firstPullRequestUrl} target="_blank" rel="noreferrer" onClick={(event) => event.stopPropagation()} title={pullRequestText(firstPullRequest)}>{pullRequestText(firstPullRequest)}</a>
-        : <span className="max-w-full truncate rounded border border-border px-1.5 py-px text-[11px] leading-4" title="Pull request address unavailable">{pullRequestText(firstPullRequest)}</span>)}
-      {repository && <Badge tone="outline" className={row ? "max-w-48 truncate" : "max-w-full truncate"} title={repository}>{repository}</Badge>}
-      {item.dependencyCount > 0 && <span className="text-[11px] text-muted-foreground">{item.dependencyCount} dependencies</span>}
+    const chips = (stateResult || item.priority !== 0 || sessionStatus || pullRequest || repositoryTag || item.dependencyCount > 0) && <div className="flex shrink-0 items-center gap-2">
+      {stateResult}
+      {item.priority !== 0 && <span className="whitespace-nowrap text-xs text-muted-foreground">Priority {item.priority}</span>}
+      {sessionStatus}
+      {repositoryTag}
+      {pullRequest}
+      {item.dependencyCount > 0 && <span className="whitespace-nowrap text-xs text-muted-foreground">{item.dependencyCount} dependencies</span>}
     </div>;
     return <article key={item.id} ref={(node) => { if (node) cardRefs.current.set(item.id, node); else cardRefs.current.delete(item.id); }} tabIndex={0} onFocus={() => focusItem(item.id)} onPointerEnter={() => prefetchWorkItem(queryClient, api, project.id, item.id)} onClick={(event) => {
       if ((event.target as HTMLElement).closest("button, a, summary, input")) return;
@@ -278,9 +309,27 @@ export function WorkBoard({ api, project, personId, flyoutItemId = null, onNewWo
     }} aria-label={`${item.title}, ${layout === "simple" ? (isClosed(item.state) ? "Closed" : "Open") : WORK_STATE_LABELS[item.state]}`} aria-current={flyoutItemId === item.id ? "true" : undefined}
       className={row
         ? `group relative flex min-w-0 items-center gap-3 px-3 ${compact ? "min-h-8 py-1" : "min-h-10 py-2"} focus-inset ${selected ? "bg-accent" : "hover:bg-accent/60"}`
-        : `group relative flex flex-col rounded-md border bg-background shadow-sm ${compact ? "gap-1 px-2 py-1" : "gap-1.5 px-2.5 py-2"} ${selected ? "border-foreground/50" : "border-border"}`}>
-      <h4 className={row ? "min-w-0 flex-1 truncate text-sm font-medium" : `break-words text-sm leading-snug font-medium ${compact ? "line-clamp-1" : "line-clamp-3"}`}>{item.title}</h4>
-      {chips}
+        : `group relative flex w-full flex-col gap-1 rounded-md border px-3 py-2 text-left ${compact ? "min-h-0" : "min-h-[68px]"} ${selected ? "border-border-strong bg-selection" : "border-border bg-card hover:border-border-strong"}`}>
+      {row ? <>
+        {statusGlyph}
+        <h4 className="min-w-0 flex-1 truncate text-sm font-medium">{item.title}</h4>
+        {chips}
+      </> : <>
+        <div className="flex min-w-0 items-center gap-2">
+          <span className="truncate font-mono text-xs text-faint" title={item.id}>{workItemKey(item.id)}</span>
+          <span className="flex-1" />
+        </div>
+        <div className="flex min-w-0 items-start gap-2 text-[13px] leading-5 font-medium">
+          {statusGlyph}
+          <span className={compact ? "line-clamp-1 break-words" : "line-clamp-3 break-words"}>{item.title}</span>
+        </div>
+        <div className="mt-1 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+          {repositoryTag}
+          {hasAgentAssignee && <Avatar kind="agent" size="sm" label="Agent run assignee" />}
+          {pullRequest}
+          <span className="ml-auto">{sessionStatus}</span>
+        </div>
+      </>}
       {(nextAction || moreActions.length > 0) && <div className={`absolute ${row ? "top-1/2 right-2 -translate-y-1/2" : "right-1.5 bottom-1.5"} hidden items-center gap-1 rounded-md border border-border bg-background p-0.5 shadow-sm group-hover:flex group-focus-within:flex`}>
         {nextAction && <Button size="sm" variant="ghost" className="h-7 px-2 text-xs" disabled={busy} onClick={() => runShortcut(nextAction.action, item.id)}>{nextAction.label}</Button>}
         {moreActions.length > 0 && <details className="relative">
@@ -305,67 +354,85 @@ export function WorkBoard({ api, project, personId, flyoutItemId = null, onNewWo
     </section>;
   }
 
+  const repositories = useMemo(() => [...new Set((items ?? []).map(workCardRepository).filter((repository): repository is string => repository !== null))].sort(), [items]);
+  const renderStateOptions = (close: () => void) => <>
+    {Object.entries(WORK_STATE_LABELS).map(([state, label]) => <MenuItem key={state} onClick={() => { setStateFilter(state as WorkItem["state"]); close(); }}>
+      <Status state={WORK_STATUS[state as WorkItem["state"]]} label={label} glyphOnly />{label}
+    </MenuItem>)}
+  </>;
+  const renderAssigneeOptions = (close: () => void) => <>
+    <MenuItem onClick={() => { setAssigneeFilter("agent"); close(); }}><Avatar kind="agent" size="sm" />Agent run</MenuItem>
+    <MenuItem onClick={() => { setAssigneeFilter("unassigned"); close(); }}>Not assigned</MenuItem>
+  </>;
+  const renderRepoOptions = (close: () => void) => repositories.length > 0
+    ? repositories.map((repository) => <MenuItem key={repository} onClick={() => { setRepoFilter(repository); close(); }}><GitBranch />{repository}</MenuItem>)
+    : <p className="px-3 py-2 text-xs text-muted-foreground">No repository on the visible items.</p>;
+
+
   return (
-    <section className="flex min-w-0 flex-col gap-4">
-      <header className="flex flex-wrap items-center gap-2">
-        <h2 className="type-section-title">{layout === "simple" ? "Issues" : "Work"}</h2>
-        <Badge tone="outline">{items?.length ?? 0} items</Badge>
-        <div className="ml-auto flex flex-wrap items-center gap-3 text-xs text-muted-foreground">
-          {layout !== "simple" && <div role="group" aria-label="Work view" className="inline-flex rounded-md border border-border p-0.5">
-            {(["list", "board"] as const).map((view) => <button key={view} type="button" aria-pressed={preferences.workView === view} onClick={() => updatePreferences({ workView: view })}
-              className={`rounded px-2 py-0.5 ${preferences.workView === view ? "bg-accent text-foreground" : "hover:bg-accent/60"}`}>{view === "list" ? "List" : "Board"}</button>)}
+    <section className="-mx-4 -mt-6 flex min-w-0 flex-col gap-0 sm:-mx-6">
+      <header className="flex h-11 min-w-0 shrink-0 items-center gap-1 overflow-x-auto border-b border-border px-3 sm:px-4">
+        {layout !== "simple" && <SegmentedGroup aria-label="Work view" value={preferences.workView}
+          onChange={(value) => updatePreferences({ workView: value as "board" | "list" })}
+          options={[
+            { value: "board", label: "Board", icon: <Columns3 /> },
+            { value: "list", label: "List", icon: <List /> },
+          ]} />}
+        {stateFilter === null
+          ? <FilterButton label="State" icon={Filter} menuClassName="w-56">{renderStateOptions}</FilterButton>
+          : <FilterButton label="State" icon={Filter} value={WORK_STATE_LABELS[stateFilter]} onClear={() => setStateFilter(null)} menuClassName="w-56">{renderStateOptions}</FilterButton>}
+        {assigneeFilter === null
+          ? <FilterButton label="Assignee" icon={UsersRound} menuClassName="w-52">{renderAssigneeOptions}</FilterButton>
+          : <FilterButton label="Assignee" icon={UsersRound} value={assigneeFilter === "agent" ? "Agent run" : "Not assigned"} onClear={() => setAssigneeFilter(null)} menuClassName="w-52">{renderAssigneeOptions}</FilterButton>}
+        <FilterButton label="Label" icon={Hash} menuClassName="w-52">
+          {() => <p className="px-3 py-2 text-xs text-muted-foreground">No labels are available for work items.</p>}
+        </FilterButton>
+        {repoFilter === null
+          ? <FilterButton label="Repo" icon={GitBranch} menuClassName="w-64">{renderRepoOptions}</FilterButton>
+          : <FilterButton label="Repo" icon={GitBranch} value={repoFilter} onClear={() => setRepoFilter(null)} menuClassName="w-64">{renderRepoOptions}</FilterButton>}
+        <span className="flex-1" />
+        <FilterButton label="Display" icon={SlidersHorizontal} menuClassName="w-64">
+          {() => <div className="flex flex-col gap-2 p-2 text-[13px]">
+            {layout === "list" && <label className="flex items-center justify-between gap-3">Group by
+              <select aria-label="Group by" className="rounded border border-border bg-background px-2 py-1" value={preferences.groupBy} onChange={(event) => updatePreferences({ groupBy: event.target.value as typeof preferences.groupBy })}>
+                <option value="status">Status</option><option value="priority">Priority</option><option value="none">No groups</option>
+              </select>
+            </label>}
+            <label className="flex items-center gap-2"><input type="checkbox" checked={preferences.showCancelled} onChange={(event) => updatePreferences({ showCancelled: event.target.checked })} />Show cancelled</label>
+            <label className="flex items-center gap-2"><input type="checkbox" checked={preferences.showOlderDone} onChange={(event) => updatePreferences({ showOlderDone: event.target.checked })} />{layout === "simple" ? "Show older closed" : "Show older Done"}</label>
           </div>}
-          {layout === "list" && <label className="inline-flex items-center gap-1.5">Group by
-            <select className="rounded border border-border bg-background px-1 py-0.5" value={preferences.groupBy} onChange={(event) => updatePreferences({ groupBy: event.target.value as typeof preferences.groupBy })}>
-              <option value="status">Status</option><option value="priority">Priority</option><option value="none">No groups</option>
-            </select>
-          </label>}
-          <label className="inline-flex items-center gap-1.5"><input type="checkbox" checked={preferences.showCancelled} onChange={(event) => updatePreferences({ showCancelled: event.target.checked })} />Show cancelled</label>
-          <label className="inline-flex items-center gap-1.5"><input type="checkbox" checked={preferences.showOlderDone} onChange={(event) => updatePreferences({ showOlderDone: event.target.checked })} />{layout === "simple" ? "Show older closed" : "Show older Done"}</label>
-          {writable && onNewWorkItem && <Button size="sm" variant="default" title="New work item (C)" onClick={() => onNewWorkItem(null)}>
-            New work item <kbd className="font-mono text-[11px] opacity-60">C</kbd>
-          </Button>}
-        </div>
+        </FilterButton>
+        <span className="type-meta shrink-0 whitespace-nowrap">{visibleItems.length} items</span>
       </header>
       <Problem message={error} />
-      {notice && <p role="status" className="text-xs text-muted-foreground">{notice}</p>}
-      {!items && !itemsError && <DelayedPending label="Loading work…" className="text-sm" />}
-      {layout === "board" ? <>
-        {/* A board narrower than 60rem (a small screen, or a side panel next to it) scrolls sideways in its own box,
-            never the page; a wider one has its full width, and the column headers stay under the project header (a
-            sideways scroll box would stop them, so in one they do not stick). A container query: the width of the
-            board, not of the screen. Below 1440 px an open flyout covers the right side: the board then scrolls in
-            its box with room at its end, so its last column can come out from under the flyout. */}
-        <div className="@container min-w-0">
-          <div className={`min-w-0 overflow-x-auto ${flyoutInset > 0 ? "" : "@min-[60rem]:overflow-x-visible"}`}>
-          <div className="flex">
-          <div className={`grid min-w-[60rem] flex-1 gap-3 ${flyoutInset > 0 ? "" : "@min-[60rem]:min-w-0"} ${columns.length === 6 ? "grid-cols-6" : "grid-cols-5"}`}>
-            {groups.map((group) => {
+      {notice && <p role="status" className="px-6 py-2 text-xs text-muted-foreground">{notice}</p>}
+      {!items && !itemsError && <DelayedPending label="Loading work…" className="px-6 py-4 text-sm" />}
+      {layout === "board" ? <div className="@container min-w-0">
+        <div className="min-w-0 overflow-x-auto overscroll-x-contain gutter-stable">
+          <div className="flex min-w-max gap-4 px-6 py-4">
+            {filteredGroups.map((group) => {
               const createState = createStateOf(group);
-              return <section key={group.key} aria-label={group.label} className="flex min-h-40 flex-col gap-1.5 rounded-md bg-muted/60 px-1.5 pb-1.5">
-                <div className={`z-[5] -mx-1.5 rounded-t-md bg-background ${flyoutInset > 0 ? "" : "sticky top-12 @max-[60rem]:static"}`}>
-                  <div className="flex items-center gap-1.5 rounded-t-md bg-muted/60 px-3 py-2">
-                    <h3 className="min-w-0 flex-1 truncate text-xs font-semibold">{group.label}</h3>
-                    <Badge tone="outline">{group.items.length}</Badge>
-                    {createState && addButton(createState, group.label)}
-                  </div>
+              const groupState = group.state;
+              return <section key={group.key} aria-label={group.label} className="flex min-h-40 w-[216px] shrink-0 flex-col gap-2 @min-[62rem]:w-[248px] @min-[90rem]:w-[264px]">
+                <div className="flex h-7 items-center gap-2 px-0.5">
+                  {groupState && <Status state={WORK_STATUS[groupState]} label={group.label} glyphOnly />}
+                  <h3 className="min-w-0 flex-1 truncate text-sm font-medium">{group.label}</h3>
+                  <span className="text-xs tabular-nums text-muted-foreground">{group.items.length}</span>
+                  {createState && addButton(createState, group.label)}
                 </div>
                 {group.items.map(renderCard)}
-                {group.items.length === 0 && <p className="px-1.5 text-xs text-muted-foreground">No items</p>}
+                {group.items.length === 0 && <p className="px-1 text-xs text-muted-foreground">No items</p>}
               </section>;
             })}
-          </div>
-          {flyoutInset > 0 && <div aria-hidden="true" className="shrink-0" style={{ width: flyoutInset }} />}
-          </div>
+            {flyoutInset > 0 && <div aria-hidden="true" className="shrink-0" style={{ width: flyoutInset }} />}
           </div>
         </div>
-      </> : <div className="flex flex-col gap-6">
-        {/* The list: groups one under the other (simple issues: Open and Closed). Each group is a header line and
-            plain rows with a hairline between them, no card per item. */}
-        {groups.map((group) => {
+      </div> : <div className="flex flex-col gap-6 px-6 py-4">
+        {filteredGroups.map((group) => {
           const createState = createStateOf(group);
           return <section key={group.key} aria-label={group.label} className="flex flex-col">
-            <div className="flex items-center gap-2 rounded-md bg-muted/60 px-3 py-1.5">
+            <div className="flex items-center gap-2 border-b border-border px-3 py-2">
+              {group.state && <Status state={WORK_STATUS[group.state]} label={group.label} glyphOnly />}
               <h3 className="min-w-0 flex-1 truncate text-xs font-semibold">{group.label}</h3>
               <span className="text-xs text-muted-foreground">{group.items.length}</span>
               {createState && addButton(createState, group.label)}
@@ -375,9 +442,9 @@ export function WorkBoard({ api, project, personId, flyoutItemId = null, onNewWo
           </section>;
         })}
       </div>}
-      {/* The flyout: a side panel (layout.tsx). From 1440 px it is a column next to the page, which re-centres in the
-          space that is left; from 1920 px a second pane with a divider; below 1440 px it covers the right side. */}
-      {flyoutItemId && <SidePanel label="Work item" personId={personId}>
+      {/* The flyout: a side panel (layout.tsx). From 1440 px it is a column next to the page, which re-centres the page;
+          from 1920 px it is a second pane; below 1440 px it covers the right side. */}
+      {flyoutItemId && <SidePanel label="Work item" personId={personId} topOffset={93}>
         <ItemPage key={`flyout:${flyoutItemId}`} api={api} projectId={project.id} itemId={flyoutItemId} mode="peek" editRequest={editRequestItemId === flyoutItemId ? editRequest : null}
           onClosePeek={() => setFlyout(null)} onChanged={refreshBoard} onQueueCancel={queueCancel} />
       </SidePanel>}

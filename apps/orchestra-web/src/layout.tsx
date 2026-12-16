@@ -72,11 +72,13 @@ export const SidePanelSlot = createContext<HTMLElement | null>(null);
  * a column of its own next to the page, which re-centres in the space that is left; from SPLIT_PANE_MIN it is a
  * second pane with a divider that the person drags (the width is kept per person).
  */
-export function SidePanel({ label, personId, fill = false, children }: {
+export function SidePanel({ label, personId, fill = false, topOffset = 0, children }: {
   label: string;
   personId: string;
   /** The content fills the panel and scrolls itself (a thread: its transcript and composer); else the panel scrolls. */
   fill?: boolean;
+  /** Keep a page-level panel below shared chrome when it shares the page's viewport. */
+  topOffset?: number;
   children: ReactNode;
 }) {
   const slot = useContext(SidePanelSlot);
@@ -121,7 +123,9 @@ export function SidePanel({ label, personId, fill = false, children }: {
     save(next);
   };
   const panel = (
-    <aside aria-label={label} data-side-panel={mode} style={mode === "pane" ? { width: paneWidth } : undefined}
+    <aside aria-label={label} data-side-panel={mode} style={mode === "pane"
+      ? { width: paneWidth, ...(topOffset > 0 ? { top: topOffset, height: `calc(100% - ${topOffset}px)` } : {}) }
+      : mode === "column" && topOffset > 0 ? { top: topOffset, height: `calc(100% - ${topOffset}px)` } : undefined}
       className="absolute inset-y-0 right-0 z-20 flex w-[min(440px,100%)] flex-col border-l border-border bg-background shadow-2xl panel:relative panel:z-auto panel:w-[440px] panel:shrink-0 panel:shadow-none">
       {mode === "pane" && <div role="separator" aria-orientation="vertical" aria-label="Resize the pane" tabIndex={0}
         aria-valuenow={paneWidth} aria-valuemin={PANE_MIN_WIDTH} aria-valuemax={Math.max(PANE_MIN_WIDTH, Math.round(available))}

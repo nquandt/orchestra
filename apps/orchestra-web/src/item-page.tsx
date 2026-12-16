@@ -1,12 +1,12 @@
 // The page and the flyout of a work item: its own chunk (React.lazy), loaded on the first open.
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type FormEvent } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowLeft, X } from "lucide-react";
+import { ArrowLeft, Flag, GitBranch, GitPullRequest, MessageCircle, X } from "lucide-react";
 import { allows, type WorkItem, type WorkItemDetail } from "@orchestra/orchestra-contract";
 import { SessionStore } from "@orchestra/client-core/store.ts";
 import type { RequestDecision, SessionSnapshot, StreamEvent } from "@orchestra/client-core/types.ts";
 import type { SessionWorkLink } from "@orchestra/orchestra-contract";
-import { Badge } from "@orchestra/ui-session/components/ui/badge.tsx";
+import { Avatar, Status, type StatusState } from "@orchestra/ui-session";
 import { Button } from "@orchestra/ui-session/components/ui/button.tsx";
 import { RequestCard } from "@orchestra/ui-session/components/requests.tsx";
 import { Transcript, type TranscriptView } from "@orchestra/ui-session/components/transcript.tsx";
@@ -32,7 +32,7 @@ import { DelayedPending, loaded, Problem } from "./pending.tsx";
 import { settleWork, useCreateThread } from "./queries.ts";
 import { routeHash } from "./route.ts";
 import { canStartWorkThread, workThreadInput } from "./thread-kind.ts";
-import { itemDispatchQuery, liveChatApi, membersQuery, projectQuery, sandSignInQuery, sessionSnapshotQuery, useDispatchAction, useLiveSnapshot, useUpdateWorkItem, useWorkAction, workCommentsQuery, workItemQuery, workSessionsQuery, type DispatchAction, type WorkAction } from "./queries.ts";
+import { itemDispatchQuery, liveChatApi, membersQuery, projectQuery, sandSignInQuery, sessionSnapshotQuery, threadsQuery, useDispatchAction, useLiveSnapshot, useUpdateWorkItem, useWorkAction, workCommentsQuery, workItemQuery, workSessionsQuery, type DispatchAction, type WorkAction } from "./queries.ts";
 
 /** What the shell needs of the current work item for Ctrl+K: the item, a runner of its actions, and where it is. */
 export type CurrentWorkItemChange = (item: WorkItem | null, run: ((action: WorkItemShortcut) => void) | null, info?: { view: WorkItemView; canStartThread: boolean }) => void;
@@ -41,6 +41,23 @@ export type CurrentWorkItemChange = (item: WorkItem | null, run: ((action: WorkI
 export function copyWorkItemLink(projectId: string, itemId: string): Promise<void> {
   return navigator.clipboard.writeText(workItemLink(location.href, projectId, itemId));
 }
+
+const WORK_STATUS: Record<WorkItem["state"], StatusState> = {
+  proposed: "proposed",
+  ready: "ready",
+  in_work: "running",
+  in_review: "inReview",
+  done: "done",
+  cancelled: "failed",
+};
+
+const ACTIVITY_STATUS: Record<"info" | "warn" | "danger" | "ok" | "neutral", StatusState> = {
+  info: "running",
+  warn: "needsYou",
+  danger: "failed",
+  ok: "done",
+  neutral: "settled",
+};
 
 export function ItemPage({ api, projectId, itemId, mode = "page", editRequest = null, onClosePeek, onChanged, onQueueCancel, onCurrentWorkItemChange }: {
   api: OrchestraApi;
@@ -58,6 +75,7 @@ export function ItemPage({ api, projectId, itemId, mode = "page", editRequest = 
   const item = loaded(useQuery(workItemQuery(api, projectId, itemId)));
   const project = loaded(useQuery(projectQuery(api, projectId)));
   const members = loaded(useQuery(membersQuery(api, projectId)));
+  const threads = loaded(useQuery(threadsQuery(api, projectId)));
   const comments = loaded(useQuery(workCommentsQuery(api, projectId, itemId)));
   const dispatch = loaded(useQuery(itemDispatchQuery(api, projectId, itemId)));
   const dispatchKnown = dispatch.known;
@@ -153,6 +171,8 @@ export function ItemPage({ api, projectId, itemId, mode = "page", editRequest = 
   }
   if (!item.value || !project.value) return <DelayedPending label="Loading item…" className={mode === "page" ? "m-4 text-sm" : "p-4 text-sm"} />;
   const work = item.value as WorkItemDetail;
+  const repositories = itemRepositories(work.submission);
+  const workPullRequests = workCardPullRequests(work.submission);
   const writable = project.value.state === "active" && allows(project.value.role, "write");
   const held = dispatch.value?.state === "held";
   const live = !!dispatch.value && dispatch.value.state !== "settled";
@@ -163,77 +183,93 @@ export function ItemPage({ api, projectId, itemId, mode = "page", editRequest = 
   const note = work.submission?.kind === "external" ? recordNote(comments.value, work.submission.ref) : null;
   const open = work.state !== "done" && work.state !== "cancelled";
   const threadButton = writable && canStartWorkThread(work) && !live &&
-    <Button variant="outline" size="sm" disabled={busy} title="A work thread with the project lead, bound to this item" onClick={startThread}>Start a thread about this</Button>;
+    <Button variant="outline" size="sm" disabled={busy} title="A work thread with the project lead, bound to this item" onClick={startThread}>Ask the lead</Button>;
   const editor = <WorkItemEditor work={work} busy={busy} onCancel={() => setEditing(false)}
     onSave={(input) => void run(async () => { await updateWorkItem.mutateAsync({ item: work, input }); setEditing(false); })} />;
-  const stateBadge = <Badge tone={work.state === "done" ? "ok" : work.state === "cancelled" ? "neutral" : "outline"}>{WORK_STATE_LABELS[work.state]}</Badge>;
-  const sessionBadge = dispatch.value && <Badge tone={held || asking ? "warn" : dispatch.value.state === "settled" ? "neutral" : "outline"}>{dispatch.value.state === "requested" ? "Starting" : asking ? "Waiting for your answer" : dispatch.value.state === "active" ? "Running" : dispatch.value.state === "retry_wait" ? "Waiting to retry" : dispatch.value.state === "held" ? "Failed" : "Ended"}</Badge>;
   const submissionSection = work.submission && <section className={SECTION}>
     <h3 className={HEADING}>{work.submission.kind === "external" ? "Recorded" : "Submission"}</h3>
     <SubmissionLinks submission={work.submission} sandLink={api.sandLink(work.submission.ref)} recorder={recorder} compact={mode === "peek"} />
     {note && <p className="whitespace-pre-wrap break-words text-sm">{note}</p>}
   </section>;
+  const runAction = agentRunAction({ state: work.state, dispatchState: dispatch.value?.state, dispatchKnown, dispatchEnabled: api.dispatchEnabled, writable });
 
   if (mode === "peek") {
     const tracking = trackingModeOf(project.value);
     const label = (state: WorkItem["state"]) => statusText(state, tracking, WORK_STATE_LABELS);
     const moves = writable ? statusMoves(work.state, tracking) : [];
-    const runAction = agentRunAction({ state: work.state, dispatchState: dispatch.value?.state, dispatchKnown, dispatchEnabled: api.dispatchEnabled, writable });
-    const repositories = itemRepositories(work.submission);
     const activity = flyoutActivity({
       transitions: work.transitions,
       dispatch: dispatch.value ? { state: dispatch.value.state, updatedAt: dispatch.value.updatedAt, result: dispatch.value.result, asking } : null,
-      pullRequests: workCardPullRequests(work.submission).map((pullRequest) => ({ url: pullRequestHref(pullRequest.url), text: `Pull request ${pullRequestText(pullRequest)}` })),
+      pullRequests: workPullRequests.map((pullRequest) => ({ url: pullRequestHref(pullRequest.url), text: `Pull request ${pullRequestText(pullRequest)}` })),
       submittedAt: work.submission?.submittedAt ?? null,
       statusLabel: label,
       causeText: workCauseText,
     });
     const requester = dispatch.value ? requesterLabel(dispatch.value.requestedBy, memberList) : null;
-    const PROPERTY = "rounded-md px-2 py-1";
-    return <div className="flex flex-col">
-      <header className="sticky top-0 z-10 flex items-center gap-2 border-b border-border bg-background px-3.5 py-2 text-[13px] text-muted-foreground">
+    const itemThreads = threads.value?.filter((thread) => thread.workItemId === work.id) ?? [];
+    const primaryThread = itemThreads[0];
+    const assignedToAgent = Boolean(dispatch.value && dispatch.value.state !== "settled");
+    const threadStatus = primaryThread && <Status state={primaryThread.openRequests.length > 0 ? "needsYou" : primaryThread.state === "archived" ? "settled" : "running"}
+      label={primaryThread.openRequests.length > 0 ? "Needs you" : primaryThread.state === "archived" ? "Ended" : "Open"} />;
+    return <div className="flex min-h-0 flex-col">
+      <header className="sticky top-0 z-10 flex h-11 shrink-0 items-center gap-2 border-b border-border bg-background px-6 text-[13px] text-muted-foreground">
         <span className="font-mono" title={work.id}>{workItemKey(work.id)}</span>
         <span className="flex-1" />
         <a href={routeHash({ page: "item", projectId, itemId })} title="Open full page (Enter)" className="rounded px-1 text-info hover:underline">Open full page</a>
         {closePeek}
       </header>
-      <div className="flex flex-col gap-3.5 p-4">
-        {editing ? editor : <h2 className="break-words text-lg leading-snug font-semibold">{work.title}</h2>}
+      <div className="flex min-h-0 flex-col gap-4 overflow-y-auto gutter-stable px-6 py-5">
+        {editing ? editor : <div className="flex min-w-0 items-start gap-2">
+          <Status state={WORK_STATUS[work.state]} label={WORK_STATE_LABELS[work.state]} glyphOnly />
+          <h2 className="min-w-0 flex-1 break-words text-lg leading-6 font-medium">{work.title}</h2>
+        </div>}
         {(runAction || threadButton) && !editing && <div className="flex flex-wrap gap-2">
-          {runAction && <Button variant={runAction.kind === "cancel" ? "outline" : "default"} disabled={busy} onClick={session(runAction.kind)}>{runAction.label}</Button>}
+          {runAction && <Button variant={runAction.kind === "cancel" ? "outline" : "default"} disabled={busy} onClick={session(runAction.kind)}>{runAction.kind === "start" ? "Start agent run" : runAction.kind === "resume" ? "Resume agent run" : "Cancel agent run"}</Button>}
           {threadButton}
         </div>}
         {asking && dispatch.value?.sessionId && <WaitingForAnswer api={api} sessionId={dispatch.value.sessionId} requests={dispatch.value.openRequests} who="The person who started the agent run" />}
         {heldHint && <p className="text-xs text-danger">{heldHint}</p>}
         <Problem message={problem ?? dispatch.error} />
         {notice && <p role="status" className="text-xs text-muted-foreground">{notice}</p>}
-        <dl className="grid grid-cols-[96px_minmax(0,1fr)] items-center gap-x-2 gap-y-0.5 text-[13px]">
-          <dt className="text-muted-foreground">Status</dt>
-          <dd>{moves.length > 0
-            ? <select aria-label="Status" value="" disabled={busy} onChange={(event) => { if (event.target.value) moveStatus(event.target.value as StatusAction); }}
-              className={`${PROPERTY} -ml-0.5 w-full max-w-60 bg-transparent hover:bg-accent`}>
-              <option value="">{label(work.state)}</option>
-              {moves.map((move) => <option key={move.action} value={move.action}>Change to {move.label}</option>)}
-            </select>
-            : <span className={PROPERTY}>{label(work.state)}</span>}</dd>
-          <dt className="text-muted-foreground">Priority</dt>
-          <dd className={PROPERTY}>{priorityText(work.priority)}</dd>
-          <dt className="text-muted-foreground">Assignee</dt>
-          <dd className={PROPERTY}>{assigneeText(dispatch.value?.state, requester)}</dd>
-          <dt className="text-muted-foreground">Repos</dt>
-          <dd className={`${PROPERTY} truncate font-mono text-xs`} title={repositories.join(", ")}>{repositories.length > 0 ? repositories.join(", ") : <span className="font-sans text-[13px] text-muted-foreground">Any repo of the project</span>}</dd>
+        <dl className="grid grid-cols-[88px_minmax(0,1fr)] items-center gap-x-3 text-[13px]">
+          <dt className="flex h-7 items-center text-muted-foreground">Status</dt>
+          <dd className="flex h-7 min-w-0 items-center gap-2">
+            {moves.length > 0
+              ? <><Status state={WORK_STATUS[work.state]} label={label(work.state)} glyphOnly />
+                <select aria-label="Status" value="" disabled={busy} onChange={(event) => { if (event.target.value) moveStatus(event.target.value as StatusAction); }}
+                  className="h-7 min-w-0 flex-1 bg-transparent text-[13px] text-foreground">
+                  <option value="">{label(work.state)}</option>
+                  {moves.map((move) => <option key={move.action} value={move.action}>Change to {move.label}</option>)}
+                </select></>
+              : <Status state={WORK_STATUS[work.state]} label={label(work.state)} />}
+          </dd>
+          <dt className="flex h-7 items-center text-muted-foreground">Priority</dt>
+          <dd className="flex h-7 items-center gap-2"><Flag className="size-3.5 text-muted-foreground" />{priorityText(work.priority)}</dd>
+          <dt className="flex h-7 items-center text-muted-foreground">Assignee</dt>
+          <dd className="flex h-7 min-w-0 items-center gap-2">{assignedToAgent && <Avatar kind="agent" size="sm" label="Agent run" />}{assigneeText(dispatch.value?.state, requester)}</dd>
+          <dt className="flex h-7 items-center text-muted-foreground">Repos</dt>
+          <dd className="flex h-7 min-w-0 items-center gap-2 truncate" title={repositories.join(", ")}>
+            <GitBranch className="size-3 shrink-0 text-muted-foreground" />
+            {repositories.length > 0 ? <span className="truncate font-mono text-xs">{repositories.join(", ")}</span> : <span className="truncate text-muted-foreground">Any repo of the project</span>}
+          </dd>
+          <dt className="flex h-7 items-center text-muted-foreground">Thread</dt>
+          <dd className="flex h-7 min-w-0 items-center gap-2">
+            {primaryThread ? <><a href={routeHash({ page: "thread", projectId, threadId: primaryThread.id })} className="min-w-0 truncate hover:underline">{primaryThread.title}</a>{threadStatus}</> : <span className="text-muted-foreground">No thread</span>}
+          </dd>
         </dl>
-        {!editing && <section className="flex flex-col gap-2 border-t border-border pt-3.5">
+        {!editing && <section className="flex flex-col gap-2 border-t border-border pt-4">
           <h3 className="text-xs text-muted-foreground">Brief</h3>
           {work.description.trim() && <Markdown text={work.description} streaming={false} html={false} className="text-sm" />}
           {!work.description.trim() && <p className="text-sm text-muted-foreground">No brief. The brief is what an agent run works from.</p>}
         </section>}
-        <section className="flex flex-col gap-2 border-t border-border pt-3.5 text-[13px]">
-          <h3 className="text-xs text-muted-foreground">Activity</h3>
-          <ol className="flex flex-col gap-1.5">
-            {activity.map((row) => <li key={row.key} className="flex items-baseline gap-2">
-              <span aria-hidden="true" className={`size-1.5 shrink-0 translate-y-[-1px] rounded-full ${ACTIVITY_DOT[row.tone]}`} />
-              <span className="min-w-0 flex-1 break-words">{row.href ? <a className="underline underline-offset-2" href={row.href} target="_blank" rel="noreferrer">{row.text}</a> : row.text}</span>
+        <section className="flex flex-col gap-1 border-t border-border pt-3 text-[13px]">
+          <h3 className="flex h-8 items-center border-b border-border text-xs font-medium">Activity</h3>
+          <ol className="flex flex-col">
+            {activity.map((row) => <li key={row.key} className="flex min-h-8 items-center gap-3 border-b border-border">
+              <span className="min-w-0 flex-1">
+                {row.href ? <a href={row.href} target="_blank" rel="noreferrer" className="hover:underline"><Status state={ACTIVITY_STATUS[row.tone]} label={row.text} /></a>
+                  : <Status state={ACTIVITY_STATUS[row.tone]} label={row.text} />}
+              </span>
               {row.at && <span className="shrink-0 text-xs text-muted-foreground">{relTime(Date.parse(row.at))}</span>}
             </li>)}
           </ol>
@@ -242,13 +278,56 @@ export function ItemPage({ api, projectId, itemId, mode = "page", editRequest = 
     </div>;
   }
 
+  const itemThreads = threads.value?.filter((thread) => thread.workItemId === work.id) ?? [];
+  const primaryThread = itemThreads[0];
+  const assignedToAgent = Boolean(dispatch.value && dispatch.value.state !== "settled");
+  const pageStatus = statusText(work.state, trackingModeOf(project.value), WORK_STATE_LABELS);
+  const threadStatus = primaryThread && <Status state={primaryThread.openRequests.length > 0 ? "needsYou" : primaryThread.state === "archived" ? "settled" : "running"}
+    label={primaryThread.openRequests.length > 0 ? "Needs you" : primaryThread.state === "archived" ? "Ended" : "Open"} />;
+  const dispatchStatusState: StatusState | null = !dispatch.value ? null : asking ? "needsYou" : held ? "failed" : dispatch.value.state === "settled" ? "settled" : "running";
+  const dispatchStatusLabel = !dispatch.value ? "" : asking ? "Needs you" : held ? "Failed" : dispatch.value.state === "settled" ? "Ended" : dispatch.value.state === "requested" ? "Starting" : dispatch.value.state === "retry_wait" ? "Waiting to retry" : "Running";
+  const dispatchStatus = dispatchStatusState && <Status state={dispatchStatusState} label={dispatchStatusLabel} />;
+
   return (
     <div className="flex flex-col">
-      <PageHeader width="reading" title={work.title} sub={<a href={boardHref} className="hover:text-foreground hover:underline">{project.value.name} · Work board</a>}
-        actions={stateBadge} back={backToBoard} />
-      <PageColumn width="reading" className="flex flex-col divide-y divide-border pt-2">
-        {submissionSection}
-        <section className={SECTION}>
+      <PageColumn width="reading" className="flex flex-col py-5">
+        <div className="mb-2 flex items-center gap-1.5 text-xs text-muted-foreground">
+          <a href={boardHref} className="inline-flex items-center gap-1 hover:text-foreground hover:underline"><ArrowLeft className="size-3.5" />Work</a>
+          <span aria-hidden="true">/</span><span className="font-mono">{workItemKey(work.id)}</span>
+        </div>
+        <div className="mb-3 flex flex-wrap items-center gap-2">
+          <Status state={WORK_STATUS[work.state]} label={pageStatus} glyphOnly />
+          <h1 className="min-w-0 flex-1 break-words text-[22px] leading-7 font-medium">{work.title}</h1>
+          {open && writable && <Button variant="ghost" size="sm" disabled={busy} onClick={() => setEditing(true)}>Edit</Button>}
+          {threadButton}
+          {runAction && <Button variant={runAction.kind === "cancel" ? "outline" : "default"} disabled={busy} onClick={session(runAction.kind)}>
+            {runAction.kind === "start" ? "Start agent run" : runAction.kind === "resume" ? "Resume agent run" : "Cancel agent run"}
+          </Button>}
+        </div>
+        <div className="border-y border-border py-1">
+          <dl className="grid grid-cols-[88px_minmax(0,1fr)_88px_minmax(0,1fr)] items-center gap-x-4 text-[13px]">
+            <dt className="flex h-7 items-center text-muted-foreground">Status</dt>
+            <dd className="flex h-7 min-w-0 items-center"><Status state={WORK_STATUS[work.state]} label={pageStatus} /></dd>
+            <dt className="flex h-7 items-center text-muted-foreground">Priority</dt>
+            <dd className="flex h-7 min-w-0 items-center gap-2"><Flag className="size-3.5 text-muted-foreground" />{priorityText(work.priority)}</dd>
+            <dt className="flex h-7 items-center text-muted-foreground">Assignee</dt>
+            <dd className="flex h-7 min-w-0 items-center gap-2 truncate" title={assigneeText(dispatch.value?.state, null)}>
+              {assignedToAgent && <Avatar kind="agent" size="sm" label="Agent run" />}{assigneeText(dispatch.value?.state, null)}
+            </dd>
+            <dt className="flex h-7 items-center text-muted-foreground">Labels</dt>
+            <dd className="flex h-7 min-w-0 items-center text-muted-foreground">No labels</dd>
+            <dt className="flex h-7 items-center text-muted-foreground">Repos</dt>
+            <dd className="flex h-7 min-w-0 items-center gap-2 truncate" title={repositories.join(", ")}>
+              <GitBranch className="size-3 shrink-0 text-muted-foreground" />
+              {repositories.length > 0 ? <span className="truncate font-mono text-xs">{repositories.join(", ")}</span> : <span className="truncate text-muted-foreground">Any repo of the project</span>}
+            </dd>
+            <dt className="flex h-7 items-center text-muted-foreground">Thread</dt>
+            <dd className="flex h-7 min-w-0 items-center gap-2 truncate">
+              {primaryThread ? <><a href={routeHash({ page: "thread", projectId, threadId: primaryThread.id })} className="min-w-0 truncate hover:underline">{primaryThread.title}</a>{threadStatus}</> : <span className="text-muted-foreground">No thread</span>}
+            </dd>
+          </dl>
+        </div>
+        <section className="flex flex-col gap-2 border-b border-border py-5">
           <h2 className={HEADING}>Brief</h2>
           {editing
             ? editor
@@ -264,16 +343,54 @@ export function ItemPage({ api, projectId, itemId, mode = "page", editRequest = 
             </>}
             {linkedSessions.value && linkedSessions.value.length > 0 && (work.state === "ready" || work.state === "in_work") && work.claimHolder === null &&
               <Button size="sm" variant="outline" disabled={busy} onClick={act("review")}>Move to In review</Button>}
-            {threadButton}
-            {open && <Button variant="outline" size="sm" disabled={busy} onClick={() => setEditing(true)}>Edit</Button>}
             {open && <Button variant="ghost" size="sm" disabled={busy} onClick={act("cancel")}>Cancel work item</Button>}
           </div>}
         </section>
-
+        {submissionSection}
+        <section className="flex flex-col border-b border-border py-5">
+          <div className="flex h-8 items-center gap-2 border-b border-border">
+            <h2 className={HEADING}>Threads</h2><span className="text-xs text-muted-foreground">{itemThreads.length}</span>
+          </div>
+          {itemThreads.map((thread) => {
+            const waiting = thread.openRequests.length > 0;
+            const threadState: StatusState = waiting ? "needsYou" : thread.state === "archived" ? "settled" : "running";
+            const result = waiting ? "Needs you" : thread.state === "archived" ? "Ended" : "Open";
+            return <a key={thread.id} href={routeHash({ page: "thread", projectId, threadId: thread.id })} className="flex min-h-9 items-center gap-3 border-b border-border text-sm hover:bg-accent/60">
+              <Status state={threadState} label={thread.title} glyphOnly />
+              <span className="min-w-0 flex-1 truncate">{thread.title}</span>
+              <span className="inline-flex items-center gap-1 text-xs text-muted-foreground"><MessageCircle className="size-3" />Work</span>
+              <span className="w-24 shrink-0 text-right text-xs text-muted-foreground">{relTime(Date.parse(thread.lastActivityAt))}</span>
+              <span className="w-32 shrink-0 text-right"><Status state={threadState} label={result} /></span>
+            </a>;
+          })}
+          {threads.value && itemThreads.length === 0 && <p className="py-2 text-xs text-muted-foreground">No threads yet.</p>}
+          {threads.error && <Problem message={threads.error} />}
+        </section>
+        <section className="flex flex-col border-b border-border py-5">
+          <div className="flex h-8 items-center gap-2 border-b border-border">
+            <h2 className={HEADING}>Agent runs</h2><span className="text-xs text-muted-foreground">{dispatch.value?.runs.length ?? 0}</span>
+          </div>
+          <Problem message={dispatch.error} />
+          {dispatch.value?.runs.map((run) => {
+            const resultState: StatusState = run.endCode === null ? "running" : held ? "failed" : "settled";
+            const resultLabel = run.endCode === null ? "Running" : held ? "Failed" : "Ended";
+            return <div key={run.try} className="flex min-h-9 items-center gap-3 border-b border-border text-sm">
+              <Status state={resultState} label={`Agent run attempt ${run.try}`} glyphOnly />
+              <span className="min-w-0 flex-1 truncate">Agent run · Try {run.try}</span>
+              {workPullRequests.map((pullRequest) => {
+                const url = pullRequestHref(pullRequest.url);
+                return url ? <a key={pullRequest.url} href={url} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-xs text-muted-foreground hover:underline" title={pullRequestText(pullRequest)}><GitPullRequest className="size-3" />#{pullRequest.number}</a> : null;
+              })}
+              <span className="w-32 shrink-0 text-right"><Status state={resultState} label={resultLabel} /></span>
+            </div>;
+          })}
+          {!dispatch.value && dispatchKnown && <p className="py-2 text-xs text-muted-foreground">No agent runs yet.</p>}
+          {!dispatch.value && !dispatchKnown && <p className="py-2 text-xs text-muted-foreground">Agent run status is unavailable.</p>}
+        </section>
         <section className={SECTION}>
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <h2 className={HEADING}>Session</h2>
-            {sessionBadge}
+            <h2 className={HEADING}>Session details</h2>
+            {dispatchStatus}
           </div>
           <Problem message={dispatch.error} />
           {dispatch.value && <>
@@ -300,13 +417,12 @@ export function ItemPage({ api, projectId, itemId, mode = "page", editRequest = 
           {heldHint && <p className="text-xs text-danger">{heldHint}</p>}
           {writable && <div className="flex flex-wrap gap-2">
             {!dispatch.value && dispatchKnown && work.state === "ready" && api.dispatchEnabled &&
-              <Button size="sm" className="min-h-10" disabled={busy} onClick={session("start")}>Start session</Button>}
-            {work.state === "proposed" && <Button size="sm" variant="outline" className="min-h-10" disabled={busy} onClick={act("promote")}>Promote</Button>}
-            {dispatch.value && held && <Button size="sm" className="min-h-10" disabled={busy} onClick={session("resume")}>Resume session</Button>}
-            {live && <Button size="sm" variant="danger" className="min-h-10" disabled={busy} onClick={session("cancel")}>Cancel session</Button>}
+              <Button size="sm" disabled={busy} onClick={session("start")}>Start session</Button>}
+            {work.state === "proposed" && <Button size="sm" variant="outline" disabled={busy} onClick={act("promote")}>Promote</Button>}
+            {dispatch.value && held && <Button size="sm" disabled={busy} onClick={session("resume")}>Resume session</Button>}
+            {live && <Button size="sm" variant="danger" disabled={busy} onClick={session("cancel")}>Cancel session</Button>}
           </div>}
         </section>
-
         <section className={SECTION}>
           <h2 className={HEADING}>Comments</h2>
           <Problem message={comments.error} />
@@ -321,7 +437,6 @@ export function ItemPage({ api, projectId, itemId, mode = "page", editRequest = 
           </ol>
           {comments.value?.length === 0 && <p className="text-xs text-muted-foreground">No comments yet.</p>}
         </section>
-
         <section className={SECTION}>
           <h2 className={HEADING}>Session timeline</h2>
           <ol className="flex flex-col divide-y divide-border">
@@ -330,12 +445,13 @@ export function ItemPage({ api, projectId, itemId, mode = "page", editRequest = 
             {linkedSessions.error && <li className="py-1.5 text-xs text-danger">Session links could not be loaded: {linkedSessions.error}</li>}
           </ol>
         </section>
-
         <section className={SECTION}>
-          <h2 className={HEADING}>Work history</h2>
+          <h2 className={HEADING}>History</h2>
           <ol className="flex flex-col divide-y divide-border">
-            {work.transitions.map((transition, index) => <li key={`${transition.at}:${index}`} className="flex flex-wrap gap-2 py-1.5 text-xs">
-              <span>{transition.from ? WORK_STATE_LABELS[transition.from] : "Created"} → {WORK_STATE_LABELS[transition.to]}</span><span className="text-muted-foreground">{workCauseText(transition.cause)}</span><span className="ml-auto text-muted-foreground">{relTime(Date.parse(transition.at))}</span>
+            {work.transitions.map((transition, index) => <li key={`${transition.at}:${index}`} className="flex min-h-9 flex-wrap items-center gap-2 text-xs">
+              <Status state={WORK_STATUS[transition.to]} label={WORK_STATE_LABELS[transition.to]} />
+              <span className="text-muted-foreground">{transition.from ? `${WORK_STATE_LABELS[transition.from]} → ` : ""}{workCauseText(transition.cause)}</span>
+              <span className="ml-auto text-muted-foreground">{relTime(Date.parse(transition.at))}</span>
             </li>)}
           </ol>
         </section>
@@ -344,7 +460,6 @@ export function ItemPage({ api, projectId, itemId, mode = "page", editRequest = 
   );
 }
 
-const ACTIVITY_DOT = { info: "bg-info", warn: "bg-warn", danger: "bg-danger", ok: "bg-ok", neutral: "bg-muted-foreground/50" } as const;
 
 /** One level of sections: a heading and a thin divider between sections (the parent's `divide-y`), no box in a box. */
 const SECTION = "flex flex-col gap-2 py-4";
