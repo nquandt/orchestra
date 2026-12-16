@@ -5,73 +5,103 @@
 @custom-variant dark (&:where(.dark, .dark *));
 
 /* shadcn-style tokens. Light first; .dark replaces them. */
+/* Palette v4.4. Hex values match Palette.dc.html; .dark replaces the light surface and accent tokens. */
 :root {
-  --background: oklch(0.995 0 0);
-  --foreground: oklch(0.2 0.005 260);
-  --muted: oklch(0.965 0.003 260);
-  --muted-foreground: oklch(0.5 0.01 260);
-  --card: oklch(1 0 0);
-  --border: oklch(0.91 0.004 260);
-  --input: oklch(0.88 0.004 260);
-  --ring: oklch(0.6 0.12 250);
-  /* The border of a focused text field box: a 3.2:1 change against --input (3.6:1 against --border). */
-  --field-focus: oklch(0.56 0.01 260);
-  /* The ring of the Strong focus rings preference: 6:1 against the background. */
-  --focus-strong: oklch(0.5 0.16 255);
-  --primary: oklch(0.25 0.01 260);
-  --primary-foreground: oklch(0.98 0 0);
-  --accent: oklch(0.955 0.006 260);
-  --user: oklch(0.955 0.02 250);
-  --code: oklch(0.97 0.003 260);
-  --warn: oklch(0.62 0.15 65);
-  --warn-bg: oklch(0.97 0.04 85);
-  --danger: oklch(0.55 0.2 27);
-  --danger-bg: oklch(0.97 0.025 27);
-  --ok: oklch(0.55 0.13 150);
-  --info: oklch(0.55 0.15 250);
-  --info-bg: oklch(0.96 0.025 250);
-  --violet: oklch(0.55 0.17 295);
-  --violet-bg: oklch(0.96 0.03 295);
+  --canvas: #F4F4F6;
+  --background: #FFFFFF;
+  --foreground: #18191C;
+  --muted: #F5F6F7;
+  --muted-foreground: #51545C;
+  --faint: #62656E;
+  --card: #FFFFFF;
+  --popover: #FFFFFF;
+  --border: #E7E8EB;
+  --border-strong: #8A8E98;
+  --input: #D6D8DD;
+  --selection: #E8EAEE;
+  --field: #F4F5F7;
+  --field-hover: #E9EAEE;
+  --segment-on: #FFFFFF;
+  --ring: #3D5CC2;
+  --field-focus: #8A8E98;
+  --focus-strong: #2A47A6;
+  --primary: #3D5CC2;
+  --primary-foreground: #FFFFFF;
+  --accent: #EDEEF1;
+  --user: #F5F6F7;
+  --code: #F6F7F8;
+  --warn: #8F5B06;
+  --warn-bg: #FBF3E3;
+  --danger: #B4372E;
+  --danger-bg: #FBEAE8;
+  --ok: #2B7348;
+  --ok-bg: #E8F4EC;
+  --info: #3353B8;
+  --info-bg: #EAF0FC;
+  --violet: #6B4BBE;
+  --violet-bg: #F1ECFB;
+  --link: #3353B8;
+  --tag-teal: #1C726C;
+  --tag-pink: #A3346C;
   --safe-top: env(safe-area-inset-top, 0px);
   --safe-right: env(safe-area-inset-right, 0px);
   --safe-bottom: env(safe-area-inset-bottom, 0px);
   --safe-left: env(safe-area-inset-left, 0px);
 }
 .dark {
-  --background: oklch(0.16 0.005 260);
-  --foreground: oklch(0.93 0.004 260);
-  --muted: oklch(0.215 0.006 260);
-  --muted-foreground: oklch(0.66 0.01 260);
-  --card: oklch(0.19 0.005 260);
-  --border: oklch(0.28 0.006 260);
-  --input: oklch(0.33 0.006 260);
-  --ring: oklch(0.65 0.12 250);
-  --field-focus: oklch(0.62 0.01 260); /* 3.4:1 against --input */
-  --focus-strong: oklch(0.78 0.13 250); /* 9.6:1 against the background */
-  --primary: oklch(0.93 0.004 260);
-  --primary-foreground: oklch(0.18 0.005 260);
-  --accent: oklch(0.24 0.007 260);
-  --user: oklch(0.25 0.03 255);
-  --code: oklch(0.2 0.005 260);
-  --warn: oklch(0.78 0.14 75);
-  --warn-bg: oklch(0.25 0.04 75);
-  --danger: oklch(0.7 0.17 25);
-  --danger-bg: oklch(0.25 0.05 25);
-  --ok: oklch(0.72 0.14 150);
-  --info: oklch(0.72 0.12 250);
-  --info-bg: oklch(0.25 0.04 250);
-  --violet: oklch(0.74 0.13 295);
-  --violet-bg: oklch(0.26 0.05 295);
+  --canvas: #0C0D0F;
+  --background: #131417;
+  --foreground: #E4E5E8;
+  --muted: #1A1B1E;
+  --muted-foreground: #A0A3AB;
+  --faint: #8E919A;
+  --card: #18191C;
+  --popover: #1B1C20;
+  --border: #232429;
+  --border-strong: #686C76;
+  --input: #30323A;
+  --selection: #22252C;
+  --field: #1A1B1F;
+  --field-hover: #26282E;
+  --segment-on: #2B2D34;
+  --ring: #7B98E6;
+  --field-focus: #6A6E78;
+  --focus-strong: #A9C0F7;
+  --primary: #4A6BD0;
+  --primary-foreground: #FFFFFF;
+  --accent: #1E1F23;
+  --user: #1A1B1E;
+  --code: #0F1012;
+  --warn: #DDB063;
+  --warn-bg: #2A2316;
+  --danger: #EC8B82;
+  --danger-bg: #2D1A19;
+  --ok: #6DBE8C;
+  --ok-bg: #16271E;
+  --info: #8DA9EE;
+  --info-bg: #19223A;
+  --violet: #B49EEB;
+  --violet-bg: #231E36;
+  --link: #8DA9EE;
+  --tag-teal: #5EC2BB;
+  --tag-pink: #E38EBB;
 }
-
 @theme inline {
+  --color-canvas: var(--canvas);
   --color-background: var(--background);
   --color-foreground: var(--foreground);
   --color-muted: var(--muted);
   --color-muted-foreground: var(--muted-foreground);
+  --color-faint: var(--faint);
   --color-card: var(--card);
+  --color-popover: var(--popover);
   --color-border: var(--border);
+  --color-border-strong: var(--border-strong);
   --color-input: var(--input);
+  --color-selection: var(--selection);
+  --color-field: var(--field);
+  --color-field-hover: var(--field-hover);
+  --color-segment-on: var(--segment-on);
   --color-ring: var(--ring);
   --color-field-focus: var(--field-focus);
   --color-focus-strong: var(--focus-strong);
@@ -85,10 +115,14 @@
   --color-danger: var(--danger);
   --color-danger-bg: var(--danger-bg);
   --color-ok: var(--ok);
+  --color-ok-bg: var(--ok-bg);
   --color-info: var(--info);
   --color-info-bg: var(--info-bg);
   --color-violet: var(--violet);
   --color-violet-bg: var(--violet-bg);
+  --color-link: var(--link);
+  --color-tag-teal: var(--tag-teal);
+  --color-tag-pink: var(--tag-pink);
   --font-sans: "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
   --font-mono: "JetBrains Mono", ui-monospace, "Cascadia Code", "SF Mono", Menlo, Consolas, monospace;
 }
@@ -131,7 +165,7 @@
    * show a ring on keyboard focus only (:focus-visible, never after a click). A text field has no outline of its own:
    * its box (`field-focus`, below) brightens its border. Components add no focus rings or outline overrides of their own.
    */
-  :focus-visible { outline: 2px solid var(--color-ring); outline-offset: 1px; }
+  :focus-visible { outline: 2px solid var(--color-ring); outline-offset: 2px; }
   :where(input:not([type="checkbox"], [type="radio"], [type="range"], [type="button"], [type="submit"], [type="reset"], [type="color"], [type="file"]), textarea, [contenteditable="true"], [contenteditable=""]):focus-visible {
     outline: none;
   }

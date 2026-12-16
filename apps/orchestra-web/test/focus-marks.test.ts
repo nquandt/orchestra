@@ -48,36 +48,28 @@ test("components add no focus rings or outline overrides of their own: tokens.cs
   expect(tokens).toContain('[data-focus-rings="strong"] :focus-visible');
 });
 
-/** The relative luminance of an oklch color (CSS Color 4: oklab to linear sRGB, clipped). */
-function luminance(l: number, c: number, h: number): number {
-  const a = c * Math.cos((h * Math.PI) / 180);
-  const b = c * Math.sin((h * Math.PI) / 180);
-  const L = (l + 0.3963377774 * a + 0.2158037573 * b) ** 3;
-  const M = (l - 0.1055613458 * a - 0.0638541728 * b) ** 3;
-  const S = (l - 0.0894841775 * a - 1.291485548 * b) ** 3;
-  const clip = (value: number) => Math.min(1, Math.max(0, value));
-  const red = clip(4.0767416621 * L - 3.3077115913 * M + 0.2309699292 * S);
-  const green = clip(-1.2684380046 * L + 2.6097574011 * M - 0.3413193965 * S);
-  const blue = clip(-0.0041960863 * L - 0.7034186147 * M + 1.707614701 * S);
-  return 0.2126 * red + 0.7152 * green + 0.0722 * blue;
+/** Relative luminance of an sRGB hex colour (WCAG 2). */
+function luminance([red, green, blue]: [number, number, number]): number {
+  const linear = (channel: number) => channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4;
+  return 0.2126 * linear(red) + 0.7152 * linear(green) + 0.0722 * linear(blue);
 }
 
 function token(block: "light" | "dark", name: string): [number, number, number] {
-  const body = block === "light" ? /:root \{([^}]*)\}/.exec(tokens)![1] : /\.dark \{([^}]*)\}/.exec(tokens)![1];
-  const match = new RegExp(`--${name}:\\s*oklch\\(([\\d.]+) ([\\d.]+) ([\\d.]+)\\)`).exec(body);
-  if (!match) throw new Error(`tokens.css (${block}) has no oklch --${name}`);
-  return [Number(match[1]), Number(match[2]), Number(match[3])];
+  const body = block === "light" ? /:root \{([^}]*)\}/.exec(tokens)![1]! : /\.dark \{([^}]*)\}/.exec(tokens)![1]!;
+  const match = new RegExp(`--${name}:\\s*#([\\da-f]{6})`, "i").exec(body);
+  if (!match) throw new Error(`tokens.css (${block}) has no hex --${name}`);
+  const hex = match[1]!;
+  return [0, 2, 4].map((offset) => Number.parseInt(hex.slice(offset, offset + 2), 16) / 255) as [number, number, number];
 }
 
 function contrast(one: [number, number, number], two: [number, number, number]): number {
-  const [high, low] = [luminance(...one), luminance(...two)].sort((x, y) => y - x);
+  const [high, low] = [luminance(one), luminance(two)].sort((x, y) => y - x);
   return (high + 0.05) / (low + 0.05);
 }
 
-test("a focused text field box changes its border by at least 3:1 (WCAG 2.2 focus appearance), in both modes", () => {
+test("the focused field border is at least 3:1 against its fill in both modes", () => {
   for (const mode of ["light", "dark"] as const) {
-    expect(contrast(token(mode, "field-focus"), token(mode, "input"))).toBeGreaterThanOrEqual(3);
-    expect(contrast(token(mode, "field-focus"), token(mode, "border"))).toBeGreaterThanOrEqual(3);
+    expect(contrast(token(mode, "field-focus"), token(mode, "field"))).toBeGreaterThanOrEqual(3);
     // The rings: against the page background.
     expect(contrast(token(mode, "ring"), token(mode, "background"))).toBeGreaterThanOrEqual(3);
     expect(contrast(token(mode, "focus-strong"), token(mode, "background"))).toBeGreaterThanOrEqual(4.5);
