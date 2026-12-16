@@ -9,21 +9,22 @@ import { ModelSelect } from "@orchestra/ui-session/components/model-select.tsx";
 import { PageColumn, PageHeader } from "./layout.tsx";
 import { pageWidth } from "./layout-model.ts";
 import { SessionConversation, useSessionStore, type SessionChatApi } from "@orchestra/ui-session/components/session-chat.tsx";
+import { userMessageText, type PromptText } from "@orchestra/ui-session/lib/prompt-text.ts";
 import type { TranscriptView } from "@orchestra/ui-session/components/transcript.tsx";
 import type { Item } from "@orchestra/client-core/types.ts";
 
 type ToolCallItem = Extract<Item, { kind: "tool_call" }>;
-type UserMessage = Extract<Item, { kind: "user_message" }>;
 import { describe, type OrchestraApi } from "./api.ts";
 import { DelayedPending } from "./pending.tsx";
 import { keys } from "./query-keys.ts";
 import { delegationTranscriptQuery, workItemQuery, leadSettingsQuery, liveChatApi, meQuery, modelsQuery, projectQuery, sandStatusQuery, sessionsQuery, threadQuery, threadTranscriptQuery, useCreateThread, useDelegationAction, useLiveSnapshot, useRenameThread, useSaveLeadSettings, useThreadVisibility } from "./queries.ts";
 import type { Lead, LeadDelegation, LeadSettingsBody, LeadThread, LeadTranscriptItem } from "@orchestra/orchestra-contract";
+import { leadPromptText, type LeadFirstPrompt } from "@orchestra/orchestra-contract/lead-prompt.ts";
 import { leadThreadTitleFromGoal } from "./session-list-model.ts";
 import { ThreadKindLabel } from "./session-list.tsx";
 import { threadWorkItemHref } from "./thread-kind.ts";
 import type { RegistryChat, RegistryCurrentChat } from "./shortcut-registry.ts";
-import { chatHeaderState, delegationStepState, ESCAPE_STOP_WINDOW_MS, isLeadTaskTool, leadCanStop, leadVisibleUserText, pressEscape, readOnlyRows, renamedTitle, sandboxStateText, STATE_DOT, taskDelegation, THREAD_DETAIL_LEVELS, threadPullRequests, type LeadSessionState, type StateLabel } from "./chat-view-model.ts";
+import { chatHeaderState, delegationStepState, ESCAPE_STOP_WINDOW_MS, isLeadTaskTool, leadCanStop, pressEscape, readOnlyRows, renamedTitle, sandboxStateText, STATE_DOT, taskDelegation, THREAD_DETAIL_LEVELS, threadPullRequests, type LeadSessionState, type StateLabel } from "./chat-view-model.ts";
 import { usePreferences } from "./use-preferences.ts";
 import { requestKindText } from "./requests.tsx";
 import { PullRequestList } from "./submission.tsx";
@@ -802,6 +803,7 @@ export function LeadThreadPage({ api, projectId, threadId, pane = null, onChatVi
       {actionError && <ErrorState className="mx-3 my-1 shrink-0">{actionError}</ErrorState>}
       {withPeek(<LeadChat key={`${sessionId}:${live.generation}`} api={api} snapshot={snapshot} onResync={resync}
         leadQuestion={thread.openRequests[0]?.kind ?? null} notices={notices} level={level} delegations={thread.children} onOpenChild={selectChild}
+        firstPrompt={{ firstPromptId: thread.firstPromptId ?? null, ...(thread.initialPrompt !== undefined ? { initialPrompt: thread.initialPrompt } : {}) }}
         beforeTranscript={<DelegationSteps thread={thread} autoStart={lead?.autoStart ?? true} canAct busy={busyId !== null} className={pane ? "" : "panel:hidden"}
           selectedId={peekChildId} onSelect={selectChild} onAction={(id, action) => void runChildAction(id, action)} />} />)}
     </div>
@@ -812,12 +814,10 @@ function isTaskCall(item: ToolCallItem): boolean {
   return isLeadTaskTool(item.name);
 }
 
-function visibleUserText(item: UserMessage): string | null {
-  return leadVisibleUserText(item.text);
-}
-
-function LeadChat({ api, snapshot, onResync, leadQuestion, notices, beforeTranscript, level, delegations, onOpenChild }: {
+function LeadChat({ api, snapshot, onResync, leadQuestion, notices, beforeTranscript, level, delegations, onOpenChild, firstPrompt }: {
   api: OrchestraApi;
+  /** The role prompt of the thread: it shows as the person's request in the transcript, the queue and a failure. */
+  firstPrompt: LeadFirstPrompt;
   level: ThreadDetail;
   /** The child sessions of the thread: each delegation in the transcript shows as the card of its child. */
   delegations: readonly LeadDelegation[];
@@ -845,21 +845,26 @@ function LeadChat({ api, snapshot, onResync, leadQuestion, notices, beforeTransc
   const openRef = useRef(onOpenChild);
   openRef.current = onOpenChild;
   const childrenKey = delegations.map((child) => `${child.id}:${child.state}:${child.pullRequests?.length ?? 0}`).join(",");
+  const { firstPromptId, initialPrompt } = firstPrompt;
+  const promptText = useMemo<PromptText>(() => (prompt) => leadPromptText(prompt.text, {
+    promptId: prompt.promptId,
+    thread: { firstPromptId, ...(initialPrompt !== undefined ? { initialPrompt } : {}) },
+  }), [firstPromptId, initialPrompt]);
   const view = useMemo<TranscriptView>(() => ({
     level,
     isTask: isTaskCall,
-    userText: visibleUserText,
+    userText: (item) => userMessageText(item, promptText),
     renderTask: (item) => {
       const child = taskDelegation(item.detail, childrenRef.current);
       return child ? <TaskCard child={child} onOpen={(id) => openRef.current(id)} /> : null;
     },
     // childrenKey: a new card state renders the rows again.
-  }), [level, childrenKey]);
+  }), [level, childrenKey, promptText]);
 
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
       {modelError && <ErrorState className="shrink-0 px-3 py-1">{modelError}</ErrorState>}
-      <SessionConversation store={store} api={chatApi} models={models} beforeTranscript={beforeTranscript} view={view}
+      <SessionConversation store={store} api={chatApi} models={models} beforeTranscript={beforeTranscript} view={view} promptText={promptText}
         requestsAboveComposer composerFixedHeight requestsTitle="The lead asks you"
         aboveComposer={<>
           {leadQuestion && store.requests.length === 0 && status !== "archived" && <p role="status" className="shrink-0 border-t border-amber-500/40 bg-amber-500/10 px-3 py-2 text-center text-xs">The lead asks {requestKindText(leadQuestion)}. It shows here when the session delivers it.</p>}

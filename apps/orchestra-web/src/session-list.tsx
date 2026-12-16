@@ -4,7 +4,7 @@ import type { Density, LeadThread, Project } from "@orchestra/orchestra-contract
 import { relTime } from "@orchestra/ui-session/lib/utils.ts";
 import type { OrchestraApi } from "./api.ts";
 import { RAIL_DOT, RAIL_MARK } from "./rail.ts";
-import { chatRowKey, type LeadSessionState } from "./chat-view-model.ts";
+import { chatRowKey, visibleTranscriptItem, type LeadSessionState } from "./chat-view-model.ts";
 import type { TranscriptCache } from "./cache.ts";
 import { sandStatusQuery, sessionsQuery, threadsQuery, threadTranscriptQuery } from "./queries.ts";
 import { threadKindLabel } from "./thread-kind.ts";
@@ -42,8 +42,9 @@ export function useOrchestraSidebarData(api: OrchestraApi, projects: Project[] |
   const sessionResults = useQueries({ queries: activeProjects.map((project) => ({ ...sessionsQuery(api, project.id), enabled: sandReady })) });
   // An archived chat leaves the sidebar; its page still opens from a link.
   const allThreads = activeProjects.flatMap((_project, index) => threadResults[index]?.data ?? []).filter((thread) => thread.state !== "archived");
-  const untitled = allThreads.filter((thread) => thread.title === DEFAULT_LEAD_THREAD_TITLE);
-  // A chat with no title shows its first message: the transcript cache that the chat page reads too.
+  // A chat with no title shows the person's request; from an older server, which does not send it, the first message
+  // of the transcript cache that the chat page reads too.
+  const untitled = allThreads.filter((thread) => thread.title === DEFAULT_LEAD_THREAD_TITLE && thread.initialPrompt === undefined);
   const transcripts = useQueries({
     queries: untitled.map((thread) => ({ ...threadTranscriptQuery(api, thread.id), staleTime: Number.POSITIVE_INFINITY, refetchOnWindowFocus: false })),
   });
@@ -65,6 +66,9 @@ export function useOrchestraSidebarData(api: OrchestraApi, projects: Project[] |
     }
   });
   const titleSummaries = new Map<string, string>();
+  for (const thread of allThreads) {
+    if (thread.title === DEFAULT_LEAD_THREAD_TITLE && thread.initialPrompt?.trim()) titleSummaries.set(thread.id, thread.initialPrompt);
+  }
   untitled.forEach((thread, index) => {
     const summary = firstMessageOf(transcripts[index]?.data);
     if (summary !== null) titleSummaries.set(thread.id, summary);
@@ -76,10 +80,13 @@ export function useOrchestraSidebarData(api: OrchestraApi, projects: Project[] |
   return { orderedThreads, sharedThreadsByProject, unavailableSessionIds, sessionStates, titleSummaries, runningSessionCounts, loaded, loadError };
 }
 
-/** The first message of a transcript (a person's text, else a tool's summary): the title of a chat with none. */
+/**
+ * The first message of a transcript (a person's text, else a tool's summary): the title of a chat with none. The
+ * lead's role prompt counts only with the person's request in it.
+ */
 function firstMessageOf(transcript: TranscriptCache | undefined): string | null {
   if (!transcript) return null;
-  const firstUser = transcript.items.find((item) => item.kind === "user" && item.text.trim());
+  const firstUser = transcript.items.map(visibleTranscriptItem).find((item) => item?.kind === "user" && item.text.trim());
   if (firstUser?.kind === "user") return firstUser.text;
   const firstTool = transcript.items.find((item) => item.kind === "tool" && item.summary.trim());
   return firstTool?.kind === "tool" ? firstTool.summary : null;

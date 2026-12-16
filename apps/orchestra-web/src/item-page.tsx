@@ -9,7 +9,9 @@ import type { SessionWorkLink } from "@orchestra/orchestra-contract";
 import { Badge } from "@orchestra/ui-session/components/ui/badge.tsx";
 import { Button } from "@orchestra/ui-session/components/ui/button.tsx";
 import { RequestCard } from "@orchestra/ui-session/components/requests.tsx";
-import { Transcript } from "@orchestra/ui-session/components/transcript.tsx";
+import { Transcript, type TranscriptView } from "@orchestra/ui-session/components/transcript.tsx";
+import { sessionPromptText } from "./chat-view-model.ts";
+import { userMessageText } from "@orchestra/ui-session/lib/prompt-text.ts";
 import { Markdown } from "@orchestra/ui-session/lib/markdown.tsx";
 import { Input, Label, Textarea } from "@orchestra/ui-session/components/ui/input.tsx";
 
@@ -414,6 +416,9 @@ function LastAgentMessage({ store }: { store: SessionStore }) {
   return <p className="line-clamp-4 whitespace-pre-wrap break-words text-xs text-muted-foreground">{latest ? store.text(latest.id) : "No agent message yet."}</p>;
 }
 
+/** The live transcript of a session of the item: a lead's role prompt shows only the person's request. */
+const SESSION_TRANSCRIPT_VIEW: TranscriptView = { userText: (item) => userMessageText(item, sessionPromptText) };
+
 function LiveSandTranscript({ api, snapshot, onResync, showRequests = false }: { api: OrchestraApi; snapshot: SessionSnapshot; onResync: () => void; showRequests?: boolean }) {
   const queryClient = useQueryClient();
   // The snapshot of this generation (a resync makes a new one): the stream keeps the store and the cache current.
@@ -441,7 +446,7 @@ function LiveSandTranscript({ api, snapshot, onResync, showRequests = false }: {
         {showTranscript ? "Hide the transcript" : "Show the transcript"}
       </Button>
     </div>
-    {showTranscript && <div id="live-session-transcript" className="h-[32rem] min-h-64"><Transcript store={store} /></div>}
+    {showTranscript && <div id="live-session-transcript" className="h-[32rem] min-h-64"><Transcript store={store} view={SESSION_TRANSCRIPT_VIEW} /></div>}
   </div>;
 }
 

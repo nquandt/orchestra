@@ -6,9 +6,12 @@ import { cn, fmtTokens } from "../lib/utils.ts";
 import { Button } from "./ui/button.tsx";
 import { ModelSelect } from "./model-select.tsx";
 import { ApprovalModeSelect } from "./approval-mode-select.tsx";
+import { visibleQueue, type PromptText } from "../lib/prompt-text.ts";
 
-export function Composer({ session, queue, usage, models, above, fixedHeight = false, onSend, onCancelQueued, onModel, onApprovalMode }: {
+export function Composer({ session, queue: allQueued, promptText, usage, models, above, fixedHeight = false, onSend, onCancelQueued, onModel, onApprovalMode }: {
   session: SessionSummary; queue: QueuedPrompt[]; usage: Usage;
+  /** The text of each queued prompt; a prompt with none to show is left out (lib/prompt-text.ts). */
+  promptText?: PromptText;
   /** The models that the account can use. Empty: the select shows the models that the harness reported. */
   models: ModelChoice[];
   /** A panel above the queue (the failure panel). */
@@ -22,6 +25,7 @@ export function Composer({ session, queue, usage, models, above, fixedHeight = f
   /** Select the session's tool-approval policy. */
   onApprovalMode: (mode: ApprovalMode) => Promise<void>;
 }) {
+  const queue = visibleQueue(allQueued, promptText);
   const caps = new Set(session.capabilities);
   const running = session.status === "running" || session.status === "starting";
   const canSteer = running && caps.has("prompt.steer");

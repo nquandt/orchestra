@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { leadRolePrompt, type LeadDelegation, type LeadThread, type LeadTranscript, type LeadTranscriptItem } from "@orchestra/orchestra-contract";
+import { LEAD_ROLE_OPENING, leadPromptText, leadRolePrompt, leadSessionPrompt, type LeadDelegation, type LeadThread, type LeadTranscript, type LeadTranscriptItem } from "@orchestra/orchestra-contract";
 import {
   chatHeaderState,
   chatPreviewText,
@@ -7,8 +7,8 @@ import {
   delegationStepState,
   ESCAPE_STOP_WINDOW_MS,
   isLeadTaskTool,
-  leadVisibleUserText,
   readOnlyRows,
+  sessionPromptText,
   sandboxStateText,
   taskDelegation,
   threadPullRequests,
@@ -136,13 +136,41 @@ test("a rename keeps a trimmed, changed title of at most 200 characters", () => 
 
 const rolePrompt = leadRolePrompt({ projectName: "Web", repos: [], tools: true });
 
-test("the lead's role prompt never shows: only the person's goal after it", () => {
-  expect(leadVisibleUserText(`${rolePrompt}\n\nCurrent thread: t1\n\nInitial request:\nShip the release.`)).toBe("Ship the release.");
-  expect(leadVisibleUserText(rolePrompt)).toBeNull();
-  expect(leadVisibleUserText(`${rolePrompt}\n\nInitial request:\n  `)).toBeNull();
-  expect(leadVisibleUserText("Please also check the tests.")).toBe("Please also check the tests.");
-  // A person's message that only quotes "Initial request:" stays as it is.
-  expect(leadVisibleUserText("Initial request:\nhello")).toBe("Initial request:\nhello");
+/** The real first prompt of a lead session, as the server sends it to Sand (leadSessionPrompt). */
+const firstPrompt = (initialPrompt: string, title = "Project lead thread") =>
+  leadSessionPrompt({ projectName: "Web", repos: ["acme/web"], tools: true, title, workItemId: null, initialPrompt });
+
+test("the lead's role prompt never shows: only the person's request after it", () => {
+  expect(firstPrompt("Ship the release.")).toStartWith(LEAD_ROLE_OPENING);
+  expect(leadPromptText(firstPrompt("Ship the release."))).toBe("Ship the release.");
+  expect(leadPromptText(firstPrompt("Ship it.\nWith tests."))).toBe("Ship it.\nWith tests.");
+  expect(leadPromptText(rolePrompt)).toBeNull();
+  expect(leadPromptText(firstPrompt("  "))).toBeNull();
+  expect(leadPromptText("Please also check the tests.")).toBe("Please also check the tests.");
+  // A person's message that only quotes "Initial request:" stays as it is; a request that quotes it stays whole.
+  expect(leadPromptText("Initial request:\nhello")).toBe("Initial request:\nhello");
+  expect(leadPromptText(firstPrompt("Fix this:\n\nInitial request:\nold"))).toBe("Fix this:\n\nInitial request:\nold");
+});
+
+test("the role prompt is known by its prompt ID: the thread's request shows in its place", () => {
+  const thread = { firstPromptId: "p1", initialPrompt: "Ship the release." };
+  expect(leadPromptText(firstPrompt("Ship the release."), { promptId: "p1", thread })).toBe("Ship the release.");
+  // Cut text (a role prompt with no request in it) still shows the request by its ID.
+  expect(leadPromptText(rolePrompt.slice(0, 200), { promptId: "p1", thread })).toBe("Ship the release.");
+  expect(leadPromptText("Another prompt", { promptId: "p2", thread })).toBe("Another prompt");
+  // An older server sends no request: the text rule.
+  expect(leadPromptText(firstPrompt("Ship it."), { promptId: "p1", thread: { firstPromptId: "p1" } })).toBe("Ship it.");
+  expect(leadPromptText(firstPrompt("Ship it."), { promptId: "p1", thread: { firstPromptId: null, initialPrompt: "x" } })).toBe("Ship it.");
+  // A session that is not a known thread (a project session, the live session of a work item).
+  expect(sessionPromptText({ text: firstPrompt("Ship it.") })).toBe("Ship it.");
+  expect(sessionPromptText({ text: "Hello" })).toBe("Hello");
+});
+
+test("the chat preview shows the person's request, never the role prompt", () => {
+  expect(chatPreviewText(lastChatMessage([user(1, firstPrompt("Ship the release."))]))).toBe("You: Ship the release.");
+  expect(chatPreviewText(lastChatMessage([user(1, firstPrompt("Ship the release.")), tool(2)]))).toBe("You: Ship the release.");
+  expect(lastChatMessage([user(1, rolePrompt)])).toBeNull();
+  expect(lastChatMessage([user(1, rolePrompt), tool(2)])).toEqual(tool(2));
 });
 
 test("a lead_delegate call is a task, with or without a server prefix", () => {
@@ -185,7 +213,7 @@ test("the sandbox line of the context column", () => {
 
 test("a read-only transcript hides the role prompt and folds tool runs in compact", () => {
   const items: LeadTranscriptItem[] = [
-    { seq: 1, id: "u1", kind: "user", text: `${rolePrompt}\n\nInitial request:\nShip it.` },
+    { seq: 1, id: "u1", kind: "user", text: firstPrompt("Ship it.") },
     { seq: 2, id: "t1", kind: "tool", toolName: "read", summary: "a.ts" },
     { seq: 3, id: "t2", kind: "tool", toolName: "edit", summary: "a.ts" },
     { seq: 4, id: "a1", kind: "assistant", text: "Done." },
