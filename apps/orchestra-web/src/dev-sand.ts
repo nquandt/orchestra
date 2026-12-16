@@ -1,8 +1,9 @@
 import type { ApprovalMode, ModelChoices, ModelChoice, RequestDecision, SessionSnapshot, SessionSummary, StreamEvent } from "@orchestra/client-core/types.ts";
 
+const THINKING_LEVELS = ["low", "medium", "high"];
 const MODELS: ModelChoice[] = [
-  { id: "openai/gpt-5.1", provider: "openai", label: "GPT-5.1" },
-  { id: "anthropic/claude-sonnet-4-5", provider: "anthropic", label: "Claude Sonnet 4.5" },
+  { id: "openai/gpt-5.1", provider: "openai", label: "GPT-5.1", thinkingLevels: THINKING_LEVELS },
+  { id: "anthropic/claude-sonnet-4-5", provider: "anthropic", label: "Claude Sonnet 4.5", thinkingLevels: THINKING_LEVELS },
 ];
 const BACKEND = { id: "azure", kind: "azure" as const, label: "Azure demo", state: "online" as const };
 const now = () => Date.now();
@@ -22,8 +23,12 @@ const summary = (projectId: string, id: string, title: string, prompt: string, u
   unread: false,
   createdAt: updatedAt - 60_000,
   updatedAt,
-  capabilities: ["prompt.queue", "prompt.steer", "session.configure"],
-  config: { model: MODELS[0]!.id, models: MODELS.map(({ id: modelId, label }) => ({ id: modelId, label })), approvalMode: "auto", approvalStatus: "applied" },
+  capabilities: ["prompt.queue", "prompt.steer", "session.configure", "config.thinking"],
+  config: {
+    model: MODELS[0]!.id, thinking: "medium", thinkingLevels: THINKING_LEVELS,
+    models: MODELS.map(({ id: modelId, label }) => ({ id: modelId, label, effortLevels: THINKING_LEVELS })),
+    approvalMode: "auto", approvalStatus: "applied",
+  },
 });
 function makeSnapshot(projectId: string, id: string, title: string, prompt: string, reply: string, updatedAt = now()): SessionSnapshot {
   const session = summary(projectId, id, title, prompt, updatedAt);

@@ -17,6 +17,11 @@ export const Lead = z.object({
   maxLivePerThread: z.number().int().positive(),
   maxLive: z.number().int().positive(),
   dailyLimit: z.number().int().positive(),
+  /** Project defaults are missing on older servers. */
+  defaultKind: z.enum(["quick", "work"]).nullable().optional(),
+  defaultThinking: z.string().nullable().optional(),
+  instructions: z.string().optional(),
+  projectSettingsVersion: z.number().int().positive().optional(),
   version: z.number().int().positive(),
 });
 export type Lead = z.infer<typeof Lead>;
@@ -79,6 +84,8 @@ export const LeadThread = z.object({
   kind: LeadThreadKind,
   /** The work item of a `work` thread; null for a `quick` thread. */
   workItemId: Id.nullable(),
+  /** The configured thinking level, only when Sand reports `config.thinking`. */
+  thinking: z.string().optional(),
   state: LeadThreadState,
   visibility: LeadThreadVisibility,
   createdAt: z.string().datetime(),
@@ -119,20 +126,28 @@ export const LeadDelegationDetail = LeadDelegation.extend({ prompt: z.string() }
 export type LeadDelegationDetail = z.infer<typeof LeadDelegationDetail>;
 
 /**
- * A new thread. With `workItemId` it is a `work` thread about that item (the item must be proposed or ready; a proposed
- * item becomes ready, and the lead session claims it). Without it, a `quick` thread: no work item is made.
+ * A new thread. With `workItemId` it binds a work thread to that item. `kind: work` without an item creates one from
+ * the first prompt line. With no `kind`, legacy behavior is preserved: an item means work, otherwise quick.
  */
 export const LeadThreadCreateBody = z.strictObject({
   clientThreadId: z.string().trim().min(1).max(128),
   title: z.string().trim().min(1).max(200).optional(),
   workItemId: Id.optional(),
+  kind: LeadThreadKind.optional(),
+  thinking: z.string().trim().min(1).max(128).optional(),
   prompt: Prompt,
+}).refine((body) => body.kind !== "quick" || body.workItemId === undefined, {
+  message: "a quick thread cannot have a work item",
+  path: ["workItemId"],
 });
 export type LeadThreadCreateBody = z.infer<typeof LeadThreadCreateBody>;
-
 export const LeadSettingsBody = z.strictObject({
   autoStart: z.boolean(),
   model: z.string().trim().min(1).max(128).nullable(),
+  defaultKind: LeadThreadKind.nullable().optional(),
+  defaultThinking: z.string().trim().min(1).max(128).nullable().optional(),
+  instructions: z.string().max(4000).optional(),
+  expectedLeadVersion: z.number().int().positive().optional(),
   expectedVersion: z.number().int().positive(),
 });
 export type LeadSettingsBody = z.infer<typeof LeadSettingsBody>;

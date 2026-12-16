@@ -3,12 +3,11 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Columns3, List } from "lucide-react";
 import { allows, PREFERENCE_DEFAULTS, TRACKING_MODES, type Preferences, type PreferenceKey, type Project, type SetPreferencesBody, type TrackingMode } from "@orchestra/orchestra-contract";
 import type { ReactNode } from "react";
-import { ModelSelect } from "@orchestra/ui-session/components/model-select.tsx";
 import { SegmentedGroup } from "@orchestra/ui-session/components/ui/segmented-group.tsx";
 import { Select } from "@orchestra/ui-session/components/ui/input.tsx";
 import { ApiFailure, describe, type OrchestraApi } from "./api.ts";
 import { DelayedPending, Problem } from "./pending.tsx";
-import { leadSettingsQuery, meQuery, modelsQuery, useSaveLeadSettings } from "./queries.ts";
+import { leadSettingsQuery, meQuery, useSaveLeadSettings } from "./queries.ts";
 import { keys } from "./query-keys.ts";
 import { PREFERENCE_TEXT, preferenceText } from "./preferences-model.ts";
 import { usePreferences } from "./use-preferences.ts";
@@ -44,7 +43,9 @@ export function useSetTrackingMode(api: OrchestraApi, projectId: string) {
 }
 
 /** The project tracking cards and the short agent-start choice. */
-export function TrackingModeSection({ api, project }: { api: OrchestraApi; project: Project }) {
+export function TrackingModeSection({ api, project, autoStartDraft, onAutoStartChange }: {
+  api: OrchestraApi; project: Project; autoStartDraft?: boolean; onAutoStartChange?: (autoStart: boolean) => void;
+}) {
   const setMode = useSetTrackingMode(api, project.id);
   const me = useQuery(meQuery(api));
   const canReadLead = allows(project.role, "write");
@@ -59,8 +60,14 @@ export function TrackingModeSection({ api, project }: { api: OrchestraApi; proje
       : describe(setMode.error)
     : lead.error ? describe(lead.error) : saveLead.error ? describe(saveLead.error) : null;
   const setAutoStart = (value: string) => {
-    if (!lead.data || saveLead.isPending) return;
-    void saveLead.mutateAsync({ autoStart: value === "start", model: lead.data.model, expectedVersion: lead.data.version }).catch(() => undefined);
+    if (!lead.data) return;
+    const autoStart = value === "start";
+    if (onAutoStartChange) {
+      onAutoStartChange(autoStart);
+      return;
+    }
+    if (saveLead.isPending) return;
+    void saveLead.mutateAsync({ autoStart, model: lead.data.model, expectedVersion: lead.data.version }).catch(() => undefined);
   };
   return (
     <div className="space-y-3">
@@ -80,8 +87,8 @@ export function TrackingModeSection({ api, project }: { api: OrchestraApi; proje
           <div>Agent runs</div>
           <div className="text-xs text-muted-foreground">Ask first puts a question in the Inbox before a run starts.</div>
         </div>
-        {lead.data ? <SegmentedGroup aria-label="Agent runs" value={lead.data.autoStart ? "start" : "ask"} onChange={setAutoStart}
-          options={[{ value: "ask", label: "Ask first", disabled: !canChangeAutoStart || saveLead.isPending }, { value: "start", label: "Start at once", disabled: !canChangeAutoStart || saveLead.isPending }]} />
+        {lead.data ? <SegmentedGroup aria-label="Agent runs" value={(autoStartDraft ?? lead.data.autoStart) ? "start" : "ask"} onChange={setAutoStart}
+          options={[{ value: "ask", label: "Ask first", disabled: !canChangeAutoStart || (saveLead.isPending && !onAutoStartChange) }, { value: "start", label: "Start at once", disabled: !canChangeAutoStart || (saveLead.isPending && !onAutoStartChange) }]} />
           : <span className="text-xs text-muted-foreground">{canReadLead ? lead.isPending ? "Loading…" : "Not available" : "Members see it"}</span>}
       </div>
       {lead.data && !canChangeAutoStart && <p className="text-xs text-muted-foreground">Only the lead owner can change this.</p>}
@@ -91,32 +98,6 @@ export function TrackingModeSection({ api, project }: { api: OrchestraApi; proje
   );
 }
 
-/** The lead model and its current project context. */
-export function ProjectSettingsSummary({ api, project }: { api: OrchestraApi; project: Project }) {
-  const canReadLead = allows(project.role, "write");
-  const lead = useQuery({ ...leadSettingsQuery(api, project.id), enabled: canReadLead });
-  const me = useQuery(meQuery(api));
-  const models = useQuery({ ...modelsQuery(api, "omp"), enabled: canReadLead && me.data !== undefined });
-  const saveLead = useSaveLeadSettings(api, project.id);
-  const editable = project.state === "active" && canReadLead && Boolean(lead.data && me.data && lead.data.ownerUserId === me.data.id);
-  const modelText = !canReadLead ? "Members see it" : lead.data ? lead.data.model ?? "Sand default" : lead.error ? "Not available" : "…";
-  const error = saveLead.error ? describe(saveLead.error) : null;
-  return (
-    <div className="space-y-3">
-      <div className="grid grid-cols-[96px_minmax(0,1fr)] items-center gap-x-3">
-        <span className="text-xs text-faint">Model</span>
-        {lead.data && editable ? <ModelSelect label="Lead model" value={lead.data.model ?? undefined} models={models.data?.models ?? []}
-          placeholder="Sand default" disabled={saveLead.isPending} className="h-7 max-w-64 rounded-md border-0 bg-transparent px-0 text-[13px] text-foreground hover:bg-accent"
-          onChange={(model) => void saveLead.mutateAsync({ autoStart: lead.data!.autoStart, model, expectedVersion: lead.data!.version }).catch(() => undefined)} />
-          : <span className="text-[13px]">{modelText}</span>}
-        <span className="text-xs text-faint">Instructions</span>
-        <p className="text-[13px] text-muted-foreground">The built-in lead prompt and the project memory.</p>
-      </div>
-      {lead.data && !editable && canReadLead && <p className="text-xs text-muted-foreground">Only the lead owner can change its model.</p>}
-      <Problem message={error} />
-    </div>
-  );
-}
 
 function PreferenceSection({ title, hint, children }: { title: string; hint?: string; children: ReactNode }) {
   return <section className="pt-8" aria-label={title}>

@@ -55,6 +55,9 @@ interface LeadRow {
   id: string; project_id: string; owner_kind: string; owner_user_id: string; model: string | null;
   auto_start: number; max_live_per_thread: number; max_live: number; daily_limit: number; version: number;
 }
+interface ProjectLeadDefaultsRow {
+  project_id: string; default_kind: string; default_thinking: string | null; instructions: string; version: number | string;
+}
 /** The context of a thread that a page starts (lead_thread_contexts): the canvas of a canvas thread. */
 export interface LeadThreadContext {
   refKind: "canvas";
@@ -65,9 +68,9 @@ export interface LeadThreadContext {
 
 interface ThreadRow {
   id: string; lead_id: string; project_id: string; client_thread_id: string; title: string; session_id: string | null;
-  sandbox_name: string | null; work_item_id: string | null; kind: string; state: string; visibility: string; model: string | null; initial_prompt: string;
-  first_prompt_id: string | null; next_attempt_at: string | null; created_at: string; last_activity_at: string;
-  owner_user_id?: string; owner_name?: string;
+  sandbox_name: string | null; work_item_id: string | null; kind: string; state: string; visibility: string; model: string | null;
+  thinking: string | null; initial_prompt: string; first_prompt_id: string | null; next_attempt_at: string | null;
+  created_at: string; last_activity_at: string; owner_user_id?: string; owner_name?: string;
 }
 interface DelegationRow {
   id: string; thread_id: string; title: string; work_item_id: string; prompt: string; model: string | null;
@@ -90,10 +93,15 @@ const CLIENT_ID = /^[A-Za-z0-9._:-]{8,128}$/;
 const digest = (value: string) => createHash("sha256").update(value).digest("hex");
 const threadIdFor = (leadId: string, clientId: string) => `lth_${digest(`${leadId}\n${clientId}`).slice(0, 32)}`;
 const delegationIdFor = (sessionId: string, clientId: string) => `ldg_${digest(`${sessionId}\n${clientId}`).slice(0, 32)}`;
-const leadView = (row: LeadRow): LeadView => ({
+const leadView = (row: LeadRow, defaults?: ProjectLeadDefaultsRow): LeadView => ({
   id: row.id, projectId: row.project_id, ownerKind: row.owner_kind as LeadView["ownerKind"], ownerUserId: row.owner_user_id,
   model: row.model, autoStart: Number(row.auto_start) === 1, maxLivePerThread: Number(row.max_live_per_thread),
-  maxLive: Number(row.max_live), dailyLimit: Number(row.daily_limit), version: Number(row.version),
+  maxLive: Number(row.max_live), dailyLimit: Number(row.daily_limit),
+  ...(defaults ? {
+    defaultKind: defaults.default_kind as LeadView["defaultKind"], defaultThinking: defaults.default_thinking,
+    instructions: defaults.instructions, projectSettingsVersion: Number(defaults.version),
+  } : {}),
+  version: Number(row.version),
 });
 const delegationView = (row: DelegationRow, requests: OpenSandRequest[] = [], pullRequests: SessionPullRequest[] = []): LeadDelegationView => ({
   id: row.id, threadId: row.thread_id, title: row.title, workItemId: row.work_item_id, model: row.model,
@@ -183,29 +191,67 @@ export class LeadStore {
     if (!lead || lead.owner_kind !== "person" || lead.owner_user_id !== caller.id) throw new OrchestraError("not_found", "no such lead");
     return lead;
   }
+  private async ensureProjectDefaults(tx: Tx, projectId: string): Promise<ProjectLeadDefaultsRow> {
+    await tx.run(
+      `INSERT INTO project_lead_defaults (project_id, default_kind, default_thinking, instructions, version)
+       VALUES (?, 'quick', 'medium', '', 1) ON CONFLICT (project_id) DO NOTHING`, projectId,
+    );
+    const defaults = await tx.get<ProjectLeadDefaultsRow>("SELECT * FROM project_lead_defaults WHERE project_id = ?", projectId);
+    if (!defaults) throw new OrchestraError("unavailable", "project lead defaults could not be loaded");
+    return defaults;
+  }
 
   async getLead(caller: Caller, projectId: string): Promise<LeadView> {
     return this.db.tx(async (tx) => {
       const project = await this.projectAccess(tx, caller, projectId, false);
       if (project.role === "viewer") throw new OrchestraError("forbidden", "only project owners and members may view lead settings");
-      return leadView(await this.ensureLead(tx, caller, projectId));
+      const lead = await this.ensureLead(tx, caller, projectId);
+      const defaults = await this.ensureProjectDefaults(tx, projectId);
+      return leadView(lead, defaults);
     });
   }
 
   async setSettings(caller: Caller, projectId: string, input: LeadSettingsBody): Promise<LeadView> {
     return this.db.tx(async (tx) => {
+      const project = await this.projectAccess(tx, caller, projectId, true);
       const current = await this.ensureLead(tx, caller, projectId, true);
-      if (input.model && looksLikeSecret(input.model)) throw new OrchestraError("secret_detected", "the model identifier looks like a secret");
-      if (Number(current.version) !== input.expectedVersion) throw new OrchestraError("version_conflict", "lead settings changed; reload them");
+      const savesProjectDefaults = input.defaultKind !== undefined || input.defaultThinking !== undefined || input.instructions !== undefined;
+      if (savesProjectDefaults && project.role !== "owner") throw new OrchestraError("forbidden", "only a project owner may change project lead defaults");
+      if (input.model && looksLikeSecret(input.model) || input.defaultThinking && looksLikeSecret(input.defaultThinking) ||
+        input.instructions !== undefined && looksLikeSecret(input.instructions)) {
+        throw new OrchestraError("secret_detected", "lead settings look like a secret");
+      }
+      const currentDefaults = await this.ensureProjectDefaults(tx, projectId);
+      if (savesProjectDefaults && Number(currentDefaults.version) !== input.expectedVersion) {
+        throw new OrchestraError("version_conflict", "project lead settings changed; reload them");
+      }
+      const expectedLeadVersion = input.expectedLeadVersion ?? (savesProjectDefaults ? undefined : input.expectedVersion);
+      if (expectedLeadVersion !== undefined && Number(current.version) !== expectedLeadVersion) {
+        throw new OrchestraError("version_conflict", "lead settings changed; reload them");
+      }
       const at = this.time();
-      const saved = await tx.get<LeadRow>(
+      const savedLead = await tx.get<LeadRow>(
         `UPDATE leads SET auto_start = ?, model = ?, version = version + 1, updated_at = ?
          WHERE id = ? AND version = ? RETURNING *`,
-        input.autoStart ? 1 : 0, input.model, at, current.id, input.expectedVersion,
+        input.autoStart ? 1 : 0, input.model, at, current.id, current.version,
       );
-      if (!saved) throw new OrchestraError("version_conflict", "lead settings changed; reload them");
-      await this.audit(tx, caller.id, "lead.settings.updated", projectId, current.id, { fields: "autoStart,model" });
-      return leadView(saved);
+      if (!savedLead) throw new OrchestraError("version_conflict", "lead settings changed; reload them");
+      let defaults = currentDefaults;
+      if (savesProjectDefaults) {
+        const savedDefaults = await tx.get<ProjectLeadDefaultsRow>(
+          `UPDATE project_lead_defaults SET default_kind = ?, default_thinking = ?, instructions = ?, version = version + 1
+           WHERE project_id = ? AND version = ? RETURNING *`,
+          input.defaultKind === undefined ? currentDefaults.default_kind : input.defaultKind ?? "quick",
+          input.defaultThinking === undefined ? currentDefaults.default_thinking : input.defaultThinking,
+          input.instructions === undefined ? currentDefaults.instructions : input.instructions,
+          projectId, input.expectedVersion,
+        );
+        if (!savedDefaults) throw new OrchestraError("version_conflict", "project lead settings changed; reload them");
+        defaults = savedDefaults;
+      }
+      const fields = ["autoStart", "model", ...(savesProjectDefaults ? ["defaultKind", "defaultThinking", "instructions"] : [])].join(",");
+      await this.audit(tx, caller.id, "lead.settings.updated", projectId, current.id, { fields });
+      return leadView(savedLead, defaults);
     });
   }
 
@@ -242,7 +288,8 @@ export class LeadStore {
       id: row.id, leadId: row.lead_id, projectId: row.project_id,
       ownerUserId: row.owner_user_id!, ownerName: row.owner_name ?? row.owner_user_id!,
       title: row.title, sessionId: row.session_id, sandboxName: row.sandbox_name,
-      kind: row.kind as LeadThreadKind, workItemId: row.work_item_id, state: row.state as LeadThreadView["state"],
+      kind: row.kind as LeadThreadKind, workItemId: row.work_item_id,
+      ...(row.thinking ? { thinking: row.thinking } : {}), state: row.state as LeadThreadView["state"],
       visibility: row.visibility as LeadThreadView["visibility"],
       createdAt: row.created_at, lastActivityAt: row.last_activity_at, children: views,
       openRequests: row.state === "open" ? await openRequests(tx, "thread", row.id, row.session_id) : [],
@@ -322,40 +369,61 @@ export class LeadStore {
   }
 
   /** The thread of this client thread id, when it was made before with the same content (a retry); a conflict otherwise. */
-  private sameThread(existing: ThreadRow | null, title: string, input: LeadThreadCreateBody): boolean {
+  private sameThread(existing: ThreadRow | null, title: string, input: LeadThreadCreateBody, kind: LeadThreadKind): boolean {
     if (!existing) return false;
-    if (existing.title !== title || existing.initial_prompt !== input.prompt || existing.work_item_id !== (input.workItemId ?? null)) {
+    const itemMatches = input.workItemId
+      ? existing.work_item_id === input.workItemId
+      : kind === "work" ? existing.work_item_id !== null : existing.work_item_id === null;
+    const thinkingMatches = existing.thinking === null || existing.thinking === input.thinking;
+    if (existing.title !== title || existing.initial_prompt !== input.prompt || existing.kind !== kind || !itemMatches || !thinkingMatches) {
       throw new OrchestraError("conflict", "the client thread id was already used for different content");
     }
     return true;
   }
 
   /**
-   * A new thread. Without a work item it is a `quick` thread: no work item is made (the lead makes one with its tools
-   * when the person asks). With `workItemId` it is a `work` thread about that item; its lead session claims the item.
+   * Without a kind, a work item means a work thread and no item means a quick thread. `work` without an item makes one
+   * from the prompt's first line. Its client item id follows the thread id, so retries reuse the same item.
    */
   async createThread(caller: Caller, projectId: string, input: LeadThreadCreateBody, context?: LeadThreadContext): Promise<LeadThreadView> {
     if (!this.sand) throw new OrchestraError("unavailable", "Project leads require a configured Sand connection");
-    const lead = await this.db.tx((tx) => this.ensureLead(tx, caller, projectId, true));
+    const lead = await this.db.tx(async (tx) => {
+      const current = await this.ensureLead(tx, caller, projectId, true);
+      await this.ensureProjectDefaults(tx, projectId);
+      return current;
+    });
     const id = threadIdFor(lead.id, input.clientThreadId);
     const title = input.title ?? "Project lead thread";
-    if ([input.prompt, title].some(looksLikeSecret)) throw new OrchestraError("secret_detected", "the lead thread text looks like a secret");
-    const kind: LeadThreadKind = input.workItemId ? "work" : "quick";
-    // A retry returns the thread: its work item is claimed by now, so it is not checked again.
+    if ([input.prompt, title, input.thinking ?? ""].some(looksLikeSecret)) throw new OrchestraError("secret_detected", "the lead thread text looks like a secret");
+    const kind: LeadThreadKind = input.kind ?? (input.workItemId ? "work" : "quick");
+    if (input.workItemId && kind === "quick") throw new OrchestraError("invalid_input", "a quick thread cannot have a work item");
+    // A retry returns the thread: its item is already claimed, so it is not checked again.
     const earlier = await this.db.get<ThreadRow>("SELECT * FROM lead_threads WHERE lead_id = ? AND client_thread_id = ?", lead.id, input.clientThreadId);
-    if (!this.sameThread(earlier, title, input)) {
-      const workItemId = input.workItemId ? await this.threadWorkItem(caller, projectId, input.workItemId) : null;
+    if (!this.sameThread(earlier, title, input, kind)) {
+      let workItemId = input.workItemId ? await this.threadWorkItem(caller, projectId, input.workItemId) : null;
+      if (kind === "work" && !workItemId) {
+        const firstLine = input.prompt.split(/\r?\n/, 1)[0]?.trim() ?? "";
+        const itemTitle = firstLine.slice(0, 200) || "New work thread";
+        const item = await this.work.create(caller, projectId, {
+          title: itemTitle, description: input.prompt, priority: 0, clientItemId: `lead-thread:${id}`, dependencies: [],
+        });
+        if (item.title !== itemTitle || item.description !== input.prompt) {
+          throw new OrchestraError("conflict", "the client thread id was already used for different content");
+        }
+        workItemId = await this.threadWorkItem(caller, projectId, item.id);
+      }
       await this.db.tx(async (tx) => {
         await this.projectAccess(tx, caller, projectId, true);
         const currentLead = await this.ensureLead(tx, caller, projectId, true);
         const existing = await tx.get<ThreadRow>("SELECT * FROM lead_threads WHERE lead_id = ? AND client_thread_id = ?", currentLead.id, input.clientThreadId);
-        if (this.sameThread(existing, title, input)) return;
+        if (this.sameThread(existing, title, input, kind)) return;
         const at = this.time();
         await tx.run(
           `INSERT INTO lead_threads (id, lead_id, project_id, client_thread_id, title, session_id, sandbox_name,
-           work_item_id, kind, state, model, initial_prompt, first_prompt_id, next_attempt_at, created_at, last_activity_at)
-           VALUES (?, ?, ?, ?, ?, NULL, NULL, ?, ?, 'starting', ?, ?, NULL, NULL, ?, ?)`,
-          id, currentLead.id, projectId, input.clientThreadId, title, workItemId, kind, currentLead.model, input.prompt, at, at,
+           work_item_id, kind, thinking, state, model, initial_prompt, first_prompt_id, next_attempt_at, created_at, last_activity_at)
+           VALUES (?, ?, ?, ?, ?, NULL, NULL, ?, ?, ?, 'starting', ?, ?, NULL, NULL, ?, ?)`,
+          id, currentLead.id, projectId, input.clientThreadId, title, workItemId, kind, input.thinking ?? null,
+          currentLead.model, input.prompt, at, at,
         );
         if (context) {
           await tx.run(
@@ -764,6 +832,7 @@ export class LeadStore {
       const lead = await this.db.get<LeadRow>("SELECT * FROM leads WHERE id = ?", thread.lead_id);
       const project = await this.db.get<{ name: string }>("SELECT name FROM projects WHERE id = ?", thread.project_id);
       if (!lead || !project || lead.owner_kind !== "person" || lead.owner_user_id !== caller.id) return;
+      const projectDefaults = await this.db.tx((tx) => this.ensureProjectDefaults(tx, thread.project_id));
       const repos = (await this.store.listProjectRepos(caller, thread.project_id)).map((repo) => ({
         repo: repo.repo, ...(repo.baseBranch ? { baseBranch: repo.baseBranch } : {}),
       }));
@@ -784,11 +853,23 @@ export class LeadStore {
         },
         title: thread.title, prompt: leadSessionPrompt({
           projectName: project.name, repos: repos.map((repo) => repo.repo), tools: this.options.agentTools === true,
-          title: thread.title, workItemId: itemId, initialPrompt: thread.initial_prompt, ...(context ? { context: context.context } : {}),
+          title: thread.title, workItemId: itemId, initialPrompt: thread.initial_prompt,
+          ...(projectDefaults.instructions ? { instructions: projectDefaults.instructions } : {}),
+          ...(context ? { context: context.context } : {}),
         }),
         ...(thread.model ?? lead.model ? { model: thread.model ?? lead.model! } : {}), backend: this.options.backend, harness: this.options.harness, repos,
         policy: leadPolicy(repos),
       });
+      if (thread.thinking) {
+        const thinking = thread.thinking;
+        const state = await this.sand.getSessionState(caller.id, created.sessionId);
+        if (state.capabilities?.includes("config.thinking") && this.sand.configureSession) {
+          await this.sand.configureSession(caller.id, created.sessionId, { thinking });
+        } else {
+          await this.db.run("UPDATE lead_threads SET thinking = NULL WHERE id = ?", thread.id);
+          thread.thinking = null;
+        }
+      }
       await bindCapabilitySession(this.db, capability, created.sessionId, this.time());
       if (itemId) await this.claimReadyItem(caller, thread.project_id, itemId, created.sessionId);
       const at = this.time();
@@ -811,7 +892,7 @@ export class LeadStore {
         // The same create call cannot work: archive the thread (no session was made) and give the reason to the person.
         await this.db.tx(async (tx) => {
           const archived = await tx.get<{ id: string }>(
-            "UPDATE lead_threads SET state = 'archived', next_attempt_at = NULL, last_activity_at = ? WHERE id = ? AND state = 'starting' AND session_id IS NULL RETURNING id",
+            "UPDATE lead_threads SET state = 'archived', thinking = NULL, next_attempt_at = NULL, last_activity_at = ? WHERE id = ? AND state = 'starting' AND session_id IS NULL RETURNING id",
             this.time(), threadId,
           );
           if (archived) await revokeRef(tx, "lead", threadId, error.holdReason, this.time());

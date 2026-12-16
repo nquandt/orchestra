@@ -2,8 +2,8 @@
 // with a project lead, then what waits for the person and their recent threads. Its own chunk (React.lazy).
 import { useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent, type RefObject } from "react";
 import { useQuery } from "@tanstack/react-query";
-import type { LeadThread, Project } from "@orchestra/orchestra-contract";
-import { ArrowUp, ChevronDown } from "lucide-react";
+import type { LeadThread, LeadThreadKind, Project } from "@orchestra/orchestra-contract";
+import { ArrowUp, Box, ChevronDown, Zap } from "lucide-react";
 import { KeyCap } from "@orchestra/ui-session/components/ui/key-cap.tsx";
 import { ErrorState } from "@orchestra/ui-session/components/app-state.tsx";
 import { ModelSelect } from "@orchestra/ui-session/components/model-select.tsx";
@@ -181,6 +181,8 @@ function Composer({ api, projects, project, personId, draft, setDraft, promptRef
   const [error, setError] = useState<string | null>(null);
   const [highlight, setHighlight] = useState(0);
   const [popoverClosed, setPopoverClosed] = useState(false);
+  const [kindOverride, setKindOverride] = useState<{ projectId: string; value: LeadThreadKind } | null>(null);
+  const [thinkingOverride, setThinkingOverride] = useState<{ projectId: string; model: string; value: string } | null>(null);
 
   useEffect(() => {
     if (focusComposerRequest == null || !promptRef.current) return;
@@ -192,6 +194,16 @@ function Composer({ api, projects, project, personId, draft, setDraft, promptRef
   const leadSettings = lead.data && lead.data.ownerUserId === personId ? lead.data : null;
   const modelChoices = models.data?.models ?? [];
   const canSetModel = leadSettings !== null && modelChoices.length > 0;
+  const supportsThreadDefaults = leadSettings?.defaultKind !== undefined;
+  const selectedKind = (kindOverride?.projectId === projectId ? kindOverride.value : leadSettings?.defaultKind) ?? "quick";
+  const selectedModel = leadSettings?.model ?? models.data?.default ?? "";
+  const modelChoice = modelChoices.find((choice) => choice.id === selectedModel);
+  const thinkingLevels = supportsThreadDefaults ? modelChoice?.thinkingLevels ?? modelChoice?.effortLevels ?? [] : [];
+  const selectedThinking = thinkingOverride?.projectId === projectId && thinkingOverride.model === selectedModel && thinkingLevels.includes(thinkingOverride.value)
+    ? thinkingOverride.value
+    : leadSettings?.defaultThinking && thinkingLevels.includes(leadSettings.defaultThinking)
+      ? leadSettings.defaultThinking
+      : "";
   const slash = popoverClosed ? null : slashState(draft, { projects, models: canSetModel ? modelChoices : null });
   const rows = slash ? slashRowCount(slash) : 0;
   const active = Math.min(highlight, Math.max(0, rows - 1));
@@ -245,11 +257,12 @@ function Composer({ api, projects, project, personId, draft, setDraft, promptRef
     if (!project || !prompt || sending) return;
     setError(null);
     try {
-      // The same call as before: the new thread goes into the thread list and the thread cache before its page opens.
+      // The new fields are sent only when the server returned project defaults; older strict servers keep the old request.
       const thread = await createThread.mutateAsync({ projectId: project.id, input: {
         clientThreadId: crypto.randomUUID(),
         title: title.trim() || leadThreadTitleFromGoal(prompt),
         prompt,
+        ...(supportsThreadDefaults ? { kind: selectedKind, ...(selectedThinking ? { thinking: selectedThinking } : {}) } : {}),
       } });
       go({ page: "thread", projectId: thread.projectId, threadId: thread.id });
     } catch (failure) {
@@ -313,6 +326,18 @@ function Composer({ api, projects, project, personId, draft, setDraft, promptRef
               </MenuItem>
             ))}
           </Menu>
+          {supportsThreadDefaults && <Menu align="start" trigger={({ toggle, open }) => (
+            <button type="button" onClick={toggle} aria-haspopup="menu" aria-expanded={open} disabled={sending} className={CHIP} title="Thread kind">
+              {selectedKind === "quick" ? <Zap className="size-3.5 text-muted-foreground" /> : <Box className="size-3.5 text-muted-foreground" />}
+              {selectedKind === "quick" ? "Quick thread" : "Work thread"}
+              <ChevronDown className="size-3 shrink-0 text-muted-foreground" />
+            </button>
+          )}>
+            {(close) => <>
+              <MenuItem onClick={() => { setKindOverride({ projectId, value: "quick" }); close(); }} hint={selectedKind === "quick" ? "Selected" : undefined}><Zap />Quick thread</MenuItem>
+              <MenuItem onClick={() => { setKindOverride({ projectId, value: "work" }); close(); }} hint={selectedKind === "work" ? "Selected" : undefined}><Box />Work thread</MenuItem>
+            </>}
+          </Menu>}
           {canSetModel && <label className={`${CHIP} relative text-foreground`} title="The model of your lead in this project">
             <span className="sr-only">Model</span>
             <ModelSelect value={leadSettings.model ?? undefined} models={modelChoices} disabled={sending || saveLead.isPending}
@@ -321,6 +346,17 @@ function Composer({ api, projects, project, personId, draft, setDraft, promptRef
               className="h-7 min-h-7 max-w-48 cursor-pointer appearance-none truncate border-0 bg-transparent pl-0 pr-4 text-[13px] outline-none" />
             <ChevronDown aria-hidden="true" className="pointer-events-none absolute right-1.5 size-3 text-muted-foreground" />
           </label>}
+          {thinkingLevels.length > 0 && <Menu align="start" trigger={({ toggle, open }) => (
+            <button type="button" onClick={toggle} aria-haspopup="menu" aria-expanded={open} disabled={sending} className={CHIP} title="Thinking level">
+              Thinking: {selectedThinking || "Default"}
+              <ChevronDown className="size-3 shrink-0 text-muted-foreground" />
+            </button>
+          )}>
+            {(close) => thinkingLevels.map((level) => <MenuItem key={level} onClick={() => {
+              setThinkingOverride({ projectId, model: selectedModel, value: level });
+              close();
+            }} hint={selectedThinking === level ? "Selected" : undefined}>{level}</MenuItem>)}
+          </Menu>}
           <span className="flex-1" />
           <button type="submit" aria-label="Send" disabled={!project || !draft.trim() || sending}
             className="flex size-7 items-center justify-center rounded-md bg-primary text-primary-foreground hover:opacity-90 disabled:bg-field-hover disabled:text-faint disabled:opacity-100">
