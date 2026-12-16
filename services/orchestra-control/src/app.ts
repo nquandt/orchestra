@@ -40,6 +40,19 @@ import {
 } from "@orchestra/orchestra-contract";
 import { CreateSessionWorkItemBody, InboxUpdateQuery, LinkProjectSessionBody, ProjectMemoryQuery } from "@orchestra/orchestra-contract";
 import { AgentMemoryStore } from "./agent-memory.ts";
+import {
+  CanvasChoiceBody,
+  CanvasPublishBody,
+  CanvasStateBody,
+  CanvasTrustBody,
+  CompletedByAgentQuery,
+  CreateCanvasBody,
+  ProjectDefaultCanvasBody,
+  UpdateCanvasBody,
+  WorkHistoryQuery,
+} from "@orchestra/orchestra-contract";
+import { CanvasStore } from "./canvases.ts";
+import { CanvasMetrics } from "./canvas-metrics.ts";
 import { isObjectId } from "@orchestra/entra";
 import { UnavailableError } from "@orchestra/handoff/handoff.ts";
 import type { z } from "zod";
@@ -144,6 +157,8 @@ export function createApp(options: AppOptions): (request: Request) => Promise<Re
   const dispatch = options.dispatch ?? new DispatchStore(store, work, null, { backend: "azure", harness: "omp" });
   const sessionWork = new SessionWorkStore(store.db, work);
   const memory = new AgentMemoryStore(store.db);
+  const canvases = new CanvasStore(store.db);
+  const canvasMetrics = new CanvasMetrics(store.db);
   const sand = options.sand ?? null;
   const leads = options.lead ?? new LeadStore(store, work, null, { backend: "azure", harness: "omp" });
   const P = "([^/]+)";
@@ -308,6 +323,85 @@ export function createApp(options: AppOptions): (request: Request) => Promise<Re
         const query = ProjectMemoryQuery.safeParse(Object.fromEntries(new URL(request.url).searchParams));
         if (!query.success) throw new HttpError(400, "invalid_input", "limit must be 1 to 100, and before an entry id");
         return json(await memory.list(caller, id!, query.data));
+      },
+    },
+    // Overview canvases (canvases.ts). The specific paths come before `canvases/{cid}`.
+    {
+      method: "GET", pattern: new RegExp(`^/v1/projects/${P}/canvases$`),
+      handler: async (_r, caller, [id]) => json(await canvases.list(caller, id!)),
+    },
+    {
+      method: "POST", pattern: new RegExp(`^/v1/projects/${P}/canvases$`),
+      handler: async (request, caller, [id]) => {
+        const input = await body(request, CreateCanvasBody);
+        const { canvas, created } = await canvases.create(caller, id!, input);
+        return json(canvas, created ? 201 : 200);
+      },
+    },
+    {
+      method: "PUT", pattern: new RegExp(`^/v1/projects/${P}/canvases/choice$`),
+      handler: async (request, caller, [id]) => json(await canvases.setChoice(caller, id!, await body(request, CanvasChoiceBody))),
+    },
+    {
+      method: "PUT", pattern: new RegExp(`^/v1/projects/${P}/canvases/project-default$`),
+      handler: async (request, caller, [id]) => json(await canvases.setProjectDefault(caller, id!, (await body(request, ProjectDefaultCanvasBody)).templateId)),
+    },
+    {
+      method: "GET", pattern: new RegExp(`^/v1/projects/${P}/canvases/${P}/versions$`),
+      handler: async (_r, caller, [id, cid]) => json(await canvases.versions(caller, id!, cid!)),
+    },
+    {
+      method: "GET", pattern: new RegExp(`^/v1/projects/${P}/canvases/${P}/versions/([0-9]{1,9})$`),
+      handler: async (_r, caller, [id, cid, version]) => json(await canvases.version(caller, id!, cid!, Number(version))),
+    },
+    {
+      method: "POST", pattern: new RegExp(`^/v1/projects/${P}/canvases/${P}/publish$`),
+      handler: async (request, caller, [id, cid]) => json(await canvases.publish(caller, id!, cid!, (await body(request, CanvasPublishBody)).templateId), 201),
+    },
+    {
+      method: "POST", pattern: new RegExp(`^/v1/projects/${P}/canvases/${P}/trust$`),
+      handler: async (request, caller, [id, cid]) => json(await canvases.trust(caller, id!, cid!, (await body(request, CanvasTrustBody)).version)),
+    },
+    {
+      method: "GET", pattern: new RegExp(`^/v1/projects/${P}/canvases/${P}/state$`),
+      handler: async (_r, caller, [id, cid]) => json(await canvases.state(caller, id!, cid!)),
+    },
+    {
+      method: "PUT", pattern: new RegExp(`^/v1/projects/${P}/canvases/${P}/state/${P}$`),
+      handler: async (request, caller, [id, cid, key]) => {
+        await canvases.saveState(caller, id!, cid!, key!, (await body(request, CanvasStateBody)).value);
+        return new Response(null, { status: 204 });
+      },
+    },
+    {
+      method: "GET", pattern: new RegExp(`^/v1/projects/${P}/canvases/${P}$`),
+      handler: async (_r, caller, [id, cid]) => json(await canvases.get(caller, id!, cid!)),
+    },
+    {
+      method: "PUT", pattern: new RegExp(`^/v1/projects/${P}/canvases/${P}$`),
+      handler: async (request, caller, [id, cid]) => json(await canvases.update(caller, id!, cid!, await body(request, UpdateCanvasBody))),
+    },
+    {
+      method: "DELETE", pattern: new RegExp(`^/v1/projects/${P}/canvases/${P}$`),
+      handler: async (_r, caller, [id, cid]) => {
+        await canvases.remove(caller, id!, cid!);
+        return new Response(null, { status: 204 });
+      },
+    },
+    {
+      method: "GET", pattern: new RegExp(`^/v1/projects/${P}/work-history$`),
+      handler: async (request, caller, [id]) => {
+        const query = WorkHistoryQuery.safeParse(Object.fromEntries(new URL(request.url).searchParams));
+        if (!query.success) throw new HttpError(400, "invalid_input", "days must be 1 to 182");
+        return json(await canvasMetrics.workHistory(caller, id!, query.data.days));
+      },
+    },
+    {
+      method: "GET", pattern: new RegExp(`^/v1/projects/${P}/metrics/completed-by-agent$`),
+      handler: async (request, caller, [id]) => {
+        const query = CompletedByAgentQuery.safeParse(Object.fromEntries(new URL(request.url).searchParams));
+        if (!query.success) throw new HttpError(400, "invalid_input", "days must be 1 to 182, and bucket day or week");
+        return json(await canvasMetrics.completedByAgent(caller, id!, query.data.days, query.data.bucket));
       },
     },
     {

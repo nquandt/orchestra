@@ -201,6 +201,36 @@ const STATEMENTS = [
   `CREATE TABLE IF NOT EXISTS person_preferences (
     tenant_id TEXT NOT NULL, user_id TEXT NOT NULL, project_id TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL,
     updated_at TEXT NOT NULL, PRIMARY KEY (tenant_id, user_id, project_id, key))`,
+  // Overview canvases (canvases.ts, docs/design/overview-canvases.md). `scope`: personal (of `owner_user_id`) or
+  // template (published to the project by the owner `owner_user_id`). `document`: the canvas JSON (at most 64 KiB).
+  // `author_user_id` and `source` (editor, import, template): who wrote the code of the current version, and how it
+  // came. `client_id`: the retry key of a create.
+  `CREATE TABLE IF NOT EXISTS canvases (
+    id TEXT PRIMARY KEY, project_id TEXT NOT NULL, scope TEXT NOT NULL CHECK (scope IN ('personal', 'template')),
+    owner_user_id TEXT NOT NULL, name TEXT NOT NULL, version INTEGER NOT NULL, author_user_id TEXT NOT NULL,
+    source TEXT NOT NULL, document TEXT NOT NULL, client_id TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)`,
+  `CREATE INDEX IF NOT EXISTS canvases_project ON canvases (project_id, scope, owner_user_id, created_at, id)`,
+  `CREATE UNIQUE INDEX IF NOT EXISTS canvases_client ON canvases (project_id, owner_user_id, client_id) WHERE client_id IS NOT NULL`,
+  // Each version of a canvas (the newest 50 are kept).
+  `CREATE TABLE IF NOT EXISTS canvas_versions (
+    canvas_id TEXT NOT NULL, version INTEGER NOT NULL, name TEXT NOT NULL, author_user_id TEXT NOT NULL, source TEXT NOT NULL,
+    document TEXT NOT NULL, created_at TEXT NOT NULL, PRIMARY KEY (canvas_id, version))`,
+  // A person's choice on a project: the personal default canvas and the picked template (either may be null).
+  `CREATE TABLE IF NOT EXISTS canvas_choices (
+    project_id TEXT NOT NULL, user_id TEXT NOT NULL, default_canvas_id TEXT, template_id TEXT, updated_at TEXT NOT NULL,
+    PRIMARY KEY (project_id, user_id))`,
+  // The template that an owner made the default of the project.
+  `CREATE TABLE IF NOT EXISTS canvas_project_defaults (
+    project_id TEXT PRIMARY KEY, template_id TEXT NOT NULL, set_by TEXT NOT NULL, updated_at TEXT NOT NULL)`,
+  // A person said "Run" for a version of a canvas whose code is from another person or a file.
+  `CREATE TABLE IF NOT EXISTS canvas_trust (
+    user_id TEXT NOT NULL, canvas_id TEXT NOT NULL, version INTEGER NOT NULL, trusted_at TEXT NOT NULL,
+    PRIMARY KEY (user_id, canvas_id, version))`,
+  // The small state store of a canvas (`state.save`), for each person: at most 32 keys, each value at most 4 KiB.
+  // `canvas_id` is `builtin` for the built-in canvas.
+  `CREATE TABLE IF NOT EXISTS canvas_state (
+    project_id TEXT NOT NULL, canvas_id TEXT NOT NULL, user_id TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL,
+    updated_at TEXT NOT NULL, PRIMARY KEY (project_id, canvas_id, user_id, key))`,
 ];
 
 /** The columns of lead_threads before thread kinds, in their order (the copy of LEAD_THREAD_KINDS). */

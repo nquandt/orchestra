@@ -204,15 +204,17 @@ export type CanvasList = z.infer<typeof CanvasList>;
 
 /** `document` is checked with `validateCanvas` (400 `invalid_input` with each problem). */
 export const CreateCanvasBody = z.strictObject({
-  document: z.unknown(),
+  document: z.unknown().optional(),
   source: z.enum(["editor", "import"]).default("editor"),
+  /** Makes a retry give the same canvas (one for each person, project and client id). */
+  clientId: z.string().trim().min(1).max(128).optional(),
   /** Copy a template of the project: no document; the copy keeps the author of the template. */
   fromTemplateId: z.string().min(1).max(128).optional(),
 });
 export type CreateCanvasBody = z.input<typeof CreateCanvasBody>;
 
 export const UpdateCanvasBody = z.strictObject({
-  document: z.unknown(),
+  document: z.unknown().refine((value) => value !== undefined, "document is required"),
   expectedVersion: z.number().int().positive(),
   source: z.enum(["editor", "import"]).default("editor"),
 });
@@ -255,3 +257,7 @@ export const CanvasStateBody = z.strictObject({ value: z.json() }).refine(
 export type CanvasStateBody = z.infer<typeof CanvasStateBody>;
 export const CanvasState = z.object({ values: z.record(z.string(), z.json()) });
 export type CanvasState = z.infer<typeof CanvasState>;
+
+/** `POST .../canvases/{cid}/publish`: a new template, or the next version of the template `templateId`. */
+export const CanvasPublishBody = z.strictObject({ templateId: z.string().min(1).max(128).optional() });
+export type CanvasPublishBody = z.infer<typeof CanvasPublishBody>;
