@@ -3,10 +3,11 @@ import { latestAgentMessage, personLabel, projectMemberLabel, PROJECT_TABS, requ
 import type { Member, WorkSubmission } from "@orchestra/orchestra-contract";
 import type { Item } from "@orchestra/client-core/types.ts";
 
-test("projects expose Work, Chats, and Settings in product order", () => {
+test("projects expose Overview, Threads, Work, and Settings in sidebar order", () => {
   expect(PROJECT_TABS.map(({ id, label }) => [id, label])).toEqual([
+    ["overview", "Overview"],
+    ["threads", "Threads"],
     ["work", "Work"],
-    ["chats", "Chats"],
     ["settings", "Settings"],
   ]);
 });

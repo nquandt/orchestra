@@ -71,7 +71,7 @@ function LeadComposer({ api, project, currentUserId, focusComposerRequest, onCom
         title: title.trim() || leadThreadTitleFromGoal(prompt),
         prompt: prompt.trim(),
       } });
-      location.hash = `#/projects/${encodeURIComponent(project.id)}/lead/${encodeURIComponent(thread.id)}`;
+      location.hash = `#/projects/${encodeURIComponent(project.id)}/threads/${encodeURIComponent(thread.id)}`;
     } catch (failure) {
       setCreateError(describe(failure));
     }
@@ -89,10 +89,10 @@ function LeadComposer({ api, project, currentUserId, focusComposerRequest, onCom
         <textarea ref={promptRef} id="lead-prompt" value={prompt} onChange={(event) => setPrompt(event.target.value)} maxLength={16 * 1024} rows={4}
           disabled={!writable || creating} placeholder="Give the lead a goal…" className="min-h-24 min-w-0 w-full resize-y bg-transparent px-3 py-2 text-sm outline-none" />
         <div className="flex items-center justify-end gap-2 px-2 pb-2">
-          <Button type="submit" variant="default" disabled={!writable || creating || !prompt.trim()}>{creating ? "Starting…" : "Start chat"}</Button>
+          <Button type="submit" variant="default" disabled={!writable || creating || !prompt.trim()}>{creating ? "Starting…" : "Start thread"}</Button>
         </div>
       </div>
-      {!writable && <p className="text-xs text-muted-foreground">You need write access to an active project to start a chat.</p>}
+      {!writable && <p className="text-xs text-muted-foreground">You need write access to an active project to start a thread.</p>}
     </form>
   );
 }
@@ -118,11 +118,11 @@ export function LeadNewChatPage({ api, projects, projectsError, personId, prefer
 
   return (
     <div className="flex h-full min-h-0 flex-col gap-4 overflow-y-auto p-4 sm:px-6">
-      <PageHeader title="New chat" back={<a href="#/" aria-label="Back to chats" className="flex size-10 items-center justify-center rounded-md hover:bg-accent"><ArrowLeft className="size-5" /></a>} />
+      <PageHeader title="New thread" back={<a href="#/threads" aria-label="Back to my threads" className="flex size-10 items-center justify-center rounded-md hover:bg-accent"><ArrowLeft className="size-5" /></a>} />
       {projectsError && <ErrorState>{projectsError}</ErrorState>}
-      <label className="flex max-w-3xl flex-col gap-1 text-sm font-medium" htmlFor="new-chat-project">
+      <label className="flex max-w-3xl flex-col gap-1 text-sm font-medium" htmlFor="new-thread-project">
         Project
-        <select id="new-chat-project" value={selectedProjectId} disabled={!projects || writableProjects.length === 0}
+        <select id="new-thread-project" value={selectedProjectId} disabled={!projects || writableProjects.length === 0}
           onChange={(event) => {
             const projectId = event.target.value;
             setSelectedProjectId(projectId);
@@ -133,17 +133,19 @@ export function LeadNewChatPage({ api, projects, projectsError, personId, prefer
         </select>
       </label>
       {!projects && !projectsError && <DelayedPending label="Loading projects…" />}
-      {projects && writableProjects.length === 0 && <p className="text-sm text-muted-foreground">You need write access to an active project to start a chat.</p>}
-      {projects && writableProjects.length > 1 && !selectedProject && <p className="text-sm text-muted-foreground">Choose a project for this chat.</p>}
+      {projects && writableProjects.length === 0 && <p className="text-sm text-muted-foreground">You need write access to an active project to start a thread.</p>}
+      {projects && writableProjects.length > 1 && !selectedProject && <p className="text-sm text-muted-foreground">Choose a project for this thread.</p>}
       {selectedProject && <LeadComposer key={selectedProject.id} api={api} project={selectedProject} currentUserId={personId}
         focusComposerRequest={focusComposerRequest} onComposerFocusHandled={onComposerFocusHandled} />}
     </div>
   );
 }
 
-export function LeadProjectPage({ api, project, focusComposerRequest = null, onComposerFocusHandled }: {
+export function LeadProjectPage({ api, project, threadList = null, focusComposerRequest = null, onComposerFocusHandled }: {
   api: OrchestraApi;
   project: Project;
+  /** The thread rows of the project, above the composer. */
+  threadList?: ReactNode;
   focusComposerRequest?: number | null;
   onComposerFocusHandled?: (request: number) => void;
 }) {
@@ -175,7 +177,7 @@ export function LeadProjectPage({ api, project, focusComposerRequest = null, onC
     <LeadListLayout composer={<LeadComposer api={api} project={project} currentUserId={currentUserId}
       focusComposerRequest={focusComposerRequest} onComposerFocusHandled={onComposerFocusHandled} />}>
       <div className="mx-auto flex w-full max-w-3xl min-w-0 flex-col gap-4 p-3 sm:px-4">
-        <p className="text-sm text-muted-foreground">Your chats are in the left list.</p>
+        {threadList}
         {project.state !== "active" && <p className="text-xs text-muted-foreground">Archived projects are read-only.</p>}
         {error && <ErrorState>{error}</ErrorState>}
         <details className="relative self-start">
@@ -394,10 +396,10 @@ function ChatMenu({ items }: { items: MenuItem[] }) {
   if (items.length === 0) return null;
   return (
     <div ref={wrapper} className="relative">
-      <Button variant="ghost" className="min-h-10 min-w-10" aria-haspopup="menu" aria-expanded={open} aria-label="Chat actions" title="Chat actions" onClick={() => setOpen((value) => !value)}>
+      <Button variant="ghost" className="min-h-10 min-w-10" aria-haspopup="menu" aria-expanded={open} aria-label="Thread actions" title="Thread actions" onClick={() => setOpen((value) => !value)}>
         <MoreHorizontal />
       </Button>
-      {open && <div role="menu" aria-label="Chat actions" className="absolute right-0 top-full z-30 mt-1 w-56 rounded-lg border border-border bg-card p-1.5 shadow-xl">
+      {open && <div role="menu" aria-label="Thread actions" className="absolute right-0 top-full z-30 mt-1 w-56 rounded-lg border border-border bg-card p-1.5 shadow-xl">
         {items.map((item) => (
           <button key={item.label} type="button" role="menuitem" disabled={item.disabled} onClick={() => { setOpen(false); item.onSelect(); }}
             className={`flex min-h-10 w-full items-center gap-3 rounded-md px-2.5 text-left text-sm hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50 ${item.danger ? "text-danger" : ""}`}>
@@ -421,7 +423,7 @@ function ChatTitle({ title, canRename, renaming, onStartRename, onRename, onCanc
   const [draft, setDraft] = useState(title);
   useEffect(() => { if (renaming) setDraft(title); }, [renaming, title]);
   if (renaming) return (
-    <input autoFocus aria-label="Chat title" value={draft} maxLength={200} onChange={(event) => setDraft(event.target.value)}
+    <input autoFocus aria-label="Thread title" value={draft} maxLength={200} onChange={(event) => setDraft(event.target.value)}
       onFocus={(event) => event.currentTarget.select()}
       onBlur={() => onRename(draft)}
       onKeyDown={(event) => {
@@ -432,7 +434,7 @@ function ChatTitle({ title, canRename, renaming, onStartRename, onRename, onCanc
   );
   if (!canRename) return <span className="truncate">{title}</span>;
   return (
-    <button type="button" onClick={onStartRename} title="Rename chat" className="max-w-full truncate rounded px-1 -mx-1 text-left hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">{title}</button>
+    <button type="button" onClick={onStartRename} title="Rename thread" className="max-w-full truncate rounded px-1 -mx-1 text-left hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">{title}</button>
   );
 }
 
@@ -615,9 +617,9 @@ export function LeadThreadPage({ api, projectId, threadId, onChatViewChange, onA
   }, [chatKey, onChatViewChange]);
   useEffect(() => () => onChatViewChange?.(null, null), [onChatViewChange]);
 
-  const back = <a href={`#/projects/${encodeURIComponent(projectId)}/chats`} aria-label="Back to chats" className="flex size-10 items-center justify-center rounded-md hover:bg-accent"><ArrowLeft className="size-5" /></a>;
-  if (loading && !data) return <div className="flex h-full min-h-0 flex-col"><PageHeader title="Chat" back={back} /><DelayedPending label="Loading the chat…" className="m-4" /></div>;
-  if (error || !data) return <div className="flex h-full min-h-0 flex-col"><PageHeader title="Chat" back={back} /><ErrorState className="m-4">{error ?? "Chat not found."}</ErrorState></div>;
+  const back = <a href={`#/projects/${encodeURIComponent(projectId)}/threads`} aria-label="Back to threads" className="flex size-10 items-center justify-center rounded-md hover:bg-accent"><ArrowLeft className="size-5" /></a>;
+  if (loading && !data) return <div className="flex h-full min-h-0 flex-col"><PageHeader title="Thread" back={back} /><DelayedPending label="Loading the thread…" className="m-4" /></div>;
+  if (error || !data) return <div className="flex h-full min-h-0 flex-col"><PageHeader title="Thread" back={back} /><ErrorState className="m-4">{error ?? "Thread not found."}</ErrorState></div>;
 
   const { project, lead, thread } = data;
   const state = chatHeaderState(thread, mine ? sessionState : null, access === "missing");
@@ -674,11 +676,11 @@ export function LeadThreadPage({ api, projectId, threadId, onChatViewChange, onA
       {pageHeader}
       <section className="m-4 flex flex-col gap-3 rounded-md border border-danger/40 p-4">
         <div>
-          <h2 className="text-sm font-semibold">This chat cannot be opened</h2>
+          <h2 className="text-sm font-semibold">This thread cannot be opened</h2>
           <p className="mt-1 text-sm text-muted-foreground">Its lead session is not in your Sand sessions for this project. Check that your Sand grant is active and ask an operator to make the Orchestra-created session visible to you.</p>
         </div>
         {actionError && <ErrorState>{actionError}</ErrorState>}
-        {thread.state !== "archived" && <Button variant="danger" className="w-fit min-h-10" onClick={archive}>Archive chat</Button>}
+        {thread.state !== "archived" && <Button variant="danger" className="w-fit min-h-10" onClick={archive}>Archive thread</Button>}
       </section>
     </div>
   );

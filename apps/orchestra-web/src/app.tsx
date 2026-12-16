@@ -10,7 +10,7 @@ import { Button } from "@orchestra/ui-session/components/ui/button.tsx";
 import { Input, Label } from "@orchestra/ui-session/components/ui/input.tsx";
 import { WebUpdateBar } from "@orchestra/ui-session/components/web-update-bar.tsx";
 import { cachePerson, describe, loadAuth, OrchestraApi, type Auth } from "./api.ts";
-import { HomePage, ItemPage, ProjectPage, ProjectsPage, SettingsPage } from "./pages.tsx";
+import { InboxPage, ItemPage, MyThreadsPage, ProjectPage, ProjectsPage, SettingsPage, StartPage } from "./pages.tsx";
 import { DelayedPending } from "./pending.tsx";
 import { clearPersistedCache, startPersistence } from "./query-client.ts";
 import { keys } from "./query-keys.ts";
@@ -21,7 +21,8 @@ import { useOrchestraSidebarData } from "./session-list.tsx";
 import { leadThreadDisplayTitle } from "./session-list-model.ts";
 import { tagProjectSession } from "./session-groups.ts";
 import { go, useRoute, type Route } from "./route.ts";
-import { projectIdForRoute } from "./navigation.ts";
+import { defaultCreateProjectId, defaultGoToProjectId, projectIdForRoute } from "./navigation.ts";
+import type { ThreadListContext } from "./thread-list.tsx";
 import { OrchestraMark } from "@orchestra/ui-session/components/brand.tsx";
 import { Sidebar, useNeedsYouCount } from "./sidebar.tsx";
 import { CommandMenu, ShortcutSheet } from "./command-menu.tsx";
@@ -102,7 +103,8 @@ interface PagesProps {
   onSignOut: () => void;
   projects: Project[] | null;
   projectsError: string | null;
-  onNewChat: (projectId?: string) => void;
+  /** The thread rows of My threads and of a project's Threads page. */
+  threads: ThreadListContext;
   focusComposerRequest: number | null;
   onComposerFocusHandled: (request: number) => void;
   focusNewProjectRequest: number | null;
@@ -114,18 +116,25 @@ interface PagesProps {
   onArchiveChat: (chat: RegistryChat) => void;
 }
 
-function PageSwitch({ api, route, me, onSignOut, projects, projectsError, focusComposerRequest, onComposerFocusHandled, focusNewProjectRequest, onNewProjectFocusHandled, focusWorkItemRequest, onWorkItemFocusHandled, onFocusedWorkItemChange, onChatViewChange, onArchiveChat }: PagesProps) {
+/** A page with its own width and padding, in a scroll box. */
+function Scroll({ children }: { children: ReactNode }) {
+  return <div className="scrollbar-thin h-full min-h-0 overflow-y-auto overscroll-contain">{children}</div>;
+}
+
+function PageSwitch({ api, route, me, onSignOut, projects, projectsError, threads, focusComposerRequest, onComposerFocusHandled, focusNewProjectRequest, onNewProjectFocusHandled, focusWorkItemRequest, onWorkItemFocusHandled, onFocusedWorkItemChange, onChatViewChange, onArchiveChat }: PagesProps) {
   if (route.page === "settings") return <SettingsPage api={api} me={me} onSignOut={onSignOut} />;
-  if (route.page === "new-chat") return <LeadNewChatPage key={route.projectId ?? "new-chat"} api={api} projects={projects} projectsError={projectsError} personId={me.id}
+  if (route.page === "new-thread") return <LeadNewChatPage key={route.projectId ?? "new-thread"} api={api} projects={projects} projectsError={projectsError} personId={me.id}
     preferredProjectId={route.projectId} focusComposerRequest={focusComposerRequest} onComposerFocusHandled={onComposerFocusHandled} />;
-  if (route.page === "home") return <div className="scrollbar-thin h-full min-h-0 overflow-y-auto overscroll-contain"><HomePage api={api} projects={projects} projectsError={projectsError} personId={me.id} /></div>;
-  if (route.page === "lead-thread") return <LeadThreadPage key={`${route.projectId}:${route.threadId}`} api={api} projectId={route.projectId} threadId={route.threadId}
+  if (route.page === "home") return <Scroll><StartPage /></Scroll>;
+  if (route.page === "inbox") return <Scroll><InboxPage api={api} projects={projects} projectsError={projectsError} personId={me.id} /></Scroll>;
+  if (route.page === "threads") return <Scroll><MyThreadsPage threads={threads} projectsError={projectsError} /></Scroll>;
+  if (route.page === "thread") return <LeadThreadPage key={`${route.projectId}:${route.threadId}`} api={api} projectId={route.projectId} threadId={route.threadId}
     onChatViewChange={onChatViewChange} onArchiveChat={onArchiveChat} />;
   if (route.page === "item") return <ItemPage key={`${route.projectId}:${route.itemId}`} api={api} projectId={route.projectId} itemId={route.itemId} />;
   if (route.page === "session") return <ProjectSessionPage key={`${route.projectId}:${route.sessionId}`} api={api} projectId={route.projectId} sessionId={route.sessionId} />;
-  if (route.page === "project") return <ProjectPage key={route.id} api={api} id={route.id} tab={route.tab} personId={me.id}
-    focusComposerRequest={route.tab === "chats" ? focusComposerRequest : null} onComposerFocusHandled={onComposerFocusHandled}
-    focusWorkItemRequest={route.tab !== "settings" ? focusWorkItemRequest : null} onWorkItemFocusHandled={onWorkItemFocusHandled} onFocusedWorkItemChange={onFocusedWorkItemChange} />;
+  if (route.page === "project") return <ProjectPage key={route.id} api={api} id={route.id} tab={route.tab} personId={me.id} threads={threads}
+    focusComposerRequest={route.tab === "threads" ? focusComposerRequest : null} onComposerFocusHandled={onComposerFocusHandled}
+    focusWorkItemRequest={route.tab === "work" ? focusWorkItemRequest : null} onWorkItemFocusHandled={onWorkItemFocusHandled} onFocusedWorkItemChange={onFocusedWorkItemChange} />;
   return <ProjectsPage api={api} focusNewProjectRequest={focusNewProjectRequest} onNewProjectFocusHandled={onNewProjectFocusHandled} />;
 }
 
@@ -197,18 +206,17 @@ function Shell({ api, me, onSignOut }: { api: OrchestraApi; me: Me; onSignOut: (
   const [archiveError, setArchiveError] = useState<string | null>(null);
   const archiveTimers = useRef(new Map<string, number>());
 
-  const openNewChat = useCallback((projectId?: string) => {
+  const openNewThread = useCallback((projectId?: string) => {
     setComposerFocus((current) => ({ projectId: projectId ?? "", request: (current?.request ?? 0) + 1 }));
-    go({ page: "new-chat", ...(projectId ? { projectId } : {}) });
+    go({ page: "new-thread", ...(projectId ? { projectId } : {}) });
   }, []);
   const onComposerFocusHandled = useCallback((request: number) => {
     setComposerFocus((current) => current?.request === request ? null : current);
   }, []);
-  const openNewWorkItem = useCallback(() => {
-    if (!currentProjectId) return;
-    setWorkItemFocus((current) => ({ projectId: currentProjectId, request: (current?.request ?? 0) + 1 }));
-    go({ page: "project", id: currentProjectId, tab: "work" });
-  }, [currentProjectId]);
+  const openNewWorkItem = useCallback((projectId: string) => {
+    setWorkItemFocus((current) => ({ projectId, request: (current?.request ?? 0) + 1 }));
+    go({ page: "project", id: projectId, tab: "work" });
+  }, []);
   const onWorkItemFocusHandled = useCallback((request: number) => {
     setWorkItemFocus((current) => current?.request === request ? null : current);
   }, []);
@@ -256,7 +264,7 @@ function Shell({ api, me, onSignOut }: { api: OrchestraApi; me: Me; onSignOut: (
       setPendingArchives((current) => current.map((candidate) => chatRowKey(candidate) === key ? { ...candidate, committing: true } : candidate));
       // The mutation takes the chat out of the cached list at once and puts it back if the server refuses.
       void archiveThread.mutateAsync({ id: chat.id, projectId: chat.projectId }).then(() => setArchiveError(null), (failure) => {
-        setArchiveError(`The chat “${chat.title}” was not archived: ${describe(failure)}`);
+        setArchiveError(`The thread “${chat.title}” was not archived: ${describe(failure)}`);
       }).finally(() => {
         setPendingArchives((current) => current.filter((candidate) => chatRowKey(candidate) !== key));
       });
@@ -274,7 +282,7 @@ function Shell({ api, me, onSignOut }: { api: OrchestraApi; me: Me; onSignOut: (
   }, []);
   const archiveFromView = useCallback((chat: RegistryChat) => {
     archiveChat(chat);
-    go({ page: "home" });
+    go({ page: "threads" });
   }, [archiveChat]);
   const onChatRowFocus = useCallback((thread: LeadThread, title: string) => {
     setFocusedChat({ id: thread.id, projectId: thread.projectId, title, canArchive: thread.ownerUserId === me.id && thread.state !== "archived" });
@@ -322,7 +330,7 @@ function Shell({ api, me, onSignOut }: { api: OrchestraApi; me: Me; onSignOut: (
   const runChatShortcut = useCallback((action: ChatShortcut, chat: RegistryChat) => {
     if (action === "focus-next") focusChatRow(1);
     else if (action === "focus-previous") focusChatRow(-1);
-    else if (action === "open") go({ page: "lead-thread", projectId: chat.projectId, threadId: chat.id });
+    else if (action === "open") go({ page: "thread", projectId: chat.projectId, threadId: chat.id });
     else if (action === "preview") toggleChatPreview(chat);
     else if (action === "archive") {
       const key = chatRowKey(chat);
@@ -334,7 +342,7 @@ function Shell({ api, me, onSignOut }: { api: OrchestraApi; me: Me; onSignOut: (
         const next = rest[Math.min(keys.indexOf(key), rest.length - 1)];
         if (next) rows[keys.indexOf(next)]?.focus();
       }
-      const viewing = route.page === "lead-thread" && route.projectId === chat.projectId && route.threadId === chat.id;
+      const viewing = route.page === "thread" && route.projectId === chat.projectId && route.threadId === chat.id;
       if (viewing) archiveFromView(chat);
       else archiveChat(chat);
     } else chatViewRef.current?.run(action);
@@ -375,7 +383,7 @@ function Shell({ api, me, onSignOut }: { api: OrchestraApi; me: Me; onSignOut: (
       go({ page: "project", id: route.projectId, tab: "work" });
       return;
     }
-    if (route.page === "lead-thread") {
+    if (route.page === "thread") {
       chatViewRef.current?.escape();
       return;
     }
@@ -398,33 +406,38 @@ function Shell({ api, me, onSignOut }: { api: OrchestraApi; me: Me; onSignOut: (
     openCommandMenu,
     openShortcutSheet: openShortcuts,
     closeOverlays,
-    newChat: () => openNewChat(),
+    newThread: openNewThread,
     newWorkItem: openNewWorkItem,
     createProject,
     openProjectsListing: openProjectListing,
-    openNeedsYou: () => go({ page: "home" }),
-    openChats: () => go({ page: "home" }),
+    openInbox: () => go({ page: "inbox" }),
+    openMyThreads: () => go({ page: "threads" }),
+    openWork: (projectId: string) => go({ page: "project", id: projectId, tab: "work" }),
     focusFirstProject,
     openSettings: () => go({ page: "settings" }),
     toggleSidebar,
     openProject: (projectId: string) => go({ page: "project", id: projectId }),
-    openChat: (projectId: string, chatId: string) => go({ page: "lead-thread", projectId, threadId: chatId }),
+    openThread: (projectId: string, threadId: string) => go({ page: "thread", projectId, threadId }),
     openProjectSettings: (projectId: string) => go({ page: "project", id: projectId, tab: "settings" }),
     openWorkItem: (projectId: string, itemId: string) => go({ page: "item", projectId, itemId }),
     workItemShortcut: (action: WorkItemShortcut) => workItemShortcutRef.current(action),
     chatShortcut: runChatShortcut,
-  }), [openCommandMenu, openShortcuts, closeOverlays, openNewChat, openNewWorkItem, createProject, openProjectListing, focusFirstProject, toggleSidebar, runChatShortcut]);
+  }), [openCommandMenu, openShortcuts, closeOverlays, openNewThread, openNewWorkItem, createProject, openProjectListing, focusFirstProject, toggleSidebar, runChatShortcut]);
   const currentProject = currentProjectId ? projects?.find((project) => project.id === currentProjectId) : undefined;
+  // Create, from any page: the current page's project, else a default. Go to Work: the current project, else a default.
+  const createProjectId = defaultCreateProjectId(projects ?? [], currentProjectId);
+  const workProjectId = defaultGoToProjectId(projects ?? [], currentProjectId);
   const registry = useMemo(() => createShortcutRegistry({
     projects: projects ?? [],
-    chats: sidebarData.orderedThreads.filter((thread) => !hiddenChatKeys.has(chatRowKey(thread))).map((thread) => ({
+    threads: sidebarData.orderedThreads.filter((thread) => !hiddenChatKeys.has(chatRowKey(thread))).map((thread) => ({
       id: thread.id,
       projectId: thread.projectId,
       title: leadThreadDisplayTitle(thread.title, sidebarData.titleSummaries.get(thread.id) ?? null),
     })),
     workItems: commandWorkItems.map((item) => ({ id: item.id, projectId: item.projectId, title: item.title })),
     currentProjectId,
-    canCreateWorkItem: Boolean(currentProject && allows(currentProject.role, "write")),
+    createProjectId,
+    workProjectId,
     focusedWorkItem: focusedWorkItem && focusedWorkItem.projectId === currentProjectId ? {
       id: focusedWorkItem.id,
       projectId: focusedWorkItem.projectId,
@@ -438,7 +451,7 @@ function Shell({ api, me, onSignOut }: { api: OrchestraApi; me: Me; onSignOut: (
     chatListFocused,
     currentChat: currentChat ?? undefined,
     actions,
-  }), [projects, sidebarData.orderedThreads, sidebarData.titleSummaries, hiddenChatKeys, commandWorkItems, currentProjectId, currentProject, focusedWorkItem, api.dispatchEnabled, focusedChat, chatListFocused, currentChat, actions]);
+  }), [projects, sidebarData.orderedThreads, sidebarData.titleSummaries, hiddenChatKeys, commandWorkItems, currentProjectId, createProjectId, workProjectId, currentProject, focusedWorkItem, api.dispatchEnabled, focusedChat, chatListFocused, currentChat, actions]);
   registryRef.current = registry;
   const context: RegistryContext = currentProjectId ? "project" : "global";
 
@@ -464,24 +477,31 @@ function Shell({ api, me, onSignOut }: { api: OrchestraApi; me: Me; onSignOut: (
   }, [context]);
 
   const sessionUi = useMemo(() => makeOrchestraSessionUi(api, queryClient), [api, queryClient]);
-  const focusComposerRequest = route.page === "new-chat"
+  const focusComposerRequest = route.page === "new-thread"
     ? composerFocus?.request ?? null
-    : route.page === "project" && route.tab === "chats" && composerFocus?.projectId === route.id ? composerFocus.request : null;
-  const focusWorkItemRequest = route.page === "project" && route.id === workItemFocus?.projectId && route.tab !== "settings" ? workItemFocus.request : null;
+    : route.page === "project" && route.tab === "threads" && composerFocus?.projectId === route.id ? composerFocus.request : null;
+  const focusWorkItemRequest = route.page === "project" && route.id === workItemFocus?.projectId && route.tab === "work" ? workItemFocus.request : null;
+  const projectNames = useMemo(() => new Map((projects ?? []).map((project) => [project.id, project.kind === "workspace" ? "Workspace" : project.name] as const)), [projects]);
+  const threads = useMemo<ThreadListContext>(() => ({
+    data: sidebarData, projectNames, hiddenKeys: hiddenChatKeys, preview: chatPreview,
+    onRowFocus: onChatRowFocus, onRowBlur: onChatRowBlur, onPrefetch: prefetchChatRow,
+  }), [sidebarData, projectNames, hiddenChatKeys, chatPreview, onChatRowFocus, onChatRowBlur, prefetchChatRow]);
   const focusProjectRequest = route.page === "projects" && newProjectFocusRequest > 0 ? newProjectFocusRequest : null;
   const pageProps = {
-    api, route, me, onSignOut, projects, projectsError, onNewChat: openNewChat,
+    api, route, me, onSignOut, projects, projectsError, threads,
     focusComposerRequest, onComposerFocusHandled, focusNewProjectRequest: focusProjectRequest,
     onNewProjectFocusHandled, focusWorkItemRequest, onWorkItemFocusHandled, onFocusedWorkItemChange,
     onChatViewChange, onArchiveChat: archiveFromView,
   };
-  const immersive = route.page === "home" || route.page === "new-chat" || route.page === "session" || route.page === "settings" || route.page === "lead-thread" || (route.page === "project" && route.tab === "chats");
+  const immersive = route.page === "home" || route.page === "inbox" || route.page === "threads" || route.page === "new-thread" || route.page === "session" || route.page === "settings" || route.page === "thread" || (route.page === "project" && route.tab === "threads");
   const closeMobile = useCallback(() => setDrawerOpen(false), []);
-  const sidebar = <Sidebar api={api} me={me} route={route} projects={projects} chats={sidebarData} needsYouCount={needsYouCount}
-    collapsed={sidebarCollapsed} currentProjectId={currentProjectId} firstProjectRef={firstProjectRef} closeButtonRef={drawerCloseButtonRef} onToggleCollapsed={toggleSidebar}
-    onNewChat={openNewChat} onOpenSettings={() => go({ page: "settings" })} onOpenShortcuts={openShortcuts} onSignOut={onSignOut} onCloseMobile={closeMobile}
-    hiddenChatKeys={hiddenChatKeys} chatPreview={chatPreview} onChatRowFocus={onChatRowFocus} onChatRowBlur={onChatRowBlur}
-    onPrefetchChat={prefetchChatRow} onPrefetchProject={prefetchProject} />;
+  const canCreateThread = (projects ?? []).some((project) => project.state === "active" && allows(project.role, "write"));
+  const sidebarProps = {
+    me, route, projects, runningSessionCounts: sidebarData.runningSessionCounts, needsYouCount, currentProjectId, firstProjectRef,
+    closeButtonRef: drawerCloseButtonRef, onToggleCollapsed: toggleSidebar, onNewThread: () => openNewThread(createProjectId), canCreateThread,
+    onOpenSettings: () => go({ page: "settings" }), onOpenShortcuts: openShortcuts, onSignOut, onCloseMobile: closeMobile, onPrefetchProject: prefetchProject,
+  };
+  const sidebar = <Sidebar {...sidebarProps} collapsed={sidebarCollapsed} />;
 
   return (
     <SandUiProvider value={sessionUi}>
@@ -492,24 +512,20 @@ function Shell({ api, me, onSignOut }: { api: OrchestraApi; me: Me; onSignOut: (
           {drawerOpen && <div className="fixed inset-0 z-[60] md:hidden">
             <button type="button" aria-label="Dismiss sidebar" onClick={closeMobile} className="absolute inset-0 size-full bg-black/40" />
             <aside className="absolute inset-y-0 left-0 w-[min(20rem,85vw)] border-r border-border bg-background pt-safe pb-safe shadow-xl">
-              <Sidebar api={api} me={me} route={route} projects={projects} chats={sidebarData} needsYouCount={needsYouCount}
-                collapsed={false} currentProjectId={currentProjectId} firstProjectRef={firstProjectRef} closeButtonRef={drawerCloseButtonRef} onToggleCollapsed={toggleSidebar}
-                onNewChat={openNewChat} onOpenSettings={() => go({ page: "settings" })} onOpenShortcuts={openShortcuts} onSignOut={onSignOut} onCloseMobile={closeMobile}
-    hiddenChatKeys={hiddenChatKeys} chatPreview={chatPreview} onChatRowFocus={onChatRowFocus} onChatRowBlur={onChatRowBlur}
-    onPrefetchChat={prefetchChatRow} onPrefetchProject={prefetchProject} />
+              <Sidebar {...sidebarProps} collapsed={false} />
             </aside>
           </div>}
           <div className="flex min-h-0 min-w-0 flex-1 flex-col">
             <header className="flex h-12 shrink-0 items-center gap-2 border-b border-border px-3 md:hidden">
               <button type="button" aria-label="Open sidebar" onClick={() => setDrawerOpen(true)} className="rounded-md p-2 hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"><MenuIcon className="size-5" /></button>
-              <a href="#/" aria-label="Orchestra home" className="flex min-w-0 items-center gap-2 rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"><Mark className="size-6" /><span className="text-sm font-semibold">Orchestra</span></a>
+              <a href="#/" aria-label="Orchestra start page" className="flex min-w-0 items-center gap-2 rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"><Mark className="size-6" /><span className="text-sm font-semibold">Orchestra</span></a>
               <button type="button" onClick={openCommandMenu} aria-label="Open command menu" className="ml-auto rounded-md border border-border px-2 py-1 text-xs text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">⌘/Ctrl+K</button>
             </header>
             {/* relative: the containing block of the work item flyout. The page scroll boxes have no top padding, so
                 a sticky page header sits at the very top and no page text shows above it. */}
             <main className="relative min-h-0 min-w-0 flex-1 overflow-hidden">
               {route.page === "project"
-                ? <div className={`h-full min-h-0 min-w-0 px-4 ${route.tab === "chats" ? "overflow-hidden pb-3" : "overflow-y-auto overscroll-contain pb-6"}`}><Pages {...pageProps} /></div>
+                ? <div className={`h-full min-h-0 min-w-0 px-4 ${route.tab === "threads" ? "overflow-hidden pb-3" : "overflow-y-auto overscroll-contain pb-6"}`}><Pages {...pageProps} /></div>
                 : route.page === "settings"
                   ? <div className="h-full min-w-0 overflow-y-auto px-4 pt-6 pb-6"><div className="h-full w-full max-w-xl"><Pages {...pageProps} /></div></div>
                   : immersive ? <Pages {...pageProps} />

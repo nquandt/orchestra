@@ -71,7 +71,7 @@ export function useOrchestraSidebarData(api: OrchestraApi, projects: Project[] |
   const orderedThreads = orderLeadThreads(allThreads.filter((thread) => thread.ownerUserId === currentUserId), unavailableSessionIds, sessionStates);
   const sharedThreadsByProject = groupSharedLeadThreads(allThreads, currentUserId);
   const loaded = projects !== null && threadResults.every((result) => result.data !== undefined || result.isError);
-  const loadError = threadResults.some((result) => result.isError && result.data === undefined) ? "The chat list did not load." : null;
+  const loadError = threadResults.some((result) => result.isError && result.data === undefined) ? "The thread list did not load." : null;
   return { orderedThreads, sharedThreadsByProject, unavailableSessionIds, sessionStates, titleSummaries, runningSessionCounts, loaded, loadError };
 }
 
@@ -106,7 +106,7 @@ export function OrchestraLeadThreadEntry({ thread, projectName, active, unavaila
   const title = leadThreadDisplayTitle(thread.title, firstMessage);
   return (
     <li className="min-w-0">
-      <a href={`#/projects/${encodeURIComponent(thread.projectId)}/lead/${encodeURIComponent(thread.id)}`}
+      <a href={`#/projects/${encodeURIComponent(thread.projectId)}/threads/${encodeURIComponent(thread.id)}`}
         aria-current={active ? "page" : undefined}
         aria-label={`${title}, ${status}, ${projectName}`}
         title={`${title} · ${status}`}
@@ -134,7 +134,7 @@ export function OrchestraLeadThreadEntry({ thread, projectName, active, unavaila
             <span className="shrink-0 font-medium text-muted-foreground">{status}</span>
             <span className="min-w-0 truncate text-muted-foreground">{projectName}</span>
           </div>
-          {status === "Cannot open" && <p className="mt-1 truncate pl-4 text-[11px] text-danger">This chat cannot be opened</p>}
+          {status === "Cannot open" && <p className="mt-1 truncate pl-4 text-[11px] text-danger">This thread cannot be opened</p>}
           {preview !== null && <p aria-live="polite" className="mt-1 line-clamp-3 break-words pl-4 text-[11px] text-muted-foreground">{preview}</p>}
         </>}
       </a>

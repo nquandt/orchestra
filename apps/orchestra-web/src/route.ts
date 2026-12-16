@@ -1,69 +1,117 @@
 import { useEffect, useMemo, useState } from "react";
-import type { ProjectTabId } from "./project-tabs.tsx";
+import { DEFAULT_PROJECT_TAB, type ProjectTabId } from "./project-tabs.tsx";
 
-/** Hash routes keep project and session IDs in the URL rather than application state. */
+/**
+ * Hash routes keep project and thread IDs in the URL rather than application state.
+ *
+ * | Hash                                   | Page                                   |
+ * | -------------------------------------- | -------------------------------------- |
+ * | `#/`                                   | home: the start page                   |
+ * | `#/inbox`                              | Inbox: what needs the person           |
+ * | `#/threads`                            | My threads, across projects            |
+ * | `#/new-thread[/{project}]`             | New thread                             |
+ * | `#/projects`                           | New project and archived projects      |
+ * | `#/projects/{id}/overview`             | project Overview                       |
+ * | `#/projects/{id}/threads`              | project Threads                        |
+ * | `#/projects/{id}/threads/{thread}`     | one thread                             |
+ * | `#/projects/{id}/work`                 | project Work (the board)               |
+ * | `#/projects/{id}/work/{item}`          | one work item                          |
+ * | `#/projects/{id}/settings`             | project Settings                       |
+ * | `#/projects/{id}/sessions/{session}`   | one project session                    |
+ * | `#/settings`                           | the person's settings                  |
+ *
+ * Old hashes (`#/new-chat`, `/chats`, `/lead`, `/lead/{thread}`, …) still parse; `canonicalHash` gives their new form.
+ */
 export type Route =
   | { page: "home" }
+  | { page: "inbox" }
+  | { page: "threads" }
   | { page: "projects" }
   | { page: "project"; id: string; tab?: ProjectTabId }
-  | { page: "new-chat"; projectId?: string }
+  | { page: "new-thread"; projectId?: string }
   | { page: "item"; projectId: string; itemId: string }
   | { page: "session"; projectId: string; sessionId: string }
-  | { page: "lead-thread"; projectId: string; threadId: string }
+  | { page: "thread"; projectId: string; threadId: string }
   | { page: "settings" };
+
+const decode = (value: string) => decodeURIComponent(value);
+const encode = (value: string) => encodeURIComponent(value);
 
 export function parseRoute(hash: string): Route {
   if (hash === "#/settings") return { page: "settings" };
+  if (hash === "#/inbox") return { page: "inbox" };
+  if (hash === "#/threads") return { page: "threads" };
   if (hash === "#/" || hash === "#/home" || hash === "" || hash === "#/sessions" || hash === "#/sessions/new" || hash === "#/sandboxes") {
     return { page: "home" };
   }
   if (hash === "#/projects" || hash === "#/projects/") return { page: "projects" };
-  const newChat = /^#\/new-chat(?:\/([^/]+))?$/.exec(hash);
-  if (newChat) return { page: "new-chat", ...(newChat[1] ? { projectId: decodeURIComponent(newChat[1]) } : {}) };
+  // `new-chat` is the hash before 5.14.0.
+  const newThread = /^#\/new-(?:thread|chat)(?:\/([^/]+))?$/.exec(hash);
+  if (newThread) return { page: "new-thread", ...(newThread[1] ? { projectId: decode(newThread[1]) } : {}) };
 
-
-  const leadThread = /^#\/projects\/([^/]+)\/lead\/([^/]+)$/.exec(hash);
-  if (leadThread) return { page: "lead-thread", projectId: decodeURIComponent(leadThread[1]!), threadId: decodeURIComponent(leadThread[2]!) };
+  // `lead/{thread}` is the thread hash before 5.14.0.
+  const thread = /^#\/projects\/([^/]+)\/(?:threads|lead)\/([^/]+)$/.exec(hash);
+  if (thread) return { page: "thread", projectId: decode(thread[1]!), threadId: decode(thread[2]!) };
   const sessionNew = /^#\/projects\/([^/]+)\/sessions\/new$/.exec(hash);
-  if (sessionNew) return { page: "project", id: decodeURIComponent(sessionNew[1]!), tab: "work" };
+  if (sessionNew) return { page: "project", id: decode(sessionNew[1]!), tab: "work" };
   const session = /^#\/projects\/([^/]+)\/sessions\/([^/]+)$/.exec(hash);
-  if (session) return { page: "session", projectId: decodeURIComponent(session[1]!), sessionId: decodeURIComponent(session[2]!) };
+  if (session) return { page: "session", projectId: decode(session[1]!), sessionId: decode(session[2]!) };
   const item = /^#\/projects\/([^/]+)\/work\/([^/]+)$/.exec(hash);
-  if (item) return { page: "item", projectId: decodeURIComponent(item[1]!), itemId: decodeURIComponent(item[2]!) };
+  if (item) return { page: "item", projectId: decode(item[1]!), itemId: decode(item[2]!) };
 
-  const projectTab = /^#\/projects\/([^/]+)\/(overview|chats|lead|work|sessions|leads|settings)$/.exec(hash);
+  const projectTab = /^#\/projects\/([^/]+)\/(overview|threads|work|settings|chats|lead|leads|sessions)$/.exec(hash);
   if (projectTab) {
-    const oldTab = projectTab[2]!;
-    const tab: ProjectTabId = oldTab === "lead" || oldTab === "leads" ? "chats" : oldTab === "overview" || oldTab === "sessions" ? "work" : oldTab as ProjectTabId;
-    return { page: "project", id: decodeURIComponent(projectTab[1]!), tab };
+    const name = projectTab[2]!;
+    // Old tabs: Chats, Lead and Leads are Threads; Sessions is Work.
+    const tab: ProjectTabId = name === "chats" || name === "lead" || name === "leads" ? "threads" : name === "sessions" ? "work" : name as ProjectTabId;
+    return { page: "project", id: decode(projectTab[1]!), tab };
   }
-  // The removed Knowledge and Code tabs were project overview links; they now open Work.
+  // The removed Knowledge and Code tabs were project overview links; they open the default tab.
   const project = /^#\/projects\/([^/]+)(?:\/(?:knowledge|code))?$/.exec(hash);
-  return project ? { page: "project", id: decodeURIComponent(project[1]!), tab: "work" } : { page: "projects" };
+  return project ? { page: "project", id: decode(project[1]!), tab: DEFAULT_PROJECT_TAB } : { page: "projects" };
+}
+
+/** The hash of a route. A project route with no tab opens the default tab. */
+export function routeHash(route: Route): string {
+  switch (route.page) {
+    case "home": return "#/";
+    case "inbox": return "#/inbox";
+    case "threads": return "#/threads";
+    case "projects": return "#/projects";
+    case "settings": return "#/settings";
+    case "project": return `#/projects/${encode(route.id)}/${route.tab ?? DEFAULT_PROJECT_TAB}`;
+    case "new-thread": return route.projectId ? `#/new-thread/${encode(route.projectId)}` : "#/new-thread";
+    case "item": return `#/projects/${encode(route.projectId)}/work/${encode(route.itemId)}`;
+    case "session": return `#/projects/${encode(route.projectId)}/sessions/${encode(route.sessionId)}`;
+    case "thread": return `#/projects/${encode(route.projectId)}/threads/${encode(route.threadId)}`;
+  }
+}
+
+/** Hashes of 5.13.0 and earlier that have a new form. */
+const LEGACY_HASH = /^#\/(?:new-chat(?:\/[^/]+)?|projects\/[^/]+\/(?:chats|lead|leads|lead\/[^/]+))$/;
+
+/**
+ * The new form of an old hash, else null: the page replaces an old hash with it (no new history entry), so a bookmark
+ * of a chat opens its thread and the address bar shows the thread hash. Other hashes stay as they are.
+ */
+export function canonicalHash(hash: string): string | null {
+  if (!LEGACY_HASH.test(hash)) return null;
+  return routeHash(parseRoute(hash));
 }
 
 export const go = (route: Route) => {
-  location.hash = route.page === "home"
-    ? "#/"
-    : route.page === "projects"
-      ? "#/projects"
-      : route.page === "settings"
-        ? "#/settings"
-        : route.page === "project"
-          ? `#/projects/${encodeURIComponent(route.id)}/${route.tab ?? "work"}`
-          : route.page === "new-chat"
-            ? route.projectId ? `#/new-chat/${encodeURIComponent(route.projectId)}` : "#/new-chat"
-            : route.page === "item"
-              ? `#/projects/${encodeURIComponent(route.projectId)}/work/${encodeURIComponent(route.itemId)}`
-              : route.page === "session"
-                ? `#/projects/${encodeURIComponent(route.projectId)}/sessions/${encodeURIComponent(route.sessionId)}`
-                : `#/projects/${encodeURIComponent(route.projectId)}/lead/${encodeURIComponent(route.threadId)}`;
+  location.hash = routeHash(route);
 };
 
 export function useRoute(): Route {
   const [hash, setHash] = useState(location.hash);
   useEffect(() => {
-    const onChange = () => setHash(location.hash);
+    const onChange = () => {
+      const canonical = canonicalHash(location.hash);
+      if (canonical) history.replaceState(history.state, "", canonical);
+      setHash(location.hash);
+    };
+    onChange();
     addEventListener("hashchange", onChange);
     return () => removeEventListener("hashchange", onChange);
   }, []);

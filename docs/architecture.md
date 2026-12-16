@@ -30,9 +30,23 @@ The web app uses the responsive frame and menu of `@orchestra/ui-session`: a lef
 
 ## The Orchestra front door
 
-Home is `#/`: on desktop, it uses the sessions-style split pane; the project-grouped left list pins each project's **Lead** entry above the current person's sessions. Selecting Lead opens the channel in the main pane. On phones, Home is the list; opening Lead shows the thread list, and opening a thread shows its conversation. Back returns one level. The main pane retains cross-project **Needs you** cards and running sessions when no Lead is selected. The private sessions-only list remains at `#/sessions`. Navigation includes Home, Sessions, New session, Projects, Settings, and a **Sand console** link only when `ORCHESTRA_SAND_WEB_URL` is configured.
+The web app says **thread** for a conversation with the project lead (the API and the database still say lead thread). It has a fixed left sidebar: **New thread** (key N), **Inbox** with the count of the needs-you cards that are not dismissed and whose item is not done, **My threads**, and the active projects (Workspace first). Each project opens to its pages: Overview, Threads, Work and Settings (the `PROJECT_TABS` registry in `apps/orchestra-web/src/project-tabs.tsx`). The routes (`apps/orchestra-web/src/route.ts`):
 
-Project pages use the `PROJECT_TABS` registry in `apps/orchestra-web/src/project-tabs.tsx`: Overview, Lead, Work, Sessions, Leads, and Settings. The Knowledge and Code placeholder tabs were removed in 5.1.0; an old `#/projects/{id}/knowledge` or `/code` link opens the project. Work-state API values are unchanged; the web UI labels `in_work` as **In progress** and shows the other states as Proposed, Ready, In review, Done, and Cancelled.
+| Hash | Page |
+| --- | --- |
+| `#/` | Start page |
+| `#/inbox` | Inbox (needs-you cards) |
+| `#/threads` | My threads, across projects |
+| `#/new-thread`, `#/new-thread/{project}` | New thread |
+| `#/projects` | All projects |
+| `#/projects/{id}` | The project's default page (Work) |
+| `#/projects/{id}/overview`, `/threads`, `/work`, `/settings` | One page of the project |
+| `#/projects/{id}/threads/{thread}` | A thread |
+| `#/projects/{id}/work/{item}` | A work item |
+| `#/projects/{id}/sessions/{session}` | A session |
+| `#/settings` | Personal settings |
+
+Old links keep working: `#/new-chat` and `#/projects/{id}/chats`, `/lead`, `/leads` and `/lead/{thread}` open the new pages, and the address bar shows the new hash. `/sessions`, `/knowledge` and `/code` open Work. Ctrl+K lists **Create, from any page** (New work item C, New thread N, New project; the project is the current page's project, else the Workspace) and **Go to** (Inbox G I, My threads G T, Work G W). Work-state API values are unchanged; the web UI labels `in_work` as **In progress** and shows the other states as Proposed, Ready, In review, Done, and Cancelled.
 
 ## The API
 
@@ -63,7 +77,7 @@ All bodies are JSON and are checked with the schemas of `@orchestra/orchestra-co
 ## Workspaces
 
 Each person gets one Workspace after the first successful `GET /v1/me`. Its kind is `workspace`. Existing project rows stay
-`project`. The sidebar puts Workspace first. New chat selects it when no project is chosen. It has one owner.
+`project`. The sidebar puts Workspace first. New thread selects it when no project is chosen. It has one owner.
 No one can rename or archive it, add members to it, or bind an external repository to it.
 
 Upgrade note: startup adds `projects.kind` with the default `project`. Existing rows keep that kind. The first
