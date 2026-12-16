@@ -4,6 +4,8 @@ Orchestra releases on a tag `v<version>`, the version in the root `package.json`
 
 ## Unreleased
 
+## 5.15.1
+
 - Agent tools: the Sand relay sign-in (`POST /sand-relay/mcp`) accepted only tokens with `idtyp: app`. Entra sends `idtyp` only as an optional claim of the resource app, so the real token of Sand's managed identity had none, every relayed call got 401 ("the relay token is not an app token"), and the harness of a lead or child session dropped the `orchestra` MCP server (no `work_*`, `lead_*` or `memory_*` tools). A token with no `idtyp` is now an app token when it has no `scp` and its `oid` is its `sub`, the rule that Switchboard's relay uses; a token with `idtyp` is still judged by it alone. No configuration change.
 
 ## 5.15.0
