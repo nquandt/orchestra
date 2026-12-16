@@ -2,8 +2,8 @@
 import { createContext, lazy, memo, Suspense, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import {
-  ArrowDown, Ban, Bot, Brain, Check, ChevronRight, Circle, CircleCheck, CircleDot, FileDiff, FilePen, FileText, Globe, Layers,
-  CircleAlert, Info, ListTodo, Loader2, Search, SquareTerminal, Timer, TriangleAlert, Wrench, X,
+  ArrowDown, Ban, Bot, Brain, Check, ChevronRight, Circle, CircleCheck, CircleDot, Layers,
+  CircleAlert, Info, ListTodo, Loader2, Timer, TriangleAlert, X,
 } from "lucide-react";
 import { Markdown } from "../lib/markdown.tsx";
 import type { SessionStore } from "@orchestra/client-core/store.ts";
@@ -13,6 +13,7 @@ import type { Item, ToolDetail } from "@orchestra/client-core/types.ts";
 import { useTheme } from "../lib/theme.ts";
 import { cn } from "../lib/utils.ts";
 import { setupSummary, stepsLabel, transcriptRows, type DetailLevel, type TranscriptRow } from "../lib/detail.ts";
+import { Status, type StatusState } from "./ui/status.tsx";
 
 const PatchDiff = lazy(() => import("@pierre/diffs/react").then((m) => ({ default: m.PatchDiff })));
 
@@ -307,17 +308,6 @@ function StatusIcon({ status }: { status: "running" | "completed" | "failed" | "
   return <Check className="size-3.5 shrink-0 text-ok" aria-label="Completed" />;
 }
 
-function toolIcon(d: ToolDetail) {
-  switch (d.type) {
-    case "shell": return SquareTerminal;
-    case "read": return FileText;
-    case "edit": return FileDiff;
-    case "write": return FilePen;
-    case "search": return Search;
-    case "fetch": return Globe;
-    default: return Wrench;
-  }
-}
 function toolLabel(name: string, d: ToolDetail) {
   switch (d.type) {
     case "shell": return d.command;
@@ -349,21 +339,23 @@ function ToolCall({ item, nested }: { item: Extract<Item, { kind: "tool_call" }>
   // A task of the app (a delegation) shows as its card.
   const task = view?.renderTask && view.isTask?.(item) ? view.renderTask(item) : null;
   if (task) return <>{task}</>;
-  const Icon = toolIcon(d);
   const stat = d.type === "edit" ? diffStat(d.diff) : undefined;
   const hasBody = d.type === "shell" || d.type === "edit" || d.type === "other" || d.type === "search" || d.type === "fetch" || !!item.error || kids.length > 0;
+  const resultSummary = item.status === "completed" && d.type === "shell"
+    ? d.output?.match(/(?:^|\n)\s*((?:[\d,]+\s+passed)|CI\s+(?:green|red|failed|pending))\s*$/i)?.[1]
+    : item.status === "completed" && d.type === "other" && typeof d.output === "string" ? d.output.match(/^\s*(CI\s+(?:green|red|failed|pending))\s*$/i)?.[1] : undefined;
+  const resultFailed = item.status === "failed" || /\b(?:red|failed)\b/i.test(resultSummary ?? "");
+  const resultState: StatusState = item.status === "running" ? "running" : item.status === "canceled" ? "settled" : resultFailed ? "failed" : "done";
+  const resultLabel = resultSummary ?? (item.status === "completed" ? "Done" : item.status === "canceled" ? "Canceled" : item.status === "failed" ? "Failed" : "Running");
   return (
-    <div className={cn("rounded-md border border-border bg-card", item.status === "failed" && "border-danger/40")}>
+    <div className={cn("min-w-0", nested && "ml-1")}>
       <button onClick={toggle} aria-expanded={open} disabled={!hasBody} data-tool-toggle
-        className="flex w-full min-w-0 items-center gap-2 px-2.5 py-1.5 text-left text-xs hover:bg-accent disabled:cursor-default disabled:hover:bg-transparent">
-        <StatusIcon status={item.status} />
-        <Icon className="size-3.5 shrink-0 text-muted-foreground" />
-        <span className="shrink-0 font-mono font-semibold">{item.name}</span>
-        <span className="min-w-0 flex-1 truncate font-mono text-muted-foreground">{toolLabel(item.name, d)}</span>
+        className="flex h-7 w-full min-w-0 items-center gap-3 text-left text-[13px] hover:bg-accent disabled:cursor-default disabled:hover:bg-transparent">
+        <span className="w-[72px] shrink-0 truncate text-xs text-faint">{item.name}</span>
+        <span className={cn("min-w-0 flex-1 truncate", d.type === "shell" && "font-mono")}>{toolLabel(item.name, d)}</span>
         {stat && <span className="shrink-0 font-mono text-[11px]"><span className="text-ok">+{stat.add}</span> <span className="text-danger">−{stat.del}</span></span>}
-        {d.type === "shell" && d.exitCode !== undefined && d.exitCode !== 0 && <span className="shrink-0 font-mono text-[11px] text-danger">exit {d.exitCode}</span>}
-        {d.type === "search" && d.resultCount !== undefined && <span className="shrink-0 text-[11px] text-muted-foreground">{d.resultCount} hits</span>}
-        {hasBody && <ChevronRight className={cn("size-3.5 shrink-0 text-muted-foreground transition-transform", open && "rotate-90")} />}
+        <Status state={resultState} label={resultLabel} />
+        {hasBody && <ChevronRight className={cn("size-3.5 shrink-0 text-faint transition-transform", open && "rotate-90")} />}
       </button>
       {item.status === "running" && d.type === "shell" && !open && d.output && (
         <pre className="max-h-[4.5em] overflow-hidden border-t border-border px-2.5 py-1 font-mono text-[11px] leading-[1.5em] whitespace-pre-wrap text-muted-foreground">{d.output.split("\n").slice(-3).join("\n")}</pre>

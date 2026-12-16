@@ -45,6 +45,9 @@ export function SessionConversation({
   composerFixedHeight = false,
   view,
   requestsTitle,
+  requestPresentation,
+  composerPlaceholder,
+  onStop,
   promptText,
 }: {
   store: SessionStore;
@@ -64,6 +67,12 @@ export function SessionConversation({
   view?: TranscriptView;
   /** A heading over the open requests, for example "The lead asks you". */
   requestsTitle?: string;
+  /** A styled question block for the lead's thread view. */
+  requestPresentation?: "lead";
+  /** An explicit composer prompt, such as a lead-thread reply. */
+  composerPlaceholder?: string;
+  /** Stop the active lead turn from its composer. */
+  onStop?: () => void;
   /** The text of each prompt in the queue and of a failed prompt (the transcript: `view.userText`). */
   promptText?: PromptText;
 }) {
@@ -71,11 +80,11 @@ export function SessionConversation({
   const failure = store.failure && visibleFailure(store.failure, promptText);
   const ended = store.session.status === "archived";
   const requests = store.requests.length > 0 && !ended && (
-    <div className={`scrollbar-thin max-h-[55%] shrink-0 space-y-2 overflow-y-auto ${requestsAboveComposer ? "border-t" : "border-b"} border-border bg-background px-4 py-2 sm:px-6`} aria-label="Open requests">
+    <div className={`scrollbar-thin max-h-[55%] shrink-0 overflow-y-auto px-4 py-2 sm:px-6 ${requestPresentation === "lead" ? "" : `space-y-2 ${requestsAboveComposer ? "border-t" : "border-b"} border-border bg-background`}`} aria-label="Open requests">
       <div className="mx-auto max-w-reading space-y-2">
-        {requestsTitle && <h2 className="text-xs font-medium text-warn">{requestsTitle}</h2>}
+        {requestsTitle && requestPresentation !== "lead" && <h2 className="text-xs font-medium text-warn">{requestsTitle}</h2>}
         {store.requests.map((request) => (
-          <RequestCard key={request.id} req={request} onAnswer={(decision) => void api.answerRequest(id, request.id, decision)}
+          <RequestCard key={request.id} req={request} presentation={requestPresentation} onAnswer={(decision) => void api.answerRequest(id, request.id, decision)}
             onShow={request.toolCallItemId ? () => onShowItem?.(request.toolCallItemId) : undefined} />
         ))}
       </div>
@@ -91,7 +100,8 @@ export function SessionConversation({
         <Composer session={store.session} queue={store.queue} promptText={promptText} usage={store.usage} models={models} fixedHeight={composerFixedHeight}
           above={failure && <FailurePanel key={failure.promptId} failure={failure} models={models}
             onRetry={(promptId, model) => api.retryPrompt(id, promptId, model)} />}
-          onModel={(model) => api.configure(id, { model })}
+          placeholder={composerPlaceholder} onStop={onStop}
+          onModel={(model) => api.configure(id, { model})}
           onApprovalMode={(mode) => api.setApprovalMode(id, mode)}
           onSend={(text, intent) => { void api.sendPrompt(id, text, intent); }}
           onCancelQueued={(promptId) => { void api.cancelPrompt(id, promptId); }} />

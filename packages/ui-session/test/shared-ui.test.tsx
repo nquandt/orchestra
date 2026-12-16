@@ -6,6 +6,8 @@ import { KeyCap, KeySequence } from "../src/components/ui/key-cap.tsx";
 import { Meta } from "../src/components/ui/meta.tsx";
 import { SegmentedGroup } from "../src/components/ui/segmented-group.tsx";
 import { Status, type StatusState } from "../src/components/ui/status.tsx";
+import type { AgentRequest } from "@orchestra/client-core/types.ts";
+import { RequestCard } from "../src/components/requests.tsx";
 import { Tag } from "../src/components/ui/tag.tsx";
 import { Filter } from "lucide-react";
 
@@ -95,4 +97,20 @@ test("Meta separates its parts with middle dots", () => {
   expect(html).toContain("PR #218");
   expect(html).toContain("Review requested");
   expect(html.match(/aria-hidden="true">·<\/span>/g)).toHaveLength(2);
+});
+
+test("the lead question uses the flat warning block and the answer controls", () => {
+  const request: AgentRequest = {
+    id: "question-1",
+    kind: "question",
+    title: "Push the release tag?",
+    questions: [{ id: "q1", text: "Push the release tag?", options: [], multiSelect: false }],
+  };
+  const html = renderToStaticMarkup(<RequestCard req={request} presentation="lead" onAnswer={() => {}} />);
+  expect(html).toContain("The lead asks you");
+  expect(html).toContain("bg-warn-bg");
+  expect(html).toContain('placeholder="Your answer"');
+  expect(html).toContain("Answer");
+  expect(html).toContain("Not now");
+  expect(html).not.toContain("bg-violet-bg/60");
 });
