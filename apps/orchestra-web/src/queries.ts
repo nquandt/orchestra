@@ -120,6 +120,10 @@ export const dispatchSettingsQuery = (api: OrchestraApi, projectId: string) =>
 export const needsYouQuery = (api: OrchestraApi) =>
   queryOptions({ queryKey: keys.needsYou(), queryFn: () => api.needsYou(), refetchInterval: 30_000 });
 
+/** The Updates of the Inbox (null: the service has no such route yet). */
+export const updatesQuery = (api: OrchestraApi) =>
+  queryOptions({ queryKey: keys.updates(), queryFn: () => api.updates(), refetchInterval: 60_000 });
+
 export const modelsQuery = (api: OrchestraApi, harness: string) =>
   queryOptions({ queryKey: keys.models(harness), queryFn: () => api.sandModels(harness), staleTime: 10 * 60_000 });
 

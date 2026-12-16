@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import type { NeedsYouCard } from "@orchestra/orchestra-contract";
-import { countNeedsYouCards, needsYouCardKey, needsYouItemIsTerminal, needsYouItemKey, orderNeedsYouCards, parseDismissedNeedsYou } from "../src/needs-you-model.ts";
+import { countNeedsYouCards, hiddenNeedsYouKeys, needsYouCardKey, needsYouItemIsTerminal, needsYouItemKey, nextSnoozeEnd, orderNeedsYouCards, parseDismissedNeedsYou, parseSnoozedNeedsYou, serializeSnoozedNeedsYou } from "../src/needs-you-model.ts";
 
 function timedOut(itemId: string, since: string): NeedsYouCard {
   return { kind: "timed_out", projectId: "project-1", itemId, title: itemId, reason: "pickup", since, submission: null };
@@ -34,4 +34,25 @@ test("dismissed card keys read from saved JSON; anything else is none", () => {
   expect(parseDismissedNeedsYou(null).size).toBe(0);
   expect(parseDismissedNeedsYou("{").size).toBe(0);
   expect(parseDismissedNeedsYou('{"a": 1}').size).toBe(0);
+});
+
+test("snoozed keys read from saved JSON; anything else is none", () => {
+  expect([...parseSnoozedNeedsYou('{"a": 10, "b": "x", "c": 20}')]).toEqual([["a", 10], ["c", 20]]);
+  expect(parseSnoozedNeedsYou(null).size).toBe(0);
+  expect(parseSnoozedNeedsYou("[1]").size).toBe(0);
+  expect(parseSnoozedNeedsYou("{").size).toBe(0);
+  expect(serializeSnoozedNeedsYou(new Map([["a", 10], ["b", 30]]), 20)).toBe('{"b":30}');
+});
+
+test("the hidden keys are the dismissed ones and the ones snoozed until later; the count leaves them out", () => {
+  const snoozed = new Map([["later", 200], ["ended", 50]]);
+  expect([...hiddenNeedsYouKeys(new Set(["done"]), snoozed, 100)].sort()).toEqual(["done", "later"]);
+  expect(nextSnoozeEnd(snoozed, 100)).toBe(200);
+  expect(nextSnoozeEnd(snoozed, 300)).toBeNull();
+  const open = timedOut("open", "2026-01-01T00:00:00.000Z");
+  const snoozedCard = timedOut("snoozed", "2026-01-01T00:00:00.000Z");
+  const states = new Map([[needsYouItemKey(open), "ready"], [needsYouItemKey(snoozedCard), "ready"]]);
+  const marks = new Map([[needsYouCardKey(snoozedCard), 200]]);
+  expect(countNeedsYouCards([open, snoozedCard], states, hiddenNeedsYouKeys(new Set(), marks, 100))).toBe(1);
+  expect(countNeedsYouCards([open, snoozedCard], states, hiddenNeedsYouKeys(new Set(), marks, 250))).toBe(2);
 });

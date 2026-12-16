@@ -82,7 +82,7 @@ function itemView(row: ItemRow): WorkItem {
   };
 }
 
-type SubmissionRow = {
+export type SubmissionRow = {
   item_id: string;
   output_kind: "report" | "external";
   output_ref: string;
@@ -96,7 +96,7 @@ type SubmissionRow = {
  * the session come from session_pull_requests (`submissionViews`). A submission of kind `external` (`record`) has no
  * session: its pull requests come from work_submission_pull_requests, and it has no branch rule.
  */
-const submissionSelect = `SELECT s.item_id, s.output_kind, s.output_ref, s.submitted_at, b.branch_prefix, b.repositories
+export const submissionSelect = `SELECT s.item_id, s.output_kind, s.output_ref, s.submitted_at, b.branch_prefix, b.repositories
   FROM work_submissions s LEFT JOIN session_branches b ON b.session_id = s.output_ref`;
 
 function submissionView(row: SubmissionRow, pullRequests: SessionPullRequest[]): WorkSubmission {
@@ -131,7 +131,7 @@ async function externalPullRequests(tx: Tx, itemIds: readonly string[]): Promise
 }
 
 /** The submissions by item, each with the pull requests of its session (or, for `external`, those the person gave). */
-async function submissionViews(tx: Tx, rows: readonly SubmissionRow[]): Promise<Map<string, WorkSubmission>> {
+export async function submissionViews(tx: Tx, rows: readonly SubmissionRow[]): Promise<Map<string, WorkSubmission>> {
   const reports = rows.filter((row) => row.output_kind === "report");
   const externals = rows.filter((row) => row.output_kind === "external");
   const [bySession, byItem] = await Promise.all([

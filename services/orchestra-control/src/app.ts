@@ -36,7 +36,7 @@ import {
   LeadThreadVisibilityBody,
   ThreadTitleArgs,
 } from "@orchestra/orchestra-contract";
-import { CreateSessionWorkItemBody, LinkProjectSessionBody, ProjectMemoryQuery } from "@orchestra/orchestra-contract";
+import { CreateSessionWorkItemBody, InboxUpdateQuery, LinkProjectSessionBody, ProjectMemoryQuery } from "@orchestra/orchestra-contract";
 import { AgentMemoryStore } from "./agent-memory.ts";
 import { isObjectId } from "@orchestra/entra";
 import { UnavailableError } from "@orchestra/handoff/handoff.ts";
@@ -51,6 +51,7 @@ import { listWorkComments } from "./work-comments.ts";
 import { LeadStore } from "./lead.ts";
 import type { SandRelayAuth } from "./auth.ts";
 import { createRelayHandler } from "./mcp.ts";
+import { listUpdates } from "./updates.ts";
 import rootPackage from "../../../package.json" with { type: "json" };
 
 /** The product version: the version in the root package.json, which a release tag v<version> names. */
@@ -81,6 +82,8 @@ export interface AppOptions {
   beforeRead?: () => Promise<void>;
   /** The Sand relay sign-in of the agent tools (`/sand-relay/mcp`); null or absent: the endpoint is off (404). */
   relay?: { auth: SandRelayAuth; now?: () => Date } | null;
+  /** The clock of the reads that depend on the time (`GET /v1/updates`); tests set it. */
+  now?: () => Date;
 }
 
 class HttpError extends Error {
@@ -160,6 +163,15 @@ export function createApp(options: AppOptions): (request: Request) => Promise<Re
         const cards = [...await work.needsYou(caller), ...await dispatch.needsYou(caller), ...await leads.needsYou(caller)];
         cards.sort((a, b) => a.since.localeCompare(b.since) || a.projectId.localeCompare(b.projectId) || a.itemId.localeCompare(b.itemId));
         return json({ items: cards });
+      },
+    },
+    {
+      // The Updates of the Inbox (updates.ts): additive; an older web app does not call it.
+      method: "GET", pattern: /^\/v1\/updates$/,
+      handler: async (request, caller) => {
+        const query = InboxUpdateQuery.safeParse(Object.fromEntries(new URL(request.url).searchParams));
+        if (!query.success) throw new HttpError(400, "invalid_input", "limit must be an integer from 1 to 200");
+        return json({ items: await listUpdates(store.db, caller, query.data.limit, options.now?.() ?? new Date()) });
       },
     },
     {

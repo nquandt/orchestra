@@ -6,7 +6,8 @@ import { ChevronDown, ChevronRight, Command, FolderKanban, Inbox, LogOut, Messag
 import { OrchestraMark } from "@orchestra/ui-session/components/brand.tsx";
 import { setTheme, useTheme, type ThemeChoice } from "@orchestra/ui-session/lib/theme.ts";
 import { RAIL_DOT, RAIL_MARK } from "./rail.ts";
-import { countNeedsYouCards, NEEDS_YOU_DISMISSED_PREFIX, parseDismissedNeedsYou } from "./needs-you-model.ts";
+import { countNeedsYouCards } from "./needs-you-model.ts";
+import { useInboxMarks } from "./inbox-marks.ts";
 import { projectTabForRoute, routeInProject } from "./navigation.ts";
 import { PROJECT_TABS } from "./project-tabs.tsx";
 import type { OrchestraApi } from "./api.ts";
@@ -19,17 +20,14 @@ const THEMES: readonly { value: ThemeChoice; label: string; Icon: typeof Monitor
   { value: "dark", label: "Dark", Icon: Moon },
 ];
 
-/** The count of the Inbox badge: the cards that are not dismissed and whose item is not done (the same cache as the page). */
+/** The count of the Inbox badge: the cards that are not dismissed or snoozed and whose item is not done (the same cache as the page). */
 export function useNeedsYouCount(api: OrchestraApi, personId: string): number {
   const cards = useQuery(needsYouQuery(api)).data;
   const states = useNeedsYouItemStates(api, cards);
+  // The Inbox's Done and Snooze marks (the same store as the page): the count changes at once.
+  const { hidden } = useInboxMarks(personId);
   if (!cards) return 0;
-  return countNeedsYouCards(cards, states, readDismissed(personId));
-}
-
-function readDismissed(personId: string): Set<string> {
-  try { return parseDismissedNeedsYou(window.localStorage.getItem(`${NEEDS_YOU_DISMISSED_PREFIX}${personId}`)); }
-  catch { return new Set(); }
+  return countNeedsYouCards(cards, states, hidden);
 }
 
 /**
