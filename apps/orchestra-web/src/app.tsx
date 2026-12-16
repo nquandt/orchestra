@@ -566,7 +566,7 @@ function Shell({ api, me, onSignOut }: { api: OrchestraApi; me: Me; onSignOut: (
   const canCreateThread = (projects ?? []).some((project) => project.state === "active" && allows(project.role, "write"));
   const sidebarProps = {
     me, route, projects, runningSessionCounts: sidebarData.runningSessionCounts, needsYouCount, currentProjectId, firstProjectRef,
-    closeButtonRef: drawerCloseButtonRef, onToggleCollapsed: toggleSidebar, onNewThread: () => openNewThread(newThreadProjectId), canCreateThread,
+    closeButtonRef: drawerCloseButtonRef, onToggleCollapsed: toggleSidebar, onNewThread: () => openNewThread(newThreadProjectId), onNewProject: createProject, canCreateThread,
     onOpenSettings: () => go({ page: "settings" }), onOpenShortcuts: openShortcuts, onOpenCommandMenu: openCommandMenu, onSignOut, onCloseMobile: closeMobile, onPrefetchProject: prefetchProject,
   };
   const sidebar = <Sidebar {...sidebarProps} collapsed={sidebarCollapsed} />;

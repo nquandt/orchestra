@@ -4,6 +4,8 @@ Orchestra releases on a tag `v<version>`, the version in the root `package.json`
 
 ## Unreleased
 
+- Web: the sidebar "Projects" heading links to all projects, and a "+" button next to it opens "New project". Before, only the command menu (Ctrl+K) offered "New project".
+
 ## 5.18.2
 
 - Web: Reload on the new-version bar keeps the page that is open (the `#/…` route); before, it opened the app root. No API change.
