@@ -7,6 +7,7 @@ import { ArrowUp, ChevronDown } from "lucide-react";
 import { ErrorState } from "@orchestra/ui-session/components/app-state.tsx";
 import { ModelSelect } from "@orchestra/ui-session/components/model-select.tsx";
 import { Menu, MenuItem } from "@orchestra/ui-session/components/ui/menu.tsx";
+import { Status } from "@orchestra/ui-session/components/ui/status.tsx";
 import { relTime } from "@orchestra/ui-session/lib/utils.ts";
 import { describe, type OrchestraApi } from "./api.ts";
 import { chatRowKey } from "./chat-view-model.ts";
@@ -99,13 +100,16 @@ function WaitingRow({ row, projectName }: { row: WaitingThread; projectName: str
   return (
     <li>
       <a href={`#/projects/${encodeURIComponent(row.projectId)}/threads/${encodeURIComponent(row.threadId)}`}
-        className="flex min-w-0 items-center gap-3 px-3 py-2 text-sm hover:bg-accent/60">
-        <span aria-hidden="true" className="size-2 shrink-0 rounded-full bg-amber-500" />
-        <span className="min-w-0 flex-1 truncate">
-          <span className="font-medium">{row.title}</span>
-          <span className="text-muted-foreground"> · The {row.child ? "child session" : "lead"} asks {requestKindText(row.requestKind)}{projectName ? ` · ${projectName}` : ""}</span>
+        className="focus-inset flex min-w-0 items-center gap-3 px-3 py-2 hover:bg-accent/60">
+        <Status state="needsYou" label="Needs you" glyphOnly />
+        <span className="min-w-0 flex-1">
+          <span className="block truncate text-[13px] font-medium">{row.title}</span>
+          <span className="block truncate text-xs text-muted-foreground">{projectName ?? "Project"} · The {row.child ? "child session" : "lead"} asks {requestKindText(row.requestKind)}</span>
         </span>
-        <span className="shrink-0 text-xs text-warn">{Number.isFinite(since) ? `Waiting ${relTime(since)}` : "Waiting"}</span>
+        <span className="flex w-28 shrink-0 flex-col items-end gap-0.5">
+          <time className="text-xs text-faint" dateTime={row.since}>{Number.isFinite(since) ? relTime(since) : ""}</time>
+          <Status state="needsYou" label="Needs you" />
+        </span>
       </a>
     </li>
   );

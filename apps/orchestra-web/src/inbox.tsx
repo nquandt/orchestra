@@ -5,11 +5,15 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { NeedsYouCard, Project, WorkItem } from "@orchestra/orchestra-contract";
 import type { AgentRequest, RequestDecision, SessionSnapshot } from "@orchestra/client-core/types.ts";
-import { ArrowLeft } from "lucide-react";
+import { AlarmClock, ArrowLeft, Check, Ellipsis, Folder } from "lucide-react";
 import { EmptyState } from "@orchestra/ui-session/components/app-state.tsx";
 import { RequestCard } from "@orchestra/ui-session/components/requests.tsx";
 import { Button } from "@orchestra/ui-session/components/ui/button.tsx";
+import { KeyCap } from "@orchestra/ui-session/components/ui/key-cap.tsx";
+import { FilterButton } from "@orchestra/ui-session/components/ui/filter-button.tsx";
 import { Menu, MenuItem } from "@orchestra/ui-session/components/ui/menu.tsx";
+import { SegmentedGroup } from "@orchestra/ui-session/components/ui/segmented-group.tsx";
+import { Status, type StatusState } from "@orchestra/ui-session/components/ui/status.tsx";
 import { cn, relTime } from "@orchestra/ui-session/lib/utils.ts";
 import { describe, type OrchestraApi } from "./api.ts";
 import { go, routeHash } from "./route.ts";
@@ -49,19 +53,6 @@ import {
 import { shouldHandleShortcutInTarget } from "./shortcut-registry.ts";
 import { usePreferences } from "./use-preferences.ts";
 
-/** The colors of a kind mark, by tone (the shared tokens). */
-const MARK_TONE: Record<string, string> = {
-  warn: "bg-warn-bg text-warn",
-  info: "bg-info-bg text-info",
-  danger: "bg-danger-bg text-danger",
-  ok: "bg-muted text-ok",
-  violet: "bg-violet-bg text-violet",
-  neutral: "bg-muted text-muted-foreground",
-  outline: "border border-border text-muted-foreground",
-};
-const KIND_TONE: Record<string, string> = {
-  warn: "text-warn", info: "text-info", danger: "text-danger", ok: "text-ok", violet: "text-violet", neutral: "text-muted-foreground", outline: "text-muted-foreground",
-};
 
 /**
  * The Inbox. Needs you: the cards of `GET /v1/needs-you` that the person has not marked done or snoozed and whose item
@@ -75,6 +66,7 @@ export function InboxPage({ api, projects, projectsError, personId }: { api: Orc
   const itemStates = useNeedsYouItemStates(api, cards);
   const marks = useInboxMarks(personId);
   const [tab, setTab] = useState<InboxTab>("needs");
+  const [selectedProjectId, setSelectedProjectId] = useState<string | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
   // On a narrow screen one pane shows at a time: the preview after a pick.
   const [showPreview, setShowPreview] = useState(false);
@@ -84,7 +76,13 @@ export function InboxPage({ api, projects, projectsError, personId }: { api: Orc
   const notify = usePreferences(api).preferences.inboxNotify;
   const groups = useMemo(() => inboxEntries({ cards: cards ?? [], updates: updates.data ?? null, itemStates, hidden: marks.hidden, notify }),
     [cards, updates.data, itemStates, marks.hidden, notify]);
-  const entries = entriesOfTab(groups, tab);
+  const projectName = (id: string) => projects?.find((project) => project.id === id)?.name ?? "Project";
+  const projectIds = [...new Set([...groups.needs, ...groups.updates].map((candidate) => candidate.projectId))];
+  const visibleGroups = selectedProjectId ? {
+    needs: groups.needs.filter((candidate) => candidate.projectId === selectedProjectId),
+    updates: groups.updates.filter((candidate) => candidate.projectId === selectedProjectId),
+  } : groups;
+  const entries = entriesOfTab(visibleGroups, tab);
   const current = keepSelection(entries, selected);
   const entry = entries.find((candidate) => candidate.key === current) ?? null;
 
@@ -93,7 +91,10 @@ export function InboxPage({ api, projects, projectsError, personId }: { api: Orc
   const threadLists = useQueries({ queries: threadProjects.map((projectId) => threadsQuery(api, projectId)) });
   const threadTitles = new Map<string, string>();
   for (const list of threadLists) for (const thread of list.data ?? []) threadTitles.set(thread.id, thread.title);
-  const projectName = (projectId: string) => projects?.find((project) => project.id === projectId)?.name ?? "Project";
+  const sections = tab === "all"
+    ? [{ id: "needs" as const, label: "Needs you", entries: visibleGroups.needs }, { id: "updates" as const, label: "Updates", entries: visibleGroups.updates }]
+    : [{ id: tab, label: tab === "needs" ? "Needs you" : "Updates", entries }];
+
 
   const checking = cards?.some((card) => {
     const state = itemStates.get(`${card.projectId}:${card.itemId}`);
@@ -152,29 +153,37 @@ export function InboxPage({ api, projects, projectsError, personId }: { api: Orc
     // The list pane: TOOL_LIST_WIDTH (400 px) next to the sidebar, with its own scroll.
     <section aria-label="Inbox items" className={cn("flex min-h-0 w-full flex-col border-border md:w-[25rem] md:max-w-[45%] md:shrink-0 md:border-r", showPreview && "hidden md:flex")}>
       <header className="flex h-12 shrink-0 items-center gap-2 border-b border-border px-4">
-        <h1 className="type-page-title mr-2">Inbox</h1>
-        <div role="tablist" aria-label="Inbox tabs" className="flex items-center gap-1">
-          {INBOX_TABS.map((candidate) => {
-            const count = candidate.id === "needs" ? groups.needs.length : null;
-            return <button key={candidate.id} type="button" role="tab" aria-selected={tab === candidate.id}
-              className={cn("rounded-md px-2.5 py-0.5 text-xs", tab === candidate.id ? "bg-accent text-foreground" : "text-muted-foreground hover:text-foreground")}
-              onClick={() => { setTab(candidate.id); setSelected(null); }}>
-              {candidate.label}{count ? ` · ${count}` : ""}
-            </button>;
-          })}
-        </div>
+        <h1 className="type-page-title mr-auto">Inbox</h1>
+        <SegmentedGroup aria-label="Inbox view" value={tab}
+          options={INBOX_TABS.map((candidate) => ({
+            value: candidate.id,
+            label: candidate.label,
+            ...(candidate.id === "all" ? {} : { count: visibleGroups[candidate.id].length }),
+          }))}
+          onChange={(value) => { setTab(value as InboxTab); setSelected(null); }} />
+        <InboxProjectFilter selectedProjectId={selectedProjectId} projectIds={projectIds} projectName={projectName} onSelect={setSelectedProjectId} />
       </header>
-      <div className="scrollbar-thin gutter-stable min-h-0 flex-1 overflow-y-auto p-1">
+      <div className="scrollbar-thin gutter-stable min-h-0 flex-1 overflow-y-auto">
         <Problem message={projectsError} />
         <Problem message={error} />
         {loading && <DelayedPending label="Loading the Inbox…" className="m-2" />}
         {!loading && entries.length === 0 && (tab === "needs" && checking
           ? <DelayedPending label="Checking item status…" className="m-2" />
           : <InboxEmpty tab={tab} updatesKnown={updates.data !== null} onShowNeeds={() => setTab("needs")} />)}
-        {entries.map((candidate) => (
-          <InboxRow key={candidate.key} entry={candidate} selected={candidate.key === current}
-            where={entryWhere(candidate, projectName(candidate.projectId), candidate.threadId ? threadTitles.get(candidate.threadId) : undefined)}
-            onPick={() => { setSelected(candidate.key); setShowPreview(true); }} />
+        {!loading && sections.map((section) => section.entries.length > 0 && (
+          <section key={section.id} aria-label={section.label}>
+            <header className="flex h-8 items-center gap-2 px-4">
+              <h2 className="type-meta text-foreground">{section.label}</h2>
+              <span className="type-meta text-faint tabular-nums">{section.entries.length}</span>
+            </header>
+            <div className="divide-y divide-border">
+              {section.entries.map((candidate) => (
+                <InboxRow key={candidate.key} entry={candidate} selected={candidate.key === current}
+                  where={entryWhere(candidate, projectName(candidate.projectId), candidate.threadId ? threadTitles.get(candidate.threadId) : undefined)}
+                  onPick={() => { setSelected(candidate.key); setShowPreview(true); }} />
+              ))}
+            </div>
+          </section>
         ))}
       </div>
     </section>
@@ -212,23 +221,39 @@ function InboxEmpty({ tab, updatesKnown, onShowNeeds }: { tab: InboxTab; updates
   );
 }
 
+function InboxProjectFilter({ selectedProjectId, projectIds, projectName, onSelect }: {
+  selectedProjectId: string | null;
+  projectIds: readonly string[];
+  projectName: (projectId: string) => string;
+  onSelect: (projectId: string | null) => void;
+}) {
+  const menu = (close: () => void) => (
+    <>
+      <MenuItem onClick={() => { onSelect(null); close(); }}>All projects</MenuItem>
+      {projectIds.map((id) => <MenuItem key={id} onClick={() => { onSelect(id); close(); }}>{projectName(id)}</MenuItem>)}
+    </>
+  );
+  return selectedProjectId
+    ? <FilterButton label="Project" icon={Folder} value={projectName(selectedProjectId)} onClear={() => onSelect(null)}>{menu}</FilterButton>
+    : <FilterButton label="Project" icon={Folder}>{menu}</FilterButton>;
+}
+
 function InboxRow({ entry, selected, where, onPick }: { entry: InboxEntry; selected: boolean; where: string; onPick: () => void }) {
+  const result = inboxStatus(entry);
   return (
-    // The selected row: a background and a 2 px accent on the left. Keyboard focus: the shared :focus-visible rule.
     <button type="button" data-inbox-row={entry.key} aria-current={selected ? "true" : undefined} onClick={onPick}
-      className={cn("flex w-full gap-2.5 rounded-md p-2.5 text-left", selected ? "bg-accent shadow-[inset_2px_0_0_var(--color-primary)]" : "hover:bg-accent/60")}>
-      <KindMark entry={entry} />
-      <span className="flex min-w-0 flex-1 flex-col gap-px">
-        <span className="flex min-w-0 gap-1.5 text-xs text-muted-foreground">
-          <span className="shrink-0">{entry.kind}</span><span aria-hidden>·</span><span className="truncate">{where}</span>
-          <span className="flex-1" />
-          {entry.earlier > 0 && <span className="shrink-0 rounded-full bg-muted px-1.5 text-[11px] leading-4 tabular-nums" title={earlierText(entry.earlier)}>
-            <span aria-hidden>+{entry.earlier}</span><span className="sr-only">{earlierText(entry.earlier)}</span>
-          </span>}
-          <span className="shrink-0">{relTime(entry.at)}</span>
+      className={cn("focus-inset flex w-full items-center gap-2.5 px-4 py-2 text-left", selected ? "bg-selection" : "hover:bg-accent/60")}>
+      <Status state={result.state} label={result.label} glyphOnly />
+      <span className="min-w-0 flex-1">
+        <span className="block truncate text-[13px] font-medium">{entry.title}</span>
+        <span className="block truncate text-xs text-muted-foreground">{where} · {entry.line}</span>
+      </span>
+      <span className="flex w-28 shrink-0 flex-col items-end gap-0.5">
+        <span className="flex items-center gap-1.5 text-xs text-faint">
+          {entry.earlier > 0 && <span title={earlierText(entry.earlier)}>+{entry.earlier}</span>}
+          <time dateTime={new Date(entry.at).toISOString()}>{relTime(entry.at)}</time>
         </span>
-        <span className={cn("truncate text-sm", entry.group === "needs" ? "font-semibold" : "font-normal")}>{entry.title}</span>
-        <span className="truncate text-[13px] text-muted-foreground">{entry.line}</span>
+        <Status state={result.state} label={result.label} />
       </span>
     </button>
   );
@@ -236,10 +261,6 @@ function InboxRow({ entry, selected, where, onPick }: { entry: InboxEntry; selec
 
 function earlierText(count: number): string {
   return count === 1 ? "1 earlier event" : `${count} earlier events`;
-}
-
-function KindMark({ entry }: { entry: InboxEntry }) {
-  return <span aria-hidden className={cn("flex size-[26px] shrink-0 items-center justify-center rounded-[7px] text-[11px] font-semibold", MARK_TONE[entry.tone])}>{entry.mark}</span>;
 }
 
 function InboxPreview({ api, entry, where, threadTitle, onBack, onDone, onSnooze }: {
@@ -256,40 +277,56 @@ function InboxPreview({ api, entry, where, threadTitle, onBack, onDone, onSnooze
   const open = routeHash(entryRoute(entry));
   const context: { label: string; value: ReactNode }[] = [];
   if (entry.threadId) context.push({ label: "Thread", value: <a className="underline-offset-2 hover:underline" href={routeHash({ page: "thread", projectId: entry.projectId, threadId: entry.threadId })}>{threadTitle ?? entry.title}</a> });
-  if (entry.itemId) context.push({ label: "Work item", value: <a className="underline-offset-2 hover:underline" href={routeHash({ page: "item", projectId: entry.projectId, itemId: entry.itemId })}>{item ? `${item.title} · ${stateText(item.state)}` : "Open the work item"}</a> });
+  if (entry.itemId) context.push({ label: "Work item", value: item
+    ? <span className="flex flex-wrap items-center gap-x-2 gap-y-1"><a className="underline-offset-2 hover:underline" href={routeHash({ page: "item", projectId: entry.projectId, itemId: entry.itemId })}>{item.title}</a><Status state={workItemStatus(item.state).state} label={workItemStatus(item.state).label} /></span>
+    : <a className="underline-offset-2 hover:underline" href={routeHash({ page: "item", projectId: entry.projectId, itemId: entry.itemId })}>Open the work item</a> });
   if (entry.pullRequests.length > 0) context.push({ label: entry.pullRequests.length > 1 ? "Pull requests" : "Pull request", value: <PullRequestList pullRequests={entry.pullRequests} /> });
   const sessionId = entry.group === "needs" ? ("sessionId" in entry.card ? entry.card.sessionId : null) : entry.update.sessionId;
   const sandLink = sessionId ? api.sandLink(sessionId) : null;
   if (sandLink) context.push({ label: "Session", value: <a className="underline underline-offset-2" href={sandLink} target="_blank" rel="noreferrer">Open in Sand</a> });
+  const result = inboxStatus(entry);
+  const questionCard = entry.group === "needs" && (entry.card.kind === "lead_question" || entry.card.kind === "dispatch_question") ? entry.card : null;
 
   return (
     <>
       <header className="flex h-12 shrink-0 items-center gap-2 border-b border-border px-4 text-[13px]">
         <button type="button" className="-ml-2 flex size-8 items-center justify-center rounded-md hover:bg-accent md:hidden" aria-label="Back to the list" onClick={onBack}><ArrowLeft className="size-4" /></button>
-        {/* The subject: its kind and title, the project (and thread) as meta. */}
-        <span className={cn("shrink-0 text-xs font-medium", KIND_TONE[entry.tone])}>{entry.kind}</span>
-        <h2 className="min-w-0 truncate text-sm font-semibold">{entry.title}</h2>
-        <span className="hidden min-w-0 shrink truncate text-muted-foreground sm:inline">· {where}</span>
+        <span className="min-w-0 truncate text-muted-foreground">{where}</span>
+        <span aria-hidden="true" className="text-faint">/</span>
+        <Status state={result.state} label={result.label} glyphOnly />
+        <h2 className="min-w-0 truncate font-medium">{entry.title}</h2>
+        <Status state={result.state} label={result.label} />
         <span className="flex-1" />
         <Menu align="end" trigger={({ toggle, open: menuOpen }) => (
-          <Button size="sm" variant="outline" aria-expanded={menuOpen} onClick={toggle}>Snooze <kbd className="ml-1.5 text-muted-foreground">H</kbd></Button>
+          <Button size="sm" variant="ghost" aria-expanded={menuOpen} onClick={toggle}><AlarmClock />Snooze<KeyCap>H</KeyCap></Button>
         )}>
           {(close) => snoozeChoices(new Date()).map((choice) => (
             <MenuItem key={choice.id} hint={choice.id === "tomorrow" ? "H" : undefined} onClick={() => { close(); onSnooze(choice.until); }}>{choice.label}</MenuItem>
           ))}
         </Menu>
-        <Button size="sm" variant="outline" onClick={onDone}>Done <kbd className="ml-1.5 text-muted-foreground">E</kbd></Button>
+        <Button size="sm" variant="ghost" onClick={onDone}><Check />Done<KeyCap>E</KeyCap></Button>
+        <Menu align="end" trigger={({ toggle, open: menuOpen }) => (
+          <Button size="icon" variant="ghost" aria-label="More" aria-expanded={menuOpen} onClick={toggle}><Ellipsis /></Button>
+        )}>
+          {(close) => <MenuItem onClick={() => { close(); go(entryRoute(entry)); }}>{entry.threadId ? "Open the thread" : "Open the work item"}</MenuItem>}
+        </Menu>
       </header>
       <div className="scrollbar-thin gutter-stable min-h-0 flex-1 overflow-y-auto">
-        {/* A left-aligned reading column. */}
-        <div className="flex max-w-reading flex-col gap-4 px-6 py-6">
-          <p className="text-sm">{entry.line}</p>
-          <div className="flex flex-col gap-1.5 rounded-lg border border-border bg-card px-3.5 py-3 text-[13px]">
-            <div className="text-xs text-muted-foreground">Context</div>
-            {context.map((row) => (
-              <div key={row.label} className="flex gap-2"><span className="w-24 shrink-0 text-muted-foreground">{row.label}</span><span className="min-w-0">{row.value}</span></div>
-            ))}
-          </div>
+        <div className="flex max-w-reading flex-col gap-6 px-8 py-8">
+          {questionCard
+            ? <div className="flex flex-col gap-2"><Status state="needsYou" label="The lead asks you" /><QuestionAnswer api={api} card={questionCard} /></div>
+            : <p className="text-[13px]">{entry.line}</p>}
+          <section aria-labelledby="inbox-context-heading">
+            <h3 id="inbox-context-heading" className="border-b border-border pb-2 type-meta font-medium text-foreground">Context</h3>
+            <dl className="text-[13px]">
+              {context.map((row) => (
+                <div key={row.label} className="grid min-h-8 grid-cols-[112px_minmax(0,1fr)] items-center gap-3 border-b border-border py-1.5 last:border-0">
+                  <dt className="text-muted-foreground">{row.label}</dt>
+                  <dd className="min-w-0">{row.value}</dd>
+                </div>
+              ))}
+            </dl>
+          </section>
           <EntryActions api={api} entry={entry} item={item} openHref={open} />
           {entry.earlier > 0 && <EntryHistory entry={entry} />}
         </div>
@@ -301,8 +338,8 @@ function InboxPreview({ api, entry, where, threadTitle, onBack, onDone, onSnooze
 /** The history of the entry's subject, newest first: each event's kind and line (the pull requests are in the context). */
 function EntryHistory({ entry }: { entry: InboxEntry }) {
   return (
-    <section aria-label="History" className="flex flex-col gap-1.5 text-[13px]">
-      <h3 className="text-xs text-muted-foreground">History</h3>
+    <section aria-label="History" className="flex flex-col">
+      <h3 className="border-b border-border pb-2 type-meta font-medium text-foreground">History</h3>
       <ol className="flex flex-col">
         {entry.history.map((event) => <HistoryRow key={event.key} event={event} title={event.title !== entry.title ? event.title : null} />)}
       </ol>
@@ -311,20 +348,51 @@ function EntryHistory({ entry }: { entry: InboxEntry }) {
 }
 
 function HistoryRow({ event, title }: { event: InboxEvent; title: string | null }) {
+  const label = [event.kind, title, event.line].filter(Boolean).join(" · ");
   return (
-    <li className="flex gap-2 border-b border-border py-1.5 last:border-b-0">
-      <span className="min-w-0 flex-1">
-        <span className={cn("font-medium", KIND_TONE[event.tone])}>{event.kind}</span>
-        {title && <span> · {title}</span>}
-        {event.line && <span className="text-muted-foreground"> · {event.line}</span>}
-      </span>
-      <time className="shrink-0 text-xs text-muted-foreground" dateTime={new Date(event.at).toISOString()}>{relTime(event.at)}</time>
+    <li className="flex h-8 items-center gap-3 border-b border-border last:border-b-0">
+      <Status state={statusForTone(event.tone)} label={label} className="min-w-0 flex-1 truncate" />
+      <time className="shrink-0 text-xs text-faint" dateTime={new Date(event.at).toISOString()}>{relTime(event.at)}</time>
     </li>
   );
 }
 
-function stateText(state: WorkItem["state"]): string {
-  return state === "in_work" ? "in work" : state === "in_review" ? "in review" : state;
+function inboxStatus(entry: InboxEntry): { state: StatusState; label: string } {
+  if (entry.group === "needs" && entry.card.kind === "timed_out" && entry.card.reason === "review") return { state: "inReview", label: "In review" };
+  return entry.group === "needs" ? { state: "needsYou", label: "Needs you" } : { state: statusForTone(entry.tone), label: statusLabelForTone(entry.tone) };
+}
+
+function statusForTone(tone: string): StatusState {
+  switch (tone) {
+    case "warn": return "needsYou";
+    case "info": return "running";
+    case "violet": return "inReview";
+    case "ok": return "done";
+    case "danger": return "failed";
+    default: return "settled";
+  }
+}
+
+function statusLabelForTone(tone: string): string {
+  switch (tone) {
+    case "warn": return "Needs you";
+    case "info": return "Running";
+    case "violet": return "In review";
+    case "ok": return "Done";
+    case "danger": return "Failed";
+    default: return "Settled";
+  }
+}
+
+function workItemStatus(state: WorkItem["state"]): { state: StatusState; label: string } {
+  switch (state) {
+    case "proposed": return { state: "proposed", label: "Proposed" };
+    case "ready": return { state: "ready", label: "Ready" };
+    case "in_work": return { state: "running", label: "In progress" };
+    case "in_review": return { state: "inReview", label: "In review" };
+    case "done": return { state: "done", label: "Done" };
+    case "cancelled": return { state: "settled", label: "Cancelled" };
+  }
 }
 
 /** The actions of an entry: those that its kind of card has elsewhere in the app, then "Open". */
@@ -358,7 +426,6 @@ function EntryActions({ api, entry, item, openHref }: { api: OrchestraApi; entry
 
   return (
     <>
-      {(card?.kind === "lead_question" || card?.kind === "dispatch_question") && <QuestionAnswer api={api} card={card} />}
       <div className="flex flex-wrap items-center gap-2">
         {actions.map((action, index) => (
           <Button key={action.label} variant={index === 0 ? "default" : "outline"} disabled={busy || !action.onClick} onClick={action.onClick}>{action.label}</Button>
