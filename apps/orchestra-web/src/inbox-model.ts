@@ -1,4 +1,5 @@
-// The Inbox list: the Needs you cards and the Updates as one kind of entry, the tabs, the order and the keys.
+// The Inbox list: the Needs you cards and the Updates as one kind of entry, the tabs, the order and the keys. Updates
+// are grouped by subject (a work item, or the lead thread of a child): one entry per subject with its history.
 import type { InboxNotifyKind, InboxUpdate, NeedsYouCard, SessionPullRequest } from "@orchestra/orchestra-contract";
 import type { Tone } from "@orchestra/ui-session/components/ui/badge.tsx";
 import { cardNotified, failedRunUpdates, needsYouCardKey, needsYouItemIsTerminal, needsYouItemKey } from "./needs-you-model.ts";
@@ -30,15 +31,54 @@ interface EntryBase {
   line: string;
   /** The time of the entry (ms). */
   at: number;
+  /** The pull requests of the entry and its history, each once. */
   pullRequests: SessionPullRequest[];
+  /** The subject (`entrySubject`): the work item, or the lead thread of a child or a lead question. */
+  subject: string;
+  /** The update events of the subject, newest first (empty for a card alone). */
+  history: InboxEvent[];
+  /** How many events of the history are not the entry's own (the small count on the row). */
+  earlier: number;
+  /** The keys that Done and Snooze write: the card, the update, or the subject at its newest event. */
+  markKeys: string[];
 }
 export type InboxEntry =
   | EntryBase & { group: "needs"; card: NeedsYouCard }
   | EntryBase & { group: "update"; update: InboxUpdate };
 
+/** One event in the history of a subject: its kind and a line without its pull requests (the preview lists those once). */
+export interface InboxEvent {
+  key: string;
+  kind: string;
+  tone: Tone;
+  title: string;
+  line: string;
+  at: number;
+}
+
 /** The key of an update in the Inbox (dismiss and snooze): apart from the card keys. */
 export function updateEntryKey(update: Pick<InboxUpdate, "id">): string {
   return `update:${update.id}`;
+}
+
+/** The subject of an update: the lead thread of a child (or any update with a thread), else the work item. */
+export function updateSubject(update: Pick<InboxUpdate, "projectId" | "itemId" | "threadId">): string {
+  return update.threadId ? `thread:${update.projectId}:${update.threadId}` : `item:${update.projectId}:${update.itemId}`;
+}
+
+/** The subject of a card: the thread of a lead question, else the work item. */
+export function cardSubject(card: NeedsYouCard): string {
+  return card.kind === "lead_question" && card.threadId
+    ? `thread:${card.projectId}:${card.threadId}`
+    : `item:${card.projectId}:${card.itemId}`;
+}
+
+/**
+ * The Done and Snooze key of a subject's updates: the subject at its newest event. A newer event gives a new key, so
+ * the subject comes back after Done (or before its snooze ends).
+ */
+export function subjectMarkKey(subject: string, newestUpdateId: string): string {
+  return `subject:${subject}@${newestUpdateId}`;
 }
 
 function time(value: string): number {
@@ -52,7 +92,11 @@ function questionKind(requestKind: string): { kind: string; mark: string } {
 }
 
 export function needsYouEntry(card: NeedsYouCard): InboxEntry {
-  const base = { key: needsYouCardKey(card), group: "needs" as const, card, projectId: card.projectId, itemId: card.itemId, title: card.title, at: time(card.since) };
+  const key = needsYouCardKey(card);
+  const base = {
+    key, group: "needs" as const, card, projectId: card.projectId, itemId: card.itemId, title: card.title, at: time(card.since),
+    subject: cardSubject(card), history: [], earlier: 0, markKeys: [key],
+  };
   switch (card.kind) {
     case "lead_question": {
       const who = card.delegationId ? "A child session" : "The lead";
@@ -91,26 +135,77 @@ export function failureText(result: string | null): string {
   return result ? `The session ended: ${result}.` : "The session failed.";
 }
 
-export function updateEntry(update: InboxUpdate): InboxEntry {
-  const base = {
-    key: updateEntryKey(update), group: "update" as const, update, projectId: update.projectId, itemId: update.itemId,
-    threadId: update.threadId, title: update.title, at: time(update.at), pullRequests: update.pullRequests,
-  };
-  const prs = pullRequestLine(update.pullRequests);
+/** The kind, mark, tone and line of an update; `withPullRequests`: the line names its pull requests. */
+function updateWords(update: InboxUpdate, withPullRequests: boolean): { kind: string; mark: string; tone: Tone; line: string } {
+  const prs = withPullRequests ? pullRequestLine(update.pullRequests) : null;
   switch (update.kind) {
     case "work_done":
-      return { ...base, kind: "Work done", mark: "✓", tone: "ok", line: prs ?? (update.result === "recorded" ? "Recorded as done outside Orchestra." : "Moved to Done.") };
+      return { kind: "Work done", mark: "✓", tone: "ok", line: prs ?? (update.result === "recorded" ? "Recorded as done outside Orchestra." : "Moved to Done.") };
     case "run_done":
-      return { ...base, kind: "Run done", mark: "✓", tone: "ok", line: `Submitted for review.${prs ? ` ${prs}` : ""}` };
+      return { kind: "Run done", mark: "✓", tone: "ok", line: `Submitted for review.${prs ? ` ${prs}` : ""}` };
     case "run_failed":
-      return { ...base, kind: "Run failed", mark: "×", tone: "danger", line: failureText(update.result) };
+      return { kind: "Run failed", mark: "×", tone: "danger", line: failureText(update.result) };
     case "child_done":
-      return { ...base, kind: "Child done", mark: "✓", tone: "ok", line: update.summary ?? prs ?? "The child session ended." };
+      return { kind: "Child done", mark: "✓", tone: "ok", line: update.summary ?? prs ?? "The child session ended." };
     case "child_failed":
-      return { ...base, kind: "Child failed", mark: "×", tone: "danger", line: failureText(update.result) };
+      return { kind: "Child failed", mark: "×", tone: "danger", line: failureText(update.result) };
     default:
-      return { ...base, kind: "Update", mark: "•", tone: "neutral", line: prs ?? "" };
+      return { kind: "Update", mark: "•", tone: "neutral", line: prs ?? "" };
   }
+}
+
+/** An update as an event of its subject's history. */
+export function updateEvent(update: InboxUpdate): InboxEvent {
+  const { kind, tone, line } = updateWords(update, false);
+  return { key: updateEntryKey(update), kind, tone, title: update.title, line, at: time(update.at) };
+}
+
+/** One update as an entry of its own (a failed run in Needs you). */
+export function updateEntry(update: InboxUpdate): InboxEntry {
+  const key = updateEntryKey(update);
+  return {
+    key, group: "update", update, projectId: update.projectId, itemId: update.itemId, threadId: update.threadId,
+    title: update.title, at: time(update.at), pullRequests: update.pullRequests, subject: updateSubject(update),
+    history: [updateEvent(update)], earlier: 0, markKeys: [key], ...updateWords(update, true),
+  };
+}
+
+/** The pull requests of several lists, each once (by URL), in their first order. */
+export function uniquePullRequests(lists: readonly (readonly SessionPullRequest[])[]): SessionPullRequest[] {
+  const seen = new Set<string>();
+  const out: SessionPullRequest[] = [];
+  for (const list of lists) for (const pr of list) {
+    const key = pr.url || `${pr.repository}#${pr.number}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(pr);
+  }
+  return out;
+}
+
+/**
+ * The entry of a subject's updates (newest first, at least one): the newest event with the count of the earlier ones,
+ * the history and the pull requests of them all.
+ */
+export function subjectEntry(updates: readonly InboxUpdate[]): InboxEntry {
+  const newest = updates[0]!;
+  const head = updateEntry(newest);
+  const key = subjectMarkKey(head.subject, newest.id);
+  return {
+    ...head, key, markKeys: [key], history: updates.map(updateEvent), earlier: updates.length - 1,
+    pullRequests: uniquePullRequests(updates.map((update) => update.pullRequests)),
+  };
+}
+
+/** A card or a failed run in All with the updates of its subject: one entry, both Done and Snooze keys. */
+function withSubjectUpdates(entry: InboxEntry, subject: InboxEntry): InboxEntry {
+  return {
+    ...entry,
+    history: subject.history,
+    earlier: subject.history.filter((event) => event.key !== entry.key).length,
+    pullRequests: uniquePullRequests([entry.pullRequests, subject.pullRequests]),
+    markKeys: [...entry.markKeys, ...subject.markKeys],
+  };
 }
 
 /** The state of a card's work item: a work state, "checking" (its board is not read yet) or "unknown" (not found). */
@@ -133,7 +228,8 @@ export interface InboxInput {
 
 /**
  * The entries of the Inbox, newest first, in two groups. A card shows when it is not hidden and its item is open (an
- * item that is not found shows; one still being checked does not, yet). An update shows when it is not hidden.
+ * item that is not found shows; one still being checked does not, yet). Updates: one entry per subject, of the updates
+ * that are not hidden one by one (an older mark), unless the subject is hidden at its newest event.
  */
 export function inboxEntries({ cards, updates, itemStates, hidden, notify }: InboxInput): { needs: InboxEntry[]; updates: InboxEntry[] } {
   const needs = cards.filter((card) => {
@@ -143,12 +239,18 @@ export function inboxEntries({ cards, updates, itemStates, hidden, notify }: Inb
     return state !== undefined && state !== "checking" && !needsYouItemIsTerminal(state as never);
   }).map(needsYouEntry);
   const seen = new Set<string>();
-  const updateEntries = (updates ?? []).filter((update) => {
+  const bySubject = new Map<string, InboxUpdate[]>();
+  for (const update of updates ?? []) {
     const key = updateEntryKey(update);
-    if (seen.has(key) || hidden.has(key)) return false;
+    if (seen.has(key) || hidden.has(key)) continue;
     seen.add(key);
-    return true;
-  }).map(updateEntry);
+    const subject = updateSubject(update);
+    const list = bySubject.get(subject);
+    if (list) list.push(update); else bySubject.set(subject, [update]);
+  }
+  const updateEntries = [...bySubject.values()]
+    .map((list) => subjectEntry([...list].sort((a, b) => time(b.at) - time(a.at) || a.id.localeCompare(b.id))))
+    .filter((entry) => !hidden.has(entry.key));
   const failed = notify ? failedRunUpdates(updates, notify, hidden).map(updateEntry) : [];
   return { needs: newestFirst([...needs, ...failed]), updates: newestFirst(updateEntries) };
 }
@@ -157,13 +259,22 @@ function newestFirst(entries: InboxEntry[]): InboxEntry[] {
   return entries.sort((a, b) => b.at - a.at || a.key.localeCompare(b.key));
 }
 
-/** The entries of a tab. All: Needs you first, then the updates. */
+/**
+ * The entries of a tab. All: Needs you first, then the updates. A subject's updates join the first Needs you entry of
+ * the same subject (a failed run of `failed-runs` is in both groups: All shows it once, in Needs you).
+ */
 export function entriesOfTab(groups: { needs: InboxEntry[]; updates: InboxEntry[] }, tab: InboxTab): InboxEntry[] {
   if (tab === "needs") return groups.needs;
   if (tab === "updates") return groups.updates;
-  // A failed run can be in both groups (`failed-runs`): All shows it once, in Needs you.
-  const inNeeds = new Set(groups.needs.map((entry) => entry.key));
-  return [...groups.needs, ...groups.updates.filter((entry) => !inNeeds.has(entry.key))];
+  const subjects = new Map(groups.updates.map((entry) => [entry.subject, entry]));
+  const joined = new Set<string>();
+  const needs = groups.needs.map((entry) => {
+    const subject = subjects.get(entry.subject);
+    if (!subject || joined.has(entry.subject)) return entry;
+    joined.add(entry.subject);
+    return withSubjectUpdates(entry, subject);
+  });
+  return [...needs, ...groups.updates.filter((entry) => !joined.has(entry.subject))];
 }
 
 /** The selected key: the current one when it is still in the list, else the first entry (or null). */
