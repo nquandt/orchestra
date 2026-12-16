@@ -57,23 +57,37 @@ function subscribe(listener: () => void): () => void {
   };
 }
 
-/** Done: the entry leaves the Inbox for good (a snooze of it ends). */
-export function dismissInboxEntry(personId: string, key: string): void {
-  const { dismissed, snoozed } = readInboxMarks(personId);
-  writeText(`${NEEDS_YOU_DISMISSED_PREFIX}${personId}`, JSON.stringify([...new Set([...dismissed, key])]));
-  if (snoozed.has(key)) {
-    const next = new Map(snoozed);
-    next.delete(key);
-    writeText(`${NEEDS_YOU_SNOOZED_PREFIX}${personId}`, serializeSnoozedNeedsYou(next, Date.now()));
-  }
+/** The marks after Done of `keys`: the keys are dismissed, and a snooze of them ends. */
+export function marksAfterDismiss(marks: InboxMarks, keys: string | readonly string[]): InboxMarks {
+  const list = typeof keys === "string" ? [keys] : keys;
+  const snoozed = new Map(marks.snoozed);
+  for (const key of list) snoozed.delete(key);
+  return { dismissed: new Set([...marks.dismissed, ...list]), snoozed };
+}
+
+/** The marks after Snooze of `keys` until `until` (ms). */
+export function marksAfterSnooze(marks: InboxMarks, keys: string | readonly string[], until: number): InboxMarks {
+  const snoozed = new Map(marks.snoozed);
+  for (const key of typeof keys === "string" ? [keys] : keys) snoozed.set(key, until);
+  return { dismissed: marks.dismissed, snoozed };
+}
+
+/**
+ * Done: the entry leaves the Inbox for good (a snooze of it ends). `keys`: the entry's `markKeys` (a card, an update,
+ * or a subject at its newest event, which comes back with a newer event).
+ */
+export function dismissInboxEntry(personId: string, keys: string | readonly string[]): void {
+  const current = readInboxMarks(personId);
+  const next = marksAfterDismiss(current, keys);
+  writeText(`${NEEDS_YOU_DISMISSED_PREFIX}${personId}`, JSON.stringify([...next.dismissed]));
+  if (next.snoozed.size !== current.snoozed.size) writeText(`${NEEDS_YOU_SNOOZED_PREFIX}${personId}`, serializeSnoozedNeedsYou(next.snoozed, Date.now()));
   notify();
 }
 
 /** Snooze: the entry leaves the Inbox until `until` (ms), then comes back. */
-export function snoozeInboxEntry(personId: string, key: string, until: number): void {
-  const next = new Map(readInboxMarks(personId).snoozed);
-  next.set(key, until);
-  writeText(`${NEEDS_YOU_SNOOZED_PREFIX}${personId}`, serializeSnoozedNeedsYou(next, Date.now()));
+export function snoozeInboxEntry(personId: string, keys: string | readonly string[], until: number): void {
+  const next = marksAfterSnooze(readInboxMarks(personId), keys, until);
+  writeText(`${NEEDS_YOU_SNOOZED_PREFIX}${personId}`, serializeSnoozedNeedsYou(next.snoozed, Date.now()));
   notify();
 }
 

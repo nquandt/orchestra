@@ -1,5 +1,6 @@
-// The Inbox page (`#/inbox`): two panes, a list (Needs you, Updates, All) and a preview of the selected entry with its
-// context and its actions. Its own chunk (React.lazy).
+// The Inbox page (`#/inbox`): a tool page (docs/architecture.md, "Layout") of two full-height panes, a list (Needs you,
+// Updates, All; one entry per subject) and a preview of the selected entry with its context, history and actions. Its
+// own chunk (React.lazy).
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { NeedsYouCard, Project, WorkItem } from "@orchestra/orchestra-contract";
@@ -25,6 +26,7 @@ import {
   selectionAfterRemoval,
   snoozeChoices,
   type InboxEntry,
+  type InboxEvent,
   type InboxTab,
 } from "./inbox-model.ts";
 import { dismissInboxEntry, snoozeInboxEntry, useInboxMarks } from "./inbox-marks.ts";
@@ -46,8 +48,6 @@ import {
 } from "./queries.ts";
 import { shouldHandleShortcutInTarget } from "./shortcut-registry.ts";
 import { usePreferences } from "./use-preferences.ts";
-import { WIDTH_CLASS } from "./layout.tsx";
-import { pageWidth } from "./layout-model.ts";
 
 /** The colors of a kind mark, by tone (the shared tokens). */
 const MARK_TONE: Record<string, string> = {
@@ -112,8 +112,9 @@ export function InboxPage({ api, projects, projectsError, personId }: { api: Orc
     setSelected(next);
     if (next === null) setShowPreview(false);
   };
-  const markDone = (target: InboxEntry) => remove(target.key, () => dismissInboxEntry(personId, target.key));
-  const snooze = (target: InboxEntry, until: number) => remove(target.key, () => snoozeInboxEntry(personId, target.key, until));
+  // Done and Snooze write the entry's mark keys: a card, or a whole subject at its newest event.
+  const markDone = (target: InboxEntry) => remove(target.key, () => dismissInboxEntry(personId, target.markKeys));
+  const snooze = (target: InboxEntry, until: number) => remove(target.key, () => snoozeInboxEntry(personId, target.markKeys, until));
 
   // The keys of the page. A key that the app took (preventDefault) or a key in a text field is not the page's.
   useEffect(() => {
@@ -148,7 +149,8 @@ export function InboxPage({ api, projects, projectsError, personId }: { api: Orc
   }, [personId]);
 
   const list = (
-    <section aria-label="Inbox items" className={cn("flex min-h-0 w-full flex-col border-border md:w-[26rem] md:max-w-[45%] md:shrink-0 md:border-r", showPreview && "hidden md:flex")}>
+    // The list pane: TOOL_LIST_WIDTH (400 px) next to the sidebar, with its own scroll.
+    <section aria-label="Inbox items" className={cn("flex min-h-0 w-full flex-col border-border md:w-[25rem] md:max-w-[45%] md:shrink-0 md:border-r", showPreview && "hidden md:flex")}>
       <header className="flex h-12 shrink-0 items-center gap-2 border-b border-border px-4">
         <h1 className="type-page-title mr-2">Inbox</h1>
         <div role="tablist" aria-label="Inbox tabs" className="flex items-center gap-1">
@@ -179,8 +181,8 @@ export function InboxPage({ api, projects, projectsError, personId }: { api: Orc
   );
 
   return (
-    // The two panes sit in a centred container of the list width; on a wide screen hairlines frame it.
-    <div ref={root} className={cn("mx-auto flex h-full min-h-0 w-full overflow-hidden border-border panel:border-x", WIDTH_CLASS[pageWidth("inbox")])}>
+    // A tool page: the two panes fill the main area, at any screen width.
+    <div ref={root} className="flex h-full min-h-0 w-full overflow-hidden">
       {list}
       <section aria-label="Preview" className={cn("min-w-0 flex-1 flex-col", showPreview ? "flex" : "hidden md:flex")}>
         {entry
@@ -212,19 +214,28 @@ function InboxEmpty({ tab, updatesKnown, onShowNeeds }: { tab: InboxTab; updates
 
 function InboxRow({ entry, selected, where, onPick }: { entry: InboxEntry; selected: boolean; where: string; onPick: () => void }) {
   return (
+    // The selected row: a background and a 2 px accent on the left. Keyboard focus: the shared :focus-visible rule.
     <button type="button" data-inbox-row={entry.key} aria-current={selected ? "true" : undefined} onClick={onPick}
-      className={cn("flex w-full gap-2.5 rounded-lg p-2.5 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring", selected ? "bg-accent" : "hover:bg-accent/60")}>
+      className={cn("flex w-full gap-2.5 rounded-md p-2.5 text-left", selected ? "bg-accent shadow-[inset_2px_0_0_var(--color-primary)]" : "hover:bg-accent/60")}>
       <KindMark entry={entry} />
       <span className="flex min-w-0 flex-1 flex-col gap-px">
         <span className="flex min-w-0 gap-1.5 text-xs text-muted-foreground">
           <span className="shrink-0">{entry.kind}</span><span aria-hidden>·</span><span className="truncate">{where}</span>
-          <span className="flex-1" /><span className="shrink-0">{relTime(entry.at)}</span>
+          <span className="flex-1" />
+          {entry.earlier > 0 && <span className="shrink-0 rounded-full bg-muted px-1.5 text-[11px] leading-4 tabular-nums" title={earlierText(entry.earlier)}>
+            <span aria-hidden>+{entry.earlier}</span><span className="sr-only">{earlierText(entry.earlier)}</span>
+          </span>}
+          <span className="shrink-0">{relTime(entry.at)}</span>
         </span>
         <span className={cn("truncate text-sm", entry.group === "needs" ? "font-semibold" : "font-normal")}>{entry.title}</span>
         <span className="truncate text-[13px] text-muted-foreground">{entry.line}</span>
       </span>
     </button>
   );
+}
+
+function earlierText(count: number): string {
+  return count === 1 ? "1 earlier event" : `${count} earlier events`;
 }
 
 function KindMark({ entry }: { entry: InboxEntry }) {
@@ -255,7 +266,10 @@ function InboxPreview({ api, entry, where, threadTitle, onBack, onDone, onSnooze
     <>
       <header className="flex h-12 shrink-0 items-center gap-2 border-b border-border px-4 text-[13px]">
         <button type="button" className="-ml-2 flex size-8 items-center justify-center rounded-md hover:bg-accent md:hidden" aria-label="Back to the list" onClick={onBack}><ArrowLeft className="size-4" /></button>
-        <span className="min-w-0 truncate text-muted-foreground">{where}</span>
+        {/* The subject: its kind and title, the project (and thread) as meta. */}
+        <span className={cn("shrink-0 text-xs font-medium", KIND_TONE[entry.tone])}>{entry.kind}</span>
+        <h2 className="min-w-0 truncate text-sm font-semibold">{entry.title}</h2>
+        <span className="hidden min-w-0 shrink truncate text-muted-foreground sm:inline">· {where}</span>
         <span className="flex-1" />
         <Menu align="end" trigger={({ toggle, open: menuOpen }) => (
           <Button size="sm" variant="outline" aria-expanded={menuOpen} onClick={toggle}>Snooze <kbd className="ml-1.5 text-muted-foreground">H</kbd></Button>
@@ -267,9 +281,8 @@ function InboxPreview({ api, entry, where, threadTitle, onBack, onDone, onSnooze
         <Button size="sm" variant="outline" onClick={onDone}>Done <kbd className="ml-1.5 text-muted-foreground">E</kbd></Button>
       </header>
       <div className="scrollbar-thin min-h-0 flex-1 overflow-y-auto">
-        <div className="mx-auto flex max-w-reading flex-col gap-4 px-6 py-6">
-          <div className={cn("text-xs font-medium", KIND_TONE[entry.tone])}>{entry.kind}</div>
-          <h2 className="text-xl font-semibold">{entry.title}</h2>
+        {/* A left-aligned reading column. */}
+        <div className="flex max-w-reading flex-col gap-4 px-6 py-6">
           <p className="text-sm">{entry.line}</p>
           <div className="flex flex-col gap-1.5 rounded-lg border border-border bg-card px-3.5 py-3 text-[13px]">
             <div className="text-xs text-muted-foreground">Context</div>
@@ -278,9 +291,35 @@ function InboxPreview({ api, entry, where, threadTitle, onBack, onDone, onSnooze
             ))}
           </div>
           <EntryActions api={api} entry={entry} item={item} openHref={open} />
+          {entry.earlier > 0 && <EntryHistory entry={entry} />}
         </div>
       </div>
     </>
+  );
+}
+
+/** The history of the entry's subject, newest first: each event's kind and line (the pull requests are in the context). */
+function EntryHistory({ entry }: { entry: InboxEntry }) {
+  return (
+    <section aria-label="History" className="flex flex-col gap-1.5 text-[13px]">
+      <h3 className="text-xs text-muted-foreground">History</h3>
+      <ol className="flex flex-col">
+        {entry.history.map((event) => <HistoryRow key={event.key} event={event} title={event.title !== entry.title ? event.title : null} />)}
+      </ol>
+    </section>
+  );
+}
+
+function HistoryRow({ event, title }: { event: InboxEvent; title: string | null }) {
+  return (
+    <li className="flex gap-2 border-b border-border py-1.5 last:border-b-0">
+      <span className="min-w-0 flex-1">
+        <span className={cn("font-medium", KIND_TONE[event.tone])}>{event.kind}</span>
+        {title && <span> · {title}</span>}
+        {event.line && <span className="text-muted-foreground"> · {event.line}</span>}
+      </span>
+      <time className="shrink-0 text-xs text-muted-foreground" dateTime={new Date(event.at).toISOString()}>{relTime(event.at)}</time>
+    </li>
   );
 }
 

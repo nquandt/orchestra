@@ -15,8 +15,12 @@ import {
   snoozeChoices,
   updateEntry,
   updateEntryKey,
+  subjectMarkKey,
+  uniquePullRequests,
+  updateSubject,
 } from "../src/inbox-model.ts";
-import { needsYouCardKey, needsYouItemKey } from "../src/needs-you-model.ts";
+import { marksAfterDismiss, marksAfterSnooze } from "../src/inbox-marks.ts";
+import { hiddenNeedsYouKeys, needsYouCardKey, needsYouItemKey } from "../src/needs-you-model.ts";
 
 const question: NeedsYouCard = {
   kind: "lead_question", projectId: "p1", itemId: "i1", title: "Release", threadId: "t1", delegationId: null,
@@ -67,7 +71,9 @@ test("the Inbox shows open, not hidden entries, newest first, by tab", () => {
   const groups = inboxEntries({ cards: [review, question, approval, held], updates, itemStates: states, hidden: new Set([needsYouCardKey(approval), updateEntryKey({ id: "old" })]) });
   // The approval is hidden, the held card's item is done.
   expect(groups.needs.map((entry) => entry.title)).toEqual(["Release", "Review me"]);
-  expect(groups.updates.map((entry) => entry.key)).toEqual(["update:new"]);
+  // The updates are of one item: one entry, without the update that was hidden one by one (an older mark).
+  expect(groups.updates.map((entry) => entry.key)).toEqual([subjectMarkKey("item:p1:i9", "new")]);
+  expect(groups.updates[0]!.earlier).toBe(0);
   expect(entriesOfTab(groups, "needs")).toHaveLength(2);
   expect(entriesOfTab(groups, "updates")).toHaveLength(1);
   expect(entriesOfTab(groups, "all").map((entry) => entry.group)).toEqual(["needs", "needs", "update"]);
@@ -135,7 +141,81 @@ test("Needs you follows the notify kinds: failed runs join it with failed-runs, 
   expect(plain.needs.map((entry) => entry.key)).toEqual([needsYouCardKey(question), needsYouCardKey(held)]);
   const withFailed = inboxEntries({ cards: [question], updates, itemStates: states, hidden: new Set(), notify: ["questions", "failed-runs"] });
   expect(withFailed.needs.map((entry) => entry.key)).toEqual([updateEntryKey({ id: "f" }), needsYouCardKey(question)]);
-  const all = entriesOfTab(withFailed, "all").map((entry) => entry.key);
-  expect(all.filter((key) => key === updateEntryKey({ id: "f" }))).toHaveLength(1);
-  expect(entriesOfTab(withFailed, "updates")).toHaveLength(2);
+  // The two updates are of one item: Updates has one entry; All shows the failed run once, with its subject's history.
+  expect(entriesOfTab(withFailed, "updates")).toHaveLength(1);
+  const all = entriesOfTab(withFailed, "all");
+  expect(all.map((entry) => entry.key)).toEqual([updateEntryKey({ id: "f" }), needsYouCardKey(question)]);
+  expect(all[0]!.history.map((event) => event.key)).toEqual(["update:f", "update:d"]);
+  expect(all[0]!.earlier).toBe(1);
+  expect(all[0]!.markKeys).toEqual(["update:f", subjectMarkKey("item:p1:i9", "f")]);
+});
+
+const prA = { url: "https://github.com/acme/app/pull/7", repository: "acme/app", number: 7, head: null, base: null, draft: null };
+const prB = { url: "https://github.com/acme/app/pull/8", repository: "acme/app", number: 8, head: null, base: null, draft: null };
+
+test("Updates has one entry per subject: the newest event, a count of the earlier ones, the history and each pull request once", () => {
+  const updates = [
+    update("run1", "run_done", "2026-12-15T09:00:00.000Z", { itemId: "i1", title: "Release", pullRequests: [prA] }),
+    update("done1", "work_done", "2026-12-15T11:00:00.000Z", { itemId: "i1", title: "Release", pullRequests: [prA, prB] }),
+    update("fail1", "run_failed", "2026-12-15T08:00:00.000Z", { itemId: "i1", title: "Release", result: "deadline" }),
+    // Children of one lead thread: one subject, the thread.
+    update("c1", "child_done", "2026-12-15T10:00:00.000Z", { itemId: "i5", threadId: "t1", title: "Child A", summary: "Built it." }),
+    update("c2", "child_failed", "2026-12-15T10:30:00.000Z", { itemId: "i6", threadId: "t1", title: "Child B", result: "harness_error" }),
+    update("other", "work_done", "2026-12-15T07:00:00.000Z", { itemId: "i2", title: "Other" }),
+  ];
+  const groups = inboxEntries({ cards: [], updates, itemStates: new Map(), hidden: new Set() });
+  expect(groups.updates.map((entry) => entry.subject)).toEqual(["item:p1:i1", "thread:p1:t1", "item:p1:i2"]);
+  const [item, thread, other] = groups.updates;
+  expect(item).toMatchObject({ kind: "Work done", key: subjectMarkKey("item:p1:i1", "done1"), earlier: 2, markKeys: [subjectMarkKey("item:p1:i1", "done1")] });
+  expect(item!.history.map((event) => `${event.kind} · ${event.line}`)).toEqual([
+    "Work done · Moved to Done.", "Run done · Submitted for review.", "Run failed · The session reached its time limit.",
+  ]);
+  expect(item!.pullRequests.map((pr) => pr.number)).toEqual([7, 8]);
+  expect(thread).toMatchObject({ kind: "Child failed", title: "Child B", threadId: "t1", earlier: 1 });
+  expect(thread!.history.map((event) => event.title)).toEqual(["Child B", "Child A"]);
+  expect(other!.earlier).toBe(0);
+  expect(updateSubject({ projectId: "p", itemId: "i", threadId: null })).toBe("item:p:i");
+  expect(uniquePullRequests([[prA], [prA, prB], [prB]])).toEqual([prA, prB]);
+});
+
+test("Done and Snooze cover the whole subject; a newer event brings it back with its history", () => {
+  const first = [update("a", "run_done", "2026-12-15T09:00:00.000Z"), update("b", "work_done", "2026-12-15T10:00:00.000Z")];
+  const entry = inboxEntries({ cards: [], updates: first, itemStates: new Map(), hidden: new Set() }).updates[0]!;
+  const done = marksAfterDismiss({ dismissed: new Set(), snoozed: new Map() }, entry.markKeys);
+  const hidden = hiddenNeedsYouKeys(done.dismissed, done.snoozed, 0);
+  expect(inboxEntries({ cards: [], updates: first, itemStates: new Map(), hidden }).updates).toEqual([]);
+  const later = [update("c", "run_failed", "2026-12-15T12:00:00.000Z"), ...first];
+  const back = inboxEntries({ cards: [], updates: later, itemStates: new Map(), hidden }).updates;
+  expect(back.map((candidate) => candidate.kind)).toEqual(["Run failed"]);
+  expect(back[0]!.earlier).toBe(2);
+  // Snooze: hidden until its end; Done of the same key ends the snooze.
+  const snoozed = marksAfterSnooze({ dismissed: new Set(), snoozed: new Map() }, entry.markKeys, 5_000);
+  expect(inboxEntries({ cards: [], updates: first, itemStates: new Map(), hidden: hiddenNeedsYouKeys(snoozed.dismissed, snoozed.snoozed, 4_999) }).updates).toEqual([]);
+  expect(inboxEntries({ cards: [], updates: first, itemStates: new Map(), hidden: hiddenNeedsYouKeys(snoozed.dismissed, snoozed.snoozed, 5_000) }).updates).toHaveLength(1);
+  expect(marksAfterDismiss(snoozed, entry.markKeys).snoozed.size).toBe(0);
+  expect(marksAfterDismiss(snoozed, "x").dismissed).toEqual(new Set(["x"]));
+});
+
+test("All shows a Needs you card with the updates of its subject; Needs you cards stay one per card", () => {
+  const states = new Map([[needsYouItemKey(question), "in_work"], [needsYouItemKey(review), "in_review"]]);
+  const childQuestion: NeedsYouCard = { ...question, sessionId: "s3", delegationId: "d2", itemId: "i7", since: "2026-12-15T09:30:00.000Z" };
+  states.set(needsYouItemKey(childQuestion), "in_work");
+  const updates = [
+    update("c1", "child_done", "2026-12-15T10:30:00.000Z", { itemId: "i5", threadId: "t1", title: "Child A", pullRequests: [prA] }),
+    update("r1", "run_done", "2026-12-15T08:00:00.000Z", { itemId: "i2", title: "Review me", pullRequests: [{ ...prA, url: "https://github.com/acme/app/pull/4", number: 4 }] }),
+    update("x", "work_done", "2026-12-15T06:00:00.000Z", { itemId: "i8", title: "Elsewhere" }),
+  ];
+  const groups = inboxEntries({ cards: [question, childQuestion, review], updates, itemStates: states, hidden: new Set() });
+  expect(groups.needs).toHaveLength(3);
+  const all = entriesOfTab(groups, "all");
+  expect(all.map((entry) => entry.key)).toEqual([needsYouCardKey(question), needsYouCardKey(childQuestion), needsYouCardKey(review), subjectMarkKey("item:p1:i8", "x")]);
+  // The lead question takes the thread's updates (the first card of the subject); the review takes its item's.
+  expect(all[0]).toMatchObject({ earlier: 1, markKeys: [needsYouCardKey(question), subjectMarkKey("thread:p1:t1", "c1")] });
+  expect(all[0]!.pullRequests).toEqual([prA]);
+  expect(all[1]!.earlier).toBe(0);
+  expect(all[2]!.history.map((event) => event.key)).toEqual(["update:r1"]);
+  // The review's pull request and the run's are the same: once.
+  expect(all[2]!.pullRequests).toHaveLength(1);
+  // In Needs you alone the cards have no history.
+  expect(entriesOfTab(groups, "needs").every((entry) => entry.earlier === 0 && entry.markKeys.length === 1)).toBe(true);
 });

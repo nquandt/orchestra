@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import {
-  clampPaneWidth, LIST_MIN_WIDTH, PAGE_WIDTHS, PANE_DEFAULT_WIDTH, PANE_KEY_STEP, PANE_MIN_WIDTH, PANEL_COLUMN_MIN, pageWidth,
+  clampPaneWidth, LIST_MIN_WIDTH, PAGE_WIDTHS, PANE_DEFAULT_WIDTH, PANE_KEY_STEP, PANE_MIN_WIDTH, PANEL_COLUMN_MIN, pageLayout, pageWidth,
   paneWidthAfterDrag, paneWidthAfterKey, projectTabWidth, readPaneWidth, sidePanelMode, SPLIT_PANE_MIN, writePaneWidth,
 } from "../src/layout-model.ts";
 
@@ -23,7 +23,10 @@ test("the CSS tokens and the layout model give the same widths and breakpoints",
 
 test("each page has its width", () => {
   for (const page of ["home", "new-thread", "thread", "item", "session", "settings"] as const) expect(pageWidth(page)).toBe("reading");
-  for (const page of ["inbox", "threads", "projects"] as const) expect(pageWidth(page)).toBe("list");
+  for (const page of ["threads", "projects"] as const) expect(pageWidth(page)).toBe("list");
+  expect(pageLayout("inbox")).toBe("tool");
+  expect(pageLayout("threads")).toBe("list");
+  expect(pageLayout("thread")).toBe("reading");
   expect(projectTabWidth("overview", "board")).toBe("wide");
   expect(projectTabWidth("work", "board")).toBe("wide");
   expect(projectTabWidth("work", "list")).toBe("list");

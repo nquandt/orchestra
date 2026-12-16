@@ -8,10 +8,21 @@ export type PageWidth = keyof typeof PAGE_WIDTHS;
 
 /** The width of each page (a route's `page`, and for a project its tab and work layout). */
 export type LayoutPage = "home" | "new-thread" | "inbox" | "threads" | "thread" | "item" | "session" | "settings" | "projects";
+/** A tool page has no page column: its panes fill the main area (the Inbox). */
+export type ToolPage = "inbox";
+export type PageLayout = PageWidth | "tool";
 
-export function pageWidth(page: LayoutPage): PageWidth {
-  return page === "inbox" || page === "threads" || page === "projects" ? "list" : "reading";
+export function pageWidth(page: Exclude<LayoutPage, ToolPage>): PageWidth {
+  return page === "threads" || page === "projects" ? "list" : "reading";
 }
+
+/** The layout of a page: one of the three widths, or "tool" (full-bleed panes). */
+export function pageLayout(page: LayoutPage): PageLayout {
+  return page === "inbox" ? "tool" : pageWidth(page);
+}
+
+/** The list pane of a tool page, in px, next to the sidebar; the preview pane takes the rest. */
+export const TOOL_LIST_WIDTH = 400;
 
 /** Overview and the Work board are wide; Threads and the Work list (or simple issues) are lists; Settings is reading. */
 export function projectTabWidth(tab: "overview" | "threads" | "work" | "settings", work: "threads" | "simple" | "list" | "board"): PageWidth {
