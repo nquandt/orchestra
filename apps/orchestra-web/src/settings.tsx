@@ -14,7 +14,7 @@ import { describe, type OrchestraApi } from "./api.ts";
 import { DelayedPending } from "./pending.tsx";
 
 import { projectsQuery, sandSettingsStatusQuery } from "./queries.ts";
-import { PreferencesTable } from "./settings-layers.tsx";
+import { AccessibilityPreferences, PreferencesTable } from "./settings-layers.tsx";
 
 export function SettingsPage({ api, me, onSignOut }: { api: OrchestraApi; me: Me; onSignOut: () => void }) {
   const status = useQuery(sandSettingsStatusQuery(api));
@@ -35,6 +35,7 @@ export function SettingsPage({ api, me, onSignOut }: { api: OrchestraApi; me: Me
       </SettingsSection>
       <SettingsSection title="My preferences">
         <PreferencesTable api={api} project={preferenceProject} projects={projects.data ?? []} onProjectChange={setPreferenceProjectId} />
+        <AccessibilityPreferences api={api} />
       </SettingsSection>
     </SettingsPageFrame>
   );

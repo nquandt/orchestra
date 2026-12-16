@@ -74,7 +74,7 @@ export function RepositoryPicker({
               <span className="max-w-[min(70vw,24rem)] truncate">{key}</span>
               <button
                 aria-label={`Remove ${key}`}
-                className="inline-flex size-10 shrink-0 items-center justify-center rounded-md hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring"
+                className="inline-flex size-10 shrink-0 items-center justify-center rounded-md hover:bg-accent"
                 onClick={() => onChange(selected.filter((value) => value !== key))}
                 type="button"
               >

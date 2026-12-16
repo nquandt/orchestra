@@ -29,6 +29,14 @@ export type StartPage = z.infer<typeof StartPage>;
 export const InboxNotifyKind = z.enum(["questions", "approvals", "reviews", "failed-runs"]);
 export type InboxNotifyKind = z.infer<typeof InboxNotifyKind>;
 
+/**
+ * How focused controls show (an accessibility setting). "subtle": a text field's box brightens its border and a button,
+ * link or row shows a ring on keyboard focus only. "strong": every focused control, text fields included, shows a clear
+ * 2 px ring with an offset. The web app applies the person's default, not a project value.
+ */
+export const FocusRings = z.enum(["subtle", "strong"]);
+export type FocusRings = z.infer<typeof FocusRings>;
+
 /** Each preference and its values. */
 export const PREFERENCE_SCHEMAS = {
   workView: WorkView,
@@ -41,6 +49,7 @@ export const PREFERENCE_SCHEMAS = {
   showCancelled: z.boolean(),
   /** The Work board: show done items older than seven days. */
   showOlderDone: z.boolean(),
+  focusRings: FocusRings,
 } as const;
 
 export type PreferenceKey = keyof typeof PREFERENCE_SCHEMAS;
@@ -63,6 +72,7 @@ export const PREFERENCE_DEFAULTS: Preferences = {
   inboxNotify: ["questions", "approvals", "reviews"],
   showCancelled: false,
   showOlderDone: false,
+  focusRings: "subtle",
 };
 
 /** `GET /v1/me/preferences`: the defaults of the caller and the values per project (only projects the caller still sees). */

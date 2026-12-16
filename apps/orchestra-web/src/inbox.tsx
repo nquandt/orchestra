@@ -434,7 +434,7 @@ function QuestionAnswer({ api, card }: { api: OrchestraApi; card: Extract<NeedsY
         <textarea id="inbox-own-words" rows={2} value={words} onChange={(event) => setWords(event.target.value)}
           placeholder={card.kind === "lead_question" && !card.delegationId ? "The lead gets this as your answer" : "The agent gets this as your answer"}
           onKeyDown={(event) => { if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) event.currentTarget.form?.requestSubmit(); }}
-          className="resize-none rounded-lg border border-input bg-card px-3 py-2 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" />
+          className="field-focus resize-none rounded-lg border border-input bg-card px-3 py-2 text-sm" />
         <Button type="submit" size="sm" className="w-fit" disabled={sending || !words.trim()}>Send the answer</Button>
       </form>}
       <Problem message={error} />

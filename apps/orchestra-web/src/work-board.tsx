@@ -277,14 +277,14 @@ export function WorkBoard({ api, project, personId, flyoutItemId = null, onNewWo
       setFlyout(item.id, Boolean(flyoutItemId));
     }} aria-label={`${item.title}, ${layout === "simple" ? (isClosed(item.state) ? "Closed" : "Open") : WORK_STATE_LABELS[item.state]}`} aria-current={flyoutItemId === item.id ? "true" : undefined}
       className={row
-        ? `group relative flex min-w-0 items-center gap-3 px-3 ${compact ? "min-h-8 py-1" : "min-h-10 py-2"} focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring ${selected ? "bg-accent" : "hover:bg-accent/60"}`
-        : `group relative flex flex-col rounded-md border bg-background shadow-sm ${compact ? "gap-1 px-2 py-1" : "gap-1.5 px-2.5 py-2"} focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${selected ? "border-foreground/50" : "border-border"}`}>
+        ? `group relative flex min-w-0 items-center gap-3 px-3 ${compact ? "min-h-8 py-1" : "min-h-10 py-2"} focus-inset ${selected ? "bg-accent" : "hover:bg-accent/60"}`
+        : `group relative flex flex-col rounded-md border bg-background shadow-sm ${compact ? "gap-1 px-2 py-1" : "gap-1.5 px-2.5 py-2"} ${selected ? "border-foreground/50" : "border-border"}`}>
       <h4 className={row ? "min-w-0 flex-1 truncate text-sm font-medium" : `break-words text-sm leading-snug font-medium ${compact ? "line-clamp-1" : "line-clamp-3"}`}>{item.title}</h4>
       {chips}
       {(nextAction || moreActions.length > 0) && <div className={`absolute ${row ? "top-1/2 right-2 -translate-y-1/2" : "right-1.5 bottom-1.5"} hidden items-center gap-1 rounded-md border border-border bg-background p-0.5 shadow-sm group-hover:flex group-focus-within:flex`}>
         {nextAction && <Button size="sm" variant="ghost" className="h-7 px-2 text-xs" disabled={busy} onClick={() => runShortcut(nextAction.action, item.id)}>{nextAction.label}</Button>}
         {moreActions.length > 0 && <details className="relative">
-          <summary aria-label={`More actions for ${item.title}`} title="More actions" className="flex size-7 cursor-pointer list-none items-center justify-center rounded hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">...</summary>
+          <summary aria-label={`More actions for ${item.title}`} title="More actions" className="flex size-7 cursor-pointer list-none items-center justify-center rounded hover:bg-accent">...</summary>
           <div className="absolute right-0 z-10 mt-1 flex min-w-36 flex-col rounded-md border border-border bg-background p-1 shadow-lg">
             {moreActions.map(({ label, action }) => <button key={action} type="button" disabled={busy} onClick={() => runShortcut(action, item.id)} className="rounded px-2 py-1.5 text-left text-xs hover:bg-accent disabled:opacity-50">{label}</button>)}
           </div>
@@ -292,7 +292,7 @@ export function WorkBoard({ api, project, personId, flyoutItemId = null, onNewWo
       </div>}
     </article>;
   };
-  const addButton = (state: "proposed" | "ready", label: string) => writable && onNewWorkItem && <button type="button" aria-label={`Add item to ${label}`} title={`Add item to ${label}`} onClick={() => onNewWorkItem(state)} className="flex size-6 items-center justify-center rounded hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">+</button>;
+  const addButton = (state: "proposed" | "ready", label: string) => writable && onNewWorkItem && <button type="button" aria-label={`Add item to ${label}`} title={`Add item to ${label}`} onClick={() => onNewWorkItem(state)} className="flex size-6 items-center justify-center rounded hover:bg-accent">+</button>;
 
   if (layout === "threads") {
     return <section className="flex min-w-0 flex-col gap-3">

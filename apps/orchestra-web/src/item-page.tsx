@@ -136,7 +136,7 @@ export function ItemPage({ api, projectId, itemId, mode = "page", editRequest = 
 
   const boardHref = `#/projects/${encodeURIComponent(projectId)}/work`;
   const backToBoard = <a href={boardHref} aria-label="Back to work board" className="flex size-10 items-center justify-center rounded-md hover:bg-accent"><ArrowLeft className="size-5" /></a>;
-  const closePeek = <button type="button" aria-label="Close" title="Close (Esc)" onClick={onClosePeek} className="flex size-8 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"><X className="size-4" /></button>;
+  const closePeek = <button type="button" aria-label="Close" title="Close (Esc)" onClick={onClosePeek} className="flex size-8 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground"><X className="size-4" /></button>;
   if (item.error || project.error) {
     const message = item.error ?? project.error;
     if (mode === "peek") return <div className="flex flex-col">
@@ -194,7 +194,7 @@ export function ItemPage({ api, projectId, itemId, mode = "page", editRequest = 
       <header className="sticky top-0 z-10 flex items-center gap-2 border-b border-border bg-background px-3.5 py-2 text-[13px] text-muted-foreground">
         <span className="font-mono" title={work.id}>{workItemKey(work.id)}</span>
         <span className="flex-1" />
-        <a href={routeHash({ page: "item", projectId, itemId })} title="Open full page (Enter)" className="rounded px-1 text-info hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">Open full page</a>
+        <a href={routeHash({ page: "item", projectId, itemId })} title="Open full page (Enter)" className="rounded px-1 text-info hover:underline">Open full page</a>
         {closePeek}
       </header>
       <div className="flex flex-col gap-3.5 p-4">
@@ -211,7 +211,7 @@ export function ItemPage({ api, projectId, itemId, mode = "page", editRequest = 
           <dt className="text-muted-foreground">Status</dt>
           <dd>{moves.length > 0
             ? <select aria-label="Status" value="" disabled={busy} onChange={(event) => { if (event.target.value) moveStatus(event.target.value as StatusAction); }}
-              className={`${PROPERTY} -ml-0.5 w-full max-w-60 bg-transparent hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring`}>
+              className={`${PROPERTY} -ml-0.5 w-full max-w-60 bg-transparent hover:bg-accent`}>
               <option value="">{label(work.state)}</option>
               {moves.map((move) => <option key={move.action} value={move.action}>Change to {move.label}</option>)}
             </select>

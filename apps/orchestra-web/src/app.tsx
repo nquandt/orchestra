@@ -26,6 +26,7 @@ import { defaultCreateProjectId, defaultGoToProjectId, projectIdForRoute } from 
 import type { ThreadListContext } from "./thread-list.tsx";
 import { lastUsedProjectId, overviewStartProjectId, writableProjects } from "./start-page-model.ts";
 import { usePreferences } from "./use-preferences.ts";
+import { focusRingsOf } from "./preferences-model.ts";
 import { OrchestraMark } from "@orchestra/ui-session/components/brand.tsx";
 import { Sidebar, useNeedsYouCount } from "./sidebar.tsx";
 import { CommandMenu, ShortcutSheet } from "./command-menu.tsx";
@@ -541,7 +542,13 @@ function Shell({ api, me, onSignOut }: { api: OrchestraApi; me: Me; onSignOut: (
     : route.page === "project" && route.tab === "threads" && composerFocus?.projectId === route.id ? composerFocus.request : null;
   const projectNames = useMemo(() => new Map((projects ?? []).map((project) => [project.id, project.kind === "workspace" ? "Workspace" : project.name] as const)), [projects]);
   // The row density of the thread lists: the person's default (a project's Threads page uses the project's value).
-  const density = usePreferences(api).preferences.density;
+  const personalPreferences = usePreferences(api);
+  const density = personalPreferences.preferences.density;
+  // Focus rings: the person's default (not a project value) on the document root; tokens.css reads the attribute.
+  const focusRings = focusRingsOf(personalPreferences.document);
+  useEffect(() => {
+    document.documentElement.dataset.focusRings = focusRings;
+  }, [focusRings]);
   const threads = useMemo<ThreadListContext>(() => ({
     data: sidebarData, projectNames, hiddenKeys: hiddenChatKeys, preview: chatPreview,
     onRowFocus: onChatRowFocus, onRowBlur: onChatRowBlur, onPrefetch: prefetchChatRow, density,
@@ -577,9 +584,9 @@ function Shell({ api, me, onSignOut }: { api: OrchestraApi; me: Me; onSignOut: (
           </div>}
           <div className="flex min-h-0 min-w-0 flex-1 flex-col">
             <header className="flex h-12 shrink-0 items-center gap-2 border-b border-border px-3 md:hidden">
-              <button type="button" aria-label="Open sidebar" onClick={() => setDrawerOpen(true)} className="rounded-md p-2 hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"><MenuIcon className="size-5" /></button>
-              <a href="#/" aria-label="Orchestra start page" className="flex min-w-0 items-center gap-2 rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"><Mark className="size-6" /><span className="text-sm font-semibold">Orchestra</span></a>
-              <button type="button" onClick={openCommandMenu} aria-label="Open command menu" className="ml-auto rounded-md border border-border px-2 py-1 text-xs text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">⌘/Ctrl+K</button>
+              <button type="button" aria-label="Open sidebar" onClick={() => setDrawerOpen(true)} className="rounded-md p-2 hover:bg-accent"><MenuIcon className="size-5" /></button>
+              <a href="#/" aria-label="Orchestra start page" className="flex min-w-0 items-center gap-2 rounded-md"><Mark className="size-6" /><span className="text-sm font-semibold">Orchestra</span></a>
+              <button type="button" onClick={openCommandMenu} aria-label="Open command menu" className="ml-auto rounded-md border border-border px-2 py-1 text-xs text-muted-foreground">⌘/Ctrl+K</button>
             </header>
             {/* The main area is a row: the page, then the side panel slot (the work item flyout). relative: below
                 the panel breakpoint the panel covers the right side of the page. The page boxes have no top padding,

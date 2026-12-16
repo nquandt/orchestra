@@ -147,14 +147,21 @@ each mode.
 My preferences apply to one person (table `person_preferences`, one row per person, project and key; project `''` holds
 the defaults). The keys and their built-in values are in `@orchestra/orchestra-contract` (`preferences.ts`): `workView`
 (list), `groupBy` (status), `density` (comfortable), `threadDetail` (detailed), `startPage` (new-thread), `inboxNotify`
-(questions, approvals, reviews; optional failed-runs), `showCancelled` and `showOlderDone` (off). A value applies in this
+(questions, approvals, reviews; optional failed-runs), `showCancelled` and `showOlderDone` (off), and `focusRings`
+(subtle; strong is the accessibility choice). A value applies in this
 order: the project value, the person's default, the built-in value (`resolvePreferences`). The web app reads them with
 `usePreferences(api, projectId)` (`apps/orchestra-web/src/use-preferences.ts`) and keeps a copy in its persisted cache.
 The Work page follows the mode and `workView`, `groupBy`, `density`, `showCancelled` and `showOlderDone`; the board
 options that earlier versions kept in the browser move to the person's defaults once. The thread page follows the project's
 `threadDetail` (its header switch saves the project value; the transcript rows come from `transcriptRows` in
 `@orchestra/ui-session`, `src/lib/detail.ts`), the thread lists follow `density`, `#/` follows `startPage` (Overview:
-the Overview of the last used project), and the Inbox badge and Needs you follow `inboxNotify`.
+the Overview of the last used project), and the Inbox badge and Needs you follow `inboxNotify`. `focusRings` is read
+from the person's default only (never a project value) and set as `data-focus-rings` on the document root.
+
+Focus marks (`packages/ui-session/src/tokens.css`): one mark per control, never two. A text field or composer has no
+outline of its own; its box (`field-focus`) brightens its border on `:focus-within`. Buttons, links, tabs, rows and chips
+show a ring only on `:focus-visible` (keyboard), from one shared rule; a row in a clipped list adds `focus-inset`. With
+`focusRings` strong, every focused control shows a 2 px ring with an offset, text field boxes included.
 
 Upgrade note: startup adds `projects.tracking_mode` with the default `workflow`, so existing projects keep their states
 and board, and creates `person_preferences`. No manual data migration is needed. The same migration runs on the file
