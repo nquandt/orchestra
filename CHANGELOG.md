@@ -3,6 +3,11 @@
 Orchestra releases on a tag `v<version>`, the version in the root `package.json` (platform ADR 0008).
 
 ## Unreleased
+
+## 5.18.0
+
+The v4.4 gaps: labels and assignees, person comments, thread kinds and thinking, project lead defaults, and the inset shell. All API changes are additive.
+
 - API (additive): `LeadThreadCreateBody.kind` and `thinking`; `LeadSettingsBody.defaultKind`, `defaultThinking`, `instructions` and `expectedLeadVersion`; project defaults use optimistic `expectedVersion`. Work threads without `workItemId` create an item from the prompt's first line. Sand thinking is configured only when `config.thinking` is reported. Web: Start exposes Quick/Work and reported thinking levels; project lead settings save from a draft with Discard and an in-app leave dialog.
 
 - Web: the v4.4 inset panel, Start greeting and status lists, and quiet Overview/Work loading skeletons match the locked shell; dependency counts use singular grammar for one.
