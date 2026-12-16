@@ -1,4 +1,5 @@
 // The New work item dialog (C, and Ctrl+K "New work item"): the v4.4 project crumb, brief and borderless properties.
+import { useQuery } from "@tanstack/react-query";
 import { ChevronDown, Flag, Maximize2, Minimize2, X } from "lucide-react";
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { KeyCap, Status } from "@orchestra/ui-session";
@@ -7,6 +8,8 @@ import { Button } from "@orchestra/ui-session/components/ui/button.tsx";
 import { describe, type OrchestraApi } from "./api.ts";
 import { Problem } from "./pending.tsx";
 import { WORK_STATE_LABELS } from "./project-tabs.tsx";
+import { membersQuery, workLabelsQuery } from "./queries.ts";
+import { AgentAssigneeField, SponsorPicker, WorkLabelPicker } from "./work-metadata.tsx";
 import { useNewWorkItem } from "./queries.ts";
 import { trackingModeOf } from "./work-view-model.ts";
 import { newItemRequest, newItemStatusOptions, PRIORITY_CHOICES } from "./work-item-model.ts";
@@ -41,7 +44,21 @@ export function NewWorkItemDialog({ api, projects, projectId, status, onClose }:
   const [created, setCreated] = useState<string | null>(null);
   const titleRef = useRef<HTMLInputElement>(null);
   const create = useNewWorkItem(api);
+  const labelResult = useQuery({ ...workLabelsQuery(api, chosenProjectId), enabled: Boolean(chosenProjectId) });
+  const membersResult = useQuery({ ...membersQuery(api, chosenProjectId), enabled: Boolean(chosenProjectId) });
+  const metadataAvailable = labelResult.data !== null && labelResult.data !== undefined;
+  const labels = labelResult.data ?? [];
+  const members = membersResult.data ?? [];
+  const [selectedLabelIds, setSelectedLabelIds] = useState<string[]>([]);
+  const [sponsorUserId, setSponsorUserId] = useState<string | null>(null);
+  const [agentAssignee, setAgentAssignee] = useState("");
   const busy = create.isPending;
+
+  useEffect(() => {
+    setSelectedLabelIds([]);
+    setSponsorUserId(null);
+    setAgentAssignee("");
+  }, [chosenProjectId]);
 
   useEffect(() => {
     const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null;
@@ -54,15 +71,25 @@ export function NewWorkItemDialog({ api, projects, projectId, status, onClose }:
     const input = newItemRequest({ title, brief, status: itemStatus, priority }, mode, false);
     if (!input) return;
     try {
-      const item = await create.mutateAsync({ projectId: project.id, input, startRun: false });
+      const item = await create.mutateAsync({ projectId: project.id, input: {
+        ...input,
+        ...(metadataAvailable ? {
+          labelIds: selectedLabelIds,
+          sponsorUserId,
+          agentAssignee: agentAssignee.trim() || null,
+        } : {}),
+      }, startRun: false });
       setProblem(null);
       if (!createMore) {
         onClose();
         return;
       }
+      setCreated(item.title);
       setTitle("");
       setBrief("");
-      setCreated(item.title);
+      setSelectedLabelIds([]);
+      setSponsorUserId(null);
+      setAgentAssignee("");
       titleRef.current?.focus();
     } catch (error) {
       setProblem(describe(error));
@@ -128,6 +155,11 @@ export function NewWorkItemDialog({ api, projects, projectId, status, onClose }:
                 </select>
                 <ChevronDown aria-hidden="true" className="size-3 text-faint" />
               </label>
+              {metadataAvailable && <>
+                <SponsorPicker members={members} selectedUserId={sponsorUserId} onChange={setSponsorUserId} />
+                <AgentAssigneeField value={agentAssignee} onChange={setAgentAssignee} compact />
+                <WorkLabelPicker labels={labels} selectedIds={selectedLabelIds} onChange={setSelectedLabelIds} />
+              </>}
             </div>
             <Problem message={problem} />
             {created && !problem && <p role="status" className="px-5 pb-2 text-xs text-muted-foreground">Created “{created}”.</p>}

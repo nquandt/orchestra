@@ -32,6 +32,10 @@ import {
   type NeedsYouCard,
   type InboxUpdate,
   type WorkItem,
+  type WorkLabel,
+  type CreateWorkLabelBody,
+  type UpdateWorkLabelBody,
+  type UpdateWorkItemBody,
   type WorkItemDetail,
   type WorkState,
   type AvailableProjectRepoList,
@@ -328,6 +332,21 @@ export class OrchestraApi {
     const query = state ? `?state=${encodeURIComponent(state)}` : "";
     return this.call<{ items: WorkItem[] }>("GET", `/v1/projects/${encodeURIComponent(projectId)}/work${query}`).then((r) => r.items);
   };
+  /** null means the server predates the additive label routes. */
+  workLabels = async (projectId: string): Promise<WorkLabel[] | null> => {
+    try {
+      return (await this.call<{ items: WorkLabel[] }>("GET", `/v1/projects/${encodeURIComponent(projectId)}/labels`)).items;
+    } catch (error) {
+      if (isMissingRoute(error)) return null;
+      throw error;
+    }
+  };
+  createWorkLabel = (projectId: string, input: CreateWorkLabelBody) =>
+    this.call<WorkLabel>("POST", `/v1/projects/${encodeURIComponent(projectId)}/labels`, input);
+  updateWorkLabel = (projectId: string, labelId: string, input: UpdateWorkLabelBody) =>
+    this.call<WorkLabel>("PATCH", `/v1/projects/${encodeURIComponent(projectId)}/labels/${encodeURIComponent(labelId)}`, input);
+  deleteWorkLabel = (projectId: string, labelId: string) =>
+    this.call<void>("DELETE", `/v1/projects/${encodeURIComponent(projectId)}/labels/${encodeURIComponent(labelId)}`);
   lead = (projectId: string) => this.call<Lead>("GET", `/v1/projects/${encodeURIComponent(projectId)}/lead`);
   leadThreads = (projectId: string, owner: LeadThreadListQuery["owner"] = "all") =>
     this.call<{ items: LeadThread[] }>("GET", `/v1/projects/${encodeURIComponent(projectId)}/lead/threads?owner=${owner}`).then((r) => r.items);
@@ -364,12 +383,14 @@ export class OrchestraApi {
       throw error;
     }
   };
-  updateWorkItem = (projectId: string, itemId: string, input: { expectedVersion: number; title: string; description: string; priority: number }) =>
+  updateWorkItem = (projectId: string, itemId: string, input: UpdateWorkItemBody) =>
     this.call<WorkItem>("PATCH", `/v1/projects/${encodeURIComponent(projectId)}/work/${encodeURIComponent(itemId)}`, input);
-  createWorkItem = (projectId: string, title: string, state: "proposed" | "ready" = "proposed", description = "", priority = 0) =>
+  createWorkItem = (projectId: string, title: string, state: "proposed" | "ready" = "proposed", description = "", priority = 0, metadata: {
+    labelIds?: string[]; sponsorUserId?: string | null; agentAssignee?: string | null;
+  } = {}) =>
     this.call<WorkItem>("POST", `/v1/projects/${encodeURIComponent(projectId)}/work`, {
       title, description, priority, clientItemId: crypto.randomUUID(), dependencies: [],
-      ...(state === "ready" ? { state } : {}),
+      ...(state === "ready" ? { state } : {}), ...metadata,
     });
   promoteWorkItem = (projectId: string, itemId: string, expectedVersion: number) =>
     this.call<WorkItem>("POST", `/v1/projects/${encodeURIComponent(projectId)}/work/${encodeURIComponent(itemId)}/promote`, { expectedVersion });

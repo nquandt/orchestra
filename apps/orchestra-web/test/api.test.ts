@@ -254,6 +254,26 @@ test("Sand auth uses the secondary token only when silent acquisition returns nu
   expect(calls).toEqual(["silent:api://sand/sand.use", "fallback"]);
 });
 
+test("the labels capability is unavailable on an older service", async () => {
+  const originalFetch = globalThis.fetch;
+  let path = "";
+  const auth: Auth = {
+    mode: "dev", signedIn: true, sandApiUrl: null, sandWebUrl: null, sandSessionConfigured: false,
+    token: async () => "dev:test", silentSandToken: async () => null, sandToken: async () => null,
+    connectSand: async () => {}, start: async () => {}, signOut: () => {},
+  };
+  globalThis.fetch = async (input) => {
+    path = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+    return Response.json({ error: { code: "not_found", message: "no such route" } }, { status: 404 });
+  };
+  try {
+    expect(await new OrchestraApi(auth, () => {}).workLabels("project")).toBeNull();
+    expect(new URL(path, "http://localhost").pathname).toBe("/v1/projects/project/labels");
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
 test("a work item edit sends PATCH with the version, title, description and priority", async () => {
   const originalFetch = globalThis.fetch;
   const requests: { url: string; method: string; body: string | undefined }[] = [];

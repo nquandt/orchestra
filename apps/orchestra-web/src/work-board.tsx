@@ -22,6 +22,8 @@ import { workItemKey } from "./work-item-model.ts";
 import { Problem } from "./pending.tsx";
 import { settleWork } from "./queries.ts";
 import { needsYouQuery, prefetchWorkItem, submissionsQuery, useCreateThread, useDispatchAction, useWorkAction, workBoardQuery, workItemQuery } from "./queries.ts";
+import { membersQuery, workLabelsQuery } from "./queries.ts";
+import { memberDisplayName, PersonAvatar, WorkLabelTag } from "./work-metadata.tsx";
 import { copyWorkItemLink, ItemPage, type CurrentWorkItemChange } from "./item-page.tsx";
 import { canStartWorkThread, workThreadInput } from "./thread-kind.ts";
 import { QuietProjectSkeleton, SidePanel, useSidePanelMode } from "./layout.tsx";
@@ -46,6 +48,8 @@ const WORK_STATUS: Record<WorkItem["state"], StatusState> = {
 };
 
 const SESSION_STATUS: Record<WorkCardSessionTone, StatusState> = { info: "running", warn: "needsYou", danger: "failed" };
+type WorkAssigneeFilter = { kind: "mine" } | { kind: "person"; userId: string } | { kind: "agent"; name: string } | { kind: "agent-run" } | { kind: "unassigned" };
+
 
 
 export function WorkBoard({ api, project, personId, flyoutItemId = null, onNewWorkItem, onFocusedWorkItemChange }: {
@@ -62,11 +66,17 @@ export function WorkBoard({ api, project, personId, flyoutItemId = null, onNewWo
   // The board, its sessions and Needs you: the cache shows them at once on a second visit and reads them again in
   // the background (every 30 seconds, on focus, and after each change).
   const itemsResult = useQuery(workBoardQuery(api, project.id));
+  const labelsResult = useQuery(workLabelsQuery(api, project.id));
+  const membersResult = useQuery(membersQuery(api, project.id));
   const dispatchesResult = useQuery(submissionsQuery(api, project.id));
   const needsYouResult = useQuery(needsYouQuery(api));
   const items = itemsResult.data;
   const dispatches = dispatchesResult.data;
   const needsYou = needsYouResult.data;
+  const labels = labelsResult.data ?? [];
+  const members = membersResult.data ?? [];
+  const labelsAvailable = labelsResult.data !== null && labelsResult.data !== undefined;
+  const hasAgentAssignees = (items ?? []).some((item) => Boolean(item.agentAssignee));
   const itemsError = itemsResult.error && !items ? describe(itemsResult.error) : null;
   const dispatchesError = dispatchesResult.error && !dispatches ? describe(dispatchesResult.error) : null;
   const needsYouError = needsYouResult.error && !needsYou ? describe(needsYouResult.error) : null;
@@ -96,8 +106,10 @@ export function WorkBoard({ api, project, personId, flyoutItemId = null, onNewWo
   const preferences = personal.preferences;
   const layout = workLayout(trackingModeOf(project), preferences);
   const [stateFilter, setStateFilter] = useState<WorkItem["state"] | null>(null);
-  const [assigneeFilter, setAssigneeFilter] = useState<"agent" | "unassigned" | null>(null);
   const [repoFilter, setRepoFilter] = useState<string | null>(null);
+  const [assigneeFilter, setAssigneeFilter] = useState<WorkAssigneeFilter | null>(null);
+  const [labelFilter, setLabelFilter] = useState<string | null>(null);
+  const [assigneeKind, setAssigneeKind] = useState<"everyone" | "people" | "agents">("everyone");
   const compact = preferences.density === "compact";
   const cardRefs = useRef(new Map<string, HTMLElement>());
   const writable = project.state === "active" && allows(project.role, "write");
@@ -115,13 +127,20 @@ export function WorkBoard({ api, project, personId, flyoutItemId = null, onNewWo
     items: group.items.filter((item) => {
       if (stateFilter && item.state !== stateFilter) return false;
       if (repoFilter && workCardRepository(item) !== repoFilter) return false;
+      if (labelFilter && !item.labels?.some((label) => label.id === labelFilter)) return false;
       const dispatch = latestDispatchForItem(dispatches, item.id);
-      const hasAgentAssignee = item.claimHolder !== null || Boolean(dispatch && dispatch.state !== "settled");
-      if (assigneeFilter === "agent" && !hasAgentAssignee) return false;
-      if (assigneeFilter === "unassigned" && hasAgentAssignee) return false;
+      const activeAgentRun = item.claimHolder !== null || Boolean(dispatch && dispatch.state !== "settled");
+      if (assigneeKind === "people" && !item.sponsorUserId) return false;
+      if (assigneeKind === "agents" && !item.agentAssignee && !activeAgentRun) return false;
+      if (assigneeFilter?.kind === "mine" && item.sponsorUserId !== personId) return false;
+      if (assigneeFilter?.kind === "person" && item.sponsorUserId !== assigneeFilter.userId) return false;
+      if (assigneeFilter?.kind === "agent" && item.agentAssignee !== assigneeFilter.name) return false;
+      if (assigneeFilter?.kind === "agent-run" && !activeAgentRun) return false;
+      if (assigneeFilter?.kind === "unassigned" && (item.sponsorUserId || item.agentAssignee || activeAgentRun)) return false;
       return true;
     }),
-  })), [groups, stateFilter, repoFilter, assigneeFilter, dispatches]);
+  })).filter((group) => layout !== "board" || !hasAgentAssignees || group.items.length > 0),
+  [groups, stateFilter, repoFilter, assigneeFilter, assigneeKind, labelFilter, dispatches, personId, layout, hasAgentAssignees]);
   const visibleItems = useMemo(() => filteredGroups.flatMap(({ items: groupItems }) => groupItems), [filteredGroups]);
   // A new item: Proposed or Ready in a workflow project; in simple issues an open item is Ready.
   const createStateOf = (group: WorkGroup<WorkItem>): "proposed" | "ready" | null =>
@@ -271,7 +290,19 @@ export function WorkBoard({ api, project, personId, flyoutItemId = null, onNewWo
     const firstPullRequestUrl = firstPullRequest ? pullRequestHref(firstPullRequest.url) : null;
     // The pull request icon already names its repository: show the repository only once.
     const repository = firstPullRequest && workCardRepository(item) === firstPullRequest.repository ? null : workCardRepository(item);
-    const hasAgentAssignee = item.claimHolder !== null || Boolean(dispatch && dispatch.state !== "settled");
+    const activeAgentRun = item.claimHolder !== null || Boolean(dispatch && dispatch.state !== "settled");
+    const hasAgentAssignee = Boolean(item.agentAssignee || activeAgentRun);
+    const sponsor = members.find((member) => member.userId === item.sponsorUserId);
+    const sponsorAvatar = item.sponsorUserId ? (sponsor
+      ? <PersonAvatar member={sponsor} />
+      : <Avatar kind="person" size="sm" initials="?" label="Project member" />) : null;
+    const assigneeAvatars = (sponsorAvatar || hasAgentAssignee) && <span className="inline-flex shrink-0 items-center gap-[3px]">
+      {sponsorAvatar}
+      {item.agentAssignee
+        ? <Avatar kind="agent" size="sm" label={item.agentAssignee} />
+        : hasAgentAssignee && <Avatar kind="agent" size="sm" label="Agent run" />}
+    </span>;
+    const labelTags = (item.labels ?? []).map((label) => <WorkLabelTag key={label.id} label={label} />);
     const statusGlyph = layout === "simple" ? null : <Status state={layout === "board" && sessionChip ? SESSION_STATUS[sessionChip.tone] : WORK_STATUS[item.state]} label={layout === "board" && sessionChip ? sessionChip.label : WORK_STATE_LABELS[item.state]} glyphOnly />;
     const sessionStatus = sessionChip && <Status state={SESSION_STATUS[sessionChip.tone]} label={sessionChip.label} />;
     const repositoryTag = repository && <Tag className="max-w-full truncate font-mono" title={repository}>{repository}</Tag>;
@@ -294,9 +325,10 @@ export function WorkBoard({ api, project, personId, flyoutItemId = null, onNewWo
     const stateResult = showStateChip && <Status state={WORK_STATUS[item.state]} label={WORK_STATE_LABELS[item.state]} />;
     const selected = focusedId === item.id || flyoutItemId === item.id;
     const row = layout !== "board";
-    const chips = (stateResult || item.priority !== 0 || sessionStatus || pullRequest || repositoryTag || item.dependencyCount > 0) && <div className="flex shrink-0 items-center gap-2">
+    const chips = (stateResult || item.priority !== 0 || sessionStatus || pullRequest || repositoryTag || labelTags.length > 0 || item.dependencyCount > 0) && <div className="flex shrink-0 items-center gap-2">
       {stateResult}
       {item.priority !== 0 && <span className="whitespace-nowrap text-xs text-muted-foreground">Priority {item.priority}</span>}
+      {labelTags}
       {sessionStatus}
       {repositoryTag}
       {pullRequest}
@@ -318,14 +350,15 @@ export function WorkBoard({ api, project, personId, flyoutItemId = null, onNewWo
         <div className="flex min-w-0 items-center gap-2">
           <span className="truncate font-mono text-xs text-faint" title={item.id}>{workItemKey(item.id)}</span>
           <span className="flex-1" />
+          {assigneeAvatars}
         </div>
         <div className="flex min-w-0 items-start gap-2 text-[13px] leading-5 font-medium">
           {statusGlyph}
           <span className={compact ? "line-clamp-1 break-words" : "line-clamp-3 break-words"}>{item.title}</span>
         </div>
         <div className="mt-1 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+          {labelTags}
           {repositoryTag}
-          {hasAgentAssignee && <Avatar kind="agent" size="sm" label="Agent run assignee" />}
           {pullRequest}
           <span className="ml-auto">{sessionStatus}</span>
         </div>
@@ -360,10 +393,34 @@ export function WorkBoard({ api, project, personId, flyoutItemId = null, onNewWo
       <Status state={WORK_STATUS[state as WorkItem["state"]]} label={label} glyphOnly />{label}
     </MenuItem>)}
   </>;
+  const agentNames = [...new Set((items ?? []).map((item) => item.agentAssignee).filter((name): name is string => Boolean(name)))].sort();
+  const sponsoredAgentsCount = new Set((items ?? [])
+    .filter((item) => item.sponsorUserId === personId)
+    .map((item) => item.agentAssignee)
+    .filter((name): name is string => Boolean(name))).size;
   const renderAssigneeOptions = (close: () => void) => <>
-    <MenuItem onClick={() => { setAssigneeFilter("agent"); close(); }}><Avatar kind="agent" size="sm" />Agent run</MenuItem>
-    <MenuItem onClick={() => { setAssigneeFilter("unassigned"); close(); }}>Not assigned</MenuItem>
+    {labelsAvailable && <MenuItem onClick={() => { setAssigneeFilter({ kind: "mine" }); close(); }}>Mine</MenuItem>}
+    {labelsAvailable && members.map((member) => <MenuItem key={member.userId} onClick={() => { setAssigneeFilter({ kind: "person", userId: member.userId }); close(); }}>
+      <PersonAvatar member={member} />{memberDisplayName(member)}
+    </MenuItem>)}
+    {labelsAvailable && agentNames.map((name) => <MenuItem key={name} onClick={() => { setAssigneeFilter({ kind: "agent", name }); close(); }}>
+      <Avatar kind="agent" size="sm" label={name} />{name}
+    </MenuItem>)}
+    <MenuItem onClick={() => { setAssigneeFilter({ kind: "agent-run" }); close(); }}><Avatar kind="agent" size="sm" />Agent run</MenuItem>
+    <MenuItem onClick={() => { setAssigneeFilter({ kind: "unassigned" }); close(); }}>Not assigned</MenuItem>
   </>;
+  const renderLabelOptions = (close: () => void) => !labelsAvailable
+    ? <p className="px-3 py-2 text-xs text-muted-foreground">Labels are not available on this server.</p>
+    : labels.length === 0
+      ? <p className="px-3 py-2 text-xs text-muted-foreground">No project labels.</p>
+      : labels.map((label) => <MenuItem key={label.id} onClick={() => { setLabelFilter(label.id); close(); }}><WorkLabelTag label={label} /></MenuItem>);
+  const assigneeFilterValue = assigneeFilter?.kind === "person"
+    ? memberDisplayName(members.find((member) => member.userId === assigneeFilter.userId) ?? { login: null, you: false })
+    : assigneeFilter?.kind === "agent" ? assigneeFilter.name
+      : assigneeFilter?.kind === "agent-run" ? "Agent run"
+        : assigneeFilter?.kind === "mine" ? "Mine"
+          : assigneeFilter?.kind === "unassigned" ? "Not assigned" : undefined;
+  const selectedLabel = labels.find((label) => label.id === labelFilter);
   const renderRepoOptions = (close: () => void) => repositories.length > 0
     ? repositories.map((repository) => <MenuItem key={repository} onClick={() => { setRepoFilter(repository); close(); }}><GitBranch />{repository}</MenuItem>)
     : <p className="px-3 py-2 text-xs text-muted-foreground">No repository on the visible items.</p>;
@@ -379,18 +436,28 @@ export function WorkBoard({ api, project, personId, flyoutItemId = null, onNewWo
             { value: "board", label: "Board", icon: <Columns3 /> },
             { value: "list", label: "List", icon: <List /> },
           ]} />}
+        {labelsAvailable && hasAgentAssignees && <SegmentedGroup aria-label="Assignee kind" value={assigneeKind}
+          onChange={(value) => setAssigneeKind(value as "everyone" | "people" | "agents")}
+          options={[
+            { value: "everyone", label: "Everyone" },
+            { value: "people", label: "People" },
+            { value: "agents", label: "Agents" },
+          ]} />}
         {stateFilter === null
           ? <FilterButton label="State" icon={Filter} menuClassName="w-56">{renderStateOptions}</FilterButton>
           : <FilterButton label="State" icon={Filter} value={WORK_STATE_LABELS[stateFilter]} onClear={() => setStateFilter(null)} menuClassName="w-56">{renderStateOptions}</FilterButton>}
-        {assigneeFilter === null
-          ? <FilterButton label="Assignee" icon={UsersRound} menuClassName="w-52">{renderAssigneeOptions}</FilterButton>
-          : <FilterButton label="Assignee" icon={UsersRound} value={assigneeFilter === "agent" ? "Agent run" : "Not assigned"} onClear={() => setAssigneeFilter(null)} menuClassName="w-52">{renderAssigneeOptions}</FilterButton>}
-        <FilterButton label="Label" icon={Hash} menuClassName="w-52">
-          {() => <p className="px-3 py-2 text-xs text-muted-foreground">No labels are available for work items.</p>}
-        </FilterButton>
-        {repoFilter === null
+        {assigneeFilterValue === undefined
+          ? <FilterButton label="Assignee" icon={UsersRound} menuClassName="w-56">{renderAssigneeOptions}</FilterButton>
+          : <FilterButton label="Assignee" icon={UsersRound} value={assigneeFilterValue} onClear={() => setAssigneeFilter(null)} menuClassName="w-56">{renderAssigneeOptions}</FilterButton>}
+        {assigneeFilter?.kind === "mine" && <span className="type-meta shrink-0 whitespace-nowrap">
+          {sponsoredAgentsCount > 0 ? `Mine: yours and the ${sponsoredAgentsCount} agent${sponsoredAgentsCount === 1 ? "" : "s"} you sponsor` : "Mine: yours"}
+        </span>}
+        {selectedLabel
+          ? <FilterButton label="Label" icon={Hash} value={selectedLabel.name} onClear={() => setLabelFilter(null)} menuClassName="w-56">{renderLabelOptions}</FilterButton>
+          : <FilterButton label="Label" icon={Hash} menuClassName="w-56">{renderLabelOptions}</FilterButton>}
+        {!hasAgentAssignees && (repoFilter === null
           ? <FilterButton label="Repo" icon={GitBranch} menuClassName="w-64">{renderRepoOptions}</FilterButton>
-          : <FilterButton label="Repo" icon={GitBranch} value={repoFilter} onClear={() => setRepoFilter(null)} menuClassName="w-64">{renderRepoOptions}</FilterButton>}
+          : <FilterButton label="Repo" icon={GitBranch} value={repoFilter} onClear={() => setRepoFilter(null)} menuClassName="w-64">{renderRepoOptions}</FilterButton>)}
         <span className="flex-1" />
         <FilterButton label="Display" icon={SlidersHorizontal} menuClassName="w-64">
           {() => <div className="flex flex-col gap-2 p-2 text-[13px]">
@@ -413,7 +480,8 @@ export function WorkBoard({ api, project, personId, flyoutItemId = null, onNewWo
             {filteredGroups.map((group) => {
               const createState = createStateOf(group);
               const groupState = group.state;
-              return <section key={group.key} aria-label={group.label} className="flex min-h-40 w-[216px] shrink-0 flex-col gap-2 @min-[62rem]:w-[248px] @min-[90rem]:w-[264px]">
+              return <section key={group.key} aria-label={group.label}
+                className={`flex min-h-40 shrink-0 flex-col gap-2 ${hasAgentAssignees ? "w-[264px]" : "w-[216px] @min-[62rem]:w-[248px] @min-[90rem]:w-[264px]"}`}>
                 <div className="flex h-7 items-center gap-2 px-0.5">
                   {groupState && <Status state={WORK_STATUS[groupState]} label={group.label} glyphOnly />}
                   <h3 className="min-w-0 flex-1 truncate text-sm font-medium">{group.label}</h3>

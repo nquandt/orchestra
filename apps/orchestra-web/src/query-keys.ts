@@ -37,6 +37,8 @@ export const keys = {
   workAll: (projectId: string) => ["work", projectId] as const,
   /** `GET /v1/projects/{id}/work`: the work board. */
   workBoard: (projectId: string) => ["work", projectId, "items"] as const,
+  /** `GET /v1/projects/{id}/labels`; null on an older service. */
+  workLabels: (projectId: string) => ["work", projectId, "labels"] as const,
   /** `GET /v1/projects/{id}/dispatches`: the dispatch summaries of the work items (no runs, no pull requests). */
   submissions: (projectId: string) => ["work", projectId, "dispatches"] as const,
   /** `GET /v1/projects/{id}/dispatches?detail=1`: the open and recent dispatches with runs and pull requests (Overview canvases). */

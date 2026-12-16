@@ -207,7 +207,8 @@ describe("agent tools over the Sand relay", () => {
       expect(all.items.map((item: { id: string }) => item.id)).toEqual([newest.id, proposed.id, ready.id, thread.workItemId]);
       expect(all.next).toBeNull();
       expect(all.items[0]).toEqual({
-        id: newest.id, title: newest.title, state: "ready", priority: 0, assignee: null, updatedAt: newest.updatedAt, pullRequests: 0,
+        id: newest.id, title: newest.title, state: "ready", priority: 0, assignee: null,
+        labels: [], sponsorUserId: null, agentAssignee: null, updatedAt: newest.updatedAt, pullRequests: 0,
       });
       expect(all.items.find((item: { id: string }) => item.id === thread.workItemId)).toMatchObject({ state: "in_work", assignee: session.sessionId });
       expect(JSON.stringify(all)).not.toContain("A long brief.");
