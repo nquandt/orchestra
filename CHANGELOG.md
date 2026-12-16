@@ -9,6 +9,8 @@ Orchestra releases on a tag `v<version>`, the version in the root `package.json`
 - Web: the Inbox has two panes. The list has the tabs Needs you, Updates and All; the preview shows the context (thread, work item, pull requests) and the actions of the card (answer a question or an approval with the request card or in your own words, submit or resume a held run, done or return a review, promote). Keys: j/k move, Enter opens, E marks done, H snoozes until tomorrow 08:00 (more snooze times in the menu). The sidebar count leaves out snoozed cards.
 - API: `GET /v1/updates`, the caller's updates of the last 14 days (work done, runs done or failed, children done or failed), additive.
 
+- Two settings layers. Project settings (owners change them): a tracking mode for each project, Threads only, Simple issues or Workflow (`PUT /v1/projects/{id}/settings/tracking-mode`, `Project.trackingMode`); new projects start as Simple issues, existing projects stay Workflow, and work items keep their states. My preferences (one person, a default and a value per project): work view, group by, density, thread detail level, start page and Inbox notify (`GET`/`PUT /v1/me/preferences`). The Work page follows them: a grouped list or a board, an open and closed list for Simple issues, and no Work page for Threads only. The board options that were kept in the browser move to the preferences.
+
 ## 5.13.0
 
 - Web: a TanStack Query data layer. Pages switch without a reload, chats and boards show cached data at once and catch up in the background, transcripts load only new items, and the cache is kept per person in IndexedDB for up to 24 hours (cleared at sign-out).

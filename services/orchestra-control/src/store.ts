@@ -19,7 +19,10 @@
  *   removed; the last owner cannot be demoted or removed (`last_owner`).
  */
 import { createHash } from "node:crypto";
-import { allows, type ArchiveReason, type Level, type Member, type Project, type ProjectRepo, type ProjectState, type Role } from "@orchestra/orchestra-contract";
+import {
+  allows, PREFERENCE_KEYS, preferenceValue, TRACKING_MODES, validPreferences, type ArchiveReason, type Level, type Member,
+  type PreferenceDocument, type Project, type ProjectRepo, type ProjectState, type Role, type SetPreferencesBody, type TrackingMode,
+} from "@orchestra/orchestra-contract";
 import { cleanRepoKey, isRepoKey, MAX_REPOS } from "@orchestra/repo-key";
 import type { Db, Tx } from "./db.ts";
 import { revokeProject } from "./capabilities.ts";
@@ -116,6 +119,8 @@ interface ProjectRow {
   owner_user_id: string;
   client_project_id: string;
   kind: string;
+  /** Missing only on a row read before the migration. */
+  tracking_mode?: string | null;
   state: string;
   version: number;
   created_at: string;
@@ -157,6 +162,7 @@ const view = (row: ProjectRow, role: Role): Project => ({
   updatedAt: row.updated_at,
   archivedAt: row.archived_at,
   role,
+  trackingMode: (TRACKING_MODES as readonly string[]).includes(row.tracking_mode ?? "") ? (row.tracking_mode as TrackingMode) : "workflow",
 });
 
 
@@ -276,8 +282,8 @@ export class OrchestraStore {
       }
       const now = this.time();
       await tx.run(
-        `INSERT INTO projects (id, tenant_id, name, owner_user_id, client_project_id, kind, state, version, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, 'project', 'active', 1, ?, ?)`,
+        `INSERT INTO projects (id, tenant_id, name, owner_user_id, client_project_id, kind, tracking_mode, state, version, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, 'project', 'simple', 'active', 1, ?, ?)`,
         id, caller.tenant, input.name, caller.id, client, now, now,
       );
       await tx.run(
@@ -310,8 +316,8 @@ export class OrchestraStore {
       if (keyCollision) throw new OrchestraError("conflict", "the workspace create-once key is already in use");
       const now = this.time();
       await tx.run(
-        `INSERT INTO projects (id, tenant_id, name, owner_user_id, client_project_id, kind, state, version, created_at, updated_at)
-         VALUES (?, ?, 'Workspace', ?, ?, 'workspace', 'active', 1, ?, ?)`,
+        `INSERT INTO projects (id, tenant_id, name, owner_user_id, client_project_id, kind, tracking_mode, state, version, created_at, updated_at)
+         VALUES (?, ?, 'Workspace', ?, ?, 'workspace', 'simple', 'active', 1, ?, ?)`,
         id, caller.tenant, caller.id, WORKSPACE_CLIENT_PROJECT_ID, now, now,
       );
       await tx.run(
@@ -454,6 +460,86 @@ export class OrchestraStore {
     });
   }
 
+
+  /** How the project tracks work. Only an owner; not on an archived project. The work items keep their states. */
+  async setTrackingMode(caller: Caller, id: string, mode: TrackingMode): Promise<Project> {
+    if (!(TRACKING_MODES as readonly string[]).includes(mode)) throw new OrchestraError("invalid_input", "the tracking mode is threads, simple or workflow");
+    await this.require(this.db, caller, id, "admin", "change the tracking mode");
+    return this.db.tx(async (tx) => {
+      const { row, role } = await this.access(tx, caller, id);
+      if (row.state !== "active") throw new OrchestraError("invalid_state", "the project is archived");
+      if (view(row, role).trackingMode === mode) return view(row, role);
+      const now = this.time();
+      await tx.run("UPDATE projects SET tracking_mode = ?, version = version + 1, updated_at = ? WHERE id = ?", mode, now, id);
+      await this.audit(tx, caller, "project.updated", "ok", id, null, { fields: "tracking_mode", trackingMode: mode });
+      return view((await tx.get<ProjectRow>("SELECT * FROM projects WHERE id = ?", id))!, role);
+    });
+  }
+
+  /**
+   * The preferences of the caller: the defaults and the values per project. Values that are no longer valid are left
+   * out, and so are projects the caller no longer sees.
+   */
+  async getPreferences(caller: Caller): Promise<PreferenceDocument> {
+    const rows = await this.db.all<{ project_id: string; key: string; value: string }>(
+      `SELECT pp.project_id, pp.key, pp.value FROM person_preferences pp
+       WHERE pp.tenant_id = ? AND pp.user_id = ? AND (pp.project_id = '' OR EXISTS (
+         SELECT 1 FROM project_members m JOIN projects p ON p.id = m.project_id
+         WHERE m.project_id = pp.project_id AND m.user_id = pp.user_id AND p.tenant_id = pp.tenant_id))
+       ORDER BY pp.project_id, pp.key`,
+      caller.tenant, caller.id,
+    );
+    const raw: Record<string, Record<string, unknown>> = {};
+    for (const row of rows) {
+      let value: unknown;
+      try {
+        value = JSON.parse(row.value);
+      } catch {
+        continue;
+      }
+      (raw[row.project_id] ??= {})[row.key] = value;
+    }
+    const projects: PreferenceDocument["projects"] = {};
+    for (const [project, values] of Object.entries(raw)) {
+      if (project === "") continue;
+      const valid = validPreferences(values);
+      if (Object.keys(valid).length > 0) projects[project] = valid;
+    }
+    return { defaults: validPreferences(raw[""]), projects };
+  }
+
+  /** Set or clear preferences of the caller: the defaults, or the values in one project the caller sees (else not_found). */
+  async setPreferences(caller: Caller, body: SetPreferencesBody): Promise<PreferenceDocument> {
+    const project = body.projectId ?? "";
+    const values = body.values as Record<string, unknown>;
+    for (const key of Object.keys(values)) {
+      if (!(PREFERENCE_KEYS as string[]).includes(key)) throw new OrchestraError("invalid_input", `no preference ${key}`);
+      const value = values[key];
+      if (value !== null && value !== undefined && preferenceValue(key as (typeof PREFERENCE_KEYS)[number], value) === undefined) {
+        throw new OrchestraError("invalid_input", `the value of ${key} is not valid`);
+      }
+    }
+    await this.db.tx(async (tx) => {
+      if (project) await this.access(tx, caller, project);
+      const now = this.time();
+      for (const key of PREFERENCE_KEYS) {
+        if (!(key in values) || values[key] === undefined) continue;
+        if (values[key] === null) {
+          await tx.run(
+            "DELETE FROM person_preferences WHERE tenant_id = ? AND user_id = ? AND project_id = ? AND key = ?",
+            caller.tenant, caller.id, project, key,
+          );
+        } else {
+          await tx.run(
+            `INSERT INTO person_preferences (tenant_id, user_id, project_id, key, value, updated_at) VALUES (?, ?, ?, ?, ?, ?)
+             ON CONFLICT (tenant_id, user_id, project_id, key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
+            caller.tenant, caller.id, project, key, JSON.stringify(values[key]), now,
+          );
+        }
+      }
+    });
+    return this.getPreferences(caller);
+  }
 
   /** PRJ-5, PRJ-6, PRJ-7. */
   async archiveProject(caller: Caller, id: string, reason: ArchiveReason): Promise<Project> {

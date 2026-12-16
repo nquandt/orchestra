@@ -9,7 +9,7 @@ import { RAIL_DOT, RAIL_MARK } from "./rail.ts";
 import { countNeedsYouCards } from "./needs-you-model.ts";
 import { useInboxMarks } from "./inbox-marks.ts";
 import { projectTabForRoute, routeInProject } from "./navigation.ts";
-import { PROJECT_TABS } from "./project-tabs.tsx";
+import { projectTabsFor } from "./project-tabs.tsx";
 import type { OrchestraApi } from "./api.ts";
 import { needsYouQuery, useNeedsYouItemStates } from "./queries.ts";
 import { routeHash, type Route } from "./route.ts";
@@ -32,7 +32,7 @@ export function useNeedsYouCount(api: OrchestraApi, personId: string): number {
 
 /**
  * The fixed sidebar: New thread, Inbox, My threads, then the projects; each project opens to its pages (Overview,
- * Threads, Work, Settings, from `PROJECT_TABS`). The current project is open; a chevron opens or closes any project.
+ * Threads, Work, Settings, from `PROJECT_TABS`; no Work in a project that tracks work in threads only). The current project is open; a chevron opens or closes any project.
  */
 export function Sidebar({
   me,
@@ -153,7 +153,7 @@ export function Sidebar({
                   </button>}
                 </div>
                 {open && <ul id={pagesId} aria-label={`${label} pages`} className="mt-0.5 ml-4 space-y-0.5 border-l border-border pl-2">
-                  {PROJECT_TABS.map((tab) => {
+                  {projectTabsFor(project).map((tab) => {
                     const current = inProject && currentTab === tab.id;
                     return <li key={tab.id}>
                       <a href={routeHash({ page: "project", id: project.id, tab: tab.id })} onClick={onCloseMobile} aria-current={current ? "page" : undefined}

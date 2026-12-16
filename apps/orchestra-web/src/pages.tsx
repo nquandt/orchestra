@@ -10,7 +10,7 @@ import { PageHeader } from "@orchestra/ui-session/components/settings-page.tsx";
 import { relTime } from "@orchestra/ui-session/lib/utils.ts";
 import { describe, type OrchestraApi } from "./api.ts";
 import { go } from "./route.ts";
-import { PROJECT_TABS, type ProjectTabId, DEFAULT_PROJECT_TAB } from "./project-tabs.tsx";
+import { PROJECT_TABS, projectTabsFor, type ProjectTabId, DEFAULT_PROJECT_TAB } from "./project-tabs.tsx";
 import { LeadProjectPage } from "./lead.tsx";
 import type { WorkItemShortcut } from "./shortcut-registry.ts";
 import { DelayedPending, Problem } from "./pending.tsx";
@@ -127,7 +127,7 @@ export function ProjectPage({ api, id, tab = DEFAULT_PROJECT_TAB, personId, thre
     <div className={activeTab.id === "threads" ? "flex h-full min-h-0 flex-col gap-4" : "flex flex-col gap-4"}>
       <PageHeader title={p.name} sub={`${p.state} · you: ${p.role}`} back={back} />
       <nav aria-label={`${p.name} project sections`} role="tablist" className="flex min-w-0 gap-1 overflow-x-auto border-b">
-        {PROJECT_TABS.map((projectTab) => (
+        {projectTabsFor(p).map((projectTab) => (
           <a key={projectTab.id} href={`#/projects/${encodeURIComponent(id)}/${projectTab.id}`} role="tab" aria-selected={projectTab.id === activeTab.id}
             className={`flex min-h-11 shrink-0 items-center border-b-2 px-3 text-sm ${projectTab.id === activeTab.id ? "border-foreground font-medium" : "border-transparent text-muted-foreground hover:text-foreground"}`}>
             {projectTab.label}

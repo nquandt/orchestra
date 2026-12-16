@@ -66,6 +66,9 @@ All bodies are JSON and are checked with the schemas of `@orchestra/orchestra-co
 | `GET /v1/projects/{id}/members` | viewer | the members |
 | `PUT /v1/projects/{id}/members/{user}` | owner | `{ role }`: add a member or change a role. `{user}` is a user id (an Entra object ID) or the sign-in name of a person who has signed in to Orchestra once |
 | `DELETE /v1/projects/{id}/members/{user}` | owner | remove a member (204) |
+| `PUT /v1/projects/{id}/settings/tracking-mode` | owner | `{ trackingMode: "threads" \| "simple" \| "workflow" }`: how the project tracks work (see "Settings layers"); returns the project; the same mode again changes nothing; an archived project is 409 `invalid_state` |
+| `GET /v1/me/preferences` | signed in | the caller's preferences: `{ defaults, projects: { [projectId]: values } }`. Only valid values, and only projects where the caller has a role |
+| `PUT /v1/me/preferences` | signed in | `{ projectId?: string \| null, values }`: set values (null clears one) in the defaults or in one project the caller sees (else 404); returns the document |
 | `GET /v1/projects/{id}/memory?limit=...&before=...` | viewer | The project memory, newest first: `{ items, next }`. `limit` is 1 to 100 (default 50); give `next` as `before` for the older entries; `next` is null at the end. Each entry has `id`, `projectId`, `author`, `sessionId`, `text` and `createdAt`. An unknown `before` is 400 `invalid_input`. The project page (Overview) shows the entries. |
 | `GET /v1/projects/{id}/repos` | viewer | The project's repository bindings in dispatch order. Every member may read. |
 | `GET /v1/projects/{id}/repos/available` | owner | List the caller's Git-host repositories from Sand without persisting the list; each has `key`, `private`, `pushedAt`, and whether it is already bound. Requires a configured Sand connection (503 `unavailable`). |
@@ -83,6 +86,33 @@ No one can rename or archive it, add members to it, or bind an external reposito
 Upgrade note: startup adds `projects.kind` with the default `project`. Existing rows keep that kind. The first
 `GET /v1/me` after upgrade creates the workspace. No manual data migration is needed. The same migration runs on the file
 store and sqliteless.
+
+## Settings layers
+
+Project settings apply to every member and only owners change them. `Project.trackingMode` (column
+`projects.tracking_mode`) says how a project tracks work:
+
+- `threads`: no work items. The web app hides Work in the sidebar and the tabs; `#/projects/{id}/work` shows a short note.
+- `simple`: open or closed items, no states and no board. Done and cancelled show as closed, every other state as open.
+- `workflow`: the work states and the board.
+
+A new project (and a new workspace) starts as `simple`. Work items keep their states when the mode changes, so a move
+back to `workflow` shows them where they were. The mode changes only the web app's view; the work API is the same in
+each mode.
+
+My preferences apply to one person (table `person_preferences`, one row per person, project and key; project `''` holds
+the defaults). The keys and their built-in values are in `@orchestra/orchestra-contract` (`preferences.ts`): `workView`
+(list), `groupBy` (status), `density` (comfortable), `threadDetail` (detailed), `startPage` (new-thread), `inboxNotify`
+(questions, approvals, reviews; optional failed-runs), `showCancelled` and `showOlderDone` (off). A value applies in this
+order: the project value, the person's default, the built-in value (`resolvePreferences`). The web app reads them with
+`usePreferences(api, projectId)` (`apps/orchestra-web/src/use-preferences.ts`) and keeps a copy in its persisted cache.
+The Work page follows the mode and `workView`, `groupBy`, `density`, `showCancelled` and `showOlderDone`; the board
+options that earlier versions kept in the browser move to the person's defaults once.
+
+Upgrade note: startup adds `projects.tracking_mode` with the default `workflow`, so existing projects keep their states
+and board, and creates `person_preferences`. No manual data migration is needed. The same migration runs on the file
+store and sqliteless. An older web app ignores both; a newer web app on an older server reads a missing mode as
+`workflow` and uses the built-in preferences.
 
 ## The rules (ported from V4)
 

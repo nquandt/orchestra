@@ -1,4 +1,6 @@
-// The Settings page of a project (`#/projects/{id}/settings`): name, memory, sessions, repositories, members, archive.
+// The Settings page of a project (`#/projects/{id}/settings`), in two layers. Project settings (every member; only owners
+// change them): how the project tracks work, a summary, name, memory, sessions, repositories, members, archive.
+// My preferences (only the person): the person's default and project value of each preference (settings-layers.tsx).
 import { Suspense, lazy, useEffect, useState, type FormEvent } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Trash2 } from "lucide-react";
@@ -11,6 +13,7 @@ import { RepositoryPicker } from "@orchestra/ui-session/components/repository-pi
 import { ApiFailure, describe, type OrchestraApi } from "./api.ts";
 import { projectMemberLabel } from "./project-tabs.tsx";
 import { DelayedPending, Problem } from "./pending.tsx";
+import { PreferencesTable, ProjectSettingsSummary, TrackingModeSection } from "./settings-layers.tsx";
 import { availableReposQuery, dispatchSettingsQuery, membersQuery, reposQuery, useProjectChange, useRenameProject } from "./queries.ts";
 
 const ProjectMemory = lazy(() => import("./memory.tsx").then((module) => ({ default: module.ProjectMemory })));
@@ -22,6 +25,7 @@ export function ProjectSettings({ api, project: p }: { api: OrchestraApi; projec
   const changeProject = useProjectChange(api, id);
   const [problem, setProblem] = useState<string | null>(null);
   const [confirmArchive, setConfirmArchive] = useState(false);
+  const [layer, setLayer] = useState<"project" | "mine">("project");
 
   const run = async (work: () => Promise<unknown>) => {
     try {
@@ -34,12 +38,31 @@ export function ProjectSettings({ api, project: p }: { api: OrchestraApi; projec
 
   const owner = allows(p.role, "admin");
   const open = p.state === "active";
+  const projectName = p.kind === "workspace" ? "Workspace" : p.name;
+  const layers = <div className="flex flex-wrap items-center gap-2">
+    <div role="tablist" aria-label="Settings layers" className="inline-flex rounded-md border border-border p-0.5 text-sm">
+      <button type="button" role="tab" aria-selected={layer === "project"} onClick={() => setLayer("project")}
+        className={`rounded px-3 py-1 ${layer === "project" ? "bg-accent font-medium" : "text-muted-foreground hover:text-foreground"}`}>{p.kind === "workspace" ? "Workspace settings" : `Project settings: ${projectName}`}</button>
+      <button type="button" role="tab" aria-selected={layer === "mine"} onClick={() => setLayer("mine")}
+        className={`rounded px-3 py-1 ${layer === "mine" ? "bg-accent font-medium" : "text-muted-foreground hover:text-foreground"}`}>My preferences</button>
+    </div>
+    <span className="ml-auto text-xs text-muted-foreground">{layer === "project" ? `Applies to everyone in ${projectName}` : "Applies to you only"}</span>
+  </div>;
+  if (layer === "mine") {
+    return <div className="flex w-full max-w-3xl flex-col gap-6">
+      {layers}
+      <PreferencesTable api={api} project={p} />
+    </div>;
+  }
   return (
     <div className="flex w-full max-w-3xl flex-col gap-6">
+      {layers}
+      <TrackingModeSection api={api} project={p} />
+      <ProjectSettingsSummary api={api} project={p} />
       <section className="flex flex-col gap-2">
-        <h2 className="text-sm font-semibold">{p.kind === "workspace" ? "Workspace settings" : "Project settings"}</h2>
+        <h2 className="text-sm font-semibold">{p.kind === "workspace" ? "Workspace name" : "Project name"}</h2>
         <Problem message={problem} />
-        {owner && open && p.kind !== "workspace" && <Rename project={p} onRename={(name) => run(() => renameProject.mutateAsync(name))} />}
+        {owner && open && p.kind !== "workspace" ? <Rename project={p} onRename={(name) => run(() => renameProject.mutateAsync(name))} /> : <p className="text-sm">{projectName}</p>}
       </section>
       <Suspense fallback={<DelayedPending label="Loading project memory…" />}><ProjectMemory api={api} projectId={id} /></Suspense>
       {owner && open && <DispatchSettingsPanel api={api} projectId={id} />}
@@ -67,6 +90,7 @@ export function ProjectSettings({ api, project: p }: { api: OrchestraApi; projec
           </div> : <Button variant="danger" size="sm" onClick={() => setConfirmArchive(true)}>Archive project</Button>}
         </section>
       )}
+      <p className="text-xs text-muted-foreground">These settings apply to every member of {projectName}. Only owners change them.</p>
     </div>
   );
 }

@@ -65,6 +65,8 @@ export const keys = {
   leadSettings: (projectId: string) => ["settings", projectId, "lead"] as const,
   /** `GET /v1/projects/{id}/settings/dispatch`. */
   dispatchSettings: (projectId: string) => ["settings", projectId, "dispatch"] as const,
+  /** `GET /v1/me/preferences`: the person's preferences (the defaults and the values per project). */
+  preferences: () => ["preferences"] as const,
   /** `GET /v1/needs-you`. */
   needsYou: () => ["needs-you"] as const,
   /** `GET /v1/updates`: the Updates of the Inbox. */
@@ -95,6 +97,7 @@ export const PERSISTED_RESOURCES: ReadonlySet<string> = new Set([
   "needs-you",
   "updates",
   "models",
+  "preferences",
 ]);
 
 /** The IndexedDB key of one person's cache: each person has their own. */

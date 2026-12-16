@@ -29,6 +29,14 @@ export const PROJECT_TABS: readonly ProjectTabDefinition[] = [
   { id: "settings", label: "Settings", render: ({ content }) => content.settings },
 ];
 
+/**
+ * The pages of one project: a project that tracks work in threads only has no Work page in the sidebar or the tabs
+ * (its `#/projects/{id}/work` route still opens, with a short note). An older server sends no mode: workflow.
+ */
+export function projectTabsFor(project: Pick<Project, "trackingMode"> | { trackingMode?: string | null }): readonly ProjectTabDefinition[] {
+  return project.trackingMode === "threads" ? PROJECT_TABS.filter((tab) => tab.id !== "work") : PROJECT_TABS;
+}
+
 export const WORK_STATE_LABELS: Record<WorkState, string> = {
   proposed: "Proposed",
   ready: "Ready",
