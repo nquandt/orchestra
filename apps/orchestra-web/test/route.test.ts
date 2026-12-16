@@ -8,7 +8,7 @@ test("the start page, Inbox, My threads, projects, settings and detail routes pa
   expect(parseRoute("#/threads")).toEqual({ page: "threads" });
   expect(parseRoute("#/projects")).toEqual({ page: "projects" });
   expect(parseRoute("#/settings")).toEqual({ page: "settings" });
-  expect(parseRoute("#/projects/p")).toEqual({ page: "project", id: "p", tab: "work" });
+  expect(parseRoute("#/projects/p")).toEqual({ page: "project", id: "p", tab: "overview" });
   expect(parseRoute("#/projects/p/overview")).toEqual({ page: "project", id: "p", tab: "overview" });
   expect(parseRoute("#/projects/p/threads")).toEqual({ page: "project", id: "p", tab: "threads" });
   expect(parseRoute("#/projects/p/work")).toEqual({ page: "project", id: "p", tab: "work" });
@@ -33,7 +33,7 @@ test("every route gives a hash that parses back to it", () => {
     { page: "thread", projectId: "p", threadId: "t 1" },
   ];
   for (const route of routes) expect(parseRoute(routeHash(route))).toEqual(route);
-  expect(routeHash({ page: "project", id: "p" })).toBe("#/projects/p/work");
+  expect(routeHash({ page: "project", id: "p" })).toBe("#/projects/p/overview");
   expect(routeHash({ page: "thread", projectId: "p", threadId: "t" })).toBe("#/projects/p/threads/t");
 });
 
@@ -60,9 +60,9 @@ test("old chat hashes open the thread pages, and their new form replaces them", 
   }
 });
 
-test("other old project tab bookmarks open Work", () => {
+test("other old project tab bookmarks: Sessions opens Work, Knowledge and Code open the Overview", () => {
   expect(parseRoute("#/projects/p/sessions")).toEqual({ page: "project", id: "p", tab: "work" });
-  expect(parseRoute("#/projects/proj%2Fone/knowledge")).toEqual({ page: "project", id: "proj/one", tab: "work" });
-  expect(parseRoute("#/projects/p/code")).toEqual({ page: "project", id: "p", tab: "work" });
+  expect(parseRoute("#/projects/proj%2Fone/knowledge")).toEqual({ page: "project", id: "proj/one", tab: "overview" });
+  expect(parseRoute("#/projects/p/code")).toEqual({ page: "project", id: "p", tab: "overview" });
   expect(parseRoute("#/unknown")).toEqual({ page: "projects" });
 });

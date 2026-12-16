@@ -7,8 +7,8 @@ import type { Project } from "@orchestra/orchestra-contract";
 /** The pages of a project, in sidebar order. `threads` was `chats` before 5.14.0 (`#/projects/{id}/chats` still opens it). */
 export type ProjectTabId = "overview" | "threads" | "work" | "settings";
 
-/** The tab of a project link with no tab (`#/projects/{id}`). Work until the Overview page has content. */
-export const DEFAULT_PROJECT_TAB: ProjectTabId = "work";
+/** The tab of a project link with no tab (`#/projects/{id}`): the Overview canvas. */
+export const DEFAULT_PROJECT_TAB: ProjectTabId = "overview";
 
 export interface ProjectTabContext {
   api: OrchestraApi;
