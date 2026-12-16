@@ -710,8 +710,8 @@ export function LeadThreadPage({ api, projectId, threadId, pane = null, onChatVi
 
   const back = pane ? undefined : <a href={`#/projects/${encodeURIComponent(projectId)}/threads`} aria-label="Back to threads" className="flex size-10 items-center justify-center rounded-md hover:bg-accent"><ArrowLeft className="size-5" /></a>;
   const paneControls = pane && <>
-    <a href={pane.fullPageHref} title="Open full page" className="rounded px-1 text-[13px] text-info hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">Open full page</a>
-    <button type="button" aria-label="Close" title="Close (Esc)" onClick={pane.onClose} className="flex size-8 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"><X className="size-4" /></button>
+    <a href={pane.fullPageHref} title="Open full page" className="rounded px-1 text-[13px] text-info hover:underline">Open full page</a>
+    <button type="button" aria-label="Close" title="Close (Esc)" onClick={pane.onClose} className="flex size-8 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground"><X className="size-4" /></button>
   </>;
   if (loading && !data) return <div className="flex h-full min-h-0 flex-col"><PageHeader width="reading" title="Thread" back={back} actions={paneControls} /><PageColumn width="reading" className="py-4"><DelayedPending label="Loading the thread…" /></PageColumn></div>;
   if (error || !data) return <div className="flex h-full min-h-0 flex-col"><PageHeader width="reading" title="Thread" back={back} actions={paneControls} /><PageColumn width="reading" className="py-4"><ErrorState>{error ?? "Thread not found."}</ErrorState></PageColumn></div>;
