@@ -4,6 +4,7 @@ Orchestra releases on a tag `v<version>`, the version in the root `package.json`
 
 ## Unreleased
 
+- Web: the start page (`#/`, also what New thread (N) opens): one composer to start a thread with a project lead. Chips pick the project (the route's project, else the project of your newest thread, else the Workspace) and the model of your lead in that project; a line under the box shows the base branch and the repo count. Enter sends, Shift+Enter adds a line. A "/" at the start lists /new, /project, /model and /rename. Under the composer: Waiting for you (lead questions from Needs you) and Recent threads; a person with no threads gets three starter cards. The separate New thread page is gone: `#/new-thread/{project}` opens the start page with that project selected.
 - Web: threads. The UI says "thread" for a lead conversation (API fields and routes of the server are unchanged). A fixed sidebar has New thread (N), Inbox with a count of what needs you, My threads, and the projects, each with Overview, Threads, Work and Settings. New routes: `#/inbox`, `#/threads`, `#/projects/{id}/overview|threads|work|settings` and `#/projects/{id}/threads/{thread}`; old chat links open the new pages. Overview and the start page are placeholders for now. Ctrl+K has "Create, from any page" (New work item C, New thread N) and Go to Inbox (G I), My threads (G T) and Work (G W).
 
 ## 5.13.0

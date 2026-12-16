@@ -16,13 +16,14 @@ import { clearPersistedCache, startPersistence } from "./query-client.ts";
 import { keys } from "./query-keys.ts";
 import { catchUpTranscript, meQuery, prefetchBoard, prefetchChat, projectsQuery, sessionsQuery, useArchiveThread, workBoardQuery } from "./queries.ts";
 import { ProjectSessionPage } from "./sessions.tsx";
-import { LeadNewChatPage, LeadThreadPage, type ChatViewHandle } from "./lead.tsx";
+import { LeadThreadPage, type ChatViewHandle } from "./lead.tsx";
 import { useOrchestraSidebarData } from "./session-list.tsx";
 import { leadThreadDisplayTitle } from "./session-list-model.ts";
 import { tagProjectSession } from "./session-groups.ts";
 import { go, useRoute, type Route } from "./route.ts";
 import { defaultCreateProjectId, defaultGoToProjectId, projectIdForRoute } from "./navigation.ts";
 import type { ThreadListContext } from "./thread-list.tsx";
+import { writableProjects } from "./start-page-model.ts";
 import { OrchestraMark } from "@orchestra/ui-session/components/brand.tsx";
 import { Sidebar, useNeedsYouCount } from "./sidebar.tsx";
 import { CommandMenu, ShortcutSheet } from "./command-menu.tsx";
@@ -123,9 +124,12 @@ function Scroll({ children }: { children: ReactNode }) {
 
 function PageSwitch({ api, route, me, onSignOut, projects, projectsError, threads, focusComposerRequest, onComposerFocusHandled, focusNewProjectRequest, onNewProjectFocusHandled, focusWorkItemRequest, onWorkItemFocusHandled, onFocusedWorkItemChange, onChatViewChange, onArchiveChat }: PagesProps) {
   if (route.page === "settings") return <SettingsPage api={api} me={me} onSignOut={onSignOut} />;
-  if (route.page === "new-thread") return <LeadNewChatPage key={route.projectId ?? "new-thread"} api={api} projects={projects} projectsError={projectsError} personId={me.id}
-    preferredProjectId={route.projectId} focusComposerRequest={focusComposerRequest} onComposerFocusHandled={onComposerFocusHandled} />;
-  if (route.page === "home") return <Scroll><StartPage /></Scroll>;
+  // The start page is also New thread: `#/new-thread/{project}` preselects the project.
+  if (route.page === "home" || route.page === "new-thread") {
+    const routeProjectId = route.page === "new-thread" ? route.projectId : undefined;
+    return <Scroll><StartPage key={routeProjectId ?? ""} api={api} projects={projects} projectsError={projectsError} personId={me.id}
+      routeProjectId={routeProjectId} threads={threads} focusComposerRequest={focusComposerRequest} onComposerFocusHandled={onComposerFocusHandled} /></Scroll>;
+  }
   if (route.page === "inbox") return <Scroll><InboxPage api={api} projects={projects} projectsError={projectsError} personId={me.id} /></Scroll>;
   if (route.page === "threads") return <Scroll><MyThreadsPage threads={threads} projectsError={projectsError} /></Scroll>;
   if (route.page === "thread") return <LeadThreadPage key={`${route.projectId}:${route.threadId}`} api={api} projectId={route.projectId} threadId={route.threadId}
@@ -206,9 +210,10 @@ function Shell({ api, me, onSignOut }: { api: OrchestraApi; me: Me; onSignOut: (
   const [archiveError, setArchiveError] = useState<string | null>(null);
   const archiveTimers = useRef(new Map<string, number>());
 
+  // New thread opens the start page; on a project page with that project selected (`#/new-thread/{project}`).
   const openNewThread = useCallback((projectId?: string) => {
     setComposerFocus((current) => ({ projectId: projectId ?? "", request: (current?.request ?? 0) + 1 }));
-    go({ page: "new-thread", ...(projectId ? { projectId } : {}) });
+    go(projectId ? { page: "new-thread", projectId } : { page: "home" });
   }, []);
   const onComposerFocusHandled = useCallback((request: number) => {
     setComposerFocus((current) => current?.request === request ? null : current);
@@ -402,11 +407,14 @@ function Shell({ api, me, onSignOut }: { api: OrchestraApi; me: Me; onSignOut: (
     setDrawerOpen(true);
     window.requestAnimationFrame(() => firstProjectRef.current?.focus());
   }, [desktop]);
+  // The project of New thread: the current page's project when the person may write to it, else none (the start page).
+  const newThreadProjectId = currentProjectId && writableProjects(projects ?? []).some((project) => project.id === currentProjectId) ? currentProjectId : undefined;
   const actions = useMemo(() => ({
     openCommandMenu,
     openShortcutSheet: openShortcuts,
     closeOverlays,
-    newThread: openNewThread,
+    // Not the default create project: off a project page the start page picks the last used project.
+    newThread: () => openNewThread(newThreadProjectId),
     newWorkItem: openNewWorkItem,
     createProject,
     openProjectsListing: openProjectListing,
@@ -422,7 +430,7 @@ function Shell({ api, me, onSignOut }: { api: OrchestraApi; me: Me; onSignOut: (
     openWorkItem: (projectId: string, itemId: string) => go({ page: "item", projectId, itemId }),
     workItemShortcut: (action: WorkItemShortcut) => workItemShortcutRef.current(action),
     chatShortcut: runChatShortcut,
-  }), [openCommandMenu, openShortcuts, closeOverlays, openNewThread, openNewWorkItem, createProject, openProjectListing, focusFirstProject, toggleSidebar, runChatShortcut]);
+  }), [openCommandMenu, openShortcuts, closeOverlays, openNewThread, newThreadProjectId, openNewWorkItem, createProject, openProjectListing, focusFirstProject, toggleSidebar, runChatShortcut]);
   const currentProject = currentProjectId ? projects?.find((project) => project.id === currentProjectId) : undefined;
   // Create, from any page: the current page's project, else a default. Go to Work: the current project, else a default.
   const createProjectId = defaultCreateProjectId(projects ?? [], currentProjectId);
@@ -477,7 +485,7 @@ function Shell({ api, me, onSignOut }: { api: OrchestraApi; me: Me; onSignOut: (
   }, [context]);
 
   const sessionUi = useMemo(() => makeOrchestraSessionUi(api, queryClient), [api, queryClient]);
-  const focusComposerRequest = route.page === "new-thread"
+  const focusComposerRequest = route.page === "new-thread" || route.page === "home"
     ? composerFocus?.request ?? null
     : route.page === "project" && route.tab === "threads" && composerFocus?.projectId === route.id ? composerFocus.request : null;
   const focusWorkItemRequest = route.page === "project" && route.id === workItemFocus?.projectId && route.tab === "work" ? workItemFocus.request : null;
@@ -498,7 +506,7 @@ function Shell({ api, me, onSignOut }: { api: OrchestraApi; me: Me; onSignOut: (
   const canCreateThread = (projects ?? []).some((project) => project.state === "active" && allows(project.role, "write"));
   const sidebarProps = {
     me, route, projects, runningSessionCounts: sidebarData.runningSessionCounts, needsYouCount, currentProjectId, firstProjectRef,
-    closeButtonRef: drawerCloseButtonRef, onToggleCollapsed: toggleSidebar, onNewThread: () => openNewThread(createProjectId), canCreateThread,
+    closeButtonRef: drawerCloseButtonRef, onToggleCollapsed: toggleSidebar, onNewThread: () => openNewThread(newThreadProjectId), canCreateThread,
     onOpenSettings: () => go({ page: "settings" }), onOpenShortcuts: openShortcuts, onSignOut, onCloseMobile: closeMobile, onPrefetchProject: prefetchProject,
   };
   const sidebar = <Sidebar {...sidebarProps} collapsed={sidebarCollapsed} />;
