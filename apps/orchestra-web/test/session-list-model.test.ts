@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import type { LeadThread } from "@orchestra/orchestra-contract";
 import { DEFAULT_LEAD_THREAD_TITLE, groupSharedLeadThreads, leadThreadDisplayTitle, leadThreadStatus, leadThreadTitleFromGoal, orderLeadThreads } from "../src/session-list-model.ts";
-import { leadRolePrompt } from "@orchestra/orchestra-contract/lead-prompt.ts";
+import { leadRolePrompt, leadSessionPrompt } from "@orchestra/orchestra-contract/lead-prompt.ts";
 import { chatHeaderState, type LeadSessionState } from "../src/chat-view-model.ts";
 
 function thread(id: string, lastActivityAt: string, patch: Partial<LeadThread> = {}): LeadThread {
@@ -115,9 +115,14 @@ test("legacy generic thread titles use the first message when available", () => 
 test("a legacy title skips the lead role prompt and uses the person's initial request", () => {
   // The first message of a lead session, as services/orchestra-control/src/lead.ts builds it.
   const role = leadRolePrompt({ projectName: "factory", repos: ["acme/api"], tools: true });
-  const first = `${role}\n\nCurrent thread: ${DEFAULT_LEAD_THREAD_TITLE}\n\nInitial request:\nShip the billing page\nWith tests.`;
+  const first = leadSessionPrompt({
+    projectName: "factory", repos: ["acme/api"], tools: true, title: DEFAULT_LEAD_THREAD_TITLE, workItemId: null,
+    initialPrompt: "Ship the billing page\nWith tests.",
+  });
   expect(leadThreadDisplayTitle(DEFAULT_LEAD_THREAD_TITLE, first)).toBe("Ship the billing page");
   expect(leadThreadDisplayTitle(DEFAULT_LEAD_THREAD_TITLE, `${role}\n\nInitial request:\n   `)).toBe(DEFAULT_LEAD_THREAD_TITLE);
+  // A role prompt with no request in it (cut, or sent again) is no title.
+  expect(leadThreadDisplayTitle(DEFAULT_LEAD_THREAD_TITLE, role)).toBe(DEFAULT_LEAD_THREAD_TITLE);
 });
 
 test("the sidebar row and the chat header give one chat the same state (one source)", () => {

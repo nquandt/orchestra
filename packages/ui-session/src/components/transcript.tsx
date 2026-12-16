@@ -32,10 +32,11 @@ type ToolCallItem = Extract<Item, { kind: "tool_call" }>;
  * own row, as before.
  */
 export interface TranscriptView {
-  level: DetailLevel;
+  /** No level: each item is its own row, as with no view. */
+  level?: DetailLevel;
   /** A tool call that hands work to another agent: a task in the step counts, and a card (`renderTask`). */
   isTask?: (item: ToolCallItem) => boolean;
-  /** The text to show for a user message; null leaves the message out (for example hidden instructions). */
+  /** The text to show for a user message; null leaves the message out (for example hidden instructions; lib/prompt-text.ts). */
   userText?: (item: UserMessage) => string | null;
   /** A card in place of the tool row of a task; null: the tool row. */
   renderTask?: (item: ToolCallItem) => ReactNode;
@@ -54,12 +55,12 @@ export function Transcript({ store, focusId, className, onOpenPane, before, view
   const userText = view?.userText;
   // The rows: one per item, or (with a view) the rows of its detail level. An item's kind and the text of a user
   // message do not change after it is added, so the rows change only with the list and the level.
-  const rows: TranscriptRow[] = useMemo(() => level
-    ? transcriptRows(ids, (id) => store.items.get(id), level, {
-      isTask,
-      hidden: (item) => item.kind === "user_message" && userText !== undefined && userText(item) === null,
-    })
-    : ids.map((id) => ({ type: "item" as const, key: id, id })), [ids, level, isTask, userText, store]);
+  const rows: TranscriptRow[] = useMemo(() => {
+    const hidden = (item: Item) => item.kind === "user_message" && userText !== undefined && userText(item) === null;
+    return level
+      ? transcriptRows(ids, (id) => store.items.get(id), level, { isTask, hidden })
+      : ids.filter((id) => { const item = store.items.get(id); return !item || !hidden(item); }).map((id) => ({ type: "item" as const, key: id, id }));
+  }, [ids, level, isTask, userText, store]);
   const scrollRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
   const followRef = useRef<ReturnType<typeof attachFollow>>(undefined);

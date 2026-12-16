@@ -16,7 +16,7 @@ import {
   type OpenSandRequest,
   type SessionPullRequest,
 } from "@orchestra/orchestra-contract";
-import { leadRolePrompt } from "@orchestra/orchestra-contract/lead-prompt.ts";
+import { leadPromptText, leadSessionPrompt, type LeadFirstPrompt } from "@orchestra/orchestra-contract/lead-prompt.ts";
 import type { Db, Tx } from "./db.ts";
 import { leadPolicy, SandApiError, sessionLimitCode, workerPolicy, workerPrompt, type SandApi, type SandTranscriptItem, type ServiceEvent } from "./sand.ts";
 import { openRequests } from "./sand-requests.ts";
@@ -238,6 +238,7 @@ export class LeadStore {
       visibility: row.visibility as LeadThreadView["visibility"],
       createdAt: row.created_at, lastActivityAt: row.last_activity_at, children: views,
       openRequests: row.state === "open" ? await openRequests(tx, "thread", row.id, row.session_id) : [],
+      firstPromptId: row.first_prompt_id, initialPrompt: safeText(row.initial_prompt),
     };
   }
 
@@ -414,26 +415,39 @@ export class LeadStore {
       };
     });
   }
-  private async transcriptFor(owner: Caller, sessionId: string, after: number): Promise<LeadTranscript> {
+  /**
+   * A page of a session transcript. `lead`: the first prompt of a lead thread. Its role prompt never reaches a person:
+   * the user message of that prompt shows the person's own request, or is left out (`leadPromptText`).
+   */
+  private async transcriptFor(owner: Caller, sessionId: string, after: number, lead?: LeadFirstPrompt): Promise<LeadTranscript> {
     if (!this.sand) throw new OrchestraError("unavailable", "Lead transcripts require a configured Sand connection");
     const raw = await this.sand.sessionItems(owner.id, sessionId);
     const eligible = raw.filter((item) => item.seq > after && (item.kind === "user_message" || item.kind === "assistant_message" || item.kind === "tool_call"));
     const selected = eligible.slice(0, LEAD_TRANSCRIPT_PAGE_SIZE);
-    const items: LeadTranscriptItem[] = selected.map((item) => {
-      if (item.kind === "user_message") return { seq: item.seq, id: item.id, kind: "user", text: safeText(item.text ?? "") };
-      if (item.kind === "assistant_message") return { seq: item.seq, id: item.id, kind: "assistant", text: safeText(item.text ?? "") };
+    const items: LeadTranscriptItem[] = [];
+    for (const item of selected) {
+      if (item.kind === "user_message") {
+        const text = lead ? leadPromptText(item.text ?? "", { promptId: item.promptId, thread: lead }) : item.text ?? "";
+        if (text !== null) items.push({ seq: item.seq, id: item.id, kind: "user", text: safeText(text) });
+        continue;
+      }
+      if (item.kind === "assistant_message") {
+        items.push({ seq: item.seq, id: item.id, kind: "assistant", text: safeText(item.text ?? "") });
+        continue;
+      }
       const name = item.name ?? "";
       const toolName = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,63}$/.test(name) && !/(secret|token|password|credential|key)/i.test(name) ? name : "tool";
-      return { seq: item.seq, id: item.id, kind: "tool", toolName, summary: toolSummary(item) };
-    });
-    return { items, nextAfter: items.at(-1)?.seq ?? after, hasMore: eligible.length > selected.length };
+      items.push({ seq: item.seq, id: item.id, kind: "tool", toolName, summary: toolSummary(item) });
+    }
+    // The cursor follows the items read, also when the last one is left out.
+    return { items, nextAfter: selected.at(-1)?.seq ?? after, hasMore: eligible.length > selected.length };
   }
 
   async threadTranscript(caller: Caller, threadId: string, after: number): Promise<LeadTranscript> {
     const thread = await this.db.tx(async (tx) => (await this.leadForThread(tx, caller, threadId, false)).thread);
     if (!thread.session_id) return { items: [], nextAfter: after, hasMore: false };
     const owner = await this.ownerForThread(thread.id);
-    return this.transcriptFor(owner, thread.session_id, after);
+    return this.transcriptFor(owner, thread.session_id, after, { firstPromptId: thread.first_prompt_id, initialPrompt: thread.initial_prompt });
   }
 
   async delegationTranscript(caller: Caller, delegationId: string, after: number): Promise<LeadTranscript> {
@@ -736,7 +750,10 @@ export class LeadStore {
           "orchestra.project": thread.project_id, ...(itemId ? { "orchestra.work": itemId } : {}),
           "orchestra.thread": thread.id, "orchestra.lead": lead.id,
         },
-        title: thread.title, prompt: `${leadRolePrompt({ projectName: project.name, repos: repos.map((repo) => repo.repo), tools: this.options.agentTools === true })}\n\nCurrent thread: ${thread.title}\n${threadKindText(itemId, this.options.agentTools === true)}\n\nInitial request:\n${thread.initial_prompt}`,
+        title: thread.title, prompt: leadSessionPrompt({
+          projectName: project.name, repos: repos.map((repo) => repo.repo), tools: this.options.agentTools === true,
+          title: thread.title, workItemId: itemId, initialPrompt: thread.initial_prompt,
+        }),
         ...(thread.model ?? lead.model ? { model: thread.model ?? lead.model! } : {}), backend: this.options.backend, harness: this.options.harness, repos,
         policy: leadPolicy(repos),
       });
@@ -990,12 +1007,6 @@ export class LeadStore {
       return false;
     }
   }
-}
-
-/** The line of the lead's first prompt that says what kind of thread it is in. */
-export function threadKindText(itemId: string | null, tools: boolean): string {
-  if (itemId) return `This is a work thread about the work item ${itemId}${tools ? " (read it with work_get)" : ""}: this session is the session of that item.`;
-  return `This is a quick thread: it has no work item.${tools ? " Create a work item (work_create) only when the person asks for one." : ""}`;
 }
 
 /** The text of a permanent Sand refusal for a person or a lead: the Sand code, and what to do for a missing grant. */

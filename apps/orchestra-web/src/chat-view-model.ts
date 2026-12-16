@@ -1,5 +1,5 @@
 import type { LeadDelegation, LeadThread, LeadTranscript, LeadTranscriptItem, SessionPullRequest, ThreadDetail } from "@orchestra/orchestra-contract";
-import { leadRolePrompt } from "@orchestra/orchestra-contract/lead-prompt.ts";
+import { leadPromptText } from "@orchestra/orchestra-contract/lead-prompt.ts";
 
 /** The tone of a state dot. The word next to the dot always says the state too (never color alone). */
 export type StateTone = "attention" | "running" | "failed" | "done" | "idle";
@@ -71,13 +71,38 @@ export function pressEscape(armedAt: number | null, now: number, windowMs = ESCA
   return { stop: false, armedAt: now };
 }
 
-/** The last message of a chat: the last message of the person or the lead, else the last tool line. */
+/**
+ * The text of a prompt of a Sand session that is not known as a lead thread here (the project session page, the live
+ * session of a work item): a lead's role prompt shows only the person's request, by its text.
+ */
+export function sessionPromptText(prompt: { text: string }): string | null {
+  return leadPromptText(prompt.text);
+}
+
+/**
+ * A transcript item as the person may see it: the role prompt of the lead shows only the person's request (null:
+ * none). The server maps it already (by prompt ID); an older server sends the role prompt, thus the text rule here.
+ */
+export function visibleTranscriptItem(item: LeadTranscriptItem): LeadTranscriptItem | null {
+  if (item.kind !== "user") return item;
+  const text = leadPromptText(item.text);
+  if (text === null) return null;
+  return text === item.text ? item : { ...item, text };
+}
+
+/**
+ * The last message of a chat: the last message of the person or the lead, else the last tool line. The role prompt
+ * of the lead shows only the person's request.
+ */
 export function lastChatMessage(items: readonly LeadTranscriptItem[]): LeadTranscriptItem | null {
+  let last: LeadTranscriptItem | null = null;
   for (let index = items.length - 1; index >= 0; index -= 1) {
-    const item = items[index]!;
+    const item = visibleTranscriptItem(items[index]!);
+    if (!item) continue;
     if (item.kind !== "tool" && item.text.trim()) return item;
+    last ??= item;
   }
-  return items.at(-1) ?? null;
+  return last;
 }
 
 /** The most transcript pages that a preview reads (100 items each). */
@@ -128,23 +153,6 @@ export function renamedTitle(current: string, draft: string): string | null {
   if (title.length <= 200) return title;
   const cut = title.slice(0, 200);
   return /[\uD800-\uDBFF]$/.test(cut) ? cut.slice(0, -1) : cut;
-}
-
-/** The first line of the lead role prompt: the first message of every lead session starts with it. */
-const LEAD_ROLE_OPENING = leadRolePrompt({ projectName: "", repos: [], tools: false }).split("\n", 1)[0]!;
-const INITIAL_REQUEST_MARKER = "\n\nInitial request:\n";
-
-/**
- * The text of a user message of a lead session that the person may see. The first message is the role prompt with the
- * person's goal after its "Initial request:" line: only the goal shows. A role prompt with no goal shows nothing (null).
- * Any other message shows as it is.
- */
-export function leadVisibleUserText(text: string): string | null {
-  if (!text.trimStart().startsWith(LEAD_ROLE_OPENING)) return text;
-  const at = text.lastIndexOf(INITIAL_REQUEST_MARKER);
-  if (at === -1) return null;
-  const goal = text.slice(at + INITIAL_REQUEST_MARKER.length).trim();
-  return goal || null;
 }
 
 /** A tool call that delegates work to a child session (`lead_delegate`, with or without a server prefix). */
@@ -203,16 +211,16 @@ export type ReadOnlyRow =
   | { type: "item"; item: LeadTranscriptItem }
   | { type: "steps"; key: string; items: LeadTranscriptItem[] };
 
-/** The rows of a read-only transcript: the role prompt shows only its goal; compact folds each run of tool lines. */
+/** The rows of a read-only transcript: the role prompt shows only the person's request; compact folds each run of tool lines. */
 export function readOnlyRows(items: readonly LeadTranscriptItem[], level: ThreadDetail): ReadOnlyRow[] {
   const rows: ReadOnlyRow[] = [];
   let steps: Extract<ReadOnlyRow, { type: "steps" }> | null = null;
   for (const item of items) {
     if (item.kind === "user") {
-      const text = leadVisibleUserText(item.text);
-      if (text === null) continue;
+      const visible = visibleTranscriptItem(item);
+      if (visible === null) continue;
       steps = null;
-      rows.push({ type: "item", item: text === item.text ? item : { ...item, text } });
+      rows.push({ type: "item", item: visible });
       continue;
     }
     if (item.kind === "tool" && level === "compact") {

@@ -12,6 +12,9 @@ import { describe, type OrchestraApi } from "./api.ts";
 import { DelayedPending, loaded } from "./pending.tsx";
 import { liveChatApi, modelsQuery, projectQuery, sandStatusQuery, sessionLinksQuery, sessionsQuery, useLiveSnapshot } from "./queries.ts";
 import { PageColumn, PageHeader } from "./layout.tsx";
+import { sessionPromptText } from "./chat-view-model.ts";
+import type { TranscriptView } from "@orchestra/ui-session/components/transcript.tsx";
+import { userMessageText } from "@orchestra/ui-session/lib/prompt-text.ts";
 
 function SessionPageHeader({ title, sub, actions }: { title: ReactNode; sub?: ReactNode; actions?: ReactNode }) {
   return <PageHeader width="reading" title={title} sub={sub} actions={actions} back={<a href="#/threads" aria-label="Back to my threads" className="flex size-10 items-center justify-center rounded-md hover:bg-accent"><ArrowLeft className="size-5" /></a>} />;
@@ -62,6 +65,9 @@ export function ProjectSessionPage({ api, projectId, sessionId }: { api: Orchest
   return <ProjectSessionChat key={live.generation} api={api} project={project} snapshot={snapshot} workLink={links?.find((link) => link.sessionId === sessionId)} workLinkError={linksError} onResync={reload} />;
 }
 
+/** A lead's session opened as a project session: its role prompt shows only the person's request. */
+const SESSION_VIEW: TranscriptView = { userText: (item) => userMessageText(item, sessionPromptText) };
+
 function ProjectSessionChat({ api, project, snapshot, workLink, workLinkError, onResync }: { api: OrchestraApi; project: Project; snapshot: SessionSnapshot; workLink?: SessionWorkLink; workLinkError: string | null; onResync: () => void }) {
   const queryClient = useQueryClient();
   // The stream's events go into the session store and into the cache (the sidebar and a later visit read them).
@@ -81,7 +87,7 @@ function ProjectSessionChat({ api, project, snapshot, workLink, workLinkError, o
         actions={<><StatusBadge status={session.status} attention={session.attention} />{running && <Button variant="outline" className="min-h-10" onClick={() => void api.sandInterrupt(session.id)} aria-label="Interrupt"><CircleStop /><span className="hidden sm:inline">Interrupt</span></Button>}</>} />
       {modelError && <ErrorState className="px-4 py-1 text-xs sm:px-6">{modelError}</ErrorState>}
       {workLinkError && <ErrorState className="px-4 py-1 text-xs sm:px-6">Work item link unavailable: {workLinkError}</ErrorState>}
-      <SessionConversation store={store} api={chatApi} models={modelList?.models ?? []} />
+      <SessionConversation store={store} api={chatApi} models={modelList?.models ?? []} view={SESSION_VIEW} promptText={sessionPromptText} />
     </div>
   );
 }

@@ -5,6 +5,7 @@ import { Composer } from "./composer.tsx";
 import { FailurePanel } from "./failure-panel.tsx";
 import { RequestCard } from "./requests.tsx";
 import { Transcript, type TranscriptView } from "./transcript.tsx";
+import { visibleFailure, type PromptText } from "../lib/prompt-text.ts";
 
 /** The live operations shared by Sand and apps that host Sand sessions. */
 export interface SessionChatApi {
@@ -44,6 +45,7 @@ export function SessionConversation({
   composerFixedHeight = false,
   view,
   requestsTitle,
+  promptText,
 }: {
   store: SessionStore;
   api: SessionChatApi;
@@ -62,8 +64,11 @@ export function SessionConversation({
   view?: TranscriptView;
   /** A heading over the open requests, for example "The lead asks you". */
   requestsTitle?: string;
+  /** The text of each prompt in the queue and of a failed prompt (the transcript: `view.userText`). */
+  promptText?: PromptText;
 }) {
   const id = store.session.id;
+  const failure = store.failure && visibleFailure(store.failure, promptText);
   const ended = store.session.status === "archived";
   const requests = store.requests.length > 0 && !ended && (
     <div className={`scrollbar-thin max-h-[55%] shrink-0 space-y-2 overflow-y-auto ${requestsAboveComposer ? "border-t" : "border-b"} border-border bg-background px-4 py-2 sm:px-6`} aria-label="Open requests">
@@ -83,8 +88,8 @@ export function SessionConversation({
       {requestsAboveComposer && requests}
       {aboveComposer}
       {!ended && (
-        <Composer session={store.session} queue={store.queue} usage={store.usage} models={models} fixedHeight={composerFixedHeight}
-          above={store.failure && <FailurePanel key={store.failure.promptId} failure={store.failure} models={models}
+        <Composer session={store.session} queue={store.queue} promptText={promptText} usage={store.usage} models={models} fixedHeight={composerFixedHeight}
+          above={failure && <FailurePanel key={failure.promptId} failure={failure} models={models}
             onRetry={(promptId, model) => api.retryPrompt(id, promptId, model)} />}
           onModel={(model) => api.configure(id, { model })}
           onApprovalMode={(mode) => api.setApprovalMode(id, mode)}

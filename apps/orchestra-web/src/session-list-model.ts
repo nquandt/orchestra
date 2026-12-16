@@ -1,4 +1,5 @@
 import type { LeadThread } from "@orchestra/orchestra-contract";
+import { leadPromptText } from "@orchestra/orchestra-contract/lead-prompt.ts";
 import { chatHeaderState, type LeadSessionState } from "./chat-view-model.ts";
 
 export type LeadThreadStatus = "Needs you" | "Failed" | "Running" | "Idle" | "Cannot open";
@@ -38,16 +39,13 @@ export function leadThreadTitleFromGoal(goal: string): string {
   return title;
 }
 
-const INITIAL_REQUEST_MARKER = "\n\nInitial request:\n";
-
-/** The first message of a lead session is the role prompt; the person's goal follows its "Initial request:" line. */
-export function leadGoalFromFirstMessage(firstMessage: string): string {
-  const at = firstMessage.lastIndexOf(INITIAL_REQUEST_MARKER);
-  return at === -1 ? firstMessage : firstMessage.slice(at + INITIAL_REQUEST_MARKER.length);
-}
-
+/**
+ * The title of a chat: its title, or (the generic title) the first line of the person's request. `firstMessage`: the
+ * person's request (`LeadThread.initialPrompt`) or the first user message of the transcript, which may be the lead's
+ * role prompt (`leadPromptText`).
+ */
 export function leadThreadDisplayTitle(title: string, firstMessage?: string | null): string {
-  const goal = firstMessage ? leadGoalFromFirstMessage(firstMessage).trim() : "";
+  const goal = firstMessage ? leadPromptText(firstMessage)?.trim() ?? "" : "";
   return title === DEFAULT_LEAD_THREAD_TITLE && goal ? leadThreadTitleFromGoal(goal) : title;
 }
 

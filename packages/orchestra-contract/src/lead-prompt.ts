@@ -31,3 +31,51 @@ Limits: at most 3 live children per thread, 5 live children per project, and 20 
 
 You cannot mark work done. Done means the change is on production; only people decide and mark work done.`;
 }
+
+/** The line before the person's own request in the first prompt of a lead session. */
+export const LEAD_INITIAL_REQUEST_MARKER = "\n\nInitial request:\n";
+
+/** The line about the kind of the thread in the first prompt of a lead session. */
+export function threadKindText(itemId: string | null, tools: boolean): string {
+  if (itemId) return `This is a work thread about the work item ${itemId}${tools ? " (read it with work_get)" : ""}: this session is the session of that item.`;
+  return `This is a quick thread: it has no work item.${tools ? " Create a work item (work_create) only when the person asks for one." : ""}`;
+}
+
+/** The first prompt of a lead session: the role prompt, the thread, and the person's own request at its end. */
+export function leadSessionPrompt(p: {
+  projectName: string; repos: string[]; tools: boolean; title: string; workItemId: string | null; initialPrompt: string;
+}): string {
+  return `${leadRolePrompt(p)}\n\nCurrent thread: ${p.title}\n${threadKindText(p.workItemId, p.tools)}${LEAD_INITIAL_REQUEST_MARKER}${p.initialPrompt}`;
+}
+
+/** The first line of every role prompt: a prompt that starts with it is a role prompt. */
+export const LEAD_ROLE_OPENING = leadRolePrompt({ projectName: "", repos: [], tools: false }).split("\n", 1)[0]!;
+
+/** What a client knows of the first prompt of a lead thread (`LeadThread.firstPromptId` and `initialPrompt`). */
+export interface LeadFirstPrompt {
+  /** The Sand prompt ID of the role prompt; null or missing: not known (a starting thread, an older server). */
+  firstPromptId?: string | null;
+  /** The person's own request; missing: an older server. */
+  initialPrompt?: string;
+}
+
+/**
+ * The text of a lead session prompt that a person may see: one rule for every place that shows a prompt (the
+ * transcript, the queue, a failed prompt, titles and previews). The first prompt of a lead session is the role prompt
+ * with the person's request after its "Initial request:" line; only that request shows. Null: show nothing (a role
+ * prompt with no request).
+ * - By ID: the prompt with the thread's `firstPromptId` is the role prompt; its text is the thread's `initialPrompt`.
+ * - By text (no ID known, or an older server): a text that starts with the role prompt's first line.
+ * Any other prompt shows as it is.
+ */
+export function leadPromptText(text: string, prompt: { promptId?: string | null; thread?: LeadFirstPrompt | null } = {}): string | null {
+  const { promptId, thread } = prompt;
+  if (promptId && thread?.firstPromptId && promptId === thread.firstPromptId && thread.initialPrompt !== undefined) {
+    return thread.initialPrompt.trim() || null;
+  }
+  if (!text.trimStart().startsWith(LEAD_ROLE_OPENING)) return text;
+  // The first marker: the request comes last and may quote the marker itself.
+  const at = text.indexOf(LEAD_INITIAL_REQUEST_MARKER);
+  if (at === -1) return null;
+  return text.slice(at + LEAD_INITIAL_REQUEST_MARKER.length).trim() || null;
+}

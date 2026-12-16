@@ -4,7 +4,10 @@ import type { ComponentProps, ReactElement, ReactNode } from "react";
 import { Composer } from "../src/components/composer.tsx";
 import { ApprovalModeSelect } from "../src/components/approval-mode-select.tsx";
 import { SessionStore } from "@orchestra/client-core/store.ts";
-import type { SessionSnapshot } from "@orchestra/client-core/types.ts";
+import type { Item, PromptFailure, QueuedPrompt, SessionSnapshot } from "@orchestra/client-core/types.ts";
+import { renderToStaticMarkup } from "react-dom/server";
+import { LEAD_ROLE_OPENING, leadPromptText, leadRolePrompt, leadSessionPrompt } from "@orchestra/orchestra-contract/lead-prompt.ts";
+import { userMessageText, visibleFailure, visibleQueue, type PromptText } from "../src/lib/prompt-text.ts";
 import type { SessionChatApi } from "../src/components/session-chat.tsx";
 
 const windowDescriptor = Object.getOwnPropertyDescriptor(globalThis, "window");
@@ -80,3 +83,41 @@ test("the approval selector exposes only Auto and Ask", () => {
   expect(selected).toBe("auto");
 });
 
+
+// The lead's role prompt (Orchestra): the app maps it to the person's request in every place that shows a prompt.
+const role = leadSessionPrompt({ projectName: "Web", repos: ["acme/web"], tools: true, title: "Project lead thread", workItemId: null, initialPrompt: "Ship the billing page." });
+const rolePromptText: PromptText = (prompt) => leadPromptText(prompt.text, { promptId: prompt.promptId, thread: { firstPromptId: "p1", initialPrompt: "Ship the billing page." } });
+
+test("a queued or running role prompt shows only the person's request above the composer", () => {
+  const queue: QueuedPrompt[] = [
+    { id: "p1", text: role, intent: "queue", status: "processing" },
+    { id: "p2", text: "Also the tests.", intent: "queue", status: "queued" },
+    { id: "p3", text: leadRolePrompt({ projectName: "Web", repos: [], tools: false }), intent: "queue", status: "queued" },
+  ];
+  expect(visibleQueue(queue, rolePromptText)).toEqual([
+    { id: "p1", text: "Ship the billing page.", intent: "queue", status: "processing" },
+    { id: "p2", text: "Also the tests.", intent: "queue", status: "queued" },
+  ]);
+  expect(visibleQueue(queue)).toBe(queue);
+  const html = renderToStaticMarkup(<Composer session={snapshot.session} queue={queue} promptText={rolePromptText} usage={snapshot.usage} models={[]}
+    onSend={() => {}} onCancelQueued={() => {}} onModel={async () => {}} onApprovalMode={async () => {}} />);
+  expect(html).toContain("Queued");
+  expect(html).toContain("Ship the billing page.");
+  expect(html).not.toContain(LEAD_ROLE_OPENING);
+});
+
+test("a failed role prompt and its transcript message show only the person's request", () => {
+  const failure: PromptFailure = { promptId: "p1", content: role, error: "boom", recovery: "Retry." };
+  const store = new SessionStore({ ...snapshot, items: [{ kind: "user_message", id: "u_p1", text: role, promptId: "p1" }], queue: [{ id: "p1", text: role, intent: "queue", status: "queued" }], failure });
+  const view = SessionConversation({ store, api, models: [], promptText: rolePromptText });
+  const children = Children.toArray((view as ReactElement<{ children?: ReactNode }>).props.children);
+  const composer = children.find((child) => isValidElement(child) && child.type === Composer) as ReactElement<ComponentProps<typeof Composer>>;
+  expect(composer.props.promptText).toBe(rolePromptText);
+  const panel = composer.props.above as ReactElement<{ failure: PromptFailure }>;
+  expect(panel.props.failure).toEqual({ ...failure, content: "Ship the billing page." });
+  expect(visibleFailure(failure)).toBe(failure);
+  const item = store.items.get("u_p1") as Extract<Item, { kind: "user_message" }>;
+  expect(userMessageText(item, rolePromptText)).toBe("Ship the billing page.");
+  expect(userMessageText({ kind: "user_message", id: "x", text: leadRolePrompt({ projectName: "Web", repos: [], tools: false }) }, rolePromptText)).toBeNull();
+  expect(userMessageText(item)).toBe(role);
+});

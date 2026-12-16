@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { leadRolePrompt } from "@orchestra/orchestra-contract/lead-prompt.ts";
+import { LEAD_ROLE_OPENING, leadRolePrompt } from "@orchestra/orchestra-contract/lead-prompt.ts";
 import {
   Lead,
   LeadDelegationDetail,
@@ -460,6 +460,48 @@ describe("project leads", () => {
       const childTranscript = await e.call("GET", `/v1/lead/delegations/${childId}/transcript?after=0`, "bob");
       expect(LeadTranscript.parse(childTranscript.body).items).toMatchObject([{ kind: "assistant", text: "Child update" }]);
       expect((await e.call("POST", `/v1/lead/delegations/${childId}/stop`, "bob")).status).toBe(403);
+    } finally {
+      await e.close();
+    }
+  });
+
+  test("the role prompt never reaches a person: the thread has the request, the transcript shows it in its place", async () => {
+    const e = await environment();
+    try {
+      await e.call("GET", "/v1/me", "bob");
+      await e.store.setMember(e.owner, e.project.id, "bob", "member");
+      const thread = await e.createThread("role-prompt-0001");
+      await e.call("PUT", `/v1/lead/threads/${thread.id}/visibility`, "alice", { visibility: "project" });
+      // The real first prompt that Sand got: the role prompt, then the person's request.
+      const sent = e.sand.createCalls.at(-1)!;
+      expect(sent.prompt).toStartWith(LEAD_ROLE_OPENING);
+      expect(sent.prompt).toEndWith("\n\nInitial request:\nPlan the next safe change.");
+      const view = LeadThread.parse((await e.call("GET", `/v1/lead/threads/${thread.id}`, "bob")).body);
+      expect(view).toMatchObject({ firstPromptId: "sand-prompt-1", initialPrompt: "Plan the next safe change." });
+      expect(JSON.stringify(view)).not.toContain(LEAD_ROLE_OPENING);
+
+      // Sand's item of the queued prompt and the harness's echo of it (both with the prompt ID), a role prompt with no
+      // request and no ID (left out), and a later message of the person (as it is).
+      e.sand.items.set(thread.sessionId!, [
+        { id: "u_sand-prompt-1", kind: "user_message", seq: 1, text: sent.prompt, promptId: "sand-prompt-1" },
+        { id: "proc1/user-1", kind: "user_message", seq: 2, text: sent.prompt, promptId: "sand-prompt-1" },
+        { id: "a1", kind: "assistant_message", seq: 3, text: "On it." },
+        { id: "u2", kind: "user_message", seq: 4, text: leadRolePrompt({ projectName: "P", repos: [], tools: false }) },
+        { id: "u3", kind: "user_message", seq: 5, text: "Also check the tests.", promptId: "sand-followup-1" },
+      ]);
+      const transcript = LeadTranscript.parse((await e.call("GET", `/v1/lead/threads/${thread.id}/transcript?after=0`, "bob")).body);
+      expect(transcript.items).toEqual([
+        { seq: 1, id: "u_sand-prompt-1", kind: "user", text: "Plan the next safe change." },
+        { seq: 2, id: "proc1/user-1", kind: "user", text: "Plan the next safe change." },
+        { seq: 3, id: "a1", kind: "assistant", text: "On it." },
+        { seq: 5, id: "u3", kind: "user", text: "Also check the tests." },
+      ]);
+      expect(JSON.stringify(transcript)).not.toContain(LEAD_ROLE_OPENING);
+
+      // A page that ends with a left-out item: the cursor still moves past it.
+      e.sand.items.set(thread.sessionId!, [{ id: "u2", kind: "user_message", seq: 7, text: sent.prompt.split("\n\nInitial request:")[0]! }]);
+      expect(LeadTranscript.parse((await e.call("GET", `/v1/lead/threads/${thread.id}/transcript?after=6`, "bob")).body))
+        .toEqual({ items: [], nextAfter: 7, hasMore: false });
     } finally {
       await e.close();
     }

@@ -86,6 +86,13 @@ export const LeadThread = z.object({
   children: z.array(LeadDelegation),
   /** The open requests of the lead session (an open thread only). */
   openRequests: z.array(OpenSandRequest),
+  /**
+   * The Sand prompt ID of the lead's role prompt (the first prompt of its session); null until the session starts.
+   * A client shows `initialPrompt` in its place (`leadPromptText`). Missing: an older server.
+   */
+  firstPromptId: z.string().nullable().optional(),
+  /** The person's own request that started the thread (redacted as the transcript). Missing: an older server. */
+  initialPrompt: z.string().optional(),
 });
 export type LeadThread = z.infer<typeof LeadThread>;
 
