@@ -1,9 +1,7 @@
-// The Settings page of a project (`#/projects/{id}/settings`), in two layers. Project settings (every member; only owners
-// change them): how the project tracks work, a summary, name, memory, sessions, repositories, members, archive.
-// My preferences (only the person): the person's default and project value of each preference (settings-layers.tsx).
-import { Suspense, lazy, useEffect, useState, type FormEvent } from "react";
+// The project settings page: tracking, lead, repositories, agent runs, members and archive controls.
+import { Suspense, lazy, useEffect, useState, type FormEvent, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { Trash2 } from "lucide-react";
+import { GitBranch, Plus, Trash2 } from "lucide-react";
 import { allows, ROLES, type DispatchSettingsBody, type Member, type Project, type Role } from "@orchestra/orchestra-contract";
 import { Badge } from "@orchestra/ui-session/components/ui/badge.tsx";
 import { EmptyState } from "@orchestra/ui-session/components/app-state.tsx";
@@ -12,10 +10,9 @@ import { Input, Label, Select } from "@orchestra/ui-session/components/ui/input.
 import { RepositoryPicker } from "@orchestra/ui-session/components/repository-picker.tsx";
 import { ApiFailure, describe, type OrchestraApi } from "./api.ts";
 import { projectMemberLabel } from "./project-tabs.tsx";
-import { StableLabel } from "./layout.tsx";
 import { DelayedPending, Problem } from "./pending.tsx";
-import { PreferencesTable, ProjectSettingsSummary, TrackingModeSection } from "./settings-layers.tsx";
 import { availableReposQuery, dispatchSettingsQuery, membersQuery, reposQuery, useProjectChange, useRenameProject } from "./queries.ts";
+import { ProjectSettingsSummary, TrackingModeSection } from "./settings-layers.tsx";
 
 const ProjectMemory = lazy(() => import("./memory.tsx").then((module) => ({ default: module.ProjectMemory })));
 
@@ -26,7 +23,7 @@ export function ProjectSettings({ api, project: p }: { api: OrchestraApi; projec
   const changeProject = useProjectChange(api, id);
   const [problem, setProblem] = useState<string | null>(null);
   const [confirmArchive, setConfirmArchive] = useState(false);
-  const [layer, setLayer] = useState<"project" | "mine">("project");
+  const [activeSection, setActiveSection] = useState("tracking");
 
   const run = async (work: () => Promise<unknown>) => {
     try {
@@ -40,58 +37,67 @@ export function ProjectSettings({ api, project: p }: { api: OrchestraApi; projec
   const owner = allows(p.role, "admin");
   const open = p.state === "active";
   const projectName = p.kind === "workspace" ? "Workspace" : p.name;
-  const layers = <div className="flex flex-wrap items-center gap-2">
-    <div role="tablist" aria-label="Settings layers" className="inline-flex rounded-md border border-border p-0.5 text-sm">
-      <button type="button" role="tab" aria-selected={layer === "project"} onClick={() => setLayer("project")}
-        className={`rounded px-3 py-1 ${layer === "project" ? "bg-accent font-medium" : "text-muted-foreground hover:text-foreground"}`}><StableLabel text={p.kind === "workspace" ? "Workspace settings" : `Project settings: ${projectName}`} /></button>
-      <button type="button" role="tab" aria-selected={layer === "mine"} onClick={() => setLayer("mine")}
-        className={`rounded px-3 py-1 ${layer === "mine" ? "bg-accent font-medium" : "text-muted-foreground hover:text-foreground"}`}><StableLabel text="My preferences" /></button>
-    </div>
-    <span className="ml-auto text-xs text-muted-foreground">{layer === "project" ? `Applies to everyone in ${projectName}` : "Applies to you only"}</span>
-  </div>;
-  if (layer === "mine") {
-    return <div className="flex w-full flex-col gap-8">
-      {layers}
-      <PreferencesTable api={api} project={p} />
-    </div>;
-  }
+  const sections = [
+    { id: "tracking", label: "Tracking", visible: true },
+    { id: "lead", label: "Lead", visible: true },
+    { id: "repositories", label: "Repositories", visible: p.kind !== "workspace" },
+    { id: "agent-runs", label: "Agent runs", visible: owner && open },
+    { id: "members", label: "Members", visible: true },
+    { id: "danger-zone", label: "Danger zone", visible: owner && open && p.kind !== "workspace" },
+  ].filter((section) => section.visible);
+  const section = (id: string, title: string, description: string, content: ReactNode) => (
+    <section id={`project-settings-${id}`} className="grid scroll-mt-4 gap-4 border-b border-border py-7 sm:grid-cols-[128px_minmax(0,1fr)] sm:gap-4" aria-labelledby={`project-settings-${id}-title`}>
+      <div>
+        <h2 id={`project-settings-${id}-title`} className="type-section-title">{title}</h2>
+        <p className="mt-1 text-xs text-muted-foreground">{description}</p>
+      </div>
+      <div className="min-w-0">{content}</div>
+    </section>
+  );
+
   return (
-    <div className="flex w-full flex-col gap-8">
-      {layers}
-      <TrackingModeSection api={api} project={p} />
-      <ProjectSettingsSummary api={api} project={p} />
-      <section className="flex flex-col gap-2">
-        <h2 className="type-section-title">{p.kind === "workspace" ? "Workspace name" : "Project name"}</h2>
+    <div className="mx-auto flex w-full max-w-[1000px] flex-col gap-6 sm:flex-row sm:gap-10">
+      <nav aria-label="Settings sections" className="flex shrink-0 flex-wrap gap-0.5 sm:w-40 sm:flex-col sm:pt-4">
+        {sections.map((item) => <button key={item.id} type="button" aria-current={activeSection === item.id ? "location" : undefined}
+          onClick={() => { setActiveSection(item.id); document.getElementById(`project-settings-${item.id}`)?.scrollIntoView({ block: "start" }); }}
+          className={`flex h-[30px] items-center rounded-md px-2.5 text-left text-[13px] ${activeSection === item.id ? "bg-accent font-medium text-foreground" : "text-muted-foreground hover:bg-accent hover:text-foreground"}`}>
+          {item.label}
+        </button>)}
+      </nav>
+      <div className="min-w-0 flex-1">
         <Problem message={problem} />
-        {owner && open && p.kind !== "workspace" ? <Rename project={p} onRename={(name) => run(() => renameProject.mutateAsync(name))} /> : <p className="text-sm">{projectName}</p>}
-      </section>
-      <Suspense fallback={<DelayedPending label="Loading project memory…" />}><ProjectMemory api={api} projectId={id} /></Suspense>
-      {owner && open && <DispatchSettingsPanel api={api} projectId={id} />}
-      {p.kind !== "workspace" && <ProjectRepositories api={api} projectId={id} editable={owner && open} />}
-      <section className="flex flex-col gap-2">
-        <h2 className="type-section-title">Members</h2>
-        <Problem message={members.error ? describe(members.error) : null} />
-        <ul className="divide-y rounded-md border">
-          {members.data?.map((member) => (
-            <MemberRow key={member.userId} member={member} editable={owner && open && p.kind !== "workspace"}
+        {section("tracking", "Tracking", "How the project tracks work.", <TrackingModeSection api={api} project={p} />)}
+        {section("lead", "Lead", "The agent that answers in every thread of this project.", <div className="space-y-4">
+          <ProjectSettingsSummary api={api} project={p} />
+          <details className="border-t border-border pt-3">
+            <summary className="cursor-pointer text-xs text-muted-foreground">Project name and memory</summary>
+            <div className="mt-3 space-y-4">
+              {owner && open && p.kind !== "workspace" ? <Rename project={p} onRename={(name) => run(() => renameProject.mutateAsync(name))} /> : <p className="text-[13px]">{projectName}</p>}
+              <Suspense fallback={<DelayedPending label="Loading project memory…" />}><ProjectMemory api={api} projectId={id} /></Suspense>
+            </div>
+          </details>
+        </div>)}
+        {p.kind !== "workspace" && section("repositories", "Repositories", "Agents clone these, in this order.", <ProjectRepositories api={api} projectId={id} editable={owner && open} />)}
+        {owner && open && section("agent-runs", "Agent runs", "A person starts each ready work item.", <DispatchSettingsPanel api={api} projectId={id} />)}
+        {section("members", "Members", "People who can see and work in this project.", <>
+          <Problem message={members.error ? describe(members.error) : null} />
+          <ul className="divide-y divide-border">
+            {members.data?.map((member) => <MemberRow key={member.userId} member={member} editable={owner && open && p.kind !== "workspace"}
               onRole={(role) => run(() => changeProject.mutateAsync({ kind: "set-member", ref: member.userId, role }))}
-              onRemove={() => run(() => changeProject.mutateAsync({ kind: "remove-member", ref: member.userId }))} />
-          ))}
-        </ul>
-        {owner && open && p.kind !== "workspace" && <AddMember onAdd={(ref, role) => run(() => changeProject.mutateAsync({ kind: "set-member", ref, role }))} />}
-      </section>
-      {owner && open && p.kind !== "workspace" && (
-        <section className="flex flex-col gap-2 rounded-md border border-danger/40 p-3">
-          <h2 className="type-section-title">Archive</h2>
+              onRemove={() => run(() => changeProject.mutateAsync({ kind: "remove-member", ref: member.userId }))} />)}
+          </ul>
+          {owner && open && p.kind !== "workspace" && <AddMember onAdd={(ref, role) => run(() => changeProject.mutateAsync({ kind: "set-member", ref, role }))} />}
+        </>)}
+        {owner && open && p.kind !== "workspace" && section("danger-zone", "Danger zone", "Actions that change or archive this project.", <div className="space-y-3">
           <p className="text-xs text-muted-foreground">An archived project is read only. It cannot be opened again in this version.</p>
           {confirmArchive ? <div role="group" aria-label="Confirm project archive" className="flex flex-wrap items-center gap-2">
             <span className="mr-auto text-xs">Archive {p.name}?</span>
             <Button size="sm" variant="outline" onClick={() => setConfirmArchive(false)}>Keep project</Button>
             <Button variant="danger" size="sm" onClick={() => void run(() => changeProject.mutateAsync({ kind: "archive" }))}>Confirm archive</Button>
           </div> : <Button variant="danger" size="sm" onClick={() => setConfirmArchive(true)}>Archive project</Button>}
-        </section>
-      )}
-      <p className="text-xs text-muted-foreground">These settings apply to every member of {projectName}. Only owners change them.</p>
+        </div>)}
+        <p className="border-t border-border pt-5 text-xs text-muted-foreground">Applies to everyone in {projectName}. Only owners can change it.</p>
+      </div>
     </div>
   );
 }
@@ -143,36 +149,32 @@ function ProjectRepositories({ api, projectId, editable }: { api: OrchestraApi; 
   };
 
   return (
-    <section className="flex flex-col gap-2">
-      <h2 className="type-section-title">Repositories</h2>
+    <div className="space-y-3">
       <Problem message={error} />
       <Problem message={actionError} />
       {repos?.length === 0 && <EmptyState className="py-0 text-left text-xs">No repositories have been added.</EmptyState>}
       {!repos && !error && <DelayedPending label="Loading repositories…" />}
-      <ul className="divide-y rounded-md border">
+      <ul className="divide-y divide-border" aria-label="Repositories">
         {repos?.map((binding) => (
-          <li key={binding.repo} className="flex items-center gap-3 px-3 py-2.5">
-            <div className="min-w-0 flex-1">
-              <p className="truncate font-mono text-xs">{binding.repo}</p>
-              <p className="text-xs text-muted-foreground">Base branch override: {binding.baseBranch || "none"}</p>
-              <p className="text-xs text-muted-foreground">Repository default: {binding.defaultBranch ?? (binding.verified ? "not reported" : "not checked")}</p>
-              <p className="text-xs text-muted-foreground">{binding.verified ? "Verified with Sand" : "Not verified"}</p>
-            </div>
+          <li key={binding.repo} className="flex min-h-9 items-center gap-2 border-b border-border text-[13px] last:border-0">
+            <GitBranch aria-hidden="true" className="size-3.5 shrink-0 text-faint" />
+            <span className="min-w-0 flex-1 truncate font-mono text-xs" title={binding.repo}>{binding.repo}</span>
+            <span className="w-20 shrink-0 truncate font-mono text-xs text-muted-foreground" title="Base branch">{binding.baseBranch ?? binding.defaultBranch ?? "—"}</span>
+            <span className={`w-24 shrink-0 text-right text-xs ${binding.verified ? "text-ok" : "text-muted-foreground"}`}>{binding.verified ? "Verified" : "Not verified"}</span>
             {editable && (confirmRemove === binding.repo ? (
-              <div className="flex items-center gap-2" role="group" aria-label={`Confirm removal of ${binding.repo}`}>
-                <span className="text-xs">Remove this repository?</span>
+              <div className="flex shrink-0 items-center gap-1" role="group" aria-label={`Confirm removal of ${binding.repo}`}>
                 <Button variant="outline" size="sm" disabled={busy} onClick={() => void remove(binding.repo)}>Confirm</Button>
                 <Button variant="ghost" size="sm" disabled={busy} onClick={() => setConfirmRemove(null)}>Cancel</Button>
               </div>
             ) : (
-              <Button aria-label={`Remove ${binding.repo}`} variant="outline" size="sm" className="min-h-10" disabled={busy} onClick={() => setConfirmRemove(binding.repo)}>
-                <Trash2 aria-hidden="true" /> Remove
+              <Button aria-label={`Remove ${binding.repo}`} variant="ghost" size="iconSm" className="size-7 min-h-7 min-w-7" disabled={busy} onClick={() => setConfirmRemove(binding.repo)}>
+                <Trash2 aria-hidden="true" />
               </Button>
             ))}
           </li>
         ))}
       </ul>
-      {editable && !adding && <Button className="min-h-10 self-start" onClick={openAdd}>Add repository</Button>}
+      {editable && !adding && <Button variant="ghost" size="sm" className="-ml-2 h-7 min-h-7 self-start" onClick={openAdd}><Plus aria-hidden="true" />Add a repository</Button>}
       {editable && adding && (
         <form onSubmit={add} className="flex flex-wrap items-end gap-2 rounded-md border p-3">
           {available?.login === "missing" && (
@@ -198,7 +200,7 @@ function ProjectRepositories({ api, projectId, editable }: { api: OrchestraApi; 
           <Button type="button" size="sm" variant="ghost" className="min-h-10" disabled={busy} onClick={() => setAdding(false)}>Cancel</Button>
         </form>
       )}
-    </section>
+    </div>
   );
 }
 
