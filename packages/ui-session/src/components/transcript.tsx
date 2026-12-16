@@ -3,7 +3,7 @@ import { createContext, lazy, memo, Suspense, useContext, useEffect, useLayoutEf
 import { useVirtualizer } from "@tanstack/react-virtual";
 import {
   ArrowDown, Ban, Bot, Brain, Check, ChevronRight, Circle, CircleCheck, CircleDot, FileDiff, FilePen, FileText, Globe, Layers,
-  CircleAlert, Info, ListTodo, Loader2, Search, SquareTerminal, Timer, Wrench, X,
+  CircleAlert, Info, ListTodo, Loader2, Search, SquareTerminal, Timer, TriangleAlert, Wrench, X,
 } from "lucide-react";
 import { Markdown } from "../lib/markdown.tsx";
 import type { SessionStore } from "@orchestra/client-core/store.ts";
@@ -12,7 +12,7 @@ import { estimateHeight } from "../lib/estimate.ts";
 import type { Item, ToolDetail } from "@orchestra/client-core/types.ts";
 import { useTheme } from "../lib/theme.ts";
 import { cn } from "../lib/utils.ts";
-import { setupLabel, stepsLabel, transcriptRows, type DetailLevel, type TranscriptRow } from "../lib/detail.ts";
+import { setupSummary, stepsLabel, transcriptRows, type DetailLevel, type TranscriptRow } from "../lib/detail.ts";
 
 const PatchDiff = lazy(() => import("@pierre/diffs/react").then((m) => ({ default: m.PatchDiff })));
 
@@ -174,29 +174,53 @@ function StepsRow({ row }: { row: Extract<TranscriptRow, { type: "steps" }> }) {
   );
 }
 
-/** The setup lines of the control plane as one line; it opens on click, and is open in verbose. */
+/**
+ * The setup lines of the control plane as one line; it opens on click, and is open in verbose. A failed step turns
+ * the check into a warning, names the count in the line, and keeps its message visible under the closed row.
+ */
 function SetupRow({ row }: { row: Extract<TranscriptRow, { type: "setup" }> }) {
   const store = useContext(StoreCtx);
   const view = useContext(ViewCtx);
   // The last line changes while the sandbox starts: follow the newest item of the group.
   useItem(store, row.ids.at(-1)!);
   const [open, toggle] = useOpen(row.key, view?.level === "verbose");
-  const texts = row.ids.map((id) => store.text(id));
-  const { label, last } = setupLabel(texts);
+  return <SetupView ids={row.ids} store={store} open={open} onToggle={toggle} />;
+}
+
+/** The setup row without its hooks: the summary line, the line of a failed step, and the steps when open. */
+export function SetupView({ ids, store, open, onToggle }: { ids: readonly string[]; store: SessionStore; open: boolean; onToggle: () => void }) {
+  const steps = ids.map((id) => {
+    const item = store.items.get(id);
+    return { id, text: store.text(id), level: item?.kind === "notice" ? item.level : "info" as const };
+  });
+  const { label, last, tone, problem } = setupSummary(steps);
   return (
-    <div className="py-0.5">
-      <button type="button" onClick={toggle} aria-expanded={open} data-setup-toggle
-        className="flex max-w-full items-center gap-1.5 rounded px-1 py-0.5 text-xs text-muted-foreground hover:bg-accent">
-        <Check className="size-3.5 shrink-0 text-ok" aria-hidden="true" />
+    <div className="py-0.5" data-setup-tone={tone}>
+      <button type="button" onClick={onToggle} aria-expanded={open} data-setup-toggle
+        className={cn("flex max-w-full items-center gap-1.5 rounded px-1 py-0.5 text-xs hover:bg-accent", tone === "ok" ? "text-muted-foreground" : "text-warn")}>
+        {tone === "ok"
+          ? <Check className="size-3.5 shrink-0 text-ok" aria-hidden="true" />
+          : <TriangleAlert className="size-3.5 shrink-0 text-warn" aria-label="A setup step failed" />}
         <span className="shrink-0 font-medium">{label}</span>
-        {!open && last && <span className="min-w-0 truncate opacity-70">{last}</span>}
+        {!open && !problem && last && <span className="min-w-0 truncate opacity-70">{last}</span>}
         <ChevronRight className={cn("size-3.5 shrink-0 transition-transform", open && "rotate-90")} />
       </button>
+      {!open && problem && <div data-setup-problem title={problem.text}
+        className={cn("truncate pl-6 text-xs", problem.tone === "danger" ? "text-danger" : "text-warn")}>{problem.text}</div>}
       {open && <ul className="mt-1 ml-[9px] space-y-0.5 border-l border-border pl-3 font-mono text-[11.5px] text-muted-foreground">
-        {texts.map((text, index) => <li key={row.ids[index]}>{text}</li>)}
+        {steps.map((step) => <li key={step.id} data-setup-step={step.level} className={cn("flex items-start gap-1.5", step.level === "error" ? "text-danger" : step.level === "warn" && "text-warn")}>
+          <StepLevelIcon level={step.level} />
+          <span className="min-w-0 break-words">{step.text}</span>
+        </li>)}
       </ul>}
     </div>
   );
+}
+
+function StepLevelIcon({ level }: { level: "info" | "warn" | "error" }) {
+  if (level === "error") return <X className="mt-px size-3.5 shrink-0" aria-label="Failed" />;
+  if (level === "warn") return <TriangleAlert className="mt-px size-3.5 shrink-0" aria-label="Warning" />;
+  return <Check className="mt-px size-3.5 shrink-0 text-ok" aria-label="Done" />;
 }
 
 function ItemView({ it }: { it: Item }) {
@@ -238,8 +262,8 @@ function ItemView({ it }: { it: Item }) {
       );
     case "notice":
       return (
-        <div className={cn("flex items-center gap-2 py-1 text-xs", it.level === "error" ? "text-destructive" : "text-muted-foreground")} role="status">
-          {it.level === "error" ? <CircleAlert className="size-3.5 shrink-0" /> : <Info className="size-3.5 shrink-0" />}
+        <div className={cn("flex items-center gap-2 py-1 text-xs", it.level === "error" ? "text-destructive" : it.level === "warn" ? "text-warn" : "text-muted-foreground")} role="status">
+          {it.level === "error" ? <CircleAlert className="size-3.5 shrink-0" /> : it.level === "warn" ? <TriangleAlert className="size-3.5 shrink-0" /> : <Info className="size-3.5 shrink-0" />}
           <span>{it.text}</span>
         </div>
       );

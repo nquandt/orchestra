@@ -16,7 +16,10 @@ export type Item =
   | { kind: "background_job"; id: string; label: string; parentItemId?: string; status: "running" | "completed" | "failed" | "canceled" }
   | { kind: "compaction"; id: string; status: "running" | "completed"; parentItemId?: string }
   /** A line of the control plane, not of the agent. For example "Making the sandbox". */
-  | { kind: "notice"; id: string; text: string; level: "info" | "error"; parentItemId?: string };
+  | { kind: "notice"; id: string; text: string; level: NoticeLevel; parentItemId?: string };
+
+/** The level of a notice. Sand sends info and error today; warn is accepted for a step that went on with a problem. */
+export type NoticeLevel = "info" | "warn" | "error";
 
 export interface TodoEntry { text: string; group?: string; status: "pending" | "in_progress" | "completed" }
 

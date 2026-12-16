@@ -4,6 +4,8 @@ Orchestra releases on a tag `v<version>`, the version in the root `package.json`
 
 ## Unreleased
 
+- Web: the setup row shows a failed step. A setup notice of level warn or error (for example a clone that could not resolve its host) before the agent's first output now joins the setup row instead of a separate red line. The row then shows a warning glyph and tone in place of the green check, names the count ("Setup · 8 steps · 1 failed", or "1 warning"), and keeps the failed step's message on one line under the summary in the danger tone, at every detail level (Compact too); opened, it lists each step with its own state (`setupSummary` in `packages/ui-session/src/lib/detail.ts`). The client accepts a `warn` notice level (additive). No API change.
+
 ## 5.16.1
 
 - Web: a short thread sits at the bottom; Latest shows only when scrolled up. In a thread (the full page, the second pane and a session page) a transcript shorter than the view sits just above the composer, as in a chat, and new messages push it up; a longer one scrolls as before. The "Latest" button shows only when the transcript really scrolls and the view is more than 40 px up from the bottom, checked again on scroll, on resize and when the content changes (`showLatest` in `packages/ui-session/src/lib/follow.ts`). No API change.
