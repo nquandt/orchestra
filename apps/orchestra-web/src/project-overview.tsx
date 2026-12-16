@@ -6,7 +6,7 @@
  */
 import { useCallback, useMemo, useRef, useState, type ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Code2, Download, Plus, Star, Upload } from "lucide-react";
+import { ChevronDown, Download, MessageCircle, Plus, Star, Upload } from "lucide-react";
 import {
   allows,
   CANVAS_MAX_BYTES,
@@ -25,7 +25,6 @@ import { Button } from "@orchestra/ui-session/components/ui/button.tsx";
 import { Input, Textarea } from "@orchestra/ui-session/components/ui/input.tsx";
 import { Menu, MenuItem } from "@orchestra/ui-session/components/ui/menu.tsx";
 import { Sheet } from "@orchestra/ui-session/components/ui/sheet.tsx";
-import { cn } from "@orchestra/ui-session/lib/utils.ts";
 import { describe, type OrchestraApi } from "./api.ts";
 import { BUILTIN_CANVAS, STARTER_CANVAS } from "./canvas/builtin.ts";
 import { CanvasFrame, type CanvasDialogs } from "./canvas/canvas-frame.tsx";
@@ -48,6 +47,7 @@ export function ProjectOverview({ api, project }: { api: OrchestraApi; project: 
   const [selected, setSelected] = useState<string | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
   const [editing, setEditing] = useState(false);
+  const [editWithLead, setEditWithLead] = useState(false);
   const [picker, setPicker] = useState(false);
   const [ask, setAsk] = useState<{ prompt: string; done: (started: boolean) => void } | null>(null);
   const [newItem, setNewItem] = useState<{ title: string; description: string; done: (created: boolean) => void } | null>(null);
@@ -57,7 +57,7 @@ export function ProjectOverview({ api, project }: { api: OrchestraApi; project: 
   const act = useCallback(async (work: () => Promise<unknown>) => {
     setProblem(null);
     try {
-      await work();
+      return await work();
     } catch (error) {
       setProblem(describe(error));
     }
@@ -91,16 +91,21 @@ export function ProjectOverview({ api, project }: { api: OrchestraApi; project: 
   const isDefault = personal !== null && data.choice.defaultCanvasId === personal.id;
   const templateInUse = data.templates.find((t) => t.id === (data.choice.templateId ?? data.projectDefaultTemplateId)) ?? null;
   const tabs: { id: string; label: string; hint?: string }[] = [
-    { id: BUILTIN, label: "Overview" },
+    { id: BUILTIN, label: "Built-in overview" },
     ...(templateInUse ? [{ id: templateInUse.id, label: templateInUse.name, hint: "template" }] : []),
     ...(template && template.id !== templateInUse?.id ? [{ id: template.id, label: template.name, hint: "template" }] : []),
     ...data.personal.map((canvas) => ({ id: canvas.id, label: canvas.name, hint: data.choice.defaultCanvasId === canvas.id ? "default" : undefined })),
   ];
+  const activeLabel = tabs.find((tab) => tab.id === activeId)?.label ?? active.document.name;
+  const defaultCanvas = (personal && isDefault) || (!personal && activeId === BUILTIN && data.choice.defaultCanvasId === null);
+  const canvasScope = [defaultCanvas ? "Your default" : null, templateInUse ? "project template" : null].filter(Boolean).join(" · ");
 
   const create = (input: Parameters<OrchestraApi["createCanvas"]>[1]) => act(async () => {
     const made = await api.createCanvas(project.id, { clientId: crypto.randomUUID(), ...input });
     await refresh();
     setSelected(made.id);
+    setEditing(false);
+    setEditWithLead(false);
     return made;
   });
 
@@ -110,52 +115,52 @@ export function ProjectOverview({ api, project }: { api: OrchestraApi; project: 
     if (!parsed.ok) return setProblem(`The file is not a canvas: ${parsed.errors.join("; ")}`);
     await create({ document: parsed.document, source: "import" });
   };
+  const editCanvas = async (withLead: boolean) => {
+    if (personal) {
+      setEditWithLead(withLead);
+      setEditing(true);
+      return;
+    }
+    const copied = await create(template
+      ? { fromTemplateId: template.id }
+      : { document: { ...active.document, name: `${active.document.name} (copy)`.slice(0, 80) }, source: "editor" });
+    if (copied) {
+      setEditWithLead(withLead);
+      setEditing(true);
+    }
+  };
 
   return (
-    <div className="flex flex-col gap-3">
-      <div className="flex flex-wrap items-center gap-2">
-        <div role="tablist" aria-label="Canvases" className="flex min-w-0 flex-wrap gap-1">
-          {tabs.map((tab) => (
-            <button key={tab.id} role="tab" aria-selected={tab.id === activeId} onClick={() => { setSelected(tab.id); setEditing(false); }}
-              className={cn("rounded-md px-2.5 py-1 text-[13px]", tab.id === activeId ? "bg-accent font-medium" : "text-muted-foreground hover:bg-accent")}>
-              <StableLabel text={tab.label} />{tab.hint && <span className="ml-1.5 text-xs text-muted-foreground">{tab.hint}</span>}
-            </button>
-          ))}
-        </div>
-        <div className="ml-auto flex flex-wrap items-center gap-1">
-          <Menu trigger={({ toggle }) => <Button size="sm" onClick={toggle} aria-label="New canvas"><Plus />New</Button>}>
-            {(close) => (
-              <>
-                <MenuItem disabled={atLimit} hint={atLimit ? `${data.limits.personal} at most` : undefined} onClick={() => { close(); void create({ document: STARTER_CANVAS }); }}>Blank canvas</MenuItem>
-                <MenuItem disabled={atLimit} onClick={() => { close(); void create({ document: { ...active.document, name: `${active.document.name} (copy)`.slice(0, 80) } }); }}>Copy of this canvas</MenuItem>
-                <MenuItem onClick={() => { close(); setPicker(true); }}>Use a template…</MenuItem>
-                <MenuItem disabled={atLimit} onClick={() => { close(); importInput.current?.click(); }}><Upload />Import a .canvas.json…</MenuItem>
-              </>
-            )}
-          </Menu>
-          <Button size="sm" variant="ghost" onClick={() => exportCanvas(active.document)} aria-label="Export"><Download />Export</Button>
-          {personal && (
-            <Button size="sm" variant="ghost" disabled={isDefault} onClick={() => act(async () => { await api.setCanvasChoice(project.id, { defaultCanvasId: personal.id, templateId: data.choice.templateId }); await refresh(); })}>
-              <Star />{isDefault ? "Default" : "Set as default"}
-            </Button>
+    <div className="flex flex-col">
+      <div className="-mx-4 -mt-6 flex min-h-11 flex-wrap items-center gap-2 border-b border-border px-4 sm:-mx-6 sm:px-6">
+        <Menu trigger={({ toggle }) => <Button size="sm" variant="ghost" className="min-h-7" onClick={toggle} aria-label="Choose overview canvas"><StableLabel text={activeLabel} /><ChevronDown aria-hidden="true" /></Button>}>
+          {(close) => (
+            <>
+              {tabs.map((tab) => <MenuItem key={tab.id} onClick={() => { close(); setSelected(tab.id); setEditing(false); setEditWithLead(false); }}>
+                {tab.label}{tab.hint && <span className="ml-2 text-xs text-muted-foreground">{tab.hint}</span>}
+              </MenuItem>)}
+              <MenuItem onClick={() => { close(); setPicker(true); }}>Use a template…</MenuItem>
+              <MenuItem disabled={atLimit} onClick={() => { close(); void create({ document: STARTER_CANVAS }); }}><Plus />Blank canvas</MenuItem>
+              <MenuItem disabled={atLimit} onClick={() => { close(); void create({ document: { ...active.document, name: `${active.document.name} (copy)`.slice(0, 80) } }); }}>Copy of this canvas</MenuItem>
+              <MenuItem disabled={atLimit} onClick={() => { close(); importInput.current?.click(); }}><Upload />Import a .canvas.json…</MenuItem>
+              <MenuItem onClick={() => { close(); exportCanvas(active.document); }}><Download />Export canvas</MenuItem>
+              {personal && <MenuItem disabled={isDefault} onClick={() => { close(); void act(async () => { await api.setCanvasChoice(project.id, { defaultCanvasId: personal.id, templateId: data.choice.templateId }); await refresh(); }); }}><Star />Set as default</MenuItem>}
+              {personal && isOwner && <MenuItem onClick={() => { close(); void act(async () => { await api.publishCanvas(project.id, personal.id); await refresh(); }); }}>Publish as a project template</MenuItem>}
+              {template && isOwner && <MenuItem onClick={() => { close(); void act(async () => { await api.setProjectDefaultCanvas(project.id, data.projectDefaultTemplateId === template.id ? null : template.id); await refresh(); }); }}>
+                {data.projectDefaultTemplateId === template.id ? "Stop being the project default" : "Make the project default"}
+              </MenuItem>}
+              {data.choice.defaultCanvasId && <MenuItem onClick={() => { close(); void act(async () => { await api.setCanvasChoice(project.id, { defaultCanvasId: null, templateId: data.choice.templateId }); await refresh(); }); }}>Clear my default</MenuItem>}
+              {personal && <MenuItem danger onClick={() => { close(); void act(async () => { await api.deleteCanvas(project.id, personal.id); setSelected(null); setEditing(false); setEditWithLead(false); await refresh(); }); }}>Delete this canvas</MenuItem>}
+              {template && isOwner && <MenuItem danger onClick={() => { close(); void act(async () => { await api.deleteCanvas(project.id, template.id); setSelected(null); setEditing(false); setEditWithLead(false); await refresh(); }); }}>Delete this template</MenuItem>}
+            </>
           )}
-          {personal && <Button size="sm" variant={editing ? "subtle" : "ghost"} onClick={() => setEditing((on) => !on)}><Code2 />Code</Button>}
-          <Menu trigger={({ toggle }) => <Button size="sm" variant="ghost" onClick={toggle} aria-label="More canvas actions">…</Button>}>
-            {(close) => (
-              <>
-                {personal && isOwner && <MenuItem onClick={() => { close(); void act(async () => { await api.publishCanvas(project.id, personal.id); await refresh(); }); }}>Publish as a project template</MenuItem>}
-                {template && isOwner && (
-                  <MenuItem onClick={() => { close(); void act(async () => { await api.setProjectDefaultCanvas(project.id, data.projectDefaultTemplateId === template.id ? null : template.id); await refresh(); }); }}>
-                    {data.projectDefaultTemplateId === template.id ? "Stop being the project default" : "Make the project default"}
-                  </MenuItem>
-                )}
-                {data.choice.defaultCanvasId && <MenuItem onClick={() => { close(); void act(async () => { await api.setCanvasChoice(project.id, { defaultCanvasId: null, templateId: data.choice.templateId }); await refresh(); }); }}>Clear my default</MenuItem>}
-                {personal && <MenuItem danger onClick={() => { close(); void act(async () => { await api.deleteCanvas(project.id, personal.id); setSelected(null); setEditing(false); await refresh(); }); }}>Delete this canvas</MenuItem>}
-                {template && isOwner && <MenuItem danger onClick={() => { close(); void act(async () => { await api.deleteCanvas(project.id, template.id); setSelected(null); await refresh(); }); }}>Delete this template</MenuItem>}
-                {!personal && !template && <MenuItem disabled onClick={() => {}}>The built-in canvas cannot change; copy it first</MenuItem>}
-              </>
-            )}
-          </Menu>
+        </Menu>
+        {canvasScope && <span className="text-xs text-muted-foreground">{canvasScope}</span>}
+        <div className="ml-auto flex items-center gap-1">
+          <Button size="sm" variant="ghost" className="min-h-7" disabled={(!personal && atLimit) || project.state !== "active" || !allows(project.role, "write")} onClick={() => void editCanvas(true)}>
+            <MessageCircle aria-hidden="true" />Edit with the lead
+          </Button>
+          <Button size="sm" variant="outline" className="min-h-7" disabled={!personal && atLimit} onClick={() => { if (editing) { setEditing(false); setEditWithLead(false); } else void editCanvas(false); }}>{editing ? "Done" : "Edit"}</Button>
         </div>
         <input ref={importInput} type="file" accept=".json,application/json" className="hidden" onChange={(event) => {
           const file = event.target.files?.[0];
@@ -165,20 +170,23 @@ export function ProjectOverview({ api, project }: { api: OrchestraApi; project: 
       </div>
       <Problem message={problem} />
 
-      {template && templateQuery.isPending ? <DelayedPending label="Loading the template…" />
-        : active.canvas && !active.canvas.trusted ? (
-          <TrustPrompt canvas={active.canvas} author={nameOf(active.canvas.authorId)}
-            onRun={() => act(async () => { await api.trustCanvas(project.id, active.canvas!.id, active.canvas!.version); await refresh(); await templateQuery.refetch(); })} />
-        ) : editing && personal ? (
-          <CanvasLeadEditor key={`${personal.id}:${personal.version}`} api={api} project={project} me={me.data ?? null} canvas={personal} dialogs={dialogs}
-            onSaved={async () => { await refresh(); }} />
-        ) : (
-          <CanvasFrame key={`${activeId}:${active.canvas?.version ?? 0}`} api={api} project={project} me={me.data ?? null} document={active.document}
-            stateKey={active.stateKey} dialogs={dialogs} label={`${active.document.name} canvas`} />
-        )}
+      <div className="pt-8">
+        {template && templateQuery.isPending ? <DelayedPending label="Loading the template…" />
+          : active.canvas && !active.canvas.trusted ? (
+            <TrustPrompt canvas={active.canvas} author={nameOf(active.canvas.authorId)}
+              onRun={() => act(async () => { await api.trustCanvas(project.id, active.canvas!.id, active.canvas!.version); await refresh(); await templateQuery.refetch(); })} />
+          ) : editing && personal ? (
+            editWithLead
+              ? <CanvasLeadEditor key={`${personal.id}:${personal.version}`} api={api} project={project} me={me.data ?? null} canvas={personal} dialogs={dialogs} onSaved={async () => { await refresh(); }} />
+              : <CanvasCodeView key={`${personal.id}:${personal.version}`} api={api} project={project} me={me.data ?? null} canvas={personal} dialogs={dialogs} onSaved={async () => { await refresh(); }} />
+          ) : (
+            <CanvasFrame key={`${activeId}:${active.canvas?.version ?? 0}`} api={api} project={project} me={me.data ?? null} document={active.document}
+              stateKey={active.stateKey} dialogs={dialogs} label={`${active.document.name} canvas`} />
+          )}
+      </div>
 
       <TemplatePicker open={picker} onClose={() => setPicker(false)} templates={data.templates} list={data} nameOf={nameOf} atLimit={atLimit}
-        onUse={(id) => act(async () => { await api.setCanvasChoice(project.id, { defaultCanvasId: data.choice.defaultCanvasId, templateId: id }); await refresh(); setSelected(id ?? BUILTIN); setPicker(false); })}
+        onUse={(id) => act(async () => { await api.setCanvasChoice(project.id, { defaultCanvasId: data.choice.defaultCanvasId, templateId: id }); await refresh(); setSelected(id ?? BUILTIN); setEditing(false); setEditWithLead(false); setPicker(false); })}
         onCopy={(id) => { setPicker(false); void create({ fromTemplateId: id }); }} />
 
       <Sheet open={ask !== null} onClose={() => { ask?.done(false); setAsk(null); }} title="Ask the lead">

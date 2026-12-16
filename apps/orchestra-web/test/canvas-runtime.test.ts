@@ -68,6 +68,8 @@ describe("the components", () => {
     const bar = render(`<o-chart type="bar" data="{{ rows }}" x="start" y="count" label="Done"></o-chart>`, { rows }).html;
     expect(bar).toContain(`<svg viewBox="0 0 600 160" role="img" aria-label="Done"`);
     expect(bar.match(/<rect /g)).toHaveLength(2);
+    expect(bar).toContain(">Nov 30</text>");
+    expect(bar).toContain(">Dec 7</text>");
     const line = render(`<o-chart type="line" data="{{ rows }}" x="start" y="{{ ['count', 'other'] }}"></o-chart>`, { rows }).html;
     expect(line.match(/<polyline /g)).toHaveLength(2);
     expect(render(`<o-chart data="{{ none }}" empty="Nothing"></o-chart>`, {}).html).toContain("Nothing");
@@ -83,6 +85,21 @@ describe("the components", () => {
     expect(html).toContain("In review");
     for (const handler of handlers.values()) handler({});
     expect(invoked).toEqual([{ action: "$navigate", args: [{ thread: "t1" }] }, { action: "$navigate", args: [{ workItem: "w1" }] }]);
+  });
+  test("o-status renders a state glyph and escapes its visible label", () => {
+    const html = render(`<o-status state="in-review" size="14"></o-status><o-status state="done" label="{{ label }}"></o-status><o-status state="running" time="{{ startedAt }}" width="112"></o-status>`, {
+      label: "Done & confirmed", startedAt: "2026-12-16T12:00:00.000Z", $now: Date.parse("2026-12-16T12:04:00.000Z"),
+    }).html;
+    expect(html).toContain('width="14" height="14"');
+    expect(html).toContain('aria-label="In review"');
+    expect(html).toContain("color:var(--o-violet)");
+    expect(html).toContain('aria-label="Done &amp; confirmed"');
+    expect(html).toContain("<span>Done &amp; confirmed</span>");
+    expect(html).toContain("<span>Running 4 min</span>");
+  });
+
+  test("built-in Overview markup validates with its canvas controls", () => {
+    expect(validateCanvas(BUILTIN_CANVAS).ok).toBe(true);
   });
 
   test("o-ask-lead is not a form (the sandbox has no allow-forms, so a form would never submit)", () => {
@@ -205,19 +222,25 @@ describe("the runner", () => {
     expect(h.html()).toContain("My threads");
     const sub = (name: string) => h.subs.find((s) => s.name === name && s.open)!.sub;
     expect(h.subs.find((s) => s.name === "threads")!.params).toEqual({ who: "mine", limit: 8 });
-    runner.onData(sub("threads"), { ok: true, data: [{ id: "t1", title: "Release plan", state: "open", kind: "Work", waiting: 0 }] });
-    runner.onData(sub("pullRequests"), { ok: true, data: [{ url: "u", repository: "org/app", number: 4, title: "Fix", active: true, itemId: "w1" }, { url: "v", repository: "org/app", number: 5, title: "Old", active: false, itemId: "w2" }] });
+    expect(h.subs.find((s) => s.name === "workItems")!.params).toEqual({ state: "ready", limit: 8 });
+    runner.onData(sub("threads"), { ok: true, data: [{ id: "t1", title: "Release plan", state: "open", kind: "Work", waiting: 1 }] });
+    runner.onData(sub("workItems"), { ok: true, data: [{ id: "w-ready", title: "Ready canvas item", state: "ready", updatedAt: "2026-12-15T11:00:00Z" }] });
+    runner.onData(sub("pullRequests"), { ok: true, data: [{ url: "u", repository: "org/app", repositoryName: "app", number: 4, title: "Fix", active: true, itemId: "w1" }, { url: "v", repository: "org/app", repositoryName: "app", number: 5, title: "Old", active: false, itemId: "w2" }] });
     runner.onData(sub("repoHealth"), { ok: true, data: [{ repo: "org/app", name: "app", verified: true, openPullRequests: 1 }] });
     runner.onData(sub("metrics.completedByAgent"), { ok: true, data: { total: 3, buckets: [{ start: "2026-12-07", count: 3 }] } });
-    runner.onData(sub("inbox"), { ok: true, data: [{ title: "x" }] });
     h.drain();
     const html = h.html();
     expect(h.errors).toEqual([]);
     expect(html).toContain("Release plan");
-    expect(html).toContain("org/app#4");
-    expect(html).not.toContain("org/app#5");
-    expect(html).toContain("3 items in 6 weeks");
-    expect(html).toContain("1 item needs you");
+    expect(html).toContain("Ready canvas item");
+    expect(html).toContain("Ready");
+    expect(html).toContain("app");
+    expect(html).not.toContain("Old");
+    expect(html).toContain("3 items");
+    expect(html).toContain("Last 8 weeks");
+    expect(html).toContain("Needs you");
+    expect(html).toContain("In review");
+    expect(html).toContain("o-status o-status-glyph");
     expect(html).toContain("<rect ");
     // The lens.
     const everyone = [...h.handlers().entries()].find(([id]) => html.includes(`data-o-on="click:${id}">Everyone`));

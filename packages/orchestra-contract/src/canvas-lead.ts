@@ -23,6 +23,8 @@ export const CANVAS_COMPONENTS: readonly { tag: string; use: string }[] = [
   { tag: "o-list", use: "items=\"{{rows}}\" with text (a key) and empty; or <for> rows (li, o-work-item, o-thread) as children" },
   { tag: "o-work-item", use: "item=\"{{row}}\" (a workItems row; a click opens the item)" },
   { tag: "o-thread", use: "thread=\"{{row}}\" (a threads row; a click opens the thread)" },
+  { tag: "o-status", use: "state (needs-you|proposed|running|in-review|ready|done|failed|cancelled), optional label, size and width; time adds a running duration" },
+  { tag: "o-repo-icon", use: "the branch icon for a repository row" },
   { tag: "o-ask-lead", use: "prompt (the placeholder), label, button" },
   { tag: "o-button", use: "label (or children), variant (primary|ghost), disabled; with on:click" },
   { tag: "o-badge", use: "label (or children), tone" },
@@ -49,7 +51,7 @@ export const CANVAS_QUERY_REFERENCE: Record<CanvasQueryName, { params: string; r
   },
   pullRequests: {
     params: "limit (50, max 200)",
-    result: "rows: url, repository, number, draft, head, base, itemId, title, active, updatedAt (merged is not known)",
+    result: "rows: url, repository, repositoryName, number, draft, head, base, itemId, title, active, updatedAt (merged is not known)",
   },
   inbox: { params: "none", result: "rows: kind, itemId, title, since, reason" },
   repoHealth: { params: "none", result: "rows: repo, name, baseBranch, verified, openPullRequests, ci (null), live (null)" },

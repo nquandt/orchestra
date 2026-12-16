@@ -77,7 +77,7 @@ export function pullRequestsView(dispatches: readonly DispatchDetail[], params: 
       if (seen.has(pr.url)) continue;
       seen.add(pr.url);
       rows.push({
-        url: pr.url, repository: pr.repository, number: pr.number, draft: pr.draft, head: pr.head, base: pr.base,
+        url: pr.url, repository: pr.repository, repositoryName: pr.repository.slice(pr.repository.lastIndexOf("/") + 1), number: pr.number, draft: pr.draft, head: pr.head, base: pr.base,
         itemId: dispatch.itemId, title: dispatch.title, active: dispatch.state !== "settled", updatedAt: dispatch.updatedAt,
       });
     }

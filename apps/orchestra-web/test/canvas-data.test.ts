@@ -61,8 +61,9 @@ describe("the views", () => {
 
   test("pull requests are deduplicated; repo health counts the open ones of active work", () => {
     const twice = [...details, { ...details[1]!, id: "dispatch-again" }];
-    expect((pullRequestsView(twice, { limit: 50 }) as { url: string; active: boolean }[]).map((p) => [p.url, p.active])).toEqual([
-      ["https://github.com/acme/api/pull/4", true], ["https://github.com/acme/api/pull/3", false],
+    const pullRequests = pullRequestsView(twice, { limit: 50 }) as { url: string; active: boolean; repositoryName: string }[];
+    expect(pullRequests.map((pullRequest) => [pullRequest.url, pullRequest.active, pullRequest.repositoryName])).toEqual([
+      ["https://github.com/acme/api/pull/4", true, "api"], ["https://github.com/acme/api/pull/3", false, "api"],
     ]);
     const repos = [{ repo: "acme/web", baseBranch: null, defaultBranch: "main", verified: false, position: 1 }, { repo: "Acme/API", baseBranch: "dev", defaultBranch: "main", verified: true, position: 0 }] as unknown as ProjectRepo[];
     expect(repoHealthView(repos, details)).toEqual([
