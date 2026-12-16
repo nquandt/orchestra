@@ -1,7 +1,6 @@
 import { Suspense, lazy, useEffect, useRef, useState, type FormEvent } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { ArrowLeft } from "lucide-react";
-import type { WorkItem } from "@orchestra/orchestra-contract";
 import { Badge } from "@orchestra/ui-session/components/ui/badge.tsx";
 import { EmptyState } from "@orchestra/ui-session/components/app-state.tsx";
 import { Button } from "@orchestra/ui-session/components/ui/button.tsx";
@@ -12,7 +11,7 @@ import { describe, type OrchestraApi } from "./api.ts";
 import { go } from "./route.ts";
 import { PROJECT_TABS, projectTabsFor, type ProjectTabId, DEFAULT_PROJECT_TAB } from "./project-tabs.tsx";
 import { LeadProjectPage } from "./lead.tsx";
-import type { WorkItemShortcut } from "./shortcut-registry.ts";
+import type { CurrentWorkItemChange } from "./item-page.tsx";
 import { DelayedPending, Problem } from "./pending.tsx";
 import { ProjectThreadList, type ThreadListContext } from "./thread-list.tsx";
 import { projectQuery, projectsQuery, useCreateProject } from "./queries.ts";
@@ -88,18 +87,20 @@ export function ProjectsPage({ api, focusNewProjectRequest = null, onNewProjectF
   );
 }
 
-export function ProjectPage({ api, id, tab = DEFAULT_PROJECT_TAB, personId, threads, focusComposerRequest = null, onComposerFocusHandled, focusWorkItemRequest = null, onWorkItemFocusHandled, onFocusedWorkItemChange }: {
+export function ProjectPage({ api, id, tab = DEFAULT_PROJECT_TAB, item = null, personId, threads, focusComposerRequest = null, onComposerFocusHandled, onNewWorkItem, onFocusedWorkItemChange }: {
   api: OrchestraApi;
   id: string;
   tab?: ProjectTabId;
+  /** Work: the item of the flyout. */
+  item?: string | null;
   personId: string;
   /** The thread rows of the Threads tab (the sidebar data of the shell). */
   threads?: ThreadListContext;
   focusComposerRequest?: number | null;
   onComposerFocusHandled?: (request: number) => void;
-  focusWorkItemRequest?: number | null;
-  onWorkItemFocusHandled?: (request: number) => void;
-  onFocusedWorkItemChange: (item: WorkItem | null, run: ((action: WorkItemShortcut) => void) | null) => void;
+  /** Open the New work item dialog in this project. */
+  onNewWorkItem?: (projectId: string, status: "proposed" | "ready" | null) => void;
+  onFocusedWorkItemChange: CurrentWorkItemChange;
 }) {
   const project = useQuery(projectQuery(api, id));
   const back = <a href="#/projects" aria-label="Back to projects" className="flex size-10 items-center justify-center rounded-md hover:bg-accent"><ArrowLeft className="size-5" /></a>;
@@ -119,7 +120,8 @@ export function ProjectPage({ api, id, tab = DEFAULT_PROJECT_TAB, personId, thre
     overview: <Suspense fallback={<DelayedPending label="Loading the overview…" />}><ProjectOverview api={api} project={p} /></Suspense>,
     threads: <LeadProjectPage api={api} project={p} focusComposerRequest={focusComposerRequest} onComposerFocusHandled={onComposerFocusHandled}
       threadList={threads && <ProjectThreadList projectId={p.id} context={threads} />} />,
-    work: <Suspense fallback={<DelayedPending label="Loading the board…" />}><WorkBoard key={personId} api={api} project={p} personId={personId} createFocusRequest={focusWorkItemRequest} onCreateFocusHandled={onWorkItemFocusHandled} onFocusedWorkItemChange={onFocusedWorkItemChange} /></Suspense>,
+    work: <Suspense fallback={<DelayedPending label="Loading the board…" />}><WorkBoard key={personId} api={api} project={p} personId={personId} flyoutItemId={item}
+      onNewWorkItem={onNewWorkItem && ((status) => onNewWorkItem(p.id, status))} onFocusedWorkItemChange={onFocusedWorkItemChange} /></Suspense>,
     settings: <Suspense fallback={<DelayedPending label="Loading settings…" />}><ProjectSettings api={api} project={p} /></Suspense>,
   };
 

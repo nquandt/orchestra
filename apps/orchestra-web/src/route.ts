@@ -15,6 +15,7 @@ import { DEFAULT_PROJECT_TAB, type ProjectTabId } from "./project-tabs.tsx";
  * | `#/projects/{id}/threads`              | project Threads                        |
  * | `#/projects/{id}/threads/{thread}`     | one thread                             |
  * | `#/projects/{id}/work`                 | project Work (the board)               |
+ * | `#/projects/{id}/work?item={item}`     | Work with the flyout of one item       |
  * | `#/projects/{id}/work/{item}`          | one work item                          |
  * | `#/projects/{id}/settings`             | project Settings                       |
  * | `#/projects/{id}/sessions/{session}`   | one project session                    |
@@ -27,7 +28,7 @@ export type Route =
   | { page: "inbox" }
   | { page: "threads" }
   | { page: "projects" }
-  | { page: "project"; id: string; tab?: ProjectTabId }
+  | { page: "project"; id: string; tab?: ProjectTabId; item?: string }
   | { page: "new-thread"; projectId?: string }
   | { page: "item"; projectId: string; itemId: string }
   | { page: "session"; projectId: string; sessionId: string }
@@ -56,6 +57,9 @@ export function parseRoute(hash: string): Route {
   if (sessionNew) return { page: "project", id: decode(sessionNew[1]!), tab: "work" };
   const session = /^#\/projects\/([^/]+)\/sessions\/([^/]+)$/.exec(hash);
   if (session) return { page: "session", projectId: decode(session[1]!), sessionId: decode(session[2]!) };
+  // The Work page with the flyout of one item: a link to it opens the board and the flyout.
+  const flyout = /^#\/projects\/([^/]+)\/work\?item=([^&/]+)$/.exec(hash);
+  if (flyout) return { page: "project", id: decode(flyout[1]!), tab: "work", item: decode(flyout[2]!) };
   const item = /^#\/projects\/([^/]+)\/work\/([^/]+)$/.exec(hash);
   if (item) return { page: "item", projectId: decode(item[1]!), itemId: decode(item[2]!) };
 
@@ -79,7 +83,10 @@ export function routeHash(route: Route): string {
     case "threads": return "#/threads";
     case "projects": return "#/projects";
     case "settings": return "#/settings";
-    case "project": return `#/projects/${encode(route.id)}/${route.tab ?? DEFAULT_PROJECT_TAB}`;
+    case "project": {
+      const tab = route.tab ?? DEFAULT_PROJECT_TAB;
+      return `#/projects/${encode(route.id)}/${tab}${tab === "work" && route.item ? `?item=${encode(route.item)}` : ""}`;
+    }
     case "new-thread": return route.projectId ? `#/new-thread/${encode(route.projectId)}` : "#/new-thread";
     case "item": return `#/projects/${encode(route.projectId)}/work/${encode(route.itemId)}`;
     case "session": return `#/projects/${encode(route.projectId)}/sessions/${encode(route.sessionId)}`;
@@ -101,6 +108,14 @@ export function canonicalHash(hash: string): string | null {
 
 export const go = (route: Route) => {
   location.hash = routeHash(route);
+};
+
+/** Go to a route with no new history entry (j/k in the work item flyout): the page reads the new hash at once. */
+export const replaceRoute = (route: Route) => {
+  const hash = routeHash(route);
+  if (location.hash === hash) return;
+  history.replaceState(history.state, "", hash);
+  dispatchEvent(new HashChangeEvent("hashchange"));
 };
 
 export function useRoute(): Route {

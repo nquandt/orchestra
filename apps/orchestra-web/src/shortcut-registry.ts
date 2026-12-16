@@ -1,9 +1,17 @@
+import type { TrackingMode, WorkState } from "@orchestra/orchestra-contract";
+import { statusMoves, type StatusAction } from "./work-item-model.ts";
+
 export type RegistryContext = "global" | "project";
-/** The groups of the command menu, in menu order. General: entries that are only keys (not in the menu). */
-export const REGISTRY_GROUPS = ["Focused item", "Create, from any page", "Go to", "General"] as const;
+/**
+ * The groups of the command menu, in menu order. This work item: the item of the open flyout or of the work item page.
+ * General: entries that are only keys (not in the menu).
+ */
+export const REGISTRY_GROUPS = ["This work item", "Focused item", "Create, from any page", "Go to", "General"] as const;
 export type RegistryGroup = typeof REGISTRY_GROUPS[number];
 export type RegistryCategory = "command" | "project" | "thread" | "work";
-export type WorkItemShortcut = "focus-next" | "focus-previous" | "peek" | "close-peek" | "open" | "promote" | "start" | "done" | "return" | "open-pull-request" | "cancel" | "edit";
+export type WorkItemShortcut = "focus-next" | "focus-previous" | "peek" | "close-peek" | "open" | "promote" | "start" | "done" | "return" | "open-pull-request" | "cancel" | "edit" | "start-thread" | "copy-link";
+/** Where the work item of the shortcuts is: a focused card of the board, the open flyout, or the work item page. */
+export type WorkItemView = "card" | "flyout" | "page";
 export type ChatShortcut = "focus-next" | "focus-previous" | "open" | "preview" | "archive" | "stop" | "rename" | "toggle-visibility";
 
 export interface ShortcutEntry {
@@ -20,7 +28,17 @@ export interface ShortcutEntry {
 
 export interface RegistryProject { id: string; name: string }
 export interface RegistryChat { id: string; projectId: string; title: string }
-export interface RegistryWorkItem { id: string; projectId: string; title: string; state?: string; hasPullRequest?: boolean }
+export interface RegistryWorkItem {
+  id: string;
+  projectId: string;
+  title: string;
+  state?: string;
+  hasPullRequest?: boolean;
+  /** The tracking mode of its project: Simple issues name the status Open or Closed. */
+  trackingMode?: TrackingMode;
+  /** "Start a thread about this" applies (a proposed or ready item with no live agent run). */
+  canStartThread?: boolean;
+}
 /** A chat row of the sidebar that has the keyboard focus. */
 export interface RegistryFocusedChat extends RegistryChat { canArchive: boolean }
 /** The chat that the chat view shows. */
@@ -65,6 +83,8 @@ export interface RegistryInput {
   /** The project of Go to Work (`defaultGoToProjectId`). None: Go to Work is not offered. */
   workProjectId?: string;
   focusedWorkItem?: RegistryWorkItem;
+  /** Where the focused work item is (default: a card). The flyout and the page list it as "This work item". */
+  workItemView?: WorkItemView;
   canWriteFocusedWorkItem?: boolean;
   dispatchEnabled?: boolean;
   focusedChat?: RegistryFocusedChat;
@@ -75,6 +95,13 @@ export interface RegistryInput {
 }
 
 const globalContext: readonly RegistryContext[] = ["global"];
+/** The entry ID and the keys of each status change. */
+const STATUS_ENTRY: Record<StatusAction, { id: string; keys: readonly string[] }> = {
+  promote: { id: "promote", keys: ["r"] },
+  done: { id: "done", keys: ["d"] },
+  return: { id: "return", keys: ["Shift+R"] },
+  cancel: { id: "cancel", keys: ["Backspace"] },
+};
 const projectContext: readonly RegistryContext[] = ["project"];
 
 function entry(
@@ -100,7 +127,7 @@ function entry(
 }
 
 /** Build the shell's complete action registry from app data and injected actions. */
-export function createShortcutRegistry({ projects, threads, workItems, currentProjectId, createProjectId, workProjectId, focusedWorkItem, canWriteFocusedWorkItem, dispatchEnabled, focusedChat, chatListFocused, currentChat, actions }: RegistryInput): ShortcutEntry[] {
+export function createShortcutRegistry({ projects, threads, workItems, currentProjectId, createProjectId, workProjectId, focusedWorkItem, workItemView = "card", canWriteFocusedWorkItem, dispatchEnabled, focusedChat, chatListFocused, currentChat, actions }: RegistryInput): ShortcutEntry[] {
   const focusedEntries: ShortcutEntry[] = [];
   if (focusedChat) {
     const listKeys = Boolean(chatListFocused);
@@ -133,26 +160,35 @@ export function createShortcutRegistry({ projects, threads, workItems, currentPr
     }
   }
   if (focusedWorkItem) {
-    const addFocused = (id: string, label: string, keys: readonly string[], action: WorkItemShortcut, menu = true) => {
-      focusedEntries.push(entry(`focused-work:${id}`, label, keys, "Focused item", "work", () => actions.workItemShortcut(action), {
+    const group: RegistryGroup = workItemView === "card" ? "Focused item" : "This work item";
+    const navigation: ShortcutEntry[] = [];
+    const itemActions: ShortcutEntry[] = [];
+    const add = (list: ShortcutEntry[], id: string, label: string, keys: readonly string[], action: WorkItemShortcut, menu = true) => {
+      list.push(entry(`focused-work:${id}`, label, keys, group, "work", () => actions.workItemShortcut(action), {
         contexts: projectContext, menu, globalShortcut: true,
       }));
     };
-    addFocused("peek", "Open or close work item peek", ["Space"], "peek");
-    addFocused("open", "Open full work item", ["Enter"], "open");
-    addFocused("next", "Focus next work item", ["j", "ArrowDown"], "focus-next", false);
-    addFocused("previous", "Focus previous work item", ["k", "ArrowUp"], "focus-previous", false);
-    if (canWriteFocusedWorkItem && focusedWorkItem.state === "proposed") addFocused("promote", "Promote work item", ["r"], "promote");
-    if (canWriteFocusedWorkItem && focusedWorkItem.state === "ready" && dispatchEnabled) addFocused("start", "Start work item session", ["s"], "start");
-    if (canWriteFocusedWorkItem && focusedWorkItem.state === "in_review") {
-      addFocused("done", "Mark work item done", ["d"], "done");
-      addFocused("return", "Return work item", ["Shift+R"], "return");
+    // The page of the item has no flyout and no list to move in.
+    if (workItemView !== "page") {
+      add(navigation, "peek", workItemView === "flyout" ? "Close the flyout" : "Open the flyout", ["Space"], "peek");
+      add(navigation, "open", "Open full page", ["Enter"], "open");
+      add(navigation, "next", "Focus next work item", ["j", "ArrowDown"], "focus-next", false);
+      add(navigation, "previous", "Focus previous work item", ["k", "ArrowUp"], "focus-previous", false);
     }
-    if (focusedWorkItem.hasPullRequest) addFocused("pull-request", "Open first pull request", ["o"], "open-pull-request");
-    if (canWriteFocusedWorkItem && focusedWorkItem.state !== "done" && focusedWorkItem.state !== "cancelled") {
-      addFocused("cancel", "Cancel work item", ["Backspace"], "cancel");
-      addFocused("edit", "Edit work item", ["e"], "edit");
+    const state = focusedWorkItem.state as WorkState | undefined;
+    const write = Boolean(canWriteFocusedWorkItem);
+    if (write && focusedWorkItem.canStartThread) add(itemActions, "thread", "Start a thread about this", ["l"], "start-thread");
+    if (write && state === "ready" && dispatchEnabled) add(itemActions, "start", "Start agent run", ["s"], "start");
+    if (write && state) {
+      for (const move of statusMoves(state, focusedWorkItem.trackingMode ?? "workflow")) {
+        add(itemActions, STATUS_ENTRY[move.action].id, `Change status to ${move.label}`, STATUS_ENTRY[move.action].keys, move.action);
+      }
     }
+    if (focusedWorkItem.hasPullRequest) add(itemActions, "pull-request", "Open first pull request", ["o"], "open-pull-request");
+    if (write && state !== "done" && state !== "cancelled") add(itemActions, "edit", "Edit work item", ["e"], "edit");
+    add(itemActions, "copy-link", "Copy link", [], "copy-link");
+    // A focused card lists how to open it first; the flyout and the page list what to do with the item first.
+    focusedEntries.push(...(workItemView === "card" ? [...navigation, ...itemActions] : [...itemActions, ...navigation]));
   }
   const entries: ShortcutEntry[] = [
     ...focusedEntries,

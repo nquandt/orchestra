@@ -493,6 +493,33 @@ export function useCreateWorkItem(api: OrchestraApi, projectId: string) {
   });
 }
 
+/**
+ * The New work item dialog: a new item in any project the person may write to (with its brief and priority), and with
+ * `startRun` an agent run on it at once. The item goes into its board; a failed start leaves the item (the error says so).
+ */
+export function useNewWorkItem(api: OrchestraApi) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: async ({ projectId, input, startRun }: {
+      projectId: string;
+      input: { title: string; description: string; priority: number; state: "proposed" | "ready" };
+      startRun: boolean;
+    }) => {
+      const item = await api.createWorkItem(projectId, input.title, input.state, input.description, input.priority);
+      putWorkItem(qc, projectId, item);
+      if (startRun) {
+        try {
+          qc.setQueryData(keys.itemDispatch(projectId, item.id), await api.startDispatch(projectId, item.id));
+        } catch (error) {
+          throw new Error(`The work item was created, but the agent run did not start: ${describe(error)}`);
+        }
+      }
+      return item;
+    },
+    onSettled: (_item, _error, { projectId }) => settleWork(qc, projectId),
+  });
+}
+
 export type DispatchAction = "start" | "resume" | "cancel";
 
 /** Start, resume or cancel the session of a ready item. The answer comes with the next read of the board. */
