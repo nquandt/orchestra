@@ -1,12 +1,318 @@
-// The start page (`#/`). A placeholder: the start page is designed but not built yet.
-import { EmptyState } from "@orchestra/ui-session/components/app-state.tsx";
-import { PageHeader } from "@orchestra/ui-session/components/settings-page.tsx";
+// The start page (`#/`, and `#/new-thread[/{project}]` with the project preselected): one composer to start a thread
+// with a project lead, then what waits for the person and their recent threads. Its own chunk (React.lazy).
+import { useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent, type RefObject } from "react";
+import { useQuery } from "@tanstack/react-query";
+import type { Project } from "@orchestra/orchestra-contract";
+import { ArrowUp, ChevronDown } from "lucide-react";
+import { ErrorState } from "@orchestra/ui-session/components/app-state.tsx";
+import { ModelSelect } from "@orchestra/ui-session/components/model-select.tsx";
+import { Menu, MenuItem } from "@orchestra/ui-session/components/ui/menu.tsx";
+import { relTime } from "@orchestra/ui-session/lib/utils.ts";
+import { describe, type OrchestraApi } from "./api.ts";
+import { chatRowKey } from "./chat-view-model.ts";
+import { DelayedPending, Problem } from "./pending.tsx";
+import { leadSettingsQuery, modelsQuery, needsYouQuery, reposQuery, useCreateThread, useSaveLeadSettings } from "./queries.ts";
+import { requestKindText } from "./requests.tsx";
+import { go } from "./route.ts";
+import { leadThreadTitleFromGoal } from "./session-list-model.ts";
+import {
+  lastUsedProjectId, moveHighlight, projectLabel, recentThreads, repoCountText, repoSummary, slashRowCount, slashState,
+  starterCards, startProjectId, waitingThreads, writableProjects, type SlashState, type StartCommandName, type WaitingThread,
+} from "./start-page-model.ts";
+import { ThreadList, type ThreadListContext } from "./thread-list.tsx";
 
-export function StartPage() {
+export function StartPage({ api, projects, projectsError, personId, routeProjectId, threads, focusComposerRequest = null, onComposerFocusHandled }: {
+  api: OrchestraApi;
+  projects: Project[] | null;
+  projectsError: string | null;
+  personId: string;
+  /** The project of `#/new-thread/{project}`. */
+  routeProjectId?: string;
+  /** The thread data of the shell (the sidebar, My threads and this page read one cache). */
+  threads: ThreadListContext;
+  focusComposerRequest?: number | null;
+  onComposerFocusHandled?: (request: number) => void;
+}) {
+  const writable = useMemo(() => writableProjects(projects ?? []), [projects]);
+  const lastUsed = lastUsedProjectId(threads.data.orderedThreads, personId);
+  // The person's pick wins; until they pick, the default follows the route, the last used project and the Workspace.
+  const [pickedProjectId, setPickedProjectId] = useState<string | null>(null);
+  const defaultProjectId = startProjectId(projects ?? [], routeProjectId, lastUsed);
+  const projectId = pickedProjectId && writable.some((project) => project.id === pickedProjectId) ? pickedProjectId : defaultProjectId;
+  const project = writable.find((candidate) => candidate.id === projectId) ?? null;
+
+  const needsYou = useQuery(needsYouQuery(api));
+  const hiddenThreadIds = useMemo(() => new Set(threads.data.orderedThreads.filter((thread) => threads.hiddenKeys.has(chatRowKey(thread))).map((thread) => thread.id)), [threads]);
+  const waiting = waitingThreads(needsYou.data ?? [], hiddenThreadIds);
+  const recent = recentThreads(threads.data.orderedThreads.filter((thread) => !hiddenThreadIds.has(thread.id)), new Set(waiting.map((row) => row.threadId)));
+  const projectNames = threads.projectNames;
+  const newPerson = threads.data.loaded && !threads.data.loadError && threads.data.orderedThreads.length === 0 && waiting.length === 0;
+
+  const [draft, setDraft] = useState("");
+  const promptRef = useRef<HTMLTextAreaElement>(null);
+
   return (
-    <div className="mx-auto flex w-full max-w-3xl flex-col gap-6 p-4 sm:px-6">
-      <PageHeader title="Start" />
-      <EmptyState className="text-left">Start a new thread (N), open your Inbox, or pick a project on the left.</EmptyState>
+    <div className="mx-auto flex w-full max-w-[720px] flex-col gap-7 px-4 pt-[12vh] pb-12 sm:px-6">
+      <h1 className="text-center text-2xl font-medium tracking-tight sm:text-[28px]">What should we build next?</h1>
+      <Problem message={projectsError} />
+      {!projects && !projectsError && <DelayedPending label="Loading projects…" />}
+      {projects && writable.length === 0 && <p className="text-center text-sm text-muted-foreground">You need write access to an active project to start a thread.</p>}
+      {projects && writable.length > 0 && <Composer api={api} projects={writable} project={project} personId={personId}
+        draft={draft} setDraft={setDraft} promptRef={promptRef} onPickProject={setPickedProjectId}
+        focusComposerRequest={focusComposerRequest} onComposerFocusHandled={onComposerFocusHandled} />}
+
+      {newPerson && writable.length > 0 && (
+        <section aria-label="Starters" className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+          {starterCards(project ? projectLabel(project) : undefined).map((card) => (
+            <button key={card.title} type="button" onClick={() => { setDraft(card.prompt); promptRef.current?.focus(); }}
+              className="flex flex-col gap-1 rounded-lg border border-border bg-card p-3.5 text-left hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+              <span className="text-sm font-medium">{card.title}</span>
+              <span className="text-[13px] text-muted-foreground">{card.text}</span>
+            </button>
+          ))}
+        </section>
+      )}
+
+      {!newPerson && (
+        <div className="flex flex-col gap-4">
+          {waiting.length > 0 && <section aria-labelledby="start-waiting" className="flex flex-col gap-0.5">
+            <h2 id="start-waiting" className="px-2.5 pb-1 text-xs font-normal text-muted-foreground">Waiting for you</h2>
+            <ul className="space-y-0.5">{waiting.map((row) => <WaitingRow key={row.threadId} row={row} projectName={projectNames.get(row.projectId)} />)}</ul>
+          </section>}
+          {(recent.length > 0 || !threads.data.loaded || threads.data.loadError) && <section aria-labelledby="start-recent" className="flex flex-col gap-0.5">
+            <h2 id="start-recent" className="px-2.5 pb-1 text-xs font-normal text-muted-foreground">Recent</h2>
+            <ThreadList threads={recent} context={threads} label="Recent threads" empty="No recent threads." />
+          </section>}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function WaitingRow({ row, projectName }: { row: WaitingThread; projectName: string | undefined }) {
+  const since = Date.parse(row.since);
+  return (
+    <li>
+      <a href={`#/projects/${encodeURIComponent(row.projectId)}/threads/${encodeURIComponent(row.threadId)}`}
+        className="flex min-w-0 items-center gap-2.5 rounded-md px-2.5 py-2 text-sm hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+        <span aria-hidden="true" className="size-2 shrink-0 rounded-full bg-amber-500" />
+        <span className="min-w-0 flex-1 truncate">
+          <span className="font-medium">{row.title}</span>
+          <span className="text-muted-foreground"> · The {row.child ? "child session" : "lead"} asks {requestKindText(row.requestKind)}{projectName ? ` · ${projectName}` : ""}</span>
+        </span>
+        <span className="shrink-0 text-xs text-warn">{Number.isFinite(since) ? `Waiting ${relTime(since)}` : "Waiting"}</span>
+      </a>
+    </li>
+  );
+}
+
+const CHIP = "inline-flex h-8 max-w-56 items-center gap-1.5 rounded-md px-2.5 text-[13px] hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50";
+
+function Composer({ api, projects, project, personId, draft, setDraft, promptRef, onPickProject, focusComposerRequest, onComposerFocusHandled }: {
+  api: OrchestraApi;
+  projects: Project[];
+  project: Project | null;
+  personId: string;
+  draft: string;
+  setDraft: (draft: string) => void;
+  promptRef: RefObject<HTMLTextAreaElement | null>;
+  onPickProject: (projectId: string) => void;
+  focusComposerRequest: number | null;
+  onComposerFocusHandled?: (request: number) => void;
+}) {
+  const projectId = project?.id ?? "";
+  const createThread = useCreateThread(api);
+  const lead = useQuery({ ...leadSettingsQuery(api, projectId), enabled: Boolean(project) });
+  const models = useQuery(modelsQuery(api, "omp"));
+  const repos = useQuery({ ...reposQuery(api, projectId), enabled: Boolean(project) });
+  const saveLead = useSaveLeadSettings(api, projectId);
+  const [title, setTitle] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const [highlight, setHighlight] = useState(0);
+  const [popoverClosed, setPopoverClosed] = useState(false);
+
+  useEffect(() => {
+    if (focusComposerRequest == null || !promptRef.current) return;
+    promptRef.current.focus();
+    onComposerFocusHandled?.(focusComposerRequest);
+  }, [focusComposerRequest, onComposerFocusHandled, promptRef]);
+
+  // The model is a setting of the person's lead in the project: the owner of the lead can change it.
+  const leadSettings = lead.data && lead.data.ownerUserId === personId ? lead.data : null;
+  const modelChoices = models.data?.models ?? [];
+  const canSetModel = leadSettings !== null && modelChoices.length > 0;
+  const slash = popoverClosed ? null : slashState(draft, { projects, models: canSetModel ? modelChoices : null });
+  const rows = slash ? slashRowCount(slash) : 0;
+  const active = Math.min(highlight, Math.max(0, rows - 1));
+  const sending = createThread.isPending;
+  const summary = repos.data ? repoSummary(repos.data) : null;
+
+  const changeDraft = (next: string) => {
+    setDraft(next);
+    setHighlight(0);
+    setPopoverClosed(false);
+  };
+  const saveModel = async (model: string) => {
+    if (!leadSettings || saveLead.isPending) return;
+    setError(null);
+    try { await saveLead.mutateAsync({ autoStart: leadSettings.autoStart, model, expectedVersion: leadSettings.version }); }
+    catch (failure) { setError(describe(failure)); }
+  };
+  const runCommand = (name: StartCommandName) => {
+    if (name === "/new") {
+      changeDraft("");
+      setTitle("");
+      setError(null);
+      return;
+    }
+    changeDraft(`${name} `);
+  };
+  const pick = (state: SlashState, index: number) => {
+    if (state.kind === "commands") {
+      const command = state.items[index];
+      if (command) runCommand(command.name);
+    } else if (state.kind === "projects") {
+      const picked = state.items[index];
+      if (!picked) return;
+      onPickProject(picked.id);
+      changeDraft("");
+    } else if (state.kind === "models") {
+      const picked = state.items[index];
+      if (!picked) return;
+      void saveModel(picked.id);
+      changeDraft("");
+    } else if (state.title) {
+      setTitle(state.title);
+      changeDraft("");
+    }
+    promptRef.current?.focus();
+  };
+
+  const send = async (event?: FormEvent) => {
+    event?.preventDefault();
+    const prompt = draft.trim();
+    if (!project || !prompt || sending) return;
+    setError(null);
+    try {
+      // The same call as before: the new thread goes into the thread list and the thread cache before its page opens.
+      const thread = await createThread.mutateAsync({ projectId: project.id, input: {
+        clientThreadId: crypto.randomUUID(),
+        title: title.trim() || leadThreadTitleFromGoal(prompt),
+        prompt,
+      } });
+      go({ page: "thread", projectId: thread.projectId, threadId: thread.id });
+    } catch (failure) {
+      setError(describe(failure));
+    }
+  };
+
+  const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (event.nativeEvent.isComposing) return;
+    if (slash) {
+      if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+        event.preventDefault();
+        setHighlight(moveHighlight(active, rows, event.key === "ArrowDown" ? 1 : -1));
+        return;
+      }
+      if ((event.key === "Enter" && !event.shiftKey) || event.key === "Tab") {
+        event.preventDefault();
+        pick(slash, active);
+        return;
+      }
+      if (event.key === "Escape") {
+        event.preventDefault();
+        setPopoverClosed(true);
+        return;
+      }
+    }
+    if (event.key === "Enter" && !event.shiftKey) {
+      event.preventDefault();
+      void send();
+    }
+  };
+
+  return (
+    <form onSubmit={(event) => void send(event)} className="relative flex flex-col gap-2">
+      {error && <ErrorState>{error}</ErrorState>}
+      <div className="flex flex-col rounded-xl border border-input bg-card px-3.5 pt-3.5 pb-2.5 shadow-lg focus-within:ring-2 focus-within:ring-ring">
+        {title && <div className="mb-1 flex min-w-0 items-center gap-2 text-xs text-muted-foreground">
+          <span className="min-w-0 truncate">Name: <span className="text-foreground">{title}</span></span>
+          <button type="button" className="rounded px-1 hover:bg-accent" aria-label="Remove the name" onClick={() => setTitle("")}>×</button>
+        </div>}
+        <label className="sr-only" htmlFor="start-prompt">Message the lead</label>
+        <textarea ref={promptRef} id="start-prompt" value={draft} rows={3} maxLength={16 * 1024} disabled={sending}
+          onChange={(event) => changeDraft(event.target.value)} onKeyDown={onKeyDown}
+          role={slash ? "combobox" : undefined} aria-expanded={slash ? true : undefined} aria-controls={slash ? "start-commands" : undefined}
+          aria-activedescendant={slash ? `start-command-${active}` : undefined}
+          placeholder="Ask the lead, or describe a task. Type / for commands."
+          className="min-h-16 w-full resize-none bg-transparent text-[15px] outline-none placeholder:text-muted-foreground" />
+        <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+          <Menu align="start" trigger={({ toggle, open }) => (
+            <button type="button" onClick={toggle} aria-haspopup="menu" aria-expanded={open} disabled={sending}
+              className={`${CHIP} border border-input bg-background`} title="The project of the thread">
+              <ProjectMark project={project} />
+              <span className="truncate">{project ? projectLabel(project) : "Choose a project"}</span>
+              <ChevronDown className="size-3 shrink-0 text-muted-foreground" />
+            </button>
+          )}>
+            {(close) => projects.map((candidate) => (
+              <MenuItem key={candidate.id} onClick={() => { onPickProject(candidate.id); close(); promptRef.current?.focus(); }}
+                hint={candidate.id === project?.id ? "Selected" : undefined}>
+                <ProjectMark project={candidate} />{projectLabel(candidate)}
+              </MenuItem>
+            ))}
+          </Menu>
+          {canSetModel && <label className={`${CHIP} relative text-muted-foreground`} title="The model of your lead in this project">
+            <span className="sr-only">Model</span>
+            <ModelSelect value={leadSettings.model ?? undefined} models={modelChoices} disabled={sending || saveLead.isPending}
+              placeholder={models.data?.default ? `Default (${models.data.default})` : "Default model"}
+              onChange={(model) => void saveModel(model)}
+              className="max-w-48 cursor-pointer appearance-none truncate bg-transparent pr-4 outline-none" />
+            <ChevronDown aria-hidden="true" className="pointer-events-none absolute right-2 size-3 text-muted-foreground" />
+          </label>}
+          <span className="flex-1" />
+          <button type="submit" aria-label="Send" disabled={!project || !draft.trim() || sending}
+            className="flex size-8 items-center justify-center rounded-md bg-primary text-primary-foreground hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:bg-muted disabled:text-muted-foreground">
+            <ArrowUp className="size-4" />
+          </button>
+        </div>
+      </div>
+      <div className="flex flex-wrap gap-x-3.5 gap-y-1 px-1.5 text-xs text-muted-foreground">
+        {summary?.baseBranch && <span>Base branch {summary.baseBranch === "mixed" ? "differs per repo" : <span className="font-mono text-foreground/80">{summary.baseBranch}</span>}</span>}
+        {summary && <span>{repoCountText(summary.count)}</span>}
+        <span className="flex-1" />
+        <span>{sending ? "Starting the thread…" : "Enter to send · Shift+Enter for a new line"}</span>
+      </div>
+      {slash && <SlashPopover state={slash} active={active} onHover={setHighlight} onPick={(index) => pick(slash, index)} />}
+    </form>
+  );
+}
+
+function ProjectMark({ project }: { project: Pick<Project, "name" | "kind"> | null }) {
+  const label = project ? projectLabel(project) : "?";
+  return <span aria-hidden="true" className="flex size-4 shrink-0 items-center justify-center rounded bg-muted text-[9px] font-semibold text-muted-foreground">{label.charAt(0).toUpperCase()}</span>;
+}
+
+function SlashPopover({ state, active, onHover, onPick }: { state: SlashState; active: number; onHover: (index: number) => void; onPick: (index: number) => void }) {
+  const rows: { key: string; name: string; text: string }[] = state.kind === "commands"
+    ? state.items.map((command) => ({ key: command.name, name: command.name, text: command.text }))
+    : state.kind === "projects"
+      ? state.items.map((project) => ({ key: project.id, name: projectLabel(project), text: "" }))
+      : state.kind === "models"
+        ? state.items.map((model) => ({ key: model.id, name: model.label, text: model.provider }))
+        : [{ key: "rename", name: "/rename", text: state.title ? `Name the thread “${state.title}”` : "Type the name, then Enter" }];
+  return (
+    <div id="start-commands" role="listbox" aria-label={state.kind === "projects" ? "Projects" : state.kind === "models" ? "Models" : "Commands"}
+      className="absolute top-full left-0 z-20 -mt-5 max-h-72 w-[min(22rem,100%)] overflow-y-auto rounded-lg border border-border bg-card p-1.5 shadow-lg">
+      {rows.length === 0 && <p className="px-2.5 py-1.5 text-[13px] text-muted-foreground">No match.</p>}
+      {rows.map((row, index) => (
+        <div key={row.key} id={`start-command-${index}`} role="option" aria-selected={index === active}
+          onPointerEnter={() => onHover(index)} onPointerDown={(event) => { event.preventDefault(); onPick(index); }}
+          className={`flex cursor-pointer gap-2.5 rounded-md px-2.5 py-1.5 text-[13px] ${index === active ? "bg-accent" : ""}`}>
+          <span className={state.kind === "commands" || state.kind === "rename" ? "w-20 shrink-0 font-mono" : "min-w-0 truncate"}>{row.name}</span>
+          {row.text && <span className="min-w-0 truncate text-muted-foreground">{row.text}</span>}
+        </div>
+      ))}
     </div>
   );
 }

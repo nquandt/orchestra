@@ -9,7 +9,7 @@ import { DEFAULT_PROJECT_TAB, type ProjectTabId } from "./project-tabs.tsx";
  * | `#/`                                   | home: the start page                   |
  * | `#/inbox`                              | Inbox: what needs the person           |
  * | `#/threads`                            | My threads, across projects            |
- * | `#/new-thread[/{project}]`             | New thread                             |
+ * | `#/new-thread[/{project}]`             | the start page, with the project       |
  * | `#/projects`                           | New project and archived projects      |
  * | `#/projects/{id}/overview`             | project Overview                       |
  * | `#/projects/{id}/threads`              | project Threads                        |

@@ -15,7 +15,7 @@ if (windowDescriptor) Object.defineProperty(globalThis, "window", windowDescript
 else Reflect.deleteProperty(globalThis, "window");
 if (documentDescriptor) Object.defineProperty(globalThis, "document", documentDescriptor);
 else Reflect.deleteProperty(globalThis, "document");
-const { defaultNewChatProjectId, DelegationPeek, DelegationSteps, LeadProjectPage, LeadReadOnlyContent } = leadUi;
+const { DelegationPeek, DelegationSteps, LeadProjectPage, LeadReadOnlyContent } = leadUi;
 const { OrchestraLeadThreadEntry } = sessionListUi;
 
 /** The pages read the query cache: render them inside a client (a server render does not fetch). */
@@ -62,15 +62,6 @@ const project: Project = {
   id: "project-1", name: "Project One", kind: "project", state: "active", version: 1, ownerId: "owner-1",
   createdAt: "2026-01-01T00:00:00.000Z", updatedAt: "2026-01-01T00:00:00.000Z", archivedAt: null, role: "owner",
 };
-const workspace: Project = { ...project, id: "workspace-1", name: "Workspace", kind: "workspace" };
-
-test("New thread defaults to Workspace unless the route names a writable project", () => {
-  expect(defaultNewChatProjectId([project, workspace])).toBe(workspace.id);
-  expect(defaultNewChatProjectId([workspace, project], project.id)).toBe(project.id);
-  expect(defaultNewChatProjectId([project, { ...workspace, role: "viewer" }])).toBe(project.id);
-  expect(defaultNewChatProjectId([workspace], "missing")).toBe(workspace.id);
-});
-
 
 test("project Threads keeps the composer and shows the thread list it is given", () => {
   const html = renderToStaticMarkup(inClient(createElement(LeadProjectPage, {

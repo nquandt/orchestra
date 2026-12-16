@@ -33,12 +33,6 @@ export function LeadListLayout({ children, composer }: { children: ReactNode; co
   );
 }
 
-export function defaultNewChatProjectId(projects: readonly Project[], preferredProjectId?: string): string {
-  const writable = projects.filter((project) => project.state === "active" && allows(project.role, "write"));
-  if (preferredProjectId && writable.some((project) => project.id === preferredProjectId)) return preferredProjectId;
-  return writable.find((project) => project.kind === "workspace")?.id ?? (writable.length === 1 ? writable[0]!.id : "");
-}
-
 function LeadComposer({ api, project, currentUserId, focusComposerRequest, onComposerFocusHandled }: {
   api: OrchestraApi;
   project: Project;
@@ -94,50 +88,6 @@ function LeadComposer({ api, project, currentUserId, focusComposerRequest, onCom
       </div>
       {!writable && <p className="text-xs text-muted-foreground">You need write access to an active project to start a thread.</p>}
     </form>
-  );
-}
-
-export function LeadNewChatPage({ api, projects, projectsError, personId, preferredProjectId, focusComposerRequest = null, onComposerFocusHandled }: {
-  api: OrchestraApi;
-  projects: Project[] | null;
-  projectsError: string | null;
-  personId: string;
-  preferredProjectId?: string;
-  focusComposerRequest?: number | null;
-  onComposerFocusHandled?: (request: number) => void;
-}) {
-  const [selectedProjectId, setSelectedProjectId] = useState("");
-  const writableProjects = projects?.filter((project) => project.state === "active" && allows(project.role, "write")) ?? [];
-  useEffect(() => {
-    if (!projects) return;
-    setSelectedProjectId((current) => writableProjects.some((project) => project.id === current)
-      ? current
-      : defaultNewChatProjectId(projects, preferredProjectId));
-  }, [preferredProjectId, projects]);
-  const selectedProject = writableProjects.find((project) => project.id === selectedProjectId) ?? null;
-
-  return (
-    <div className="flex h-full min-h-0 flex-col gap-4 overflow-y-auto p-4 sm:px-6">
-      <PageHeader title="New thread" back={<a href="#/threads" aria-label="Back to my threads" className="flex size-10 items-center justify-center rounded-md hover:bg-accent"><ArrowLeft className="size-5" /></a>} />
-      {projectsError && <ErrorState>{projectsError}</ErrorState>}
-      <label className="flex max-w-3xl flex-col gap-1 text-sm font-medium" htmlFor="new-thread-project">
-        Project
-        <select id="new-thread-project" value={selectedProjectId} disabled={!projects || writableProjects.length === 0}
-          onChange={(event) => {
-            const projectId = event.target.value;
-            setSelectedProjectId(projectId);
-          }}
-          className="min-h-10 rounded-md border border-input bg-background px-3 text-sm font-normal outline-none focus-visible:ring-2 focus-visible:ring-ring">
-          <option value="" disabled>{projects ? "Choose a project" : "Loading projects…"}</option>
-          {writableProjects.map((project) => <option key={project.id} value={project.id}>{project.kind === "workspace" ? "Workspace" : project.name}</option>)}
-        </select>
-      </label>
-      {!projects && !projectsError && <DelayedPending label="Loading projects…" />}
-      {projects && writableProjects.length === 0 && <p className="text-sm text-muted-foreground">You need write access to an active project to start a thread.</p>}
-      {projects && writableProjects.length > 1 && !selectedProject && <p className="text-sm text-muted-foreground">Choose a project for this thread.</p>}
-      {selectedProject && <LeadComposer key={selectedProject.id} api={api} project={selectedProject} currentUserId={personId}
-        focusComposerRequest={focusComposerRequest} onComposerFocusHandled={onComposerFocusHandled} />}
-    </div>
   );
 }
 
