@@ -55,6 +55,7 @@ export function Sidebar({
   closeButtonRef,
   onToggleCollapsed,
   onNewThread,
+  onNewProject,
   onOpenCommandMenu,
   canCreateThread,
   onOpenSettings,
@@ -74,6 +75,8 @@ export function Sidebar({
   closeButtonRef: RefObject<HTMLButtonElement | null>;
   onToggleCollapsed: () => void;
   onNewThread: () => void;
+  /** Open the projects page with its "New project" field in focus. */
+  onNewProject: () => void;
   onOpenCommandMenu: () => void;
   /** The person may write to an active project. */
   canCreateThread: boolean;
@@ -135,7 +138,12 @@ export function Sidebar({
         <section aria-labelledby="sidebar-projects-title">
           {collapsed
             ? <RailDivider id="sidebar-projects-title" label="Projects" />
-            : <div id="sidebar-projects-title" className="mb-1 flex min-h-8 items-center rounded-md px-2.5 text-xs leading-4 font-medium text-faint">Projects</div>}
+            : <div className="mb-1 flex min-h-8 items-center gap-1 pl-2.5">
+              <a id="sidebar-projects-title" href={routeHash({ page: "projects" })} onClick={onCloseMobile} title="All projects"
+                className="flex-1 rounded-md text-xs leading-4 font-medium text-faint hover:text-foreground">Projects</a>
+              <button type="button" title="New project" aria-label="New project" onClick={() => { onNewProject(); onCloseMobile(); }}
+                className="inline-flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground"><Plus className="size-4" /></button>
+            </div>}
           {!projects && <p className={`px-2 py-2 text-xs text-muted-foreground ${collapsed ? "sr-only" : ""}`}>Loading projects…</p>}
           {projects && activeProjects.length === 0 && <p className={`px-2 py-2 text-xs text-muted-foreground ${collapsed ? "sr-only" : ""}`}>No active projects.</p>}
           <ul className="space-y-0.5">
