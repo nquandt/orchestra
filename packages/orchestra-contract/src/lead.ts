@@ -27,6 +27,14 @@ export type LeadThreadState = z.infer<typeof LeadThreadState>;
 export const LEAD_THREAD_VISIBILITIES = ["private", "project"] as const;
 export const LeadThreadVisibility = z.enum(LEAD_THREAD_VISIBILITIES);
 export type LeadThreadVisibility = z.infer<typeof LeadThreadVisibility>;
+/**
+ * The kind of a thread. `quick`: a short thread with the project lead, with no work item (the lead creates work items
+ * with its tools when the person asks). `work`: bound to one work item; the lead session is the session of that item.
+ * Threads made before kinds existed are `work` threads (they have a work item).
+ */
+export const LEAD_THREAD_KINDS = ["quick", "work"] as const;
+export const LeadThreadKind = z.enum(LEAD_THREAD_KINDS);
+export type LeadThreadKind = z.infer<typeof LeadThreadKind>;
 
 export const LEAD_DELEGATION_STATES = ["proposed", "approved", "rejected", "running", "ended", "failed", "cancelled"] as const;
 export const LeadDelegationState = z.enum(LEAD_DELEGATION_STATES);
@@ -68,7 +76,9 @@ export const LeadThread = z.object({
   title: z.string(),
   sessionId: Id.nullable(),
   sandboxName: z.string().nullable(),
-  workItemId: Id,
+  kind: LeadThreadKind,
+  /** The work item of a `work` thread; null for a `quick` thread. */
+  workItemId: Id.nullable(),
   state: LeadThreadState,
   visibility: LeadThreadVisibility,
   createdAt: z.string().datetime(),
@@ -101,6 +111,10 @@ export type LeadTranscriptQuery = z.infer<typeof LeadTranscriptQuery>;
 export const LeadDelegationDetail = LeadDelegation.extend({ prompt: z.string() });
 export type LeadDelegationDetail = z.infer<typeof LeadDelegationDetail>;
 
+/**
+ * A new thread. With `workItemId` it is a `work` thread about that item (the item must be proposed or ready; a proposed
+ * item becomes ready, and the lead session claims it). Without it, a `quick` thread: no work item is made.
+ */
 export const LeadThreadCreateBody = z.strictObject({
   clientThreadId: z.string().trim().min(1).max(128),
   title: z.string().trim().min(1).max(200).optional(),

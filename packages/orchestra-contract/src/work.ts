@@ -182,9 +182,9 @@ export const NeedsYouCard = z.discriminatedUnion("kind", [
     sessionId: z.string(), requestKind: z.string(), since: z.string().datetime(),
   }),
   // A lead or one of its children waits for an answer in Sand (only for the owner of the lead). `itemId`: the work item
-  // of the thread or of the delegation; `delegationId` is null for the lead session.
+  // of the thread or of the delegation, null for the lead of a quick thread; `delegationId` is null for the lead session.
   z.object({
-    kind: z.literal("lead_question"), projectId: z.string(), itemId: z.string(), title: z.string(), threadId: z.string(),
+    kind: z.literal("lead_question"), projectId: z.string(), itemId: z.string().nullable(), title: z.string(), threadId: z.string(),
     delegationId: z.string().nullable(), sessionId: z.string(), requestKind: z.string(), since: z.string().datetime(),
   }),
 ]);

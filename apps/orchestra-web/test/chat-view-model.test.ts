@@ -27,7 +27,7 @@ function child(state: LeadDelegation["state"], patch: Partial<LeadDelegation> = 
 function thread(patch: Partial<LeadThread> = {}): LeadThread {
   return {
     id: "thread-1", leadId: "lead-1", projectId: "project-1", ownerUserId: "owner-1", ownerName: "Owner", title: "Plan",
-    sessionId: "session-1", sandboxName: null, workItemId: "work-1", state: "open", visibility: "private",
+    sessionId: "session-1", sandboxName: null, kind: "work", workItemId: "work-1", state: "open", visibility: "private",
     createdAt: "2026-01-01T00:00:00.000Z", lastActivityAt: "2026-01-01T00:00:00.000Z", children: [], openRequests: [], ...patch,
   };
 }

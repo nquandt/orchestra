@@ -14,6 +14,8 @@ import { keys } from "./query-keys.ts";
 import { delegationTranscriptQuery, leadSettingsQuery, liveChatApi, meQuery, modelsQuery, projectQuery, sandStatusQuery, sessionsQuery, threadQuery, threadTranscriptQuery, useCreateThread, useDelegationAction, useLiveSnapshot, useRenameThread, useSaveLeadSettings, useThreadVisibility } from "./queries.ts";
 import type { Lead, LeadDelegation, LeadSettingsBody, LeadThread, LeadTranscriptItem } from "@orchestra/orchestra-contract";
 import { leadThreadTitleFromGoal } from "./session-list-model.ts";
+import { ThreadKindLabel } from "./session-list.tsx";
+import { threadWorkItemHref } from "./thread-kind.ts";
 import type { RegistryChat, RegistryCurrentChat } from "./shortcut-registry.ts";
 import { chatHeaderState, delegationStepState, ESCAPE_STOP_WINDOW_MS, leadCanStop, pressEscape, renamedTitle, STATE_DOT, type LeadSessionState, type StateLabel } from "./chat-view-model.ts";
 import { requestKindText } from "./requests.tsx";
@@ -574,6 +576,7 @@ export function LeadThreadPage({ api, projectId, threadId, onChatViewChange, onA
   const { project, lead, thread } = data;
   const state = chatHeaderState(thread, mine ? sessionState : null, access === "missing");
   const projectName = project.kind === "workspace" ? "Workspace" : project.name;
+  const workItemHref = threadWorkItemHref(thread);
   const menuItems: MenuItem[] = mine ? [
     ...(canRename ? [{ label: "Rename", onSelect: () => setRenaming(true) }] : []),
     ...(access !== "missing" && thread.state === "open" ? [{ label: "Stop the lead", onSelect: () => void stopLead(), disabled: !canStop, hint: "Esc Esc" }] : []),
@@ -583,7 +586,9 @@ export function LeadThreadPage({ api, projectId, threadId, onChatViewChange, onA
     <PageHeader back={back}
       title={<ChatTitle title={thread.title} canRename={Boolean(canRename)} renaming={renaming} onStartRename={() => setRenaming(true)}
         onRename={(draft) => void rename(draft)} onCancel={() => setRenaming(false)} />}
-      sub={<span className="inline-flex min-w-0 items-center gap-2"><span className="truncate">{projectName}</span><span aria-hidden="true">·</span><StateDot state={state} /></span>}
+      sub={<span className="inline-flex min-w-0 items-center gap-2"><span className="truncate">{projectName}</span><span aria-hidden="true">·</span><StateDot state={state} />
+        <ThreadKindLabel thread={thread} />
+        {workItemHref && <a href={workItemHref} className="shrink-0 underline-offset-2 hover:text-foreground hover:underline">Work item</a>}</span>}
       actions={mine
         ? <div className="flex items-center gap-1">
           {canChangeVisibility && <Button variant="outline" className="min-h-10" disabled={busyId !== null}

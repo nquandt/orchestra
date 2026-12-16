@@ -7,6 +7,7 @@ import { RAIL_DOT, RAIL_MARK } from "./rail.ts";
 import { chatRowKey, type LeadSessionState } from "./chat-view-model.ts";
 import type { TranscriptCache } from "./cache.ts";
 import { sandStatusQuery, sessionsQuery, threadsQuery, threadTranscriptQuery } from "./queries.ts";
+import { threadKindLabel } from "./thread-kind.ts";
 import { DEFAULT_LEAD_THREAD_TITLE, groupSharedLeadThreads, leadThreadDisplayTitle, leadThreadStatus, orderLeadThreads, type LeadThreadStatus } from "./session-list-model.ts";
 
 const STATUS_DOT: Record<LeadThreadStatus, string> = {
@@ -108,7 +109,7 @@ export function OrchestraLeadThreadEntry({ thread, projectName, active, unavaila
     <li className="min-w-0">
       <a href={`#/projects/${encodeURIComponent(thread.projectId)}/threads/${encodeURIComponent(thread.id)}`}
         aria-current={active ? "page" : undefined}
-        aria-label={`${title}, ${status}, ${projectName}`}
+        aria-label={`${title}, ${status}, ${threadKindLabel(thread)} thread, ${projectName}`}
         title={`${title} · ${status}`}
         data-chat-row={chatRowKey(thread)}
         onClick={onNavigate}
@@ -131,7 +132,10 @@ export function OrchestraLeadThreadEntry({ thread, projectName, active, unavaila
             <time className="shrink-0 text-[11px] text-muted-foreground" dateTime={thread.lastActivityAt}>{activityTime}</time>
           </div>
           <div className="mt-1 flex min-w-0 items-center justify-between gap-2 pl-4 text-[11px]">
-            <span className="shrink-0 font-medium text-muted-foreground">{status}</span>
+            <span className="flex shrink-0 items-center gap-1.5">
+              <span className="font-medium text-muted-foreground">{status}</span>
+              <ThreadKindLabel thread={thread} />
+            </span>
             <span className="min-w-0 truncate text-muted-foreground">{projectName}</span>
           </div>
           {status === "Cannot open" && <p className="mt-1 truncate pl-4 text-[11px] text-danger">This thread cannot be opened</p>}
@@ -140,6 +144,13 @@ export function OrchestraLeadThreadEntry({ thread, projectName, active, unavaila
       </a>
     </li>
   );
+}
+
+/** The small kind label of a thread: Quick or Work. */
+export function ThreadKindLabel({ thread }: { thread: Pick<LeadThread, "kind"> }) {
+  const label = threadKindLabel(thread);
+  return <span title={label === "Work" ? "Work thread: bound to one work item" : "Quick thread: no work item"}
+    className="rounded border border-border px-1 text-[10px] leading-4 font-medium text-muted-foreground">{label}</span>;
 }
 
 /** The letter of a row in the collapsed sidebar: the first letter or digit of the title, else "#". */

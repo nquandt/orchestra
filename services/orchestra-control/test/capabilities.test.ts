@@ -172,8 +172,9 @@ describe("agent capabilities", () => {
 
       await e.call("GET", "/v1/me", "bob");
       await e.store.setMember(e.owner, e.project.id, "bob", "member");
+      const bobItem = await e.readyItem("cap-thread-bob1-item");
       const reply = await e.call("POST", `/v1/projects/${e.project.id}/lead/threads`, "bob", {
-        clientThreadId: "cap-thread-bob1", title: "Bob", prompt: "Plan.",
+        clientThreadId: "cap-thread-bob1", title: "Bob", prompt: "Plan.", workItemId: bobItem.id,
       });
       expect(reply.status).toBe(201);
       const session = e.sand.sessionWith("orchestra.thread", reply.body.id);

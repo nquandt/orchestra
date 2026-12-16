@@ -9,6 +9,7 @@ import {
   type LeadDelegationDetail,
   type LeadThread as LeadThreadView,
   type LeadThreadCreateBody,
+  type LeadThreadKind,
   type LeadThreadVisibility,
   type LeadSettingsBody,
   type NeedsYouCard,
@@ -56,7 +57,7 @@ interface LeadRow {
 }
 interface ThreadRow {
   id: string; lead_id: string; project_id: string; client_thread_id: string; title: string; session_id: string | null;
-  sandbox_name: string | null; work_item_id: string; state: string; visibility: string; model: string | null; initial_prompt: string;
+  sandbox_name: string | null; work_item_id: string | null; kind: string; state: string; visibility: string; model: string | null; initial_prompt: string;
   first_prompt_id: string | null; next_attempt_at: string | null; created_at: string; last_activity_at: string;
   owner_user_id?: string; owner_name?: string;
 }
@@ -233,7 +234,7 @@ export class LeadStore {
       id: row.id, leadId: row.lead_id, projectId: row.project_id,
       ownerUserId: row.owner_user_id!, ownerName: row.owner_name ?? row.owner_user_id!,
       title: row.title, sessionId: row.session_id, sandboxName: row.sandbox_name,
-      workItemId: row.work_item_id, state: row.state as LeadThreadView["state"],
+      kind: row.kind as LeadThreadKind, workItemId: row.work_item_id, state: row.state as LeadThreadView["state"],
       visibility: row.visibility as LeadThreadView["visibility"],
       createdAt: row.created_at, lastActivityAt: row.last_activity_at, children: views,
       openRequests: row.state === "open" ? await openRequests(tx, "thread", row.id, row.session_id) : [],
@@ -255,7 +256,7 @@ export class LeadStore {
    */
   async needsYou(caller: Caller): Promise<NeedsYouCard[]> {
     return this.db.tx(async (tx) => {
-      type Row = { project_id: string; item_id: string; title: string; thread_id: string; delegation_id: string | null; session_id: string; kind: string; opened_at: string };
+      type Row = { project_id: string; item_id: string | null; title: string; thread_id: string; delegation_id: string | null; session_id: string; kind: string; opened_at: string };
       const owner = `JOIN leads l ON l.id = t.lead_id JOIN projects p ON p.id = t.project_id
         JOIN project_members m ON m.project_id = t.project_id AND m.user_id = l.owner_user_id
         WHERE p.tenant_id = ? AND l.owner_kind = 'person' AND l.owner_user_id = ?`;
@@ -302,46 +303,54 @@ export class LeadStore {
     });
   }
 
-  private async readyWorkItem(caller: Caller, projectId: string, title: string, clientItemId: string, chosenId?: string): Promise<string> {
-    if (chosenId) {
-      const item = await this.work.get(caller, projectId, chosenId);
-      if (item.state !== "ready") throw new OrchestraError("invalid_state", "the chosen work item must be ready");
-      return item.id;
-    }
-    let item = await this.work.create(caller, projectId, {
-      title, description: "", priority: 0, clientItemId, dependencies: [],
-    });
-    if (item.state === "proposed") item = await this.work.promote(caller, item.id, item.version, "lead_promoted");
-    if (item.state !== "ready") throw new OrchestraError("conflict", "the thread work item is no longer ready");
+  /** The work item of a new work thread: a ready item, or a proposed one that becomes ready (the lead session claims it). */
+  private async threadWorkItem(caller: Caller, projectId: string, chosenId: string): Promise<string> {
+    if (looksLikeSecret(chosenId)) throw new OrchestraError("secret_detected", "the work item id looks like a secret");
+    const item = await this.work.get(caller, projectId, chosenId);
+    const state = item.state === "proposed" ? (await this.work.promote(caller, item.id, item.version, "lead_promoted")).state : item.state;
+    if (state !== "ready") throw new OrchestraError("invalid_state", "the work item of a thread must be proposed or ready");
     return item.id;
   }
 
+  /** The thread of this client thread id, when it was made before with the same content (a retry); a conflict otherwise. */
+  private sameThread(existing: ThreadRow | null, title: string, input: LeadThreadCreateBody): boolean {
+    if (!existing) return false;
+    if (existing.title !== title || existing.initial_prompt !== input.prompt || existing.work_item_id !== (input.workItemId ?? null)) {
+      throw new OrchestraError("conflict", "the client thread id was already used for different content");
+    }
+    return true;
+  }
+
+  /**
+   * A new thread. Without a work item it is a `quick` thread: no work item is made (the lead makes one with its tools
+   * when the person asks). With `workItemId` it is a `work` thread about that item; its lead session claims the item.
+   */
   async createThread(caller: Caller, projectId: string, input: LeadThreadCreateBody): Promise<LeadThreadView> {
     if (!this.sand) throw new OrchestraError("unavailable", "Project leads require a configured Sand connection");
     const lead = await this.db.tx((tx) => this.ensureLead(tx, caller, projectId, true));
     const id = threadIdFor(lead.id, input.clientThreadId);
     const title = input.title ?? "Project lead thread";
     if ([input.prompt, title].some(looksLikeSecret)) throw new OrchestraError("secret_detected", "the lead thread text looks like a secret");
-    const workItemId = await this.readyWorkItem(caller, projectId, title, `lead-thread:${id}`, input.workItemId);
-    await this.db.tx(async (tx) => {
-      await this.projectAccess(tx, caller, projectId, true);
-      const currentLead = await this.ensureLead(tx, caller, projectId, true);
-      const existing = await tx.get<ThreadRow>("SELECT * FROM lead_threads WHERE lead_id = ? AND client_thread_id = ?", currentLead.id, input.clientThreadId);
-      if (existing) {
-        if (existing.title !== title || existing.initial_prompt !== input.prompt || existing.work_item_id !== workItemId) {
-          throw new OrchestraError("conflict", "the client thread id was already used for different content");
-        }
-        return;
-      }
-      const at = this.time();
-      await tx.run(
-        `INSERT INTO lead_threads (id, lead_id, project_id, client_thread_id, title, session_id, sandbox_name,
-         work_item_id, state, model, initial_prompt, first_prompt_id, next_attempt_at, created_at, last_activity_at)
-         VALUES (?, ?, ?, ?, ?, NULL, NULL, ?, 'starting', ?, ?, NULL, NULL, ?, ?)`,
-        id, currentLead.id, projectId, input.clientThreadId, title, workItemId, currentLead.model, input.prompt, at, at,
-      );
-      await this.audit(tx, caller.id, "lead.thread.created", projectId, id, { workItemId });
-    });
+    const kind: LeadThreadKind = input.workItemId ? "work" : "quick";
+    // A retry returns the thread: its work item is claimed by now, so it is not checked again.
+    const earlier = await this.db.get<ThreadRow>("SELECT * FROM lead_threads WHERE lead_id = ? AND client_thread_id = ?", lead.id, input.clientThreadId);
+    if (!this.sameThread(earlier, title, input)) {
+      const workItemId = input.workItemId ? await this.threadWorkItem(caller, projectId, input.workItemId) : null;
+      await this.db.tx(async (tx) => {
+        await this.projectAccess(tx, caller, projectId, true);
+        const currentLead = await this.ensureLead(tx, caller, projectId, true);
+        const existing = await tx.get<ThreadRow>("SELECT * FROM lead_threads WHERE lead_id = ? AND client_thread_id = ?", currentLead.id, input.clientThreadId);
+        if (this.sameThread(existing, title, input)) return;
+        const at = this.time();
+        await tx.run(
+          `INSERT INTO lead_threads (id, lead_id, project_id, client_thread_id, title, session_id, sandbox_name,
+           work_item_id, kind, state, model, initial_prompt, first_prompt_id, next_attempt_at, created_at, last_activity_at)
+           VALUES (?, ?, ?, ?, ?, NULL, NULL, ?, ?, 'starting', ?, ?, NULL, NULL, ?, ?)`,
+          id, currentLead.id, projectId, input.clientThreadId, title, workItemId, kind, currentLead.model, input.prompt, at, at,
+        );
+        await this.audit(tx, caller.id, "lead.thread.created", projectId, id, { kind, ...(workItemId ? { workItemId } : {}) });
+      });
+    }
     await this.startThread(id);
     return this.getThread(caller, id);
   }
@@ -716,18 +725,23 @@ export class LeadStore {
       }));
       const clientRequestId = `orchestra-thread-${thread.id}`;
       const capability = { kind: "lead" as const, refId: thread.id, attempt: clientRequestId };
+      // A quick thread has no work item: no item is linked to its session, and no `orchestra.work` label.
+      const itemId = thread.kind === "work" ? thread.work_item_id : null;
       await this.db.tx((tx) => issueCapability(tx, {
-        ...capability, projectId: thread.project_id, personId: caller.id, threadId: thread.id, itemId: thread.work_item_id,
+        ...capability, projectId: thread.project_id, personId: caller.id, threadId: thread.id, itemId,
       }, this.time()));
       const created = await this.sand.createSession({
-        personId: caller.id, clientRequestId, projectId: thread.project_id, itemId: thread.work_item_id, dispatchId: thread.id,
-        labels: { "orchestra.project": thread.project_id, "orchestra.work": thread.work_item_id, "orchestra.thread": thread.id, "orchestra.lead": lead.id },
-        title: thread.title, prompt: `${leadRolePrompt({ projectName: project.name, repos: repos.map((repo) => repo.repo), tools: this.options.agentTools === true })}\n\nCurrent thread: ${thread.title}\n\nInitial request:\n${thread.initial_prompt}`,
+        personId: caller.id, clientRequestId, projectId: thread.project_id, itemId, dispatchId: thread.id,
+        labels: {
+          "orchestra.project": thread.project_id, ...(itemId ? { "orchestra.work": itemId } : {}),
+          "orchestra.thread": thread.id, "orchestra.lead": lead.id,
+        },
+        title: thread.title, prompt: `${leadRolePrompt({ projectName: project.name, repos: repos.map((repo) => repo.repo), tools: this.options.agentTools === true })}\n\nCurrent thread: ${thread.title}\n${threadKindText(itemId, this.options.agentTools === true)}\n\nInitial request:\n${thread.initial_prompt}`,
         ...(thread.model ?? lead.model ? { model: thread.model ?? lead.model! } : {}), backend: this.options.backend, harness: this.options.harness, repos,
         policy: leadPolicy(repos),
       });
       await bindCapabilitySession(this.db, capability, created.sessionId, this.time());
-      await this.claimReadyItem(caller, thread.project_id, thread.work_item_id, created.sessionId);
+      if (itemId) await this.claimReadyItem(caller, thread.project_id, itemId, created.sessionId);
       const at = this.time();
       const saved = await this.db.tx(async (tx) => {
         const current = await tx.get<ThreadRow>("SELECT * FROM lead_threads WHERE id = ?", thread.id);
@@ -976,6 +990,12 @@ export class LeadStore {
       return false;
     }
   }
+}
+
+/** The line of the lead's first prompt that says what kind of thread it is in. */
+export function threadKindText(itemId: string | null, tools: boolean): string {
+  if (itemId) return `This is a work thread about the work item ${itemId}${tools ? " (read it with work_get)" : ""}: this session is the session of that item.`;
+  return `This is a quick thread: it has no work item.${tools ? " Create a work item (work_create) only when the person asks for one." : ""}`;
 }
 
 /** The text of a permanent Sand refusal for a person or a lead: the Sand code, and what to do for a missing grant. */
