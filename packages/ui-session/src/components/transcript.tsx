@@ -7,7 +7,7 @@ import {
 } from "lucide-react";
 import { Markdown } from "../lib/markdown.tsx";
 import type { SessionStore } from "@orchestra/client-core/store.ts";
-import { attachFollow } from "../lib/follow.ts";
+import { attachFollow, showLatest } from "../lib/follow.ts";
 import { estimateHeight } from "../lib/estimate.ts";
 import type { Item, ToolDetail } from "@orchestra/client-core/types.ts";
 import { useTheme } from "../lib/theme.ts";
@@ -64,7 +64,7 @@ export function Transcript({ store, focusId, className, onOpenPane, before, view
   const scrollRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
   const followRef = useRef<ReturnType<typeof attachFollow>>(undefined);
-  const [atBottom, setAtBottom] = useState(true);
+  const [latest, setLatest] = useState(false);
   const [flashId, setFlashId] = useState<string>();
   const v = useVirtualizer({
     count: rows.length,
@@ -83,9 +83,15 @@ export function Transcript({ store, focusId, className, onOpenPane, before, view
     const el = scrollRef.current!, content = contentRef.current!;
     const f = attachFollow(el, content);
     followRef.current = f;
-    const onScroll = () => setAtBottom(el.scrollHeight - el.scrollTop - el.clientHeight < 40);
-    el.addEventListener("scroll", onScroll, { passive: true });
-    return () => { f.dispose(); el.removeEventListener("scroll", onScroll); };
+    // The Latest button: again on each scroll, and when the box or the content changes size (a resize, a new or a
+    // measured row), so a transcript that no longer scrolls drops the button.
+    const update = () => setLatest(showLatest(el));
+    const ro = new ResizeObserver(update);
+    ro.observe(el);
+    ro.observe(content);
+    el.addEventListener("scroll", update, { passive: true });
+    update();
+    return () => { f.dispose(); ro.disconnect(); el.removeEventListener("scroll", update); };
   }, []);
 
   // A link from the search: open the parents, scroll to the item, and flash it.
@@ -115,8 +121,10 @@ export function Transcript({ store, focusId, className, onOpenPane, before, view
       <OpenPaneCtx.Provider value={onOpenPane}>
       <div className={cn("relative flex min-h-0 flex-1 flex-col", className)}>
         {before}
-        <div ref={scrollRef} className="scrollbar-thin gutter-stable-both min-h-0 flex-1 overflow-y-auto [overflow-anchor:none]" data-testid="transcript">
-          <div ref={contentRef} style={{ height: v.getTotalSize(), position: "relative" }}>
+        {/* A column whose content sits at the bottom (mt-auto) while it is shorter than the box, as in a chat: new rows
+            push the older ones up. Once it is taller, the margin is 0 and the box scrolls as before. */}
+        <div ref={scrollRef} className="scrollbar-thin gutter-stable-both flex min-h-0 flex-1 flex-col overflow-y-auto [overflow-anchor:none]" data-testid="transcript">
+          <div ref={contentRef} className="mt-auto shrink-0" style={{ height: v.getTotalSize(), position: "relative" }}>
             <div style={{ position: "absolute", top: 0, left: 0, width: "100%", transform: `translateY(${visible[0]?.start ?? 0}px)` }}>
               {visible.map((r) => {
                 const row = rows[r.index]!;
@@ -132,7 +140,7 @@ export function Transcript({ store, focusId, className, onOpenPane, before, view
             </div>
           </div>
         </div>
-        {!atBottom && (
+        {latest && (
           <button onClick={() => { if (followRef.current) { followRef.current.state.following = true; followRef.current.pin(); } v.scrollToIndex(rows.length - 1, { align: "end" }); }}
             className="absolute bottom-3 left-1/2 flex -translate-x-1/2 items-center gap-1 rounded-full border border-border bg-card px-3 py-1 text-xs shadow-md hover:bg-accent">
             <ArrowDown className="size-3.5" /> Latest
