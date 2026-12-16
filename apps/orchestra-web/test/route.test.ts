@@ -66,3 +66,14 @@ test("other old project tab bookmarks: Sessions opens Work, Knowledge and Code o
   expect(parseRoute("#/projects/p/code")).toEqual({ page: "project", id: "p", tab: "overview" });
   expect(parseRoute("#/unknown")).toEqual({ page: "projects" });
 });
+
+test("the work item flyout has its own shareable hash on the Work page", () => {
+  expect(parseRoute("#/projects/p/work?item=wi_1")).toEqual({ page: "project", id: "p", tab: "work", item: "wi_1" });
+  expect(parseRoute("#/projects/p%2F1/work?item=w%201")).toEqual({ page: "project", id: "p/1", tab: "work", item: "w 1" });
+  expect(routeHash({ page: "project", id: "p", tab: "work", item: "w 1" })).toBe("#/projects/p/work?item=w%201");
+  // Only the Work page takes an item; another tab drops it.
+  expect(routeHash({ page: "project", id: "p", tab: "threads", item: "w" })).toBe("#/projects/p/threads");
+  expect(canonicalHash("#/projects/p/work?item=w")).toBeNull();
+  // The full page stays its own route.
+  expect(parseRoute("#/projects/p/work/w")).toEqual({ page: "item", projectId: "p", itemId: "w" });
+});

@@ -1,5 +1,5 @@
-// The page and the peek of a work item: its own chunk (React.lazy), loaded on the first open.
-import { useCallback, useEffect, useState, useSyncExternalStore, type FormEvent } from "react";
+// The page and the flyout of a work item: its own chunk (React.lazy), loaded on the first open.
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type FormEvent } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowLeft, X } from "lucide-react";
 import { allows, type WorkItem, type WorkItemDetail } from "@orchestra/orchestra-contract";
@@ -16,11 +16,14 @@ import { PageHeader } from "@orchestra/ui-session/components/settings-page.tsx";
 import { relTime } from "@orchestra/ui-session/lib/utils.ts";
 import { describe, type OrchestraApi } from "./api.ts";
 
-import { latestAgentMessage, personLabel, requesterLabel, WORK_STATE_LABELS, workCauseText } from "./project-tabs.tsx";
+import { latestAgentMessage, personLabel, requesterLabel, WORK_STATE_LABELS, workCardPullRequests, workCauseText } from "./project-tabs.tsx";
 
 import { heldReasonText, WaitingForAnswer } from "./requests.tsx";
-import { SubmissionLinks } from "./submission.tsx";
-import { isOldSession, recordNote } from "./work-board-model.ts";
+import { pullRequestHref, pullRequestText, SubmissionLinks } from "./submission.tsx";
+import { recordNote } from "./work-board-model.ts";
+import type { WorkItemShortcut, WorkItemView } from "./shortcut-registry.ts";
+import { trackingModeOf } from "./work-view-model.ts";
+import { agentRunAction, assigneeText, briefParts, flyoutActivity, itemRepositories, priorityText, statusMoves, statusText, workItemKey, workItemLink, type StatusAction } from "./work-item-model.ts";
 
 import { DelayedPending, loaded, Problem } from "./pending.tsx";
 import { settleWork, useCreateThread } from "./queries.ts";
@@ -28,16 +31,25 @@ import { routeHash } from "./route.ts";
 import { canStartWorkThread, workThreadInput } from "./thread-kind.ts";
 import { itemDispatchQuery, liveChatApi, membersQuery, projectQuery, sandSignInQuery, sessionSnapshotQuery, useDispatchAction, useLiveSnapshot, useUpdateWorkItem, useWorkAction, workCommentsQuery, workItemQuery, workSessionsQuery, type DispatchAction, type WorkAction } from "./queries.ts";
 
-export function ItemPage({ api, projectId, itemId, mode = "page", editRequest = null, onClosePeek, onOpenFull, onChanged, onQueueCancel }: {
+/** What the shell needs of the current work item for Ctrl+K: the item, a runner of its actions, and where it is. */
+export type CurrentWorkItemChange = (item: WorkItem | null, run: ((action: WorkItemShortcut) => void) | null, info?: { view: WorkItemView; canStartThread: boolean }) => void;
+
+/** Copy the link of the full page of an item. */
+export function copyWorkItemLink(projectId: string, itemId: string): Promise<void> {
+  return navigator.clipboard.writeText(workItemLink(location.href, projectId, itemId));
+}
+
+export function ItemPage({ api, projectId, itemId, mode = "page", editRequest = null, onClosePeek, onChanged, onQueueCancel, onCurrentWorkItemChange }: {
   api: OrchestraApi;
   projectId: string;
   itemId: string;
   mode?: "page" | "peek";
   editRequest?: number | null;
   onClosePeek?: () => void;
-  onOpenFull?: () => void;
   onChanged?: () => void;
   onQueueCancel?: (work: WorkItem) => void;
+  /** The page (not the flyout) gives the shell its item, so that Ctrl+K lists "This work item". */
+  onCurrentWorkItemChange?: CurrentWorkItemChange;
 }) {
   const queryClient = useQueryClient();
   const item = loaded(useQuery(workItemQuery(api, projectId, itemId)));
@@ -54,6 +66,7 @@ export function ItemPage({ api, projectId, itemId, mode = "page", editRequest = 
   const [problem, setProblem] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [editing, setEditing] = useState(false);
+  const [notice, setNotice] = useState<string | null>(null);
   useEffect(() => {
     if (mode === "peek" && editRequest !== null) setEditing(true);
   }, [editRequest, mode]);
@@ -73,15 +86,54 @@ export function ItemPage({ api, projectId, itemId, mode = "page", editRequest = 
   };
   const act = (action: WorkAction) => () => void run(() => workAction.mutateAsync({ action, item: item.value! }));
   const session = (action: DispatchAction) => () => void run(() => dispatchAction.mutateAsync({ action, itemId }));
+  const copyLink = () => void copyWorkItemLink(projectId, itemId).then(() => setNotice("Link copied."), (error) => setProblem(describe(error)));
+  // A status change of the flyout or of Ctrl+K: a cancel in the flyout waits for Undo on the board.
+  const moveStatus = (action: StatusAction) => {
+    const work = item.value;
+    if (!work) return;
+    if (action === "cancel" && onQueueCancel) onQueueCancel(work);
+    else act(action === "done" ? "complete" : action)();
+  };
   // "Start a thread about this": a work thread bound to this item (its lead session claims the item), then its page.
   const startThread = () => void run(async () => {
     const thread = await createThread.mutateAsync({ projectId, input: workThreadInput(item.value!, crypto.randomUUID()) });
     location.hash = routeHash({ page: "thread", projectId, threadId: thread.id });
   });
 
+  // Ctrl+K on the page: "This work item" (start a thread, start agent run, change status, copy link).
+  const runShortcut = (action: WorkItemShortcut) => {
+    const work = item.value;
+    if (!work || !project.value) return;
+    if (action === "copy-link") return copyLink();
+    if (action === "open-pull-request") {
+      const url = workCardPullRequests(work.submission).map((pullRequest) => pullRequestHref(pullRequest.url)).find((value): value is string => value !== null);
+      if (url) window.open(url, "_blank", "noopener,noreferrer");
+      return;
+    }
+    if (project.value.state !== "active" || !allows(project.value.role, "write")) return;
+    const dispatchState = dispatch.value?.state;
+    if (action === "start-thread" && canStartWorkThread(work) && (!dispatchState || dispatchState === "settled")) startThread();
+    else if (action === "start" && api.dispatchEnabled && work.state === "ready") {
+      if (dispatchState === "held") session("resume")();
+      else if (!dispatchState || dispatchState === "settled") session("start")();
+    } else if (action === "promote" || action === "done" || action === "return" || action === "cancel") moveStatus(action);
+    else if (action === "edit" && work.state !== "done" && work.state !== "cancelled") setEditing(true);
+  };
+  const runShortcutRef = useRef(runShortcut);
+  runShortcutRef.current = runShortcut;
+  const pageItem = mode === "page" ? item.value ?? null : null;
+  const pageDispatchState = dispatch.value?.state;
+  useEffect(() => {
+    if (!onCurrentWorkItemChange) return;
+    onCurrentWorkItemChange(pageItem, pageItem ? (action) => runShortcutRef.current(action) : null, pageItem ? {
+      view: "page", canStartThread: canStartWorkThread(pageItem) && (!pageDispatchState || pageDispatchState === "settled"),
+    } : undefined);
+  }, [onCurrentWorkItemChange, pageItem, pageDispatchState]);
+  useEffect(() => () => onCurrentWorkItemChange?.(null, null), [onCurrentWorkItemChange]);
+
   const boardHref = `#/projects/${encodeURIComponent(projectId)}/work`;
   const backToBoard = <a href={boardHref} aria-label="Back to work board" className="flex size-10 items-center justify-center rounded-md hover:bg-accent"><ArrowLeft className="size-5" /></a>;
-  const closePeek = <button type="button" aria-label="Close work item peek" title="Close (Esc)" onClick={onClosePeek} className="flex size-8 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"><X className="size-4" /></button>;
+  const closePeek = <button type="button" aria-label="Close" title="Close (Esc)" onClick={onClosePeek} className="flex size-8 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"><X className="size-4" /></button>;
   if (item.error || project.error) {
     const message = item.error ?? project.error;
     if (mode === "peek") return <div className="flex flex-col">
@@ -120,62 +172,73 @@ export function ItemPage({ api, projectId, itemId, mode = "page", editRequest = 
   </section>;
 
   if (mode === "peek") {
-    const oldSession = dispatch.value ? isOldSession(dispatch.value, work.submission) : false;
-    const sessionBody = dispatch.value && <>
-      <p className="text-xs text-muted-foreground">{dispatch.value.result ? `Result: ${dispatch.value.result}` : `${dispatch.value.tries} session attempt${dispatch.value.tries === 1 ? "" : "s"}`}</p>
-      {asking && dispatch.value.sessionId && !api.sandSessionConfigured && <WaitingForAnswer api={api} sessionId={dispatch.value.sessionId} requests={dispatch.value.openRequests} who="The person who started the session" />}
-      {dispatch.value.sessionId && api.sandSessionConfigured
-        ? <SandSessionPanel api={api} sessionId={dispatch.value.sessionId} showRequests />
-        : dispatch.value.sessionId && <p className="text-xs text-muted-foreground">This session cannot be opened here. {api.sandLink(dispatch.value.sessionId) && <a className="underline" href={api.sandLink(dispatch.value.sessionId)!} target="_blank" rel="noreferrer">Open in Sand</a>}</p>}
-      {(writable && (held || live)) && <div className="flex flex-wrap gap-2">
-        {writable && held && <Button size="sm" disabled={busy} onClick={session("resume")}>Resume session</Button>}
-        {writable && live && <Button size="sm" variant="danger" disabled={busy} onClick={session("cancel")}>Cancel session</Button>}
-      </div>}
-      {heldHint && <p className="text-xs text-danger">{heldHint}</p>}
-    </>;
+    const tracking = trackingModeOf(project.value);
+    const label = (state: WorkItem["state"]) => statusText(state, tracking, WORK_STATE_LABELS);
+    const moves = writable ? statusMoves(work.state, tracking) : [];
+    const runAction = agentRunAction({ state: work.state, dispatchState: dispatch.value?.state, dispatchKnown, dispatchEnabled: api.dispatchEnabled, writable });
+    const brief = briefParts(work.description);
+    const repositories = itemRepositories(work.submission);
+    const activity = flyoutActivity({
+      transitions: work.transitions,
+      dispatch: dispatch.value ? { state: dispatch.value.state, updatedAt: dispatch.value.updatedAt, result: dispatch.value.result, asking } : null,
+      pullRequests: workCardPullRequests(work.submission).map((pullRequest) => ({ url: pullRequestHref(pullRequest.url), text: `Pull request ${pullRequestText(pullRequest)}` })),
+      submittedAt: work.submission?.submittedAt ?? null,
+      statusLabel: label,
+      causeText: workCauseText,
+    });
+    const requester = dispatch.value ? requesterLabel(dispatch.value.requestedBy, memberList) : null;
+    const PROPERTY = "rounded-md px-2 py-1";
     return <div className="flex flex-col">
-      <header className="sticky top-0 z-10 flex items-start gap-2 border-b border-border bg-background px-4 py-3">
-        <div className="min-w-0 flex-1">
-          <h2 className="break-words text-base leading-snug font-semibold">{work.title}</h2>
-          <p className="mt-0.5 text-xs text-muted-foreground">{project.value.name}</p>
-        </div>
-        {stateBadge}
-        <Button size="sm" variant="ghost" className="h-8 px-2 text-xs" title="Open full item (Enter)" onClick={onOpenFull}>Open full item</Button>
+      <header className="sticky top-0 z-10 flex items-center gap-2 border-b border-border bg-background px-3.5 py-2 text-[13px] text-muted-foreground">
+        <span className="font-mono" title={work.id}>{workItemKey(work.id)}</span>
+        <span className="flex-1" />
+        <a href={routeHash({ page: "item", projectId, itemId })} title="Open full page (Enter)" className="rounded px-1 text-info hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">Open full page</a>
         {closePeek}
       </header>
-      <div className="flex flex-col divide-y divide-border px-4">
-        {submissionSection}
-        <section className={SECTION}>
-          <h3 className={HEADING}>Brief</h3>
-          {editing ? editor : <p className="whitespace-pre-wrap break-words text-sm text-muted-foreground">{work.description || "No description."}</p>}
-          {work.priority !== 0 && <p className="text-xs text-muted-foreground">priority {work.priority}</p>}
-          <Problem message={problem} />
-          {writable && !editing && open && <div className="flex flex-wrap gap-2">
-            {work.state === "proposed" && <Button size="sm" variant="outline" disabled={busy} onClick={act("promote")}>Promote</Button>}
-            {work.state === "ready" && !dispatch.value && dispatchKnown && api.dispatchEnabled && <Button size="sm" disabled={busy} onClick={session("start")}>Start session</Button>}
-            {threadButton}
-            {work.state === "in_review" && <>
-              <Button size="sm" variant="outline" disabled={busy} onClick={act("complete")}>Done</Button>
-              <Button size="sm" variant="ghost" disabled={busy} onClick={act("return")}>Return</Button>
-            </>}
-            <Button variant="outline" size="sm" disabled={busy} onClick={() => setEditing(true)}>Edit</Button>
-            <Button variant="ghost" size="sm" disabled={busy} onClick={() => onQueueCancel ? onQueueCancel(work) : act("cancel")()}>Cancel work item</Button>
-          </div>}
+      <div className="flex flex-col gap-3.5 p-4">
+        {editing ? editor : <h2 className="break-words text-lg leading-snug font-semibold">{work.title}</h2>}
+        {(runAction || threadButton) && !editing && <div className="flex flex-wrap gap-2">
+          {runAction && <Button variant={runAction.kind === "cancel" ? "outline" : "default"} disabled={busy} onClick={session(runAction.kind)}>{runAction.label}</Button>}
+          {threadButton}
+        </div>}
+        {asking && dispatch.value?.sessionId && <WaitingForAnswer api={api} sessionId={dispatch.value.sessionId} requests={dispatch.value.openRequests} who="The person who started the agent run" />}
+        {heldHint && <p className="text-xs text-danger">{heldHint}</p>}
+        <Problem message={problem ?? dispatch.error} />
+        {notice && <p role="status" className="text-xs text-muted-foreground">{notice}</p>}
+        <dl className="grid grid-cols-[96px_minmax(0,1fr)] items-center gap-x-2 gap-y-0.5 text-[13px]">
+          <dt className="text-muted-foreground">Status</dt>
+          <dd>{moves.length > 0
+            ? <select aria-label="Status" value="" disabled={busy} onChange={(event) => { if (event.target.value) moveStatus(event.target.value as StatusAction); }}
+              className={`${PROPERTY} -ml-0.5 w-full max-w-60 bg-transparent hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring`}>
+              <option value="">{label(work.state)}</option>
+              {moves.map((move) => <option key={move.action} value={move.action}>Change to {move.label}</option>)}
+            </select>
+            : <span className={PROPERTY}>{label(work.state)}</span>}</dd>
+          <dt className="text-muted-foreground">Priority</dt>
+          <dd className={PROPERTY}>{priorityText(work.priority)}</dd>
+          <dt className="text-muted-foreground">Assignee</dt>
+          <dd className={PROPERTY}>{assigneeText(dispatch.value?.state, requester)}</dd>
+          <dt className="text-muted-foreground">Repos</dt>
+          <dd className={`${PROPERTY} truncate font-mono text-xs`} title={repositories.join(", ")}>{repositories.length > 0 ? repositories.join(", ") : <span className="font-sans text-[13px] text-muted-foreground">Any repo of the project</span>}</dd>
+        </dl>
+        {!editing && <section className="flex flex-col gap-2 border-t border-border pt-3.5">
+          <h3 className="text-xs text-muted-foreground">Brief</h3>
+          {brief.text && <p className="whitespace-pre-wrap break-words text-sm">{brief.text}</p>}
+          {brief.acceptance.length > 0 && <ul aria-label="Acceptance items" className="flex list-disc flex-col gap-0.5 pl-5 text-[13px]">
+            {brief.acceptance.map((line, index) => <li key={index} className="break-words">{line}</li>)}
+          </ul>}
+          {!brief.text && brief.acceptance.length === 0 && <p className="text-sm text-muted-foreground">No brief. The brief is what an agent run works from.</p>}
+        </section>}
+        <section className="flex flex-col gap-2 border-t border-border pt-3.5 text-[13px]">
+          <h3 className="text-xs text-muted-foreground">Activity</h3>
+          <ol className="flex flex-col gap-1.5">
+            {activity.map((row) => <li key={row.key} className="flex items-baseline gap-2">
+              <span aria-hidden="true" className={`size-1.5 shrink-0 translate-y-[-1px] rounded-full ${ACTIVITY_DOT[row.tone]}`} />
+              <span className="min-w-0 flex-1 break-words">{row.href ? <a className="underline underline-offset-2" href={row.href} target="_blank" rel="noreferrer">{row.text}</a> : row.text}</span>
+              {row.at && <span className="shrink-0 text-xs text-muted-foreground">{relTime(Date.parse(row.at))}</span>}
+            </li>)}
+          </ol>
         </section>
-        {oldSession && dispatch.value
-          ? <details className={`${SECTION} group/session`}>
-            <summary className="flex cursor-pointer list-none items-center gap-2 text-sm font-semibold">
-              <span className="text-muted-foreground transition-transform group-open/session:rotate-90" aria-hidden="true">›</span>
-              <span className="flex-1">Earlier session</span>{sessionBadge}
-            </summary>
-            <div className="flex flex-col gap-2 pt-2">{sessionBody}</div>
-          </details>
-          : <section className={SECTION}>
-            <div className="flex items-center justify-between gap-2"><h3 className={HEADING}>Session</h3>{sessionBadge}</div>
-            <Problem message={dispatch.error} />
-            {sessionBody}
-            {!dispatch.value && dispatchKnown && <p className="text-xs text-muted-foreground">No session has started yet.</p>}
-          </section>}
       </div>
     </div>;
   }
@@ -279,6 +342,8 @@ export function ItemPage({ api, projectId, itemId, mode = "page", editRequest = 
     </div>
   );
 }
+
+const ACTIVITY_DOT = { info: "bg-info", warn: "bg-warn", danger: "bg-danger", ok: "bg-ok", neutral: "bg-muted-foreground/50" } as const;
 
 /** One level of sections: a heading and a thin divider between sections (the parent's `divide-y`), no box in a box. */
 const SECTION = "flex flex-col gap-2 py-4";

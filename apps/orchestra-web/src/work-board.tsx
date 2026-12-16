@@ -1,15 +1,13 @@
 // The work board of a project: its own chunk (React.lazy in pages.tsx), loaded on the first open or a hover.
-import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { allows, type Project, type WorkItem } from "@orchestra/orchestra-contract";
 
 import { Badge } from "@orchestra/ui-session/components/ui/badge.tsx";
 import { Button } from "@orchestra/ui-session/components/ui/button.tsx";
 
-import { Input } from "@orchestra/ui-session/components/ui/input.tsx";
-
 import { describe, type OrchestraApi } from "./api.ts";
-import { go, routeHash } from "./route.ts";
+import { go, replaceRoute, routeHash } from "./route.ts";
 import { WORK_STATE_LABELS, workCardPullRequests } from "./project-tabs.tsx";
 
 import { pullRequestHref, pullRequestText } from "./submission.tsx";
@@ -20,8 +18,9 @@ import { isClosed, simpleIssueGroups, trackingModeOf, workLayout, workListGroups
 import type { WorkItemShortcut } from "./shortcut-registry.ts";
 import { DelayedPending, Problem } from "./pending.tsx";
 import { settleWork } from "./queries.ts";
-import { needsYouQuery, prefetchWorkItem, submissionsQuery, useCreateWorkItem, useDispatchAction, useWorkAction, workBoardQuery } from "./queries.ts";
-import { ItemPage } from "./item-page.tsx";
+import { needsYouQuery, prefetchWorkItem, submissionsQuery, useCreateThread, useDispatchAction, useWorkAction, workBoardQuery, workItemQuery } from "./queries.ts";
+import { copyWorkItemLink, ItemPage, type CurrentWorkItemChange } from "./item-page.tsx";
+import { canStartWorkThread, workThreadInput } from "./thread-kind.ts";
 
 export function latestDispatchForItem<T extends { itemId: string }>(dispatches: readonly T[] | null | undefined, itemId: string): T | undefined {
   if (!dispatches) return undefined;
@@ -34,13 +33,15 @@ export function latestDispatchForItem<T extends { itemId: string }>(dispatches: 
 
 const SESSION_CHIP_DOT: Record<WorkCardSessionTone, string> = { info: "bg-info", warn: "bg-warn", danger: "bg-danger" };
 
-export function WorkBoard({ api, project, personId, createFocusRequest, onCreateFocusHandled, onFocusedWorkItemChange }: {
+export function WorkBoard({ api, project, personId, flyoutItemId = null, onNewWorkItem, onFocusedWorkItemChange }: {
   api: OrchestraApi;
   project: Project;
   personId: string;
-  createFocusRequest?: number | null;
-  onCreateFocusHandled?: (request: number) => void;
-  onFocusedWorkItemChange: (item: WorkItem | null, run: ((action: WorkItemShortcut) => void) | null) => void;
+  /** The item of the flyout (the `item` of the route `#/projects/{id}/work?item={item}`), else null. */
+  flyoutItemId?: string | null;
+  /** Open the New work item dialog of the shell, with a status (a column's +) or none. */
+  onNewWorkItem?: (status: "proposed" | "ready" | null) => void;
+  onFocusedWorkItemChange: CurrentWorkItemChange;
 }) {
   const queryClient = useQueryClient();
   // The board, its sessions and Needs you: the cache shows them at once on a second visit and reads them again in
@@ -56,14 +57,20 @@ export function WorkBoard({ api, project, personId, createFocusRequest, onCreate
   const needsYouError = needsYouResult.error && !needsYou ? describe(needsYouResult.error) : null;
   const workAction = useWorkAction(api, project.id);
   const dispatchAction = useDispatchAction(api, project.id);
-  const createWorkItem = useCreateWorkItem(api, project.id);
-  const [title, setTitle] = useState("");
-  const titleInputRef = useRef<HTMLInputElement>(null);
-  const [creatingIn, setCreatingIn] = useState<"proposed" | "ready" | null>(null);
+  const createThread = useCreateThread(api);
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
   const [focusedId, setFocusedId] = useState<string | null>(null);
-  const [peekId, setPeekId] = useState<string | null>(null);
+  // The flyout item may be off the board (an older done item from a shared link): its own record then.
+  const flyoutDetail = useQuery({ ...workItemQuery(api, project.id, flyoutItemId ?? ""), enabled: Boolean(flyoutItemId) }).data;
+  // Open, move or close the flyout: the URL says which item is open, so a link to it opens the same flyout. j/k and a
+  // click on another card while it is open replace the entry, so Back does not step through each item.
+  const setFlyout = useCallback((itemId: string | null, replace = false) => {
+    const route = { page: "project" as const, id: project.id, tab: "work" as const, ...(itemId ? { item: itemId } : {}) };
+    if (replace) replaceRoute(route);
+    else go(route);
+  }, [project.id]);
   const [editRequest, setEditRequest] = useState(0);
   const [editRequestItemId, setEditRequestItemId] = useState<string | null>(null);
   const [pendingCancels, setPendingCancels] = useState<WorkItem[]>([]);
@@ -120,16 +127,10 @@ export function WorkBoard({ api, project, personId, createFocusRequest, onCreate
     for (const timer of cancelTimers.current.values()) window.clearTimeout(timer);
     cancelTimers.current.clear();
   }, []);
+  // The item of the flyout is the focused item: j/k move from it, and Ctrl+K lists it.
   useEffect(() => {
-    if (createFocusRequest !== null && createFocusRequest !== undefined) setCreatingIn(layout === "simple" ? "ready" : "proposed");
-  }, [createFocusRequest, layout]);
-  useEffect(() => {
-    if (!creatingIn) return;
-    titleInputRef.current?.focus();
-    if (createFocusRequest !== null && createFocusRequest !== undefined) {
-      onCreateFocusHandled?.(createFocusRequest);
-    }
-  }, [creatingIn, createFocusRequest, onCreateFocusHandled]);
+    if (flyoutItemId) setFocusedId(flyoutItemId);
+  }, [flyoutItemId]);
 
   const updatePreferences = personal.update;
   const queueCancel = useCallback((item: WorkItem) => {
@@ -150,7 +151,7 @@ export function WorkBoard({ api, project, personId, createFocusRequest, onCreate
   };
   const focusItem = (itemId: string) => {
     setFocusedId(itemId);
-    setPeekId((current) => current ? itemId : current);
+    if (flyoutItemId && flyoutItemId !== itemId) setFlyout(itemId, true);
   };
   const focusRelative = useCallback((direction: -1 | 1) => {
     if (visibleItems.length === 0) return;
@@ -159,13 +160,16 @@ export function WorkBoard({ api, project, personId, createFocusRequest, onCreate
       ? direction > 0 ? 0 : visibleItems.length - 1
       : (currentIndex + direction + visibleItems.length) % visibleItems.length;
     const nextId = visibleItems[nextIndex]!.id;
-    // j/k: the item's data loads while the focus moves, so its peek opens at once.
+    // j/k: the item's data loads while the focus moves, so its flyout shows it at once.
     prefetchWorkItem(queryClient, api, project.id, nextId);
     window.requestAnimationFrame(() => cardRefs.current.get(nextId)?.focus());
   }, [visibleItems, focusedId, queryClient, api, project.id]);
+  const itemFor = useCallback((itemId: string): WorkItem | undefined =>
+    items?.find((candidate) => candidate.id === itemId) ?? (flyoutDetail?.id === itemId ? flyoutDetail : undefined), [items, flyoutDetail]);
   const runShortcut = useCallback((action: WorkItemShortcut, itemId: string) => {
+    setNotice(null);
     if (action === "close-peek") {
-      setPeekId(null);
+      if (flyoutItemId) setFlyout(null);
       return;
     }
     if (action === "focus-next") {
@@ -176,16 +180,24 @@ export function WorkBoard({ api, project, personId, createFocusRequest, onCreate
       focusRelative(-1);
       return;
     }
-    const item = items?.find((candidate) => candidate.id === itemId);
+    const item = itemFor(itemId);
     if (!item) return;
+    const currentDispatch = latestDispatchForItem(dispatches, item.id);
     if (action === "peek") {
-      setPeekId((current) => current === item.id ? null : item.id);
+      setFlyout(flyoutItemId === item.id ? null : item.id);
+    } else if (action === "copy-link") {
+      void copyWorkItemLink(project.id, item.id).then(() => setNotice("Link copied."), (error) => setProblem(describe(error)));
+    } else if (action === "start-thread" && writable && canStartWorkThread(item) && (!currentDispatch || currentDispatch.state === "settled")) {
+      // "Start a thread about this": a work thread bound to the item, then its page.
+      void run(async () => {
+        const thread = await createThread.mutateAsync({ projectId: project.id, input: workThreadInput(item, crypto.randomUUID()) });
+        go({ page: "thread", projectId: project.id, threadId: thread.id });
+      });
     } else if (action === "open") {
       go({ page: "item", projectId: project.id, itemId: item.id });
     } else if (action === "promote" && writable && item.state === "proposed") {
       void run(() => workAction.mutateAsync({ action: "promote", item }));
     } else if (action === "start" && writable && item.state === "ready" && api.dispatchEnabled) {
-      const currentDispatch = latestDispatchForItem(dispatches, item.id);
       if (currentDispatch?.state === "held") void run(() => dispatchAction.mutateAsync({ action: "resume", itemId: item.id }));
       else if (!currentDispatch || currentDispatch.state === "settled") void run(() => dispatchAction.mutateAsync({ action: "start", itemId: item.id }));
     } else if (action === "done" && writable && item.state === "in_review") {
@@ -201,26 +213,21 @@ export function WorkBoard({ api, project, personId, createFocusRequest, onCreate
       setEditRequestItemId(item.id);
       setEditRequest((request) => request + 1);
     }
-  }, [api, items, dispatches, project.id, queueCancel, run, focusRelative, writable, workAction, dispatchAction]);
-  const focusedItem = items?.find((item) => item.id === focusedId) ?? null;
+  }, [api, itemFor, dispatches, project.id, queueCancel, run, focusRelative, writable, workAction, dispatchAction, createThread, flyoutItemId, setFlyout]);
+  // Ctrl+K and the keys act on the flyout item while the flyout is open, else on the focused card.
+  const focusedItem = (flyoutItemId ? itemFor(flyoutItemId) : focusedId ? itemFor(focusedId) : undefined) ?? null;
+  const focusedDispatchState = focusedItem ? latestDispatchForItem(dispatches, focusedItem.id)?.state : undefined;
   useEffect(() => {
-    onFocusedWorkItemChange(focusedItem, focusedItem ? (action) => runShortcut(action, focusedItem.id) : null);
-  }, [focusedItem, onFocusedWorkItemChange, runShortcut]);
+    onFocusedWorkItemChange(focusedItem, focusedItem ? (action) => runShortcut(action, focusedItem.id) : null, focusedItem ? {
+      view: flyoutItemId ? "flyout" : "card",
+      canStartThread: canStartWorkThread(focusedItem) && (!focusedDispatchState || focusedDispatchState === "settled"),
+    } : undefined);
+  }, [focusedItem, focusedDispatchState, flyoutItemId, onFocusedWorkItemChange, runShortcut]);
   useEffect(() => () => onFocusedWorkItemChange(null, null), [onFocusedWorkItemChange]);
   useEffect(() => {
     if (focusedId && !visibleItems.some((item) => item.id === focusedId)) setFocusedId(null);
   }, [focusedId, visibleItems]);
 
-  const create = async (event: FormEvent) => {
-    event.preventDefault();
-    if (!creatingIn || !title.trim()) return;
-    await run(async () => {
-      await createWorkItem.mutateAsync({ title: title.trim(), state: creatingIn });
-      setTitle("");
-      setCreatingIn(null);
-    });
-  };
-  const peekItem = items?.find((item) => item.id === peekId) ?? null;
   const error = itemsError ?? dispatchesError ?? needsYouError ?? problem;
 
   const showStateChip = layout === "list" && preferences.groupBy !== "status";
@@ -250,9 +257,9 @@ export function WorkBoard({ api, project, personId, createFocusRequest, onCreate
     return <article key={item.id} ref={(node) => { if (node) cardRefs.current.set(item.id, node); else cardRefs.current.delete(item.id); }} tabIndex={0} onFocus={() => focusItem(item.id)} onPointerEnter={() => prefetchWorkItem(queryClient, api, project.id, item.id)} onClick={(event) => {
       if ((event.target as HTMLElement).closest("button, a, summary, input")) return;
       focusItem(item.id);
-      setPeekId(item.id);
-    }} aria-label={`${item.title}, ${layout === "simple" ? (isClosed(item.state) ? "Closed" : "Open") : WORK_STATE_LABELS[item.state]}`} aria-current={peekId === item.id ? "true" : undefined}
-      className={`group relative flex flex-col rounded-md border bg-background shadow-sm ${compact ? "gap-1 px-2 py-1" : "gap-1.5 px-2.5 py-2"} focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${focusedId === item.id || peekId === item.id ? "border-foreground/50" : "border-border"}`}>
+      setFlyout(item.id, Boolean(flyoutItemId));
+    }} aria-label={`${item.title}, ${layout === "simple" ? (isClosed(item.state) ? "Closed" : "Open") : WORK_STATE_LABELS[item.state]}`} aria-current={flyoutItemId === item.id ? "true" : undefined}
+      className={`group relative flex flex-col rounded-md border bg-background shadow-sm ${compact ? "gap-1 px-2 py-1" : "gap-1.5 px-2.5 py-2"} focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${focusedId === item.id || flyoutItemId === item.id ? "border-foreground/50" : "border-border"}`}>
       <h4 className={`break-words text-sm leading-snug font-medium ${compact ? "line-clamp-1" : "line-clamp-3"}`}>{item.title}</h4>
       {hasChips && <div className="flex flex-wrap items-center gap-1">
         {stateChip && <Badge tone="outline">{stateChip}</Badge>}
@@ -275,14 +282,7 @@ export function WorkBoard({ api, project, personId, createFocusRequest, onCreate
       </div>}
     </article>;
   };
-  const renderCreate = (state: "proposed" | "ready", label: string) => creatingIn === state && <form onSubmit={create} className="flex flex-col gap-1.5">
-    <Input ref={titleInputRef} aria-label={`${label} work item title`} placeholder={layout === "simple" ? "Issue title" : "Work item title"} maxLength={200} value={title} onChange={(event) => setTitle(event.target.value)} />
-    <div className="flex justify-end gap-1">
-      <Button type="button" size="sm" variant="ghost" onClick={() => { setCreatingIn(null); setTitle(""); }}>Dismiss</Button>
-      <Button type="submit" size="sm" disabled={busy || !title.trim()}>Add</Button>
-    </div>
-  </form>;
-  const addButton = (state: "proposed" | "ready", label: string) => writable && <button type="button" aria-label={`Add item to ${label}`} title={`Add item to ${label}`} onClick={() => setCreatingIn(state)} className="flex size-6 items-center justify-center rounded hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">+</button>;
+  const addButton = (state: "proposed" | "ready", label: string) => writable && onNewWorkItem && <button type="button" aria-label={`Add item to ${label}`} title={`Add item to ${label}`} onClick={() => onNewWorkItem(state)} className="flex size-6 items-center justify-center rounded hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">+</button>;
 
   if (layout === "threads") {
     return <section className="flex min-w-0 flex-col gap-3">
@@ -312,9 +312,13 @@ export function WorkBoard({ api, project, personId, createFocusRequest, onCreate
           </label>}
           <label className="inline-flex items-center gap-1.5"><input type="checkbox" checked={preferences.showCancelled} onChange={(event) => updatePreferences({ showCancelled: event.target.checked })} />Show cancelled</label>
           <label className="inline-flex items-center gap-1.5"><input type="checkbox" checked={preferences.showOlderDone} onChange={(event) => updatePreferences({ showOlderDone: event.target.checked })} />{layout === "simple" ? "Show older closed" : "Show older Done"}</label>
+          {writable && onNewWorkItem && <Button size="sm" variant="default" title="New work item (C)" onClick={() => onNewWorkItem(null)}>
+            New work item <kbd className="font-mono text-[11px] opacity-60">C</kbd>
+          </Button>}
         </div>
       </header>
       <Problem message={error} />
+      {notice && <p role="status" className="text-xs text-muted-foreground">{notice}</p>}
       {!items && !itemsError && <DelayedPending label="Loading work…" className="text-sm" />}
       {layout === "board" ? <>
         {/* Below xl the board scrolls sideways; from xl it has its full width, and the column headers stay under the
@@ -331,9 +335,8 @@ export function WorkBoard({ api, project, personId, createFocusRequest, onCreate
                     {createState && addButton(createState, group.label)}
                   </div>
                 </div>
-                {createState && renderCreate(createState, group.label)}
                 {group.items.map(renderCard)}
-                {group.items.length === 0 && !(createState && creatingIn === createState) && <p className="px-1.5 text-xs text-muted-foreground">No items</p>}
+                {group.items.length === 0 && <p className="px-1.5 text-xs text-muted-foreground">No items</p>}
               </section>;
             })}
           </div>
@@ -348,18 +351,16 @@ export function WorkBoard({ api, project, personId, createFocusRequest, onCreate
               <Badge tone="outline">{group.items.length}</Badge>
               {createState && addButton(createState, group.label)}
             </div>
-            {createState && renderCreate(createState, group.label)}
             <div className={`flex flex-col ${compact ? "gap-1" : "gap-1.5"}`}>{group.items.map(renderCard)}</div>
-            {group.items.length === 0 && !(createState && creatingIn === createState) && <p className="px-1.5 text-xs text-muted-foreground">No items</p>}
+            {group.items.length === 0 && <p className="px-1.5 text-xs text-muted-foreground">No items</p>}
           </section>;
         })}
       </div>}
-      {/* The peek: a flyout over the right side of the board, under the project header. Its containing block is the
-          main area of the app (`relative`), so it does not scroll with the page; the board keeps its width under it. */}
-      {peekItem && <aside aria-label="Work item peek" className="absolute top-12 right-0 bottom-0 z-20 flex w-[min(32rem,100%)] flex-col overflow-y-auto overscroll-contain border-l border-border bg-background shadow-2xl">
-        <ItemPage key={`peek:${peekItem.id}`} api={api} projectId={project.id} itemId={peekItem.id} mode="peek" editRequest={editRequestItemId === peekItem.id ? editRequest : null}
-          onClosePeek={() => setPeekId(null)} onOpenFull={() => go({ page: "item", projectId: project.id, itemId: peekItem.id })}
-          onChanged={refreshBoard} onQueueCancel={queueCancel} />
+      {/* The flyout (about 440 px): over the right side of the board, under the project header. Its containing block
+          is the main area of the app (`relative`), so it does not scroll with the page; the board keeps its width. */}
+      {flyoutItemId && <aside aria-label="Work item" className="absolute top-12 right-0 bottom-0 z-20 flex w-[min(440px,100%)] flex-col overflow-y-auto overscroll-contain border-l border-border bg-background shadow-2xl">
+        <ItemPage key={`flyout:${flyoutItemId}`} api={api} projectId={project.id} itemId={flyoutItemId} mode="peek" editRequest={editRequestItemId === flyoutItemId ? editRequest : null}
+          onClosePeek={() => setFlyout(null)} onChanged={refreshBoard} onQueueCancel={queueCancel} />
       </aside>}
       {pendingCancels.length > 0 && <div role="status" aria-live="polite" className="fixed right-4 bottom-4 z-40 flex max-w-sm flex-col gap-2 rounded-md border border-border bg-background p-3 shadow-lg">
         {pendingCancels.map((item) => <p key={item.id} className="flex items-center gap-3 text-sm">

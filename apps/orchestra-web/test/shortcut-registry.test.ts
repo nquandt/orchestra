@@ -206,3 +206,54 @@ test("with no project to write to, New work item is not offered and New thread o
     expect(advanceShortcut(registry, { key: "c" }, "global", first.first).kind).toBe("none");
   }
 });
+
+test("Ctrl+K lists This work item first when the flyout is open", () => {
+  const calls: string[] = [];
+  const registry = createShortcutRegistry({
+    projects: [], threads: [], workItems: [], currentProjectId: "p1", createProjectId: "p1",
+    focusedWorkItem: { id: "w1", projectId: "p1", title: "Ready task", state: "ready", trackingMode: "workflow", canStartThread: true },
+    workItemView: "flyout", canWriteFocusedWorkItem: true, dispatchEnabled: true,
+    actions: { ...actions, workItemShortcut: (action) => calls.push(action) },
+  });
+  const listed = filterCommandEntries(registry, "", "project");
+  expect(listed[0]!.group).toBe("This work item");
+  expect(listed.filter(({ group }) => group === "This work item").map(({ label }) => label)).toEqual([
+    "Start a thread about this", "Start agent run", "Change status to Cancelled", "Edit work item", "Copy link", "Close the flyout", "Open full page",
+  ]);
+  expect(listed.some(({ group }) => group === "Focused item")).toBe(false);
+  // j/k still move to the next item while the flyout is open.
+  const next = advanceShortcut(registry, { key: "j" }, "project");
+  expect(next).toMatchObject({ kind: "matched", entry: { id: "focused-work:next" } });
+  if (next.kind === "matched") next.entry.run();
+  const thread = advanceShortcut(registry, { key: "l" }, "project");
+  if (thread.kind === "matched") thread.entry.run();
+  expect(calls).toEqual(["focus-next", "start-thread"]);
+});
+
+test("the work item page lists This work item with no flyout or list keys", () => {
+  const registry = createShortcutRegistry({
+    projects: [], threads: [], workItems: [], currentProjectId: "p1",
+    focusedWorkItem: { id: "w1", projectId: "p1", title: "In review", state: "in_review", trackingMode: "workflow", canStartThread: false },
+    workItemView: "page", canWriteFocusedWorkItem: true, dispatchEnabled: true,
+    actions,
+  });
+  const ids = registry.filter(({ group }) => group === "This work item").map(({ id }) => id);
+  expect(ids).toEqual(["focused-work:done", "focused-work:return", "focused-work:cancel", "focused-work:edit", "focused-work:copy-link"]);
+  expect(advanceShortcut(registry, { key: "j" }, "project").kind).toBe("none");
+  expect(advanceShortcut(registry, { key: " " }, "project").kind).toBe("none");
+});
+
+test("simple issues name the status Open or Closed, and a reader gets only Copy link", () => {
+  const simple = createShortcutRegistry({
+    projects: [], threads: [], workItems: [], currentProjectId: "p1",
+    focusedWorkItem: { id: "w1", projectId: "p1", title: "Issue", state: "ready", trackingMode: "simple" },
+    workItemView: "page", canWriteFocusedWorkItem: true, actions,
+  });
+  expect(simple.filter(({ group }) => group === "This work item").map(({ label }) => label)).toEqual(["Change status to Closed", "Edit work item", "Copy link"]);
+  const reader = createShortcutRegistry({
+    projects: [], threads: [], workItems: [], currentProjectId: "p1",
+    focusedWorkItem: { id: "w1", projectId: "p1", title: "Issue", state: "ready", canStartThread: true },
+    workItemView: "page", canWriteFocusedWorkItem: false, dispatchEnabled: true, actions,
+  });
+  expect(reader.filter(({ group }) => group === "This work item").map(({ id }) => id)).toEqual(["focused-work:copy-link"]);
+});

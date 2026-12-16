@@ -344,9 +344,9 @@ export class OrchestraApi {
   };
   updateWorkItem = (projectId: string, itemId: string, input: { expectedVersion: number; title: string; description: string; priority: number }) =>
     this.call<WorkItem>("PATCH", `/v1/projects/${encodeURIComponent(projectId)}/work/${encodeURIComponent(itemId)}`, input);
-  createWorkItem = (projectId: string, title: string, state: "proposed" | "ready" = "proposed", description = "") =>
+  createWorkItem = (projectId: string, title: string, state: "proposed" | "ready" = "proposed", description = "", priority = 0) =>
     this.call<WorkItem>("POST", `/v1/projects/${encodeURIComponent(projectId)}/work`, {
-      title, description, priority: 0, clientItemId: crypto.randomUUID(), dependencies: [],
+      title, description, priority, clientItemId: crypto.randomUUID(), dependencies: [],
       ...(state === "ready" ? { state } : {}),
     });
   promoteWorkItem = (projectId: string, itemId: string, expectedVersion: number) =>

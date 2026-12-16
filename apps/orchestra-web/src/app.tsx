@@ -27,7 +27,10 @@ import { writableProjects } from "./start-page-model.ts";
 import { OrchestraMark } from "@orchestra/ui-session/components/brand.tsx";
 import { Sidebar, useNeedsYouCount } from "./sidebar.tsx";
 import { CommandMenu, ShortcutSheet } from "./command-menu.tsx";
-import { advanceShortcut, createShortcutRegistry, shouldHandleShortcutInTarget, type ChatShortcut, type KeyStroke, type RegistryChat, type RegistryContext, type RegistryCurrentChat, type RegistryFocusedChat, type ShortcutEntry, type WorkItemShortcut } from "./shortcut-registry.ts";
+import { advanceShortcut, createShortcutRegistry, shouldHandleShortcutInTarget, type ChatShortcut, type KeyStroke, type RegistryChat, type RegistryContext, type RegistryCurrentChat, type RegistryFocusedChat, type ShortcutEntry, type WorkItemShortcut, type WorkItemView } from "./shortcut-registry.ts";
+import type { CurrentWorkItemChange } from "./item-page.tsx";
+import { NewWorkItemDialog, newItemProjects } from "./new-work-item.tsx";
+import { trackingModeOf } from "./work-view-model.ts";
 import { chatPreviewText, chatRowKey, lastChatMessage, moveListFocus } from "./chat-view-model.ts";
 export function Mark({ className = "size-6" }: { className?: string }) {
   return <OrchestraMark className={className} />;
@@ -110,9 +113,8 @@ interface PagesProps {
   onComposerFocusHandled: (request: number) => void;
   focusNewProjectRequest: number | null;
   onNewProjectFocusHandled: (request: number) => void;
-  focusWorkItemRequest: number | null;
-  onWorkItemFocusHandled: (request: number) => void;
-  onFocusedWorkItemChange: (item: WorkItem | null, run: ((action: WorkItemShortcut) => void) | null) => void;
+  onNewWorkItem: (projectId: string, status: "proposed" | "ready" | null) => void;
+  onFocusedWorkItemChange: CurrentWorkItemChange;
   onChatViewChange: (chat: RegistryCurrentChat | null, handle: ChatViewHandle | null) => void;
   onArchiveChat: (chat: RegistryChat) => void;
 }
@@ -122,7 +124,7 @@ function Scroll({ children }: { children: ReactNode }) {
   return <div className="scrollbar-thin h-full min-h-0 overflow-y-auto overscroll-contain">{children}</div>;
 }
 
-function PageSwitch({ api, route, me, onSignOut, projects, projectsError, threads, focusComposerRequest, onComposerFocusHandled, focusNewProjectRequest, onNewProjectFocusHandled, focusWorkItemRequest, onWorkItemFocusHandled, onFocusedWorkItemChange, onChatViewChange, onArchiveChat }: PagesProps) {
+function PageSwitch({ api, route, me, onSignOut, projects, projectsError, threads, focusComposerRequest, onComposerFocusHandled, focusNewProjectRequest, onNewProjectFocusHandled, onNewWorkItem, onFocusedWorkItemChange, onChatViewChange, onArchiveChat }: PagesProps) {
   if (route.page === "settings") return <SettingsPage api={api} me={me} onSignOut={onSignOut} />;
   // The start page is also New thread: `#/new-thread/{project}` preselects the project.
   if (route.page === "home" || route.page === "new-thread") {
@@ -134,11 +136,11 @@ function PageSwitch({ api, route, me, onSignOut, projects, projectsError, thread
   if (route.page === "threads") return <Scroll><MyThreadsPage threads={threads} projectsError={projectsError} /></Scroll>;
   if (route.page === "thread") return <LeadThreadPage key={`${route.projectId}:${route.threadId}`} api={api} projectId={route.projectId} threadId={route.threadId}
     onChatViewChange={onChatViewChange} onArchiveChat={onArchiveChat} />;
-  if (route.page === "item") return <ItemPage key={`${route.projectId}:${route.itemId}`} api={api} projectId={route.projectId} itemId={route.itemId} />;
+  if (route.page === "item") return <ItemPage key={`${route.projectId}:${route.itemId}`} api={api} projectId={route.projectId} itemId={route.itemId} onCurrentWorkItemChange={onFocusedWorkItemChange} />;
   if (route.page === "session") return <ProjectSessionPage key={`${route.projectId}:${route.sessionId}`} api={api} projectId={route.projectId} sessionId={route.sessionId} />;
-  if (route.page === "project") return <ProjectPage key={route.id} api={api} id={route.id} tab={route.tab} personId={me.id} threads={threads}
+  if (route.page === "project") return <ProjectPage key={route.id} api={api} id={route.id} tab={route.tab} item={route.item ?? null} personId={me.id} threads={threads}
     focusComposerRequest={route.tab === "threads" ? focusComposerRequest : null} onComposerFocusHandled={onComposerFocusHandled}
-    focusWorkItemRequest={route.tab === "work" ? focusWorkItemRequest : null} onWorkItemFocusHandled={onWorkItemFocusHandled} onFocusedWorkItemChange={onFocusedWorkItemChange} />;
+    onNewWorkItem={onNewWorkItem} onFocusedWorkItemChange={onFocusedWorkItemChange} />;
   return <ProjectsPage api={api} focusNewProjectRequest={focusNewProjectRequest} onNewProjectFocusHandled={onNewProjectFocusHandled} />;
 }
 
@@ -184,7 +186,10 @@ function Shell({ api, me, onSignOut }: { api: OrchestraApi; me: Me; onSignOut: (
   const route = useRoute();
   const currentProjectId = projectIdForRoute(route);
   const [composerFocus, setComposerFocus] = useState<{ projectId: string; request: number } | null>(null);
-  const [workItemFocus, setWorkItemFocus] = useState<{ projectId: string; request: number } | null>(null);
+  // The New work item dialog (C, Ctrl+K, a column's +): its project and the status to start with.
+  const [newItem, setNewItem] = useState<{ projectId: string; status: "proposed" | "ready" | null } | null>(null);
+  const newItemOpen = useRef(false);
+  newItemOpen.current = newItem !== null;
   const [newProjectFocusRequest, setNewProjectFocusRequest] = useState(0);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(() => readSidebarCollapsed(me.id));
   const [drawerOpen, setDrawerOpen] = useState(false);
@@ -197,6 +202,7 @@ function Shell({ api, me, onSignOut }: { api: OrchestraApi; me: Me; onSignOut: (
   const chordTimer = useRef<number | null>(null);
   const registryRef = useRef<ShortcutEntry[]>([]);
   const [focusedWorkItem, setFocusedWorkItem] = useState<WorkItem | null>(null);
+  const [focusedWorkItemInfo, setFocusedWorkItemInfo] = useState<{ view: WorkItemView; canStartThread: boolean } | null>(null);
   const workItemShortcutRef = useRef<(action: WorkItemShortcut) => void>(() => {});
   const [focusedChat, setFocusedChat] = useState<RegistryFocusedChat | null>(null);
   const [chatListFocused, setChatListFocused] = useState(false);
@@ -218,18 +224,18 @@ function Shell({ api, me, onSignOut }: { api: OrchestraApi; me: Me; onSignOut: (
   const onComposerFocusHandled = useCallback((request: number) => {
     setComposerFocus((current) => current?.request === request ? null : current);
   }, []);
-  const openNewWorkItem = useCallback((projectId: string) => {
-    setWorkItemFocus((current) => ({ projectId, request: (current?.request ?? 0) + 1 }));
-    go({ page: "project", id: projectId, tab: "work" });
-  }, []);
-  const onWorkItemFocusHandled = useCallback((request: number) => {
-    setWorkItemFocus((current) => current?.request === request ? null : current);
+  const openNewWorkItem = useCallback((projectId: string, status: "proposed" | "ready" | null = null) => {
+    setCommandMenuOpen(false);
+    setNewItem({ projectId, status });
   }, []);
   const onNewProjectFocusHandled = useCallback((request: number) => {
     setNewProjectFocusRequest((current) => current === request ? 0 : current);
   }, []);
-  const onFocusedWorkItemChange = useCallback((item: WorkItem | null, run: ((action: WorkItemShortcut) => void) | null) => {
+  const onFocusedWorkItemChange = useCallback<CurrentWorkItemChange>((item, run, info) => {
     setFocusedWorkItem(item);
+    // Keep the same object when nothing changed: a new one would render the page again, and the page reports again.
+    const next = item ? info ?? { view: "card" as const, canStartThread: false } : null;
+    setFocusedWorkItemInfo((current) => current && next && current.view === next.view && current.canStartThread === next.canStartThread ? current : next);
     workItemShortcutRef.current = run ?? (() => {});
   }, []);
 
@@ -378,6 +384,10 @@ function Shell({ api, me, onSignOut }: { api: OrchestraApi; me: Me; onSignOut: (
     setDrawerOpen(false);
   }, []);
   const closeOverlays = useCallback(() => {
+    if (newItem) {
+      setNewItem(null);
+      return;
+    }
     if (commandMenuOpen || shortcutSheetOpen || drawerOpen) {
       setCommandMenuOpen(false);
       setShortcutSheetOpen(false);
@@ -393,7 +403,7 @@ function Shell({ api, me, onSignOut }: { api: OrchestraApi; me: Me; onSignOut: (
       return;
     }
     workItemShortcutRef.current("close-peek");
-  }, [commandMenuOpen, shortcutSheetOpen, drawerOpen, route]);
+  }, [newItem, commandMenuOpen, shortcutSheetOpen, drawerOpen, route]);
   const openProjectListing = useCallback(() => go({ page: "projects" }), []);
   const createProject = useCallback(() => {
     setNewProjectFocusRequest((request) => request + 1);
@@ -452,19 +462,24 @@ function Shell({ api, me, onSignOut }: { api: OrchestraApi; me: Me; onSignOut: (
       title: focusedWorkItem.title,
       state: focusedWorkItem.state,
       hasPullRequest: Boolean(focusedWorkItem.submission?.pullRequests.length),
+      trackingMode: currentProject ? trackingModeOf(currentProject) : undefined,
+      canStartThread: focusedWorkItemInfo?.canStartThread ?? false,
     } : undefined,
+    workItemView: focusedWorkItemInfo?.view ?? "card",
     canWriteFocusedWorkItem: Boolean(currentProject && allows(currentProject.role, "write")),
     dispatchEnabled: api.dispatchEnabled,
     focusedChat: focusedChat && !hiddenChatKeys.has(chatRowKey(focusedChat)) ? focusedChat : undefined,
     chatListFocused,
     currentChat: currentChat ?? undefined,
     actions,
-  }), [projects, sidebarData.orderedThreads, sidebarData.titleSummaries, hiddenChatKeys, commandWorkItems, currentProjectId, createProjectId, workProjectId, currentProject, focusedWorkItem, api.dispatchEnabled, focusedChat, chatListFocused, currentChat, actions]);
+  }), [projects, sidebarData.orderedThreads, sidebarData.titleSummaries, hiddenChatKeys, commandWorkItems, currentProjectId, createProjectId, workProjectId, currentProject, focusedWorkItem, focusedWorkItemInfo, api.dispatchEnabled, focusedChat, chatListFocused, currentChat, actions]);
   registryRef.current = registry;
   const context: RegistryContext = currentProjectId ? "project" : "global";
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
+      // The New work item dialog keeps its keys; Esc closes it.
+      if (newItemOpen.current && event.key !== "Escape") return;
       if (!shouldHandleShortcutInTarget(event, event.target)) return;
       const step = advanceShortcut(registryRef.current, event, context, pendingChord.current);
       if (chordTimer.current !== null) window.clearTimeout(chordTimer.current);
@@ -488,7 +503,6 @@ function Shell({ api, me, onSignOut }: { api: OrchestraApi; me: Me; onSignOut: (
   const focusComposerRequest = route.page === "new-thread" || route.page === "home"
     ? composerFocus?.request ?? null
     : route.page === "project" && route.tab === "threads" && composerFocus?.projectId === route.id ? composerFocus.request : null;
-  const focusWorkItemRequest = route.page === "project" && route.id === workItemFocus?.projectId && route.tab === "work" ? workItemFocus.request : null;
   const projectNames = useMemo(() => new Map((projects ?? []).map((project) => [project.id, project.kind === "workspace" ? "Workspace" : project.name] as const)), [projects]);
   const threads = useMemo<ThreadListContext>(() => ({
     data: sidebarData, projectNames, hiddenKeys: hiddenChatKeys, preview: chatPreview,
@@ -498,7 +512,7 @@ function Shell({ api, me, onSignOut }: { api: OrchestraApi; me: Me; onSignOut: (
   const pageProps = {
     api, route, me, onSignOut, projects, projectsError, threads,
     focusComposerRequest, onComposerFocusHandled, focusNewProjectRequest: focusProjectRequest,
-    onNewProjectFocusHandled, focusWorkItemRequest, onWorkItemFocusHandled, onFocusedWorkItemChange,
+    onNewProjectFocusHandled, onNewWorkItem: openNewWorkItem, onFocusedWorkItemChange,
     onChatViewChange, onArchiveChat: archiveFromView,
   };
   const immersive = route.page === "home" || route.page === "inbox" || route.page === "threads" || route.page === "new-thread" || route.page === "session" || route.page === "settings" || route.page === "thread" || (route.page === "project" && route.tab === "threads");
@@ -551,6 +565,8 @@ function Shell({ api, me, onSignOut }: { api: OrchestraApi; me: Me; onSignOut: (
             <Button size="sm" variant="ghost" onClick={() => setArchiveError(null)}>Dismiss</Button>
           </div>}
         </div>}
+        {newItem && <NewWorkItemDialog key={`${newItem.projectId}:${newItem.status ?? ""}`} api={api} projects={newItemProjects(projects ?? [])}
+          projectId={newItem.projectId} status={newItem.status} onClose={() => setNewItem(null)} />}
         <CommandMenu open={commandMenuOpen} entries={registry} context={context} onClose={() => setCommandMenuOpen(false)} />
         <ShortcutSheet open={shortcutSheetOpen} entries={registry} context={context} onClose={() => setShortcutSheetOpen(false)} />
       </div>
