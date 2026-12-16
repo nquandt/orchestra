@@ -21,6 +21,7 @@ import { settleWork } from "./queries.ts";
 import { needsYouQuery, prefetchWorkItem, submissionsQuery, useCreateThread, useDispatchAction, useWorkAction, workBoardQuery, workItemQuery } from "./queries.ts";
 import { copyWorkItemLink, ItemPage, type CurrentWorkItemChange } from "./item-page.tsx";
 import { canStartWorkThread, workThreadInput } from "./thread-kind.ts";
+import { SidePanel } from "./layout.tsx";
 
 export function latestDispatchForItem<T extends { itemId: string }>(dispatches: readonly T[] | null | undefined, itemId: string): T | undefined {
   if (!dispatches) return undefined;
@@ -254,24 +255,31 @@ export function WorkBoard({ api, project, personId, flyoutItemId = null, onNewWo
     // A list that does not group by state says the state of each item; simple issues show no states.
     const stateChip = showStateChip ? WORK_STATE_LABELS[item.state] : null;
     const hasChips = stateChip !== null || item.priority !== 0 || sessionChip !== null || firstPullRequest !== undefined || repository !== null || item.dependencyCount > 0;
+    const selected = focusedId === item.id || flyoutItemId === item.id;
+    // The board draws a card for each item; the list draws a plain row with a hairline under it (the list's divide-y)
+    // and a hover background, the title first and the chips on the same line.
+    const row = layout !== "board";
+    const chips = hasChips && <div className={row ? "flex shrink-0 items-center gap-1" : "flex flex-wrap items-center gap-1"}>
+      {stateChip && <Badge tone="outline">{stateChip}</Badge>}
+      {item.priority !== 0 && <Badge tone="outline">priority {item.priority}</Badge>}
+      {sessionChip && <span className="inline-flex max-w-full items-center gap-1 rounded border border-border px-1.5 py-px text-[11px] leading-4" aria-label={`Session ${sessionChip.label}`}><span aria-hidden="true" className={`size-1.5 shrink-0 rounded-full ${SESSION_CHIP_DOT[sessionChip.tone]}`} />{sessionChip.label}</span>}
+      {firstPullRequest && (firstPullRequestUrl
+        ? <a className="max-w-full truncate rounded border border-border px-1.5 py-px text-[11px] leading-4 underline" href={firstPullRequestUrl} target="_blank" rel="noreferrer" onClick={(event) => event.stopPropagation()} title={pullRequestText(firstPullRequest)}>{pullRequestText(firstPullRequest)}</a>
+        : <span className="max-w-full truncate rounded border border-border px-1.5 py-px text-[11px] leading-4" title="Pull request address unavailable">{pullRequestText(firstPullRequest)}</span>)}
+      {repository && <Badge tone="outline" className={row ? "max-w-48 truncate" : "max-w-full truncate"} title={repository}>{repository}</Badge>}
+      {item.dependencyCount > 0 && <span className="text-[11px] text-muted-foreground">{item.dependencyCount} dependencies</span>}
+    </div>;
     return <article key={item.id} ref={(node) => { if (node) cardRefs.current.set(item.id, node); else cardRefs.current.delete(item.id); }} tabIndex={0} onFocus={() => focusItem(item.id)} onPointerEnter={() => prefetchWorkItem(queryClient, api, project.id, item.id)} onClick={(event) => {
       if ((event.target as HTMLElement).closest("button, a, summary, input")) return;
       focusItem(item.id);
       setFlyout(item.id, Boolean(flyoutItemId));
     }} aria-label={`${item.title}, ${layout === "simple" ? (isClosed(item.state) ? "Closed" : "Open") : WORK_STATE_LABELS[item.state]}`} aria-current={flyoutItemId === item.id ? "true" : undefined}
-      className={`group relative flex flex-col rounded-md border bg-background shadow-sm ${compact ? "gap-1 px-2 py-1" : "gap-1.5 px-2.5 py-2"} focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${focusedId === item.id || flyoutItemId === item.id ? "border-foreground/50" : "border-border"}`}>
-      <h4 className={`break-words text-sm leading-snug font-medium ${compact ? "line-clamp-1" : "line-clamp-3"}`}>{item.title}</h4>
-      {hasChips && <div className="flex flex-wrap items-center gap-1">
-        {stateChip && <Badge tone="outline">{stateChip}</Badge>}
-        {item.priority !== 0 && <Badge tone="outline">priority {item.priority}</Badge>}
-        {sessionChip && <span className="inline-flex max-w-full items-center gap-1 rounded border border-border px-1.5 py-px text-[11px] leading-4" aria-label={`Session ${sessionChip.label}`}><span aria-hidden="true" className={`size-1.5 shrink-0 rounded-full ${SESSION_CHIP_DOT[sessionChip.tone]}`} />{sessionChip.label}</span>}
-        {firstPullRequest && (firstPullRequestUrl
-          ? <a className="max-w-full truncate rounded border border-border px-1.5 py-px text-[11px] leading-4 underline" href={firstPullRequestUrl} target="_blank" rel="noreferrer" onClick={(event) => event.stopPropagation()} title={pullRequestText(firstPullRequest)}>{pullRequestText(firstPullRequest)}</a>
-          : <span className="max-w-full truncate rounded border border-border px-1.5 py-px text-[11px] leading-4" title="Pull request address unavailable">{pullRequestText(firstPullRequest)}</span>)}
-        {repository && <Badge tone="outline" className="max-w-full truncate" title={repository}>{repository}</Badge>}
-        {item.dependencyCount > 0 && <span className="text-[11px] text-muted-foreground">{item.dependencyCount} dependencies</span>}
-      </div>}
-      {(nextAction || moreActions.length > 0) && <div className="absolute right-1.5 bottom-1.5 hidden items-center gap-1 rounded-md border border-border bg-background p-0.5 shadow-sm group-hover:flex group-focus-within:flex">
+      className={row
+        ? `group relative flex min-w-0 items-center gap-3 px-3 ${compact ? "min-h-8 py-1" : "min-h-10 py-2"} focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring ${selected ? "bg-accent" : "hover:bg-accent/60"}`
+        : `group relative flex flex-col rounded-md border bg-background shadow-sm ${compact ? "gap-1 px-2 py-1" : "gap-1.5 px-2.5 py-2"} focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${selected ? "border-foreground/50" : "border-border"}`}>
+      <h4 className={row ? "min-w-0 flex-1 truncate text-sm font-medium" : `break-words text-sm leading-snug font-medium ${compact ? "line-clamp-1" : "line-clamp-3"}`}>{item.title}</h4>
+      {chips}
+      {(nextAction || moreActions.length > 0) && <div className={`absolute ${row ? "top-1/2 right-2 -translate-y-1/2" : "right-1.5 bottom-1.5"} hidden items-center gap-1 rounded-md border border-border bg-background p-0.5 shadow-sm group-hover:flex group-focus-within:flex`}>
         {nextAction && <Button size="sm" variant="ghost" className="h-7 px-2 text-xs" disabled={busy} onClick={() => runShortcut(nextAction.action, item.id)}>{nextAction.label}</Button>}
         {moreActions.length > 0 && <details className="relative">
           <summary aria-label={`More actions for ${item.title}`} title="More actions" className="flex size-7 cursor-pointer list-none items-center justify-center rounded hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">...</summary>
@@ -286,7 +294,7 @@ export function WorkBoard({ api, project, personId, flyoutItemId = null, onNewWo
 
   if (layout === "threads") {
     return <section className="flex min-w-0 flex-col gap-3">
-      <h2 className="text-sm font-semibold">Work</h2>
+      <h2 className="type-section-title">Work</h2>
       <p className="max-w-prose text-sm text-muted-foreground">
         {project.name} tracks work in threads only: there are no work items. The lead and the threads hold the work.
         {allows(project.role, "admin") ? " An owner can turn on simple issues or a workflow in the project settings." : " An owner can change this in the project settings."}
@@ -296,9 +304,9 @@ export function WorkBoard({ api, project, personId, flyoutItemId = null, onNewWo
   }
 
   return (
-    <section className="flex min-w-0 flex-col gap-3">
+    <section className="flex min-w-0 flex-col gap-4">
       <header className="flex flex-wrap items-center gap-2">
-        <h2 className="text-sm font-semibold">{layout === "simple" ? "Issues" : "Work"}</h2>
+        <h2 className="type-section-title">{layout === "simple" ? "Issues" : "Work"}</h2>
         <Badge tone="outline">{items?.length ?? 0} items</Badge>
         <div className="ml-auto flex flex-wrap items-center gap-3 text-xs text-muted-foreground">
           {layout !== "simple" && <div role="group" aria-label="Work view" className="inline-flex rounded-md border border-border p-0.5">
@@ -321,10 +329,12 @@ export function WorkBoard({ api, project, personId, flyoutItemId = null, onNewWo
       {notice && <p role="status" className="text-xs text-muted-foreground">{notice}</p>}
       {!items && !itemsError && <DelayedPending label="Loading work…" className="text-sm" />}
       {layout === "board" ? <>
-        {/* Below xl the board scrolls sideways; from xl it has its full width, and the column headers stay under the
-            project header (a sideways scroll box would stop them). */}
-        <div className="min-w-0 overflow-x-auto xl:overflow-x-visible">
-          <div className={`grid min-w-[60rem] gap-3 xl:min-w-0 ${columns.length === 6 ? "grid-cols-6" : "grid-cols-5"}`}>
+        {/* A board narrower than 60rem (a small screen, or a side panel next to it) scrolls sideways; a wider one
+            has its full width, and the column headers stay under the project header (a sideways scroll box would
+            stop them). A container query: the width of the board, not of the screen. */}
+        <div className="@container min-w-0">
+          <div className="min-w-0 overflow-x-auto @min-[60rem]:overflow-x-visible">
+          <div className={`grid min-w-[60rem] gap-3 @min-[60rem]:min-w-0 ${columns.length === 6 ? "grid-cols-6" : "grid-cols-5"}`}>
             {groups.map((group) => {
               const createState = createStateOf(group);
               return <section key={group.key} aria-label={group.label} className="flex min-h-40 flex-col gap-1.5 rounded-md bg-muted/60 px-1.5 pb-1.5">
@@ -340,28 +350,30 @@ export function WorkBoard({ api, project, personId, flyoutItemId = null, onNewWo
               </section>;
             })}
           </div>
+          </div>
         </div>
-      </> : <div className="flex max-w-4xl flex-col gap-4">
-        {/* The list: groups one under the other (simple issues: Open and Closed). */}
+      </> : <div className="flex flex-col gap-6">
+        {/* The list: groups one under the other (simple issues: Open and Closed). Each group is a header line and
+            plain rows with a hairline between them, no card per item. */}
         {groups.map((group) => {
           const createState = createStateOf(group);
-          return <section key={group.key} aria-label={group.label} className="flex flex-col gap-1.5">
-            <div className="flex items-center gap-1.5 border-b border-border pb-1">
+          return <section key={group.key} aria-label={group.label} className="flex flex-col">
+            <div className="flex items-center gap-2 rounded-md bg-muted/60 px-3 py-1.5">
               <h3 className="min-w-0 flex-1 truncate text-xs font-semibold">{group.label}</h3>
-              <Badge tone="outline">{group.items.length}</Badge>
+              <span className="text-xs text-muted-foreground">{group.items.length}</span>
               {createState && addButton(createState, group.label)}
             </div>
-            <div className={`flex flex-col ${compact ? "gap-1" : "gap-1.5"}`}>{group.items.map(renderCard)}</div>
-            {group.items.length === 0 && <p className="px-1.5 text-xs text-muted-foreground">No items</p>}
+            <div className="flex flex-col divide-y divide-border">{group.items.map(renderCard)}</div>
+            {group.items.length === 0 && <p className="px-3 py-2 text-xs text-muted-foreground">No items</p>}
           </section>;
         })}
       </div>}
-      {/* The flyout (about 440 px): over the right side of the board, under the project header. Its containing block
-          is the main area of the app (`relative`), so it does not scroll with the page; the board keeps its width. */}
-      {flyoutItemId && <aside aria-label="Work item" className="absolute top-12 right-0 bottom-0 z-20 flex w-[min(440px,100%)] flex-col overflow-y-auto overscroll-contain border-l border-border bg-background shadow-2xl">
+      {/* The flyout: a side panel (layout.tsx). From 1440 px it is a column next to the page, which re-centres in the
+          space that is left; from 1920 px a second pane with a divider; below 1440 px it covers the right side. */}
+      {flyoutItemId && <SidePanel label="Work item" personId={personId}>
         <ItemPage key={`flyout:${flyoutItemId}`} api={api} projectId={project.id} itemId={flyoutItemId} mode="peek" editRequest={editRequestItemId === flyoutItemId ? editRequest : null}
           onClosePeek={() => setFlyout(null)} onChanged={refreshBoard} onQueueCancel={queueCancel} />
-      </aside>}
+      </SidePanel>}
       {pendingCancels.length > 0 && <div role="status" aria-live="polite" className="fixed right-4 bottom-4 z-40 flex max-w-sm flex-col gap-2 rounded-md border border-border bg-background p-3 shadow-lg">
         {pendingCancels.map((item) => <p key={item.id} className="flex items-center gap-3 text-sm">
           <span className="min-w-0 flex-1">Canceling “{item.title}” in 8 seconds.</span>

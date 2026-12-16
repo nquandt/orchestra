@@ -12,7 +12,7 @@ import { RequestCard } from "@orchestra/ui-session/components/requests.tsx";
 import { Transcript } from "@orchestra/ui-session/components/transcript.tsx";
 import { Input, Label, Textarea } from "@orchestra/ui-session/components/ui/input.tsx";
 
-import { PageHeader } from "@orchestra/ui-session/components/settings-page.tsx";
+import { PageColumn, PageHeader } from "./layout.tsx";
 import { relTime } from "@orchestra/ui-session/lib/utils.ts";
 import { describe, type OrchestraApi } from "./api.ts";
 
@@ -144,11 +144,11 @@ export function ItemPage({ api, projectId, itemId, mode = "page", editRequest = 
       <div className="px-4 py-3"><Problem message={message} /></div>
     </div>;
     return <div className="flex flex-col">
-      <PageHeader title="Work item" sub={<a href={boardHref} className="hover:text-foreground hover:underline">Back to work board</a>} back={backToBoard} />
-      <div className="py-4"><Problem message={message} /></div>
+      <PageHeader width="reading" title="Work item" sub={<a href={boardHref} className="hover:text-foreground hover:underline">Back to work board</a>} back={backToBoard} />
+      <PageColumn width="reading" className="py-4"><Problem message={message} /></PageColumn>
     </div>;
   }
-  if (!item.value || !project.value) return <DelayedPending label="Loading item…" className="text-sm" />;
+  if (!item.value || !project.value) return <DelayedPending label="Loading item…" className={mode === "page" ? "m-4 text-sm" : "p-4 text-sm"} />;
   const work = item.value as WorkItemDetail;
   const writable = project.value.state === "active" && allows(project.value.role, "write");
   const held = dispatch.value?.state === "held";
@@ -245,9 +245,9 @@ export function ItemPage({ api, projectId, itemId, mode = "page", editRequest = 
 
   return (
     <div className="flex flex-col">
-      <PageHeader title={work.title} sub={<a href={boardHref} className="hover:text-foreground hover:underline">{project.value.name} · Work board</a>}
+      <PageHeader width="reading" title={work.title} sub={<a href={boardHref} className="hover:text-foreground hover:underline">{project.value.name} · Work board</a>}
         actions={stateBadge} back={backToBoard} />
-      <div className="flex flex-col divide-y divide-border">
+      <PageColumn width="reading" className="flex flex-col divide-y divide-border pt-2">
         {submissionSection}
         <section className={SECTION}>
           <h2 className={HEADING}>Brief</h2>
@@ -338,7 +338,7 @@ export function ItemPage({ api, projectId, itemId, mode = "page", editRequest = 
             </li>)}
           </ol>
         </section>
-      </div>
+      </PageColumn>
     </div>
   );
 }
@@ -347,7 +347,7 @@ const ACTIVITY_DOT = { info: "bg-info", warn: "bg-warn", danger: "bg-danger", ok
 
 /** One level of sections: a heading and a thin divider between sections (the parent's `divide-y`), no box in a box. */
 const SECTION = "flex flex-col gap-2 py-4";
-const HEADING = "text-sm font-semibold";
+const HEADING = "type-section-title";
 
 function WorkItemEditor({ work, busy, onSave, onCancel }: {
   work: WorkItem; busy: boolean; onSave: (input: { title: string; description: string; priority: number }) => void; onCancel: () => void;

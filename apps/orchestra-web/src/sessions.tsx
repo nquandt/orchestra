@@ -11,10 +11,10 @@ import { SessionConversation, useSessionStore, type SessionChatApi } from "@orch
 import { describe, type OrchestraApi } from "./api.ts";
 import { DelayedPending, loaded } from "./pending.tsx";
 import { liveChatApi, modelsQuery, projectQuery, sandStatusQuery, sessionLinksQuery, sessionsQuery, useLiveSnapshot } from "./queries.ts";
-import { PageHeader } from "@orchestra/ui-session/components/settings-page.tsx";
+import { PageColumn, PageHeader } from "./layout.tsx";
 
 function SessionPageHeader({ title, sub, actions }: { title: ReactNode; sub?: ReactNode; actions?: ReactNode }) {
-  return <PageHeader title={title} sub={sub} actions={actions} back={<a href="#/threads" aria-label="Back to my threads" className="flex size-10 items-center justify-center rounded-md hover:bg-accent"><ArrowLeft className="size-5" /></a>} />;
+  return <PageHeader width="reading" title={title} sub={sub} actions={actions} back={<a href="#/threads" aria-label="Back to my threads" className="flex size-10 items-center justify-center rounded-md hover:bg-accent"><ArrowLeft className="size-5" /></a>} />;
 }
 
 
@@ -39,26 +39,26 @@ export function ProjectSessionPage({ api, projectId, sessionId }: { api: Orchest
   const snapshotError = live.error;
   const reload = live.resync;
 
-  if (projectError) return <div className="flex h-full min-h-0 flex-col"><SessionPageHeader title="Project session" sub="Project unavailable" /><ErrorState className="m-4">{projectError}</ErrorState></div>;
-  if (!project) return <div className="flex h-full min-h-0 flex-col"><SessionPageHeader title="Project session" /><DelayedPending label="Loading project…" className="m-4" /></div>;
-  if (sandReady === null) return <div className="flex h-full min-h-0 flex-col"><SessionPageHeader title="Project session" sub={project.name} /><DelayedPending label="Checking Sand sign-in…" className="m-4" /></div>;
+  if (projectError) return <div className="flex h-full min-h-0 flex-col"><SessionPageHeader title="Project session" sub="Project unavailable" /><PageColumn width="reading" className="py-4"><ErrorState>{projectError}</ErrorState></PageColumn></div>;
+  if (!project) return <div className="flex h-full min-h-0 flex-col"><SessionPageHeader title="Project session" /><PageColumn width="reading" className="py-4"><DelayedPending label="Loading project…" /></PageColumn></div>;
+  if (sandReady === null) return <div className="flex h-full min-h-0 flex-col"><SessionPageHeader title="Project session" sub={project.name} /><PageColumn width="reading" className="py-4"><DelayedPending label="Checking Sand sign-in…" /></PageColumn></div>;
   if (!sandReady) return (
     <div className="flex h-full min-h-0 flex-col">
       <SessionPageHeader title="Project session" sub={project.name} />
-      <div className="m-4 flex flex-col gap-2">
+      <PageColumn width="reading" className="flex flex-col gap-2 py-4">
         <p className="text-sm text-muted-foreground">Sign in to Sand with your own account to view this session.</p>
         {sandError && <ErrorState>{sandError}</ErrorState>}
         <Button className="min-h-10 w-fit" onClick={() => void api.connectSand().catch((failure) => setSandError(describe(failure)))}>Sign in to Sand</Button>
-      </div>
+      </PageColumn>
     </div>
   );
-  if (sessionsError) return <div className="flex h-full min-h-0 flex-col"><SessionPageHeader title="Project session" sub={project.name} /><ErrorState className="m-4">{sessionsError}</ErrorState></div>;
-  if (!sessions) return <div className="flex h-full min-h-0 flex-col"><SessionPageHeader title="Project session" sub={project.name} /><DelayedPending label="Loading your project sessions…" className="m-4" /></div>;
-  if (!sessions.some((session) => session.id === sessionId)) return <div className="flex h-full min-h-0 flex-col"><SessionPageHeader title="Project session" sub={project.name} /><EmptyState className="m-4 text-left">This session is not in your sessions for this project.</EmptyState></div>;
-  if (snapshotError) return <div className="flex h-full min-h-0 flex-col"><SessionPageHeader title="Project session" sub={project.name} /><div className="m-4 flex flex-col gap-2"><ErrorState>{snapshotError}</ErrorState><Button variant="outline" className="min-h-10 w-fit" onClick={reload}>Reload session</Button></div></div>;
-  if (snapshot === null) return <div className="flex h-full min-h-0 flex-col"><SessionPageHeader title="Project session" sub={project.name} /><DelayedPending label="Loading session…" className="m-4" /></div>;
-  if (!snapshot) return <div className="flex h-full min-h-0 flex-col"><SessionPageHeader title="Project session" sub={project.name} /><EmptyState className="m-4 text-left">Sand did not return this session.</EmptyState></div>;
-  if (!links && !linksError) return <div className="flex h-full min-h-0 flex-col"><SessionPageHeader title="Project session" sub={project.name} /><DelayedPending label="Loading work link…" className="m-4" /></div>;
+  if (sessionsError) return <div className="flex h-full min-h-0 flex-col"><SessionPageHeader title="Project session" sub={project.name} /><PageColumn width="reading" className="py-4"><ErrorState>{sessionsError}</ErrorState></PageColumn></div>;
+  if (!sessions) return <div className="flex h-full min-h-0 flex-col"><SessionPageHeader title="Project session" sub={project.name} /><PageColumn width="reading" className="py-4"><DelayedPending label="Loading your project sessions…" /></PageColumn></div>;
+  if (!sessions.some((session) => session.id === sessionId)) return <div className="flex h-full min-h-0 flex-col"><SessionPageHeader title="Project session" sub={project.name} /><PageColumn width="reading" className="py-4"><EmptyState className="text-left">This session is not in your sessions for this project.</EmptyState></PageColumn></div>;
+  if (snapshotError) return <div className="flex h-full min-h-0 flex-col"><SessionPageHeader title="Project session" sub={project.name} /><PageColumn width="reading" className="flex flex-col gap-2 py-4"><ErrorState>{snapshotError}</ErrorState><Button variant="outline" className="min-h-10 w-fit" onClick={reload}>Reload session</Button></PageColumn></div>;
+  if (snapshot === null) return <div className="flex h-full min-h-0 flex-col"><SessionPageHeader title="Project session" sub={project.name} /><PageColumn width="reading" className="py-4"><DelayedPending label="Loading session…" /></PageColumn></div>;
+  if (!snapshot) return <div className="flex h-full min-h-0 flex-col"><SessionPageHeader title="Project session" sub={project.name} /><PageColumn width="reading" className="py-4"><EmptyState className="text-left">Sand did not return this session.</EmptyState></PageColumn></div>;
+  if (!links && !linksError) return <div className="flex h-full min-h-0 flex-col"><SessionPageHeader title="Project session" sub={project.name} /><PageColumn width="reading" className="py-4"><DelayedPending label="Loading work link…" /></PageColumn></div>;
   return <ProjectSessionChat key={live.generation} api={api} project={project} snapshot={snapshot} workLink={links?.find((link) => link.sessionId === sessionId)} workLinkError={linksError} onResync={reload} />;
 }
 
@@ -79,8 +79,8 @@ function ProjectSessionChat({ api, project, snapshot, workLink, workLinkError, o
     <div className="flex h-full min-h-0 flex-col">
       <SessionPageHeader title={session.title || "Project session"} sub={<>{project.name} · {session.harnessLabel} · Your session{workLink && <> · <a className="underline" href={`#/projects/${encodeURIComponent(project.id)}/work/${encodeURIComponent(workLink.itemId)}`}>Work: {workLink.workItemTitle} ({workLink.workItemState.replace("_", " ")})</a></>}</>}
         actions={<><StatusBadge status={session.status} attention={session.attention} />{running && <Button variant="outline" className="min-h-10" onClick={() => void api.sandInterrupt(session.id)} aria-label="Interrupt"><CircleStop /><span className="hidden sm:inline">Interrupt</span></Button>}</>} />
-      {modelError && <ErrorState className="px-3 py-1 text-xs">{modelError}</ErrorState>}
-      {workLinkError && <ErrorState className="px-3 py-1 text-xs">Work item link unavailable: {workLinkError}</ErrorState>}
+      {modelError && <ErrorState className="px-4 py-1 text-xs sm:px-6">{modelError}</ErrorState>}
+      {workLinkError && <ErrorState className="px-4 py-1 text-xs sm:px-6">Work item link unavailable: {workLinkError}</ErrorState>}
       <SessionConversation store={store} api={chatApi} models={modelList?.models ?? []} />
     </div>
   );

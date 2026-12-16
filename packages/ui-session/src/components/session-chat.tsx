@@ -66,8 +66,8 @@ export function SessionConversation({
   const id = store.session.id;
   const ended = store.session.status === "archived";
   const requests = store.requests.length > 0 && !ended && (
-    <div className={`scrollbar-thin max-h-[55%] shrink-0 space-y-2 overflow-y-auto ${requestsAboveComposer ? "border-t" : "border-b"} border-border bg-background p-2 sm:px-4`} aria-label="Open requests">
-      <div className="mx-auto max-w-[820px] space-y-2">
+    <div className={`scrollbar-thin max-h-[55%] shrink-0 space-y-2 overflow-y-auto ${requestsAboveComposer ? "border-t" : "border-b"} border-border bg-background px-4 py-2 sm:px-6`} aria-label="Open requests">
+      <div className="mx-auto max-w-reading space-y-2">
         {requestsTitle && <h2 className="text-xs font-medium text-warn">{requestsTitle}</h2>}
         {store.requests.map((request) => (
           <RequestCard key={request.id} req={request} onAnswer={(decision) => void api.answerRequest(id, request.id, decision)}

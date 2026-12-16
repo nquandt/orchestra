@@ -6,7 +6,8 @@ import type { SessionSnapshot } from "@orchestra/client-core/types.ts";
 import { EmptyState, ErrorState } from "@orchestra/ui-session/components/app-state.tsx";
 import { Button } from "@orchestra/ui-session/components/ui/button.tsx";
 import { ModelSelect } from "@orchestra/ui-session/components/model-select.tsx";
-import { PageHeader } from "@orchestra/ui-session/components/settings-page.tsx";
+import { PageColumn, PageHeader } from "./layout.tsx";
+import { pageWidth } from "./layout-model.ts";
 import { SessionConversation, useSessionStore, type SessionChatApi } from "@orchestra/ui-session/components/session-chat.tsx";
 import type { TranscriptView } from "@orchestra/ui-session/components/transcript.tsx";
 import type { Item } from "@orchestra/client-core/types.ts";
@@ -36,7 +37,7 @@ export function LeadListLayout({ children, composer }: { children: ReactNode; co
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-x-hidden">
       <div className="scrollbar-thin min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain">{children}</div>
-      <div className="shrink-0 bg-background pt-3 pb-safe">{composer}</div>
+      <div className="shrink-0 bg-background pt-3 pb-4"><PageColumn width="reading">{composer}</PageColumn></div>
     </div>
   );
 }
@@ -81,7 +82,7 @@ function LeadComposer({ api, project, currentUserId, focusComposerRequest, onCom
 
   return (
     // One box: the title, the goal and the send button are fields of one composer, with no box inside it.
-    <form onSubmit={createThread} className="mx-auto flex w-full max-w-3xl flex-col gap-2">
+    <form onSubmit={createThread} className="flex w-full flex-col gap-2">
       {createError && <ErrorState>{createError}</ErrorState>}
       <div className="flex min-w-0 flex-col rounded-md border border-input bg-background focus-within:ring-2 focus-within:ring-ring">
         <label className="sr-only" htmlFor="lead-title">Thread title (optional)</label>
@@ -134,7 +135,7 @@ export function LeadProjectPage({ api, project, threadList = null, focusComposer
   return (
     <LeadListLayout composer={<LeadComposer api={api} project={project} currentUserId={currentUserId}
       focusComposerRequest={focusComposerRequest} onComposerFocusHandled={onComposerFocusHandled} />}>
-      <div className="mx-auto flex w-full max-w-3xl min-w-0 flex-col gap-4 p-3 sm:px-4">
+      <PageColumn width={pageWidth("threads")} className="flex min-w-0 flex-col gap-6 py-6">
         {threadList}
         {project.state !== "active" && <p className="text-xs text-muted-foreground">Archived projects are read-only.</p>}
         {error && <ErrorState>{error}</ErrorState>}
@@ -161,7 +162,7 @@ export function LeadProjectPage({ api, project, threadList = null, focusComposer
             )}
           </div>
         </details>
-      </div>
+      </PageColumn>
     </LeadListLayout>
   );
 }
@@ -195,7 +196,7 @@ type DelegationAction = "approve" | "reject" | "stop";
 /** Each child session is one step: its state dot and word and its title. A click opens it in the peek panel. */
 export function DelegationSteps({ thread, autoStart, canAct, busy, selectedId, onSelect, onAction, className = "" }: {
   thread: LeadThread;
-  /** For example `xl:hidden`: the context column lists the child sessions on wide screens. */
+  /** For example `panel:hidden`: the context column lists the child sessions on wide screens. */
   className?: string;
   autoStart: boolean;
   canAct: boolean;
@@ -206,8 +207,8 @@ export function DelegationSteps({ thread, autoStart, canAct, busy, selectedId, o
 }) {
   if (thread.children.length === 0) return null;
   return (
-    <section aria-label="Child sessions" className={`${className} scrollbar-thin max-h-48 shrink-0 overflow-y-auto border-b border-border bg-background px-2 py-1.5 sm:px-4`}>
-      <ol className="mx-auto flex max-w-[820px] min-w-0 flex-col">
+    <section aria-label="Child sessions" className={`${className} scrollbar-thin max-h-48 shrink-0 overflow-y-auto border-b border-border bg-background px-4 py-2 sm:px-6`}>
+      <ol className="mx-auto flex max-w-reading min-w-0 flex-col">
         {thread.children.map((child) => {
           const state = delegationStepState(child);
           return (
@@ -311,8 +312,8 @@ function ThreadContextColumn({ api, project, thread, session, selectedId, onSele
   const projectName = project.kind === "workspace" ? "Workspace" : project.name;
   const heading = "text-[11px] font-semibold uppercase tracking-wide text-muted-foreground";
   return (
-    <aside aria-label="Thread context" className="scrollbar-thin hidden w-72 shrink-0 flex-col gap-5 overflow-y-auto border-l border-border bg-background p-4 text-xs xl:flex">
-      <h2 className="text-sm font-semibold">Thread context</h2>
+    <aside aria-label="Thread context" className="scrollbar-thin hidden w-72 shrink-0 flex-col gap-6 overflow-y-auto border-l border-border bg-background p-4 text-xs panel:flex">
+      <h2 className="type-section-title">Thread context</h2>
       <section className="flex flex-col gap-1">
         <h3 className={heading}>Project</h3>
         <a href={`#/projects/${encodeURIComponent(project.id)}/overview`} className="truncate text-sm underline-offset-2 hover:underline">{projectName}</a>
@@ -369,7 +370,7 @@ export function DelegationPeek({ api, child, projectId, canAct, autoStart, busy,
   const link = safeResultUrl(child.resultSummary);
   const state = delegationStepState(child);
   return (
-    <aside aria-label="Child session" className="absolute inset-0 z-20 flex min-h-0 flex-col border-l border-border bg-background shadow-xl lg:static lg:w-[26rem] lg:shrink-0 lg:shadow-none">
+    <aside aria-label="Child session" className="absolute inset-y-0 right-0 z-20 flex min-h-0 w-full flex-col border-l border-border bg-background shadow-xl sm:w-[26rem] panel:static panel:shrink-0 panel:shadow-none">
       <header className="flex min-h-12 shrink-0 items-center gap-2 border-b border-border px-3">
         <div className="min-w-0 flex-1">
           <h2 className="truncate text-sm font-semibold">{child.title}</h2>
@@ -414,9 +415,9 @@ export function LeadReadOnlyContent({ thread, items, loading, error, selectedChi
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col">
       <DelegationSteps thread={thread} autoStart canAct={false} busy={false} selectedId={selectedChildId ?? null}
-        onSelect={(id) => onSelectChild?.(id)} onAction={() => {}} className="xl:hidden" />
+        onSelect={(id) => onSelectChild?.(id)} onAction={() => {}} className="panel:hidden" />
       <div className="scrollbar-thin min-h-0 flex-1 overflow-y-auto overscroll-contain">
-        <div className="mx-auto flex w-full max-w-[820px] min-w-0 flex-col gap-4 p-3 sm:px-4">
+        <PageColumn width="reading" className="flex min-w-0 flex-col gap-4 py-4">
           <p className="rounded-md border bg-muted/40 p-3 text-sm">Read-only: this lead uses {thread.ownerName}’s inference.</p>
           {waitingForAnswer(thread) && <p role="status" className="rounded-md border p-3 text-sm">Waiting for an answer from {thread.ownerName} in Sand.</p>}
           <section aria-label="Lead transcript" className="flex min-w-0 flex-col gap-2">
@@ -424,7 +425,7 @@ export function LeadReadOnlyContent({ thread, items, loading, error, selectedChi
             {loading && items.length === 0 && <DelayedPending label="Loading transcript…" />}
             <LeadReadOnlyTranscript items={items} level={level} />
           </section>
-        </div>
+        </PageColumn>
       </div>
     </div>
   );
@@ -690,8 +691,8 @@ export function LeadThreadPage({ api, projectId, threadId, onChatViewChange, onA
   useEffect(() => () => onChatViewChange?.(null, null), [onChatViewChange]);
 
   const back = <a href={`#/projects/${encodeURIComponent(projectId)}/threads`} aria-label="Back to threads" className="flex size-10 items-center justify-center rounded-md hover:bg-accent"><ArrowLeft className="size-5" /></a>;
-  if (loading && !data) return <div className="flex h-full min-h-0 flex-col"><PageHeader title="Thread" back={back} /><DelayedPending label="Loading the thread…" className="m-4" /></div>;
-  if (error || !data) return <div className="flex h-full min-h-0 flex-col"><PageHeader title="Thread" back={back} /><ErrorState className="m-4">{error ?? "Thread not found."}</ErrorState></div>;
+  if (loading && !data) return <div className="flex h-full min-h-0 flex-col"><PageHeader width="reading" title="Thread" back={back} /><PageColumn width="reading" className="py-4"><DelayedPending label="Loading the thread…" /></PageColumn></div>;
+  if (error || !data) return <div className="flex h-full min-h-0 flex-col"><PageHeader width="reading" title="Thread" back={back} /><PageColumn width="reading" className="py-4"><ErrorState>{error ?? "Thread not found."}</ErrorState></PageColumn></div>;
 
   const { project, lead, thread } = data;
   const state = chatHeaderState(thread, mine ? sessionState : null, access === "missing");
@@ -703,7 +704,7 @@ export function LeadThreadPage({ api, projectId, threadId, onChatViewChange, onA
     ...(thread.state !== "archived" ? [{ label: "Archive", onSelect: archive, danger: true }] : []),
   ] : [];
   const pageHeader = (
-    <PageHeader back={back}
+    <PageHeader width="reading" back={back}
       title={<ChatTitle title={thread.title} canRename={Boolean(canRename)} renaming={renaming} onStartRename={() => setRenaming(true)}
         onRename={(draft) => void rename(draft)} onCancel={() => setRenaming(false)} />}
       sub={<span className="inline-flex min-w-0 items-center gap-2"><span className="truncate">{projectName}</span><span aria-hidden="true">·</span><StateDot state={state} />
@@ -743,31 +744,31 @@ export function LeadThreadPage({ api, projectId, threadId, onChatViewChange, onA
         selectedChildId={peekChildId} onSelectChild={selectChild} level={level} />)}
     </div>
   );
-  if (thread.state === "starting" || !thread.sessionId) return <div className="flex h-full min-h-0 flex-col">{pageHeader}<DelayedPending label="Starting lead session…" className="m-4" /></div>;
+  if (thread.state === "starting" || !thread.sessionId) return <div className="flex h-full min-h-0 flex-col">{pageHeader}<PageColumn width="reading" className="py-4"><DelayedPending label="Starting lead session…" /></PageColumn></div>;
   if (sandReady === false) return (
     <div className="flex h-full min-h-0 flex-col">{pageHeader}
-      <div className="m-4 flex flex-wrap items-center gap-2 text-sm">
+      <PageColumn width="reading" className="flex flex-wrap items-center gap-2 py-4 text-sm">
         <span>Sign in to Sand with your own account to watch and prompt the lead session.</span>
         {snapshotError && <ErrorState>{snapshotError}</ErrorState>}
         <Button className="min-h-10" onClick={() => void api.connectSand().then(() => { setSignInError(null); void queryClient.invalidateQueries({ queryKey: keys.sandStatus() }); }).catch((failure) => setSignInError(describe(failure)))}>Sign in to Sand</Button>
-      </div>
+      </PageColumn>
     </div>
   );
   if (access === "missing") return (
     <div className="flex h-full min-h-0 flex-col">
       {pageHeader}
-      <section className="m-4 flex flex-col gap-3 rounded-md border border-danger/40 p-4">
+      <PageColumn width="reading" className="py-4"><section className="flex flex-col gap-3 rounded-md border border-danger/40 p-4">
         <div>
-          <h2 className="text-sm font-semibold">This thread cannot be opened</h2>
+          <h2 className="type-section-title">This thread cannot be opened</h2>
           <p className="mt-1 text-sm text-muted-foreground">Its lead session is not in your Sand sessions for this project. Check that your Sand grant is active and ask an operator to make the Orchestra-created session visible to you.</p>
         </div>
         {actionError && <ErrorState>{actionError}</ErrorState>}
         {thread.state !== "archived" && <Button variant="danger" className="w-fit min-h-10" onClick={archive}>Archive thread</Button>}
-      </section>
+      </section></PageColumn>
     </div>
   );
-  if (snapshotError) return <div className="flex h-full min-h-0 flex-col">{pageHeader}<ErrorState className="m-4">{snapshotError}</ErrorState></div>;
-  if (!snapshot) return <div className="flex h-full min-h-0 flex-col">{pageHeader}<DelayedPending label="Loading lead session…" className="m-4" /></div>;
+  if (snapshotError) return <div className="flex h-full min-h-0 flex-col">{pageHeader}<PageColumn width="reading" className="py-4"><ErrorState>{snapshotError}</ErrorState></PageColumn></div>;
+  if (!snapshot) return <div className="flex h-full min-h-0 flex-col">{pageHeader}<PageColumn width="reading" className="py-4"><DelayedPending label="Loading lead session…" /></PageColumn></div>;
 
   const notices = <>
     {stopArmedAt !== null && canStop && <p role="status" className="shrink-0 border-t border-border bg-background px-3 py-1.5 text-center text-xs text-muted-foreground">Press Esc again to stop the lead.</p>}
@@ -778,7 +779,7 @@ export function LeadThreadPage({ api, projectId, threadId, onChatViewChange, onA
       {actionError && <ErrorState className="mx-3 my-1 shrink-0">{actionError}</ErrorState>}
       {withPeek(<LeadChat key={`${sessionId}:${live.generation}`} api={api} snapshot={snapshot} onResync={resync}
         leadQuestion={thread.openRequests[0]?.kind ?? null} notices={notices} level={level} delegations={thread.children} onOpenChild={selectChild}
-        beforeTranscript={<DelegationSteps thread={thread} autoStart={lead?.autoStart ?? true} canAct busy={busyId !== null} className="xl:hidden"
+        beforeTranscript={<DelegationSteps thread={thread} autoStart={lead?.autoStart ?? true} canAct busy={busyId !== null} className="panel:hidden"
           selectedId={peekChildId} onSelect={selectChild} onAction={(id, action) => void runChildAction(id, action)} />} />)}
     </div>
   );

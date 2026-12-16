@@ -31,6 +31,7 @@ import { CommandMenu, ShortcutSheet } from "./command-menu.tsx";
 import { advanceShortcut, createShortcutRegistry, shouldHandleShortcutInTarget, type ChatShortcut, type KeyStroke, type RegistryChat, type RegistryContext, type RegistryCurrentChat, type RegistryFocusedChat, type ShortcutEntry, type WorkItemShortcut, type WorkItemView } from "./shortcut-registry.ts";
 import type { CurrentWorkItemChange } from "./item-page.tsx";
 import { NewWorkItemDialog, newItemProjects } from "./new-work-item.tsx";
+import { SidePanelSlot } from "./layout.tsx";
 import { trackingModeOf } from "./work-view-model.ts";
 import { chatPreviewText, chatRowKey, lastChatMessage, moveListFocus } from "./chat-view-model.ts";
 export function Mark({ className = "size-6" }: { className?: string }) {
@@ -215,6 +216,7 @@ function Shell({ api, me, onSignOut }: { api: OrchestraApi; me: Me; onSignOut: (
   const [newProjectFocusRequest, setNewProjectFocusRequest] = useState(0);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(() => readSidebarCollapsed(me.id));
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const [sidePanelSlot, setSidePanelSlot] = useState<HTMLDivElement | null>(null);
   const [commandMenuOpen, setCommandMenuOpen] = useState(false);
   const [shortcutSheetOpen, setShortcutSheetOpen] = useState(false);
   const [desktop, setDesktop] = useState(() => window.matchMedia("(min-width: 768px)").matches);
@@ -568,15 +570,17 @@ function Shell({ api, me, onSignOut }: { api: OrchestraApi; me: Me; onSignOut: (
               <a href="#/" aria-label="Orchestra start page" className="flex min-w-0 items-center gap-2 rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"><Mark className="size-6" /><span className="text-sm font-semibold">Orchestra</span></a>
               <button type="button" onClick={openCommandMenu} aria-label="Open command menu" className="ml-auto rounded-md border border-border px-2 py-1 text-xs text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">⌘/Ctrl+K</button>
             </header>
-            {/* relative: the containing block of the work item flyout. The page scroll boxes have no top padding, so
-                a sticky page header sits at the very top and no page text shows above it. */}
-            <main className="relative min-h-0 min-w-0 flex-1 overflow-hidden">
-              {route.page === "project"
-                ? <div className={`h-full min-h-0 min-w-0 px-4 ${route.tab === "threads" ? "overflow-hidden pb-3" : "overflow-y-auto overscroll-contain pb-6"}`}><Pages {...pageProps} /></div>
-                : route.page === "settings"
-                  ? <div className="h-full min-w-0 overflow-y-auto px-4 pt-6 pb-6"><div className="h-full w-full max-w-xl"><Pages {...pageProps} /></div></div>
-                  : immersive ? <Pages {...pageProps} />
-                    : <div className="h-full min-w-0 overflow-y-auto overscroll-contain px-4 pb-6"><div className="w-full max-w-3xl"><Pages {...pageProps} /></div></div>}
+            {/* The main area is a row: the page, then the side panel slot (the work item flyout). relative: below
+                the panel breakpoint the panel covers the right side of the page. The page boxes have no top padding,
+                so a sticky page header sits at the very top. Each page centres its own column (layout.tsx). */}
+            <main className="relative flex min-h-0 min-w-0 flex-1 overflow-hidden">
+              <SidePanelSlot.Provider value={sidePanelSlot}>
+                {route.page === "project"
+                  ? <div className={`h-full min-h-0 min-w-0 flex-1 ${route.tab === "threads" ? "overflow-hidden" : "overflow-y-auto overscroll-contain pb-12"}`}><Pages {...pageProps} /></div>
+                  : immersive ? <div className="flex h-full min-h-0 min-w-0 flex-1 flex-col"><Pages {...pageProps} /></div>
+                    : <div className="h-full min-w-0 flex-1 overflow-y-auto overscroll-contain pb-12"><Pages {...pageProps} /></div>}
+              </SidePanelSlot.Provider>
+              <div ref={setSidePanelSlot} className="contents" />
             </main>
           </div>
         </div>

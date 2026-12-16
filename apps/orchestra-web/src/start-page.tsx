@@ -11,6 +11,8 @@ import { relTime } from "@orchestra/ui-session/lib/utils.ts";
 import { describe, type OrchestraApi } from "./api.ts";
 import { chatRowKey } from "./chat-view-model.ts";
 import { DelayedPending, Problem } from "./pending.tsx";
+import { PageColumn } from "./layout.tsx";
+import { pageWidth } from "./layout-model.ts";
 import { leadSettingsQuery, modelsQuery, needsYouQuery, reposQuery, useCreateThread, useSaveLeadSettings } from "./queries.ts";
 import { requestKindText } from "./requests.tsx";
 import { go } from "./route.ts";
@@ -52,7 +54,7 @@ export function StartPage({ api, projects, projectsError, personId, routeProject
   const promptRef = useRef<HTMLTextAreaElement>(null);
 
   return (
-    <div className="mx-auto flex w-full max-w-[720px] flex-col gap-7 px-4 pt-[12vh] pb-12 sm:px-6">
+    <PageColumn width={pageWidth("home")} className="flex flex-col gap-8 pt-[12vh] pb-12">
       <h1 className="text-center text-2xl font-medium tracking-tight sm:text-[28px]">What should we build next?</h1>
       <Problem message={projectsError} />
       {!projects && !projectsError && <DelayedPending label="Loading projects…" />}
@@ -62,10 +64,10 @@ export function StartPage({ api, projects, projectsError, personId, routeProject
         focusComposerRequest={focusComposerRequest} onComposerFocusHandled={onComposerFocusHandled} />}
 
       {newPerson && writable.length > 0 && (
-        <section aria-label="Starters" className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+        <section aria-label="Starters" className="grid grid-cols-1 gap-3 sm:grid-cols-3">
           {starterCards(project ? projectLabel(project) : undefined).map((card) => (
             <button key={card.title} type="button" onClick={() => { setDraft(card.prompt); promptRef.current?.focus(); }}
-              className="flex flex-col gap-1 rounded-lg border border-border bg-card p-3.5 text-left hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+              className="flex flex-col gap-1 rounded-lg border border-border bg-card p-4 text-left hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
               <span className="text-sm font-medium">{card.title}</span>
               <span className="text-[13px] text-muted-foreground">{card.text}</span>
             </button>
@@ -76,16 +78,16 @@ export function StartPage({ api, projects, projectsError, personId, routeProject
       {!newPerson && (
         <div className="flex flex-col gap-4">
           {waiting.length > 0 && <section aria-labelledby="start-waiting" className="flex flex-col gap-0.5">
-            <h2 id="start-waiting" className="px-2.5 pb-1 text-xs font-normal text-muted-foreground">Waiting for you</h2>
-            <ul className="space-y-0.5">{waiting.map((row) => <WaitingRow key={row.threadId} row={row} projectName={projectNames.get(row.projectId)} />)}</ul>
+            <h2 id="start-waiting" className="px-3 pb-1 type-meta">Waiting for you</h2>
+            <ul className="divide-y divide-border">{waiting.map((row) => <WaitingRow key={row.threadId} row={row} projectName={projectNames.get(row.projectId)} />)}</ul>
           </section>}
           {(recent.length > 0 || !threads.data.loaded || threads.data.loadError) && <section aria-labelledby="start-recent" className="flex flex-col gap-0.5">
-            <h2 id="start-recent" className="px-2.5 pb-1 text-xs font-normal text-muted-foreground">Recent</h2>
+            <h2 id="start-recent" className="px-3 pb-1 type-meta">Recent</h2>
             <ThreadList threads={recent} context={threads} label="Recent threads" empty="No recent threads." />
           </section>}
         </div>
       )}
-    </div>
+    </PageColumn>
   );
 }
 
@@ -94,7 +96,7 @@ function WaitingRow({ row, projectName }: { row: WaitingThread; projectName: str
   return (
     <li>
       <a href={`#/projects/${encodeURIComponent(row.projectId)}/threads/${encodeURIComponent(row.threadId)}`}
-        className="flex min-w-0 items-center gap-2.5 rounded-md px-2.5 py-2 text-sm hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+        className="flex min-w-0 items-center gap-3 px-3 py-2 text-sm hover:bg-accent/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
         <span aria-hidden="true" className="size-2 shrink-0 rounded-full bg-amber-500" />
         <span className="min-w-0 flex-1 truncate">
           <span className="font-medium">{row.title}</span>

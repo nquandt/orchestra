@@ -120,7 +120,7 @@ export function Transcript({ store, focusId, className, onOpenPane, before, view
               {visible.map((r) => {
                 const row = rows[r.index]!;
                 return (
-                  <div key={r.key} data-index={r.index} data-id={row.type === "item" ? row.id : row.key} ref={v.measureElement} className="mx-auto max-w-[820px] px-3 py-1 sm:px-5">
+                  <div key={r.key} data-index={r.index} data-id={row.type === "item" ? row.id : row.key} ref={v.measureElement} className="mx-auto box-content max-w-reading px-4 py-1 sm:px-6">
                     {/* The level is part of the key: a row's open state starts again at its new default. */}
                     <div key={level ?? ""} className={cn(flashId === row.key && "flash")}>
                       {row.type === "item" ? <Row id={row.id} /> : row.type === "steps" ? <StepsRow row={row} /> : <SetupRow row={row} />}
