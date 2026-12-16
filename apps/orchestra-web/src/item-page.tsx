@@ -10,6 +10,7 @@ import { Badge } from "@orchestra/ui-session/components/ui/badge.tsx";
 import { Button } from "@orchestra/ui-session/components/ui/button.tsx";
 import { RequestCard } from "@orchestra/ui-session/components/requests.tsx";
 import { Transcript } from "@orchestra/ui-session/components/transcript.tsx";
+import { Markdown } from "@orchestra/ui-session/lib/markdown.tsx";
 import { Input, Label, Textarea } from "@orchestra/ui-session/components/ui/input.tsx";
 
 import { PageColumn, PageHeader } from "./layout.tsx";
@@ -23,7 +24,7 @@ import { pullRequestHref, pullRequestText, SubmissionLinks } from "./submission.
 import { recordNote } from "./work-board-model.ts";
 import type { WorkItemShortcut, WorkItemView } from "./shortcut-registry.ts";
 import { trackingModeOf } from "./work-view-model.ts";
-import { agentRunAction, assigneeText, briefParts, flyoutActivity, itemRepositories, priorityText, statusMoves, statusText, workItemKey, workItemLink, type StatusAction } from "./work-item-model.ts";
+import { agentRunAction, assigneeText, flyoutActivity, itemRepositories, priorityText, statusMoves, statusText, workItemKey, workItemLink, type StatusAction } from "./work-item-model.ts";
 
 import { DelayedPending, loaded, Problem } from "./pending.tsx";
 import { settleWork, useCreateThread } from "./queries.ts";
@@ -176,7 +177,6 @@ export function ItemPage({ api, projectId, itemId, mode = "page", editRequest = 
     const label = (state: WorkItem["state"]) => statusText(state, tracking, WORK_STATE_LABELS);
     const moves = writable ? statusMoves(work.state, tracking) : [];
     const runAction = agentRunAction({ state: work.state, dispatchState: dispatch.value?.state, dispatchKnown, dispatchEnabled: api.dispatchEnabled, writable });
-    const brief = briefParts(work.description);
     const repositories = itemRepositories(work.submission);
     const activity = flyoutActivity({
       transitions: work.transitions,
@@ -223,11 +223,8 @@ export function ItemPage({ api, projectId, itemId, mode = "page", editRequest = 
         </dl>
         {!editing && <section className="flex flex-col gap-2 border-t border-border pt-3.5">
           <h3 className="text-xs text-muted-foreground">Brief</h3>
-          {brief.text && <p className="whitespace-pre-wrap break-words text-sm">{brief.text}</p>}
-          {brief.acceptance.length > 0 && <ul aria-label="Acceptance items" className="flex list-disc flex-col gap-0.5 pl-5 text-[13px]">
-            {brief.acceptance.map((line, index) => <li key={index} className="break-words">{line}</li>)}
-          </ul>}
-          {!brief.text && brief.acceptance.length === 0 && <p className="text-sm text-muted-foreground">No brief. The brief is what an agent run works from.</p>}
+          {work.description.trim() && <Markdown text={work.description} streaming={false} html={false} className="text-sm" />}
+          {!work.description.trim() && <p className="text-sm text-muted-foreground">No brief. The brief is what an agent run works from.</p>}
         </section>}
         <section className="flex flex-col gap-2 border-t border-border pt-3.5 text-[13px]">
           <h3 className="text-xs text-muted-foreground">Activity</h3>
@@ -253,7 +250,9 @@ export function ItemPage({ api, projectId, itemId, mode = "page", editRequest = 
           <h2 className={HEADING}>Brief</h2>
           {editing
             ? editor
-            : <p className="whitespace-pre-wrap text-sm text-muted-foreground">{work.description || "No description. The description is the brief of a session: add one before you start a session."}</p>}
+            : work.description.trim()
+              ? <Markdown text={work.description} streaming={false} html={false} className="text-sm" />
+              : <p className="text-sm text-muted-foreground">No description. The description is the brief of a session: add one before you start a session.</p>}
           {work.priority !== 0 && <p className="text-xs text-muted-foreground">priority {work.priority}</p>}
           <Problem message={problem} />
           {writable && !editing && <div className="flex flex-wrap gap-2">

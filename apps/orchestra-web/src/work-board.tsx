@@ -21,7 +21,8 @@ import { settleWork } from "./queries.ts";
 import { needsYouQuery, prefetchWorkItem, submissionsQuery, useCreateThread, useDispatchAction, useWorkAction, workBoardQuery, workItemQuery } from "./queries.ts";
 import { copyWorkItemLink, ItemPage, type CurrentWorkItemChange } from "./item-page.tsx";
 import { canStartWorkThread, workThreadInput } from "./thread-kind.ts";
-import { SidePanel } from "./layout.tsx";
+import { SidePanel, useSidePanelMode } from "./layout.tsx";
+import { boardFlyoutInset } from "./layout-model.ts";
 
 export function latestDispatchForItem<T extends { itemId: string }>(dispatches: readonly T[] | null | undefined, itemId: string): T | undefined {
   if (!dispatches) return undefined;
@@ -84,6 +85,7 @@ export function WorkBoard({ api, project, personId, flyoutItemId = null, onNewWo
   const compact = preferences.density === "compact";
   const cardRefs = useRef(new Map<string, HTMLElement>());
   const writable = project.state === "active" && allows(project.role, "write");
+  const flyoutInset = boardFlyoutInset(useSidePanelMode(), Boolean(flyoutItemId));
   const columns = useMemo(() => workBoardColumns(preferences.showCancelled), [preferences.showCancelled]);
   const groups = useMemo((): WorkGroup<WorkItem>[] => {
     const all = items ?? [];
@@ -329,16 +331,19 @@ export function WorkBoard({ api, project, personId, flyoutItemId = null, onNewWo
       {notice && <p role="status" className="text-xs text-muted-foreground">{notice}</p>}
       {!items && !itemsError && <DelayedPending label="Loading work…" className="text-sm" />}
       {layout === "board" ? <>
-        {/* A board narrower than 60rem (a small screen, or a side panel next to it) scrolls sideways; a wider one
-            has its full width, and the column headers stay under the project header (a sideways scroll box would
-            stop them). A container query: the width of the board, not of the screen. */}
+        {/* A board narrower than 60rem (a small screen, or a side panel next to it) scrolls sideways in its own box,
+            never the page; a wider one has its full width, and the column headers stay under the project header (a
+            sideways scroll box would stop them, so in one they do not stick). A container query: the width of the
+            board, not of the screen. Below 1440 px an open flyout covers the right side: the board then scrolls in
+            its box with room at its end, so its last column can come out from under the flyout. */}
         <div className="@container min-w-0">
-          <div className="min-w-0 overflow-x-auto @min-[60rem]:overflow-x-visible">
-          <div className={`grid min-w-[60rem] gap-3 @min-[60rem]:min-w-0 ${columns.length === 6 ? "grid-cols-6" : "grid-cols-5"}`}>
+          <div className={`min-w-0 overflow-x-auto ${flyoutInset > 0 ? "" : "@min-[60rem]:overflow-x-visible"}`}>
+          <div className="flex">
+          <div className={`grid min-w-[60rem] flex-1 gap-3 ${flyoutInset > 0 ? "" : "@min-[60rem]:min-w-0"} ${columns.length === 6 ? "grid-cols-6" : "grid-cols-5"}`}>
             {groups.map((group) => {
               const createState = createStateOf(group);
               return <section key={group.key} aria-label={group.label} className="flex min-h-40 flex-col gap-1.5 rounded-md bg-muted/60 px-1.5 pb-1.5">
-                <div className="sticky top-12 z-[5] -mx-1.5 rounded-t-md bg-background">
+                <div className={`z-[5] -mx-1.5 rounded-t-md bg-background ${flyoutInset > 0 ? "" : "sticky top-12 @max-[60rem]:static"}`}>
                   <div className="flex items-center gap-1.5 rounded-t-md bg-muted/60 px-3 py-2">
                     <h3 className="min-w-0 flex-1 truncate text-xs font-semibold">{group.label}</h3>
                     <Badge tone="outline">{group.items.length}</Badge>
@@ -349,6 +354,8 @@ export function WorkBoard({ api, project, personId, flyoutItemId = null, onNewWo
                 {group.items.length === 0 && <p className="px-1.5 text-xs text-muted-foreground">No items</p>}
               </section>;
             })}
+          </div>
+          {flyoutInset > 0 && <div aria-hidden="true" className="shrink-0" style={{ width: flyoutInset }} />}
           </div>
           </div>
         </div>

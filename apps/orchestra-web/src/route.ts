@@ -9,10 +9,12 @@ import { DEFAULT_PROJECT_TAB, type ProjectTabId } from "./project-tabs.tsx";
  * | `#/`                                   | home: the start page                   |
  * | `#/inbox`                              | Inbox: what needs the person           |
  * | `#/threads`                            | My threads, across projects            |
+ * | `#/threads?project={id}&thread={t}`    | My threads with one thread as a pane   |
  * | `#/new-thread[/{project}]`             | the start page, with the project       |
  * | `#/projects`                           | New project and archived projects      |
  * | `#/projects/{id}/overview`             | project Overview                       |
  * | `#/projects/{id}/threads`              | project Threads                        |
+ * | `#/projects/{id}/threads?thread={t}`   | Threads with one thread as a pane      |
  * | `#/projects/{id}/threads/{thread}`     | one thread                             |
  * | `#/projects/{id}/work`                 | project Work (the board)               |
  * | `#/projects/{id}/work?item={item}`     | Work with the flyout of one item       |
@@ -26,14 +28,17 @@ import { DEFAULT_PROJECT_TAB, type ProjectTabId } from "./project-tabs.tsx";
 export type Route =
   | { page: "home" }
   | { page: "inbox" }
-  | { page: "threads" }
+  | { page: "threads"; pane?: ThreadRef }
   | { page: "projects" }
-  | { page: "project"; id: string; tab?: ProjectTabId; item?: string }
+  | { page: "project"; id: string; tab?: ProjectTabId; item?: string; thread?: string }
   | { page: "new-thread"; projectId?: string }
   | { page: "item"; projectId: string; itemId: string }
   | { page: "session"; projectId: string; sessionId: string }
   | { page: "thread"; projectId: string; threadId: string }
   | { page: "settings" };
+
+/** A thread: its project and its id. */
+export interface ThreadRef { projectId: string; threadId: string }
 
 const decode = (value: string) => decodeURIComponent(value);
 const encode = (value: string) => encodeURIComponent(value);
@@ -42,6 +47,9 @@ export function parseRoute(hash: string): Route {
   if (hash === "#/settings") return { page: "settings" };
   if (hash === "#/inbox") return { page: "inbox" };
   if (hash === "#/threads") return { page: "threads" };
+  // My threads with a thread in the second pane (from 1920 px): the link names the thread, so it can be shared.
+  const threadsPane = /^#\/threads\?project=([^&/]+)&thread=([^&/]+)$/.exec(hash);
+  if (threadsPane) return { page: "threads", pane: { projectId: decode(threadsPane[1]!), threadId: decode(threadsPane[2]!) } };
   if (hash === "#/" || hash === "#/home" || hash === "" || hash === "#/sessions" || hash === "#/sessions/new" || hash === "#/sandboxes") {
     return { page: "home" };
   }
@@ -60,6 +68,9 @@ export function parseRoute(hash: string): Route {
   // The Work page with the flyout of one item: a link to it opens the board and the flyout.
   const flyout = /^#\/projects\/([^/]+)\/work\?item=([^&/]+)$/.exec(hash);
   if (flyout) return { page: "project", id: decode(flyout[1]!), tab: "work", item: decode(flyout[2]!) };
+  // A project's Threads with a thread in the second pane.
+  const projectPane = /^#\/projects\/([^/]+)\/threads\?thread=([^&/]+)$/.exec(hash);
+  if (projectPane) return { page: "project", id: decode(projectPane[1]!), tab: "threads", thread: decode(projectPane[2]!) };
   const item = /^#\/projects\/([^/]+)\/work\/([^/]+)$/.exec(hash);
   if (item) return { page: "item", projectId: decode(item[1]!), itemId: decode(item[2]!) };
 
@@ -80,12 +91,13 @@ export function routeHash(route: Route): string {
   switch (route.page) {
     case "home": return "#/";
     case "inbox": return "#/inbox";
-    case "threads": return "#/threads";
+    case "threads": return route.pane ? `#/threads?project=${encode(route.pane.projectId)}&thread=${encode(route.pane.threadId)}` : "#/threads";
     case "projects": return "#/projects";
     case "settings": return "#/settings";
     case "project": {
       const tab = route.tab ?? DEFAULT_PROJECT_TAB;
-      return `#/projects/${encode(route.id)}/${tab}${tab === "work" && route.item ? `?item=${encode(route.item)}` : ""}`;
+      const query = tab === "work" && route.item ? `?item=${encode(route.item)}` : tab === "threads" && route.thread ? `?thread=${encode(route.thread)}` : "";
+      return `#/projects/${encode(route.id)}/${tab}${query}`;
     }
     case "new-thread": return route.projectId ? `#/new-thread/${encode(route.projectId)}` : "#/new-thread";
     case "item": return `#/projects/${encode(route.projectId)}/work/${encode(route.itemId)}`;
@@ -104,6 +116,39 @@ const LEGACY_HASH = /^#\/(?:new-chat(?:\/[^/]+)?|projects\/[^/]+\/(?:chats|lead|
 export function canonicalHash(hash: string): string | null {
   if (!LEGACY_HASH.test(hash)) return null;
   return routeHash(parseRoute(hash));
+}
+
+/** The thread in the second pane of a list route (My threads, a project's Threads), else null. */
+export function paneThread(route: Route): ThreadRef | null {
+  if (route.page === "threads") return route.pane ?? null;
+  if (route.page === "project" && route.tab === "threads" && route.thread) return { projectId: route.id, threadId: route.thread };
+  return null;
+}
+
+/** The list route with another thread in its pane (null: no pane). Other routes do not change. */
+export function withPaneThread(route: Route, thread: ThreadRef | null): Route {
+  if (route.page === "threads") return thread ? { page: "threads", pane: thread } : { page: "threads" };
+  if (route.page === "project" && route.tab === "threads") {
+    const list: Route = { page: "project", id: route.id, tab: "threads" };
+    if (!thread) return list;
+    return thread.projectId === route.id ? { ...list, thread: thread.threadId } : { page: "thread", ...thread };
+  }
+  return route;
+}
+
+/**
+ * Where a click on a thread row of a list goes: from 1920 px (`pane`) the list with the thread in its second pane,
+ * else the thread page, as before.
+ */
+export function threadOpenRoute(route: Route, thread: ThreadRef, pane: boolean): Route {
+  const listRoute = route.page === "threads" || (route.page === "project" && route.tab === "threads");
+  return pane && listRoute ? withPaneThread(route, thread) : { page: "thread", ...thread };
+}
+
+/** A pane link opened below 1920 px (no second pane): the thread page of its thread, else null. */
+export function paneFallbackRoute(route: Route, pane: boolean): Route | null {
+  const thread = paneThread(route);
+  return thread && !pane ? { page: "thread", ...thread } : null;
 }
 
 export const go = (route: Route) => {

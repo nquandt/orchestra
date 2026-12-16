@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import type { WorkState, WorkTransition } from "@orchestra/orchestra-contract";
 import {
-  agentRunAction, assigneeText, briefParts, flyoutActivity, itemRepositories, newItemRequest, newItemStatusOptions,
+  agentRunAction, assigneeText, flyoutActivity, itemRepositories, newItemRequest, newItemStatusOptions,
   priorityText, statusMoves, statusText, workItemKey, workItemLink,
 } from "../src/work-item-model.ts";
 
@@ -19,15 +19,6 @@ test("the link of an item is the full page, on the address of the app", () => {
   expect(workItemLink("https://orchestra.example/app/#/projects/p/work?item=w", "p 1", "wi_1"))
     .toBe("https://orchestra.example/app/#/projects/p%201/work/wi_1");
   expect(workItemLink("http://localhost:5173/", "p", "w")).toBe("http://localhost:5173/#/projects/p/work/w");
-});
-
-test("the brief splits into text and acceptance items", () => {
-  expect(briefParts("Make the start page one composer.\n\n- A test shows the new behavior.\n* [ ] The CHANGELOG has an entry.\n1. Typecheck passes"))
-    .toEqual({ text: "Make the start page one composer.", acceptance: ["A test shows the new behavior.", "The CHANGELOG has an entry.", "Typecheck passes"] });
-  expect(briefParts("")).toEqual({ text: "", acceptance: [] });
-  expect(briefParts("Line one\n\n\n\nLine two")).toEqual({ text: "Line one\n\nLine two", acceptance: [] });
-  // A dash with no text after it is not an item.
-  expect(briefParts("-\nNotes")).toEqual({ text: "-\nNotes", acceptance: [] });
 });
 
 test("the status reads Open or Closed in simple issues, else the work state", () => {

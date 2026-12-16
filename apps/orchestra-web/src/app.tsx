@@ -20,7 +20,8 @@ import { LeadThreadPage, type ChatViewHandle } from "./lead.tsx";
 import { useOrchestraSidebarData } from "./session-list.tsx";
 import { leadThreadDisplayTitle } from "./session-list-model.ts";
 import { tagProjectSession } from "./session-groups.ts";
-import { go, routeHash, useRoute, type Route } from "./route.ts";
+import { go, paneThread, routeHash, threadOpenRoute, useRoute, withPaneThread, type Route } from "./route.ts";
+import { sidePanelMode } from "./layout-model.ts";
 import { defaultCreateProjectId, defaultGoToProjectId, projectIdForRoute } from "./navigation.ts";
 import type { ThreadListContext } from "./thread-list.tsx";
 import { lastUsedProjectId, overviewStartProjectId, writableProjects } from "./start-page-model.ts";
@@ -119,6 +120,8 @@ interface PagesProps {
   onFocusedWorkItemChange: CurrentWorkItemChange;
   onChatViewChange: (chat: RegistryCurrentChat | null, handle: ChatViewHandle | null) => void;
   onArchiveChat: (chat: RegistryChat) => void;
+  /** Archive with Undo and stay on the page (a thread in the second pane). */
+  onArchivePaneChat: (chat: RegistryChat) => void;
 }
 
 /** A page with its own width and padding, in a scroll box. */
@@ -126,7 +129,7 @@ function Scroll({ children }: { children: ReactNode }) {
   return <div className="scrollbar-thin h-full min-h-0 overflow-y-auto overscroll-contain">{children}</div>;
 }
 
-function PageSwitch({ api, route, me, onSignOut, projects, projectsError, threads, focusComposerRequest, onComposerFocusHandled, focusNewProjectRequest, onNewProjectFocusHandled, onNewWorkItem, onFocusedWorkItemChange, onChatViewChange, onArchiveChat }: PagesProps) {
+function PageSwitch({ api, route, me, onSignOut, projects, projectsError, threads, focusComposerRequest, onComposerFocusHandled, focusNewProjectRequest, onNewProjectFocusHandled, onNewWorkItem, onFocusedWorkItemChange, onChatViewChange, onArchiveChat, onArchivePaneChat }: PagesProps) {
   if (route.page === "settings") return <SettingsPage api={api} me={me} onSignOut={onSignOut} />;
   // `#/` (and the app start): the start page, or the Overview of the last used project (My preferences, Start page).
   if (route.page === "home") return <HomePage api={api} me={me} projects={projects} threads={threads}>
@@ -140,14 +143,15 @@ function PageSwitch({ api, route, me, onSignOut, projects, projectsError, thread
       routeProjectId={routeProjectId} threads={threads} focusComposerRequest={focusComposerRequest} onComposerFocusHandled={onComposerFocusHandled} /></Scroll>;
   }
   if (route.page === "inbox") return <Scroll><InboxPage api={api} projects={projects} projectsError={projectsError} personId={me.id} /></Scroll>;
-  if (route.page === "threads") return <Scroll><MyThreadsPage threads={threads} projectsError={projectsError} /></Scroll>;
+  if (route.page === "threads") return <Scroll><MyThreadsPage api={api} route={route} personId={me.id} threads={threads} projectsError={projectsError}
+    onChatViewChange={onChatViewChange} onArchiveChat={onArchivePaneChat} /></Scroll>;
   if (route.page === "thread") return <LeadThreadPage key={`${route.projectId}:${route.threadId}`} api={api} projectId={route.projectId} threadId={route.threadId}
     onChatViewChange={onChatViewChange} onArchiveChat={onArchiveChat} />;
   if (route.page === "item") return <ItemPage key={`${route.projectId}:${route.itemId}`} api={api} projectId={route.projectId} itemId={route.itemId} onCurrentWorkItemChange={onFocusedWorkItemChange} />;
   if (route.page === "session") return <ProjectSessionPage key={`${route.projectId}:${route.sessionId}`} api={api} projectId={route.projectId} sessionId={route.sessionId} />;
-  if (route.page === "project") return <ProjectPage key={route.id} api={api} id={route.id} tab={route.tab} item={route.item ?? null} personId={me.id} threads={threads}
+  if (route.page === "project") return <ProjectPage key={route.id} api={api} route={route} id={route.id} tab={route.tab} item={route.item ?? null} personId={me.id} threads={threads}
     focusComposerRequest={route.tab === "threads" ? focusComposerRequest : null} onComposerFocusHandled={onComposerFocusHandled}
-    onNewWorkItem={onNewWorkItem} onFocusedWorkItemChange={onFocusedWorkItemChange} />;
+    onNewWorkItem={onNewWorkItem} onFocusedWorkItemChange={onFocusedWorkItemChange} onChatViewChange={onChatViewChange} onArchiveChat={onArchivePaneChat} />;
   return <ProjectsPage api={api} focusNewProjectRequest={focusNewProjectRequest} onNewProjectFocusHandled={onNewProjectFocusHandled} />;
 }
 
@@ -366,7 +370,7 @@ function Shell({ api, me, onSignOut }: { api: OrchestraApi; me: Me; onSignOut: (
   const runChatShortcut = useCallback((action: ChatShortcut, chat: RegistryChat) => {
     if (action === "focus-next") focusChatRow(1);
     else if (action === "focus-previous") focusChatRow(-1);
-    else if (action === "open") go({ page: "thread", projectId: chat.projectId, threadId: chat.id });
+    else if (action === "open") go(threadOpenRoute(route, { projectId: chat.projectId, threadId: chat.id }, sidePanelMode(window.innerWidth) === "pane"));
     else if (action === "preview") toggleChatPreview(chat);
     else if (action === "archive") {
       const key = chatRowKey(chat);
@@ -379,8 +383,10 @@ function Shell({ api, me, onSignOut }: { api: OrchestraApi; me: Me; onSignOut: (
         if (next) rows[keys.indexOf(next)]?.focus();
       }
       const viewing = route.page === "thread" && route.projectId === chat.projectId && route.threadId === chat.id;
+      const inPane = paneThread(route);
       if (viewing) archiveFromView(chat);
       else archiveChat(chat);
+      if (inPane?.projectId === chat.projectId && inPane.threadId === chat.id) go(withPaneThread(route, null));
     } else chatViewRef.current?.run(action);
   }, [archiveChat, archiveFromView, chatRows, focusChatRow, route, toggleChatPreview]);
   const needsYouCount = useNeedsYouCount(api, me.id);
@@ -425,6 +431,11 @@ function Shell({ api, me, onSignOut }: { api: OrchestraApi; me: Me; onSignOut: (
     }
     if (route.page === "thread") {
       chatViewRef.current?.escape();
+      return;
+    }
+    // A thread in the second pane: Esc closes its child peek, else the pane.
+    if (paneThread(route)) {
+      if (!chatViewRef.current?.closePeek()) go(withPaneThread(route, null));
       return;
     }
     workItemShortcutRef.current("close-peek");
@@ -540,7 +551,7 @@ function Shell({ api, me, onSignOut }: { api: OrchestraApi; me: Me; onSignOut: (
     api, route, me, onSignOut, projects, projectsError, threads,
     focusComposerRequest, onComposerFocusHandled, focusNewProjectRequest: focusProjectRequest,
     onNewProjectFocusHandled, onNewWorkItem: openNewWorkItem, onFocusedWorkItemChange,
-    onChatViewChange, onArchiveChat: archiveFromView,
+    onChatViewChange, onArchiveChat: archiveFromView, onArchivePaneChat: archiveChat,
   };
   const immersive = route.page === "home" || route.page === "inbox" || route.page === "threads" || route.page === "new-thread" || route.page === "session" || route.page === "settings" || route.page === "thread" || (route.page === "project" && route.tab === "threads");
   const closeMobile = useCallback(() => setDrawerOpen(false), []);
@@ -576,7 +587,7 @@ function Shell({ api, me, onSignOut }: { api: OrchestraApi; me: Me; onSignOut: (
             <main className="relative flex min-h-0 min-w-0 flex-1 overflow-hidden">
               <SidePanelSlot.Provider value={sidePanelSlot}>
                 {route.page === "project"
-                  ? <div className={`h-full min-h-0 min-w-0 flex-1 ${route.tab === "threads" ? "overflow-hidden" : "overflow-y-auto overscroll-contain pb-12"}`}><Pages {...pageProps} /></div>
+                  ? <div className={`h-full min-h-0 min-w-0 flex-1 ${route.tab === "threads" ? "overflow-hidden" : "overflow-x-hidden overflow-y-auto overscroll-contain pb-12"}`}><Pages {...pageProps} /></div>
                   : immersive ? <div className="flex h-full min-h-0 min-w-0 flex-1 flex-col"><Pages {...pageProps} /></div>
                     : <div className="h-full min-w-0 flex-1 overflow-y-auto overscroll-contain pb-12"><Pages {...pageProps} /></div>}
               </SidePanelSlot.Provider>
