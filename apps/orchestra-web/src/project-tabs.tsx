@@ -29,6 +29,9 @@ export const PROJECT_TABS: readonly ProjectTabDefinition[] = [
   { id: "settings", label: "Settings", render: ({ content }) => content.settings },
 ];
 
+/** Automations stays visible as the v4.4 fifth tab, marked proposal until the feature is approved. */
+export const AUTOMATIONS_PROPOSAL_TAB = { label: "Automations" } as const;
+
 /**
  * The pages of one project: a project that tracks work in threads only has no Work page in the sidebar or the tabs
  * (its `#/projects/{id}/work` route still opens, with a short note). An older server sends no mode: workflow.

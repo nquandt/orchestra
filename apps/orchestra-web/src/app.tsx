@@ -567,7 +567,7 @@ function Shell({ api, me, onSignOut }: { api: OrchestraApi; me: Me; onSignOut: (
   const sidebarProps = {
     me, route, projects, runningSessionCounts: sidebarData.runningSessionCounts, needsYouCount, currentProjectId, firstProjectRef,
     closeButtonRef: drawerCloseButtonRef, onToggleCollapsed: toggleSidebar, onNewThread: () => openNewThread(newThreadProjectId), canCreateThread,
-    onOpenSettings: () => go({ page: "settings" }), onOpenShortcuts: openShortcuts, onSignOut, onCloseMobile: closeMobile, onPrefetchProject: prefetchProject,
+    onOpenSettings: () => go({ page: "settings" }), onOpenShortcuts: openShortcuts, onOpenCommandMenu: openCommandMenu, onSignOut, onCloseMobile: closeMobile, onPrefetchProject: prefetchProject,
   };
   const sidebar = <Sidebar {...sidebarProps} collapsed={sidebarCollapsed} />;
 
@@ -576,7 +576,7 @@ function Shell({ api, me, onSignOut }: { api: OrchestraApi; me: Me; onSignOut: (
       <div className="flex h-dvh flex-col px-safe pt-safe pb-safe">
         <WebUpdateBar appName="Orchestra" baseUrl={import.meta.env.BASE_URL} />
         <div className="flex min-h-0 flex-1">
-          <aside className={`hidden shrink-0 border-r border-border md:flex ${sidebarCollapsed ? "w-16" : "w-72"}`}>{sidebar}</aside>
+          <aside className={`hidden shrink-0 border-r border-border md:flex ${sidebarCollapsed ? "w-16" : "w-60"}`}>{sidebar}</aside>
           {drawerOpen && <div className="fixed inset-0 z-[60] md:hidden">
             <button type="button" aria-label="Dismiss sidebar" onClick={closeMobile} className="absolute inset-0 size-full bg-black/40" />
             <aside className="absolute inset-y-0 left-0 w-[min(20rem,85vw)] border-r border-border bg-background pt-safe pb-safe shadow-xl">

@@ -1,16 +1,18 @@
 import { useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { useQuery } from "@tanstack/react-query";
 import type { Me, Project } from "@orchestra/orchestra-contract";
-import { ChevronDown, ChevronRight, Command, FolderKanban, Inbox, LogOut, MessagesSquare, Monitor, Moon, PanelLeftClose, PanelLeftOpen, Plus, Settings, Sun, X } from "lucide-react";
+import { ChevronDown, ChevronRight, Command, Inbox, LogOut, MessagesSquare, Monitor, Moon, PanelLeftClose, PanelLeftOpen, Plus, Search, Settings, Sun, X } from "lucide-react";
 
-import { OrchestraMark } from "@orchestra/ui-session/components/brand.tsx";
+import { Avatar } from "@orchestra/ui-session/components/ui/avatar.tsx";
+import { KeyCap } from "@orchestra/ui-session/components/ui/key-cap.tsx";
+import { Meta } from "@orchestra/ui-session/components/ui/meta.tsx";
 import { setTheme, useTheme, type ThemeChoice } from "@orchestra/ui-session/lib/theme.ts";
 import { RAIL_DOT, RAIL_MARK } from "./rail.ts";
 import { countNeedsYouCards, failedRunUpdates } from "./needs-you-model.ts";
 import { usePreferences } from "./use-preferences.ts";
 import { useInboxMarks } from "./inbox-marks.ts";
 import { projectTabForRoute, routeInProject } from "./navigation.ts";
-import { projectTabsFor } from "./project-tabs.tsx";
+import { AUTOMATIONS_PROPOSAL_TAB, projectTabsFor } from "./project-tabs.tsx";
 import type { OrchestraApi } from "./api.ts";
 import { needsYouQuery, updatesQuery, useNeedsYouItemStates } from "./queries.ts";
 import { routeHash, type Route } from "./route.ts";
@@ -38,8 +40,8 @@ export function useNeedsYouCount(api: OrchestraApi, personId: string): number {
 }
 
 /**
- * The fixed sidebar: New thread, Inbox, My threads, then the projects; each project opens to its pages (Overview,
- * Threads, Work, Settings, from `PROJECT_TABS`; no Work in a project that tracks work in threads only). The current project is open; a chevron opens or closes any project.
+ * The fixed v2 sidebar: New thread, Inbox, My threads, then projects and their pages. Work is hidden for a project that
+ * tracks work in threads only; Automations is shown as a non-interactive proposal until that page is approved.
  */
 export function Sidebar({
   me,
@@ -53,6 +55,7 @@ export function Sidebar({
   closeButtonRef,
   onToggleCollapsed,
   onNewThread,
+  onOpenCommandMenu,
   canCreateThread,
   onOpenSettings,
   onOpenShortcuts,
@@ -71,6 +74,7 @@ export function Sidebar({
   closeButtonRef: RefObject<HTMLButtonElement | null>;
   onToggleCollapsed: () => void;
   onNewThread: () => void;
+  onOpenCommandMenu: () => void;
   /** The person may write to an active project. */
   canCreateThread: boolean;
   onOpenSettings: () => void;
@@ -85,7 +89,6 @@ export function Sidebar({
     .sort((a, b) => Number(a.kind !== "workspace") - Number(b.kind !== "workspace")) ?? [];
   const currentProject = currentProjectId ? activeProjects.find((project) => project.id === currentProjectId) : undefined;
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set(currentProjectId ? [currentProjectId] : []));
-  // A project opens when one of its pages opens; it stays open until its chevron closes it.
   useEffect(() => {
     if (currentProjectId) setExpanded((current) => current.has(currentProjectId) ? current : new Set([...current, currentProjectId]));
   }, [currentProjectId]);
@@ -97,45 +100,41 @@ export function Sidebar({
   const currentTab = projectTabForRoute(route);
 
   return (
-    // w-full: the panel fills the sidebar column exactly (no strip between the panel and the border of the column).
-    <div className="flex h-full min-h-0 w-full min-w-0 flex-col bg-background">
-      <header className={`flex h-12 shrink-0 items-center border-b border-border ${collapsed ? "justify-center" : "gap-2 px-3"}`}>
-        {/* The rail has no room for the logo and the expand button side by side: it shows only the expand button. */}
-        {!collapsed && <a href="#/" aria-label="Orchestra start page" onClick={onCloseMobile} className="flex min-w-0 items-center gap-2 rounded-md p-1 text-foreground">
-          <OrchestraMark className="size-6 shrink-0" />
-          <span className="truncate text-sm font-semibold">Orchestra</span>
+    <div className="flex h-full min-h-0 w-full min-w-0 flex-col bg-canvas">
+      <header className={`mt-2 flex h-10 shrink-0 items-center ${collapsed ? "justify-center" : "gap-2 px-3"}`}>
+        {!collapsed && <a href="#/" aria-label="Orchestra start page" onClick={onCloseMobile} className="flex min-w-0 flex-1 items-center gap-2 rounded-md p-1 text-foreground">
+          <span aria-hidden="true" className="flex size-[22px] shrink-0 items-center justify-center rounded-md bg-foreground text-xs leading-none font-medium text-canvas">O</span>
+          <span className="truncate text-[13px] font-medium">Orchestra</span>
         </a>}
+        {!collapsed && <button type="button" title="Search" aria-label="Search" onClick={() => { onOpenCommandMenu(); onCloseMobile(); }}
+          className="inline-flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground"><Search className="size-4" /></button>}
         <button type="button" title={collapsed ? "Expand sidebar ([)" : "Collapse sidebar ([)"} aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"} onClick={onToggleCollapsed}
-          className={`hidden items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground md:inline-flex ${collapsed ? "size-10" : "ml-auto size-8"}`}>
+          className={`hidden items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground md:inline-flex ${collapsed ? "size-10" : "size-7"}`}>
           {collapsed ? <PanelLeftOpen className="size-4" /> : <PanelLeftClose className="size-4" />}
         </button>
         <button ref={closeButtonRef} type="button" aria-label="Close sidebar" onClick={onCloseMobile} className="ml-auto rounded-md p-1.5 text-muted-foreground hover:bg-accent md:hidden"><X className="size-4" /></button>
       </header>
-
-      <nav aria-label="Main" className={`scrollbar-thin gutter-stable min-h-0 flex-1 overflow-y-auto p-2 ${collapsed ? "space-y-2" : "space-y-4"}`}>
+      <nav aria-label="Main" className={`scrollbar-thin gutter-stable min-h-0 flex-1 overflow-y-auto px-2 pt-1.5 pb-2 ${collapsed ? "space-y-2" : "space-y-4"}`}>
         <div className="space-y-1">
           <button type="button" disabled={!canCreateThread} onClick={() => { onNewThread(); onCloseMobile(); }} title="New thread (N)"
-            className={`group/new flex items-center rounded-md text-left text-sm font-medium disabled:opacity-50 ${collapsed ? RAIL_ROW : "min-h-10 w-full gap-3 bg-primary px-3 text-primary-foreground hover:opacity-90"}`}>
-            {/* On the rail the mark is a 32 px square like every other rail row; the 40 px row is the hit area. */}
+            className={`group/new flex items-center rounded-md text-left text-[13px] leading-5 font-medium disabled:opacity-50 ${collapsed ? RAIL_ROW : "h-8 w-full gap-2.5 border border-input bg-field px-2.5 text-foreground hover:bg-field-hover"}`}>
             {collapsed
               ? <span aria-hidden="true" className={RAIL_MARK + " bg-primary text-primary-foreground group-hover/new:opacity-90"}><Plus className="size-4" /></span>
               : <Plus className="size-4 shrink-0" />}<span className={collapsed ? "sr-only" : "flex-1"}>New thread</span>
-            {!collapsed && <kbd className="rounded border border-primary-foreground/30 px-1.5 py-0.5 text-[10px]">N</kbd>}
+            {!collapsed && <KeyCap>N</KeyCap>}
           </button>
           <NavRow href={routeHash({ page: "inbox" })} label="Inbox" icon={<Inbox className="size-4" />} current={route.page === "inbox"} collapsed={collapsed} onNavigate={onCloseMobile}
             title={`Inbox (${needsYouCount})`} dot={needsYouCount > 0}
             badge={needsYouCount > 0 && (collapsed
               ? <span className="sr-only">{needsYouCount} items need you</span>
-              : <span aria-label={`${needsYouCount} items need you`} className="rounded-full bg-warn-bg px-2 py-0.5 text-[11px] font-medium text-warn">{needsYouCount}</span>)} />
+              : <span aria-label={`${needsYouCount} items need you`} className="inline-flex h-[18px] min-w-5 items-center justify-center rounded-[9px] bg-warn-bg px-1.5 text-xs leading-[18px] font-medium text-warn">{needsYouCount}</span>)} />
           <NavRow href={routeHash({ page: "threads" })} label="My threads" icon={<MessagesSquare className="size-4" />} current={route.page === "threads"} collapsed={collapsed} onNavigate={onCloseMobile} />
         </div>
 
         <section aria-labelledby="sidebar-projects-title">
           {collapsed
             ? <RailDivider id="sidebar-projects-title" label="Projects" />
-            : <div id="sidebar-projects-title" className="mb-1 flex min-h-8 items-center gap-2 rounded-md px-2 text-xs font-semibold tracking-wide text-muted-foreground uppercase">
-              <FolderKanban className="size-4 shrink-0" /><span>Projects</span>
-            </div>}
+            : <div id="sidebar-projects-title" className="mb-1 flex min-h-8 items-center rounded-md px-2.5 text-xs leading-4 font-medium text-faint">Projects</div>}
           {!projects && <p className={`px-2 py-2 text-xs text-muted-foreground ${collapsed ? "sr-only" : ""}`}>Loading projects…</p>}
           {projects && activeProjects.length === 0 && <p className={`px-2 py-2 text-xs text-muted-foreground ${collapsed ? "sr-only" : ""}`}>No active projects.</p>}
           <ul className="space-y-0.5">
@@ -143,33 +142,39 @@ export function Sidebar({
               const label = project.kind === "workspace" ? "Workspace" : project.name;
               const inProject = routeInProject(route, project.id);
               const open = !collapsed && expanded.has(project.id);
+              const running = runningSessionCounts.get(project.id) ?? 0;
               const pagesId = `sidebar-project-pages-${project.id}`;
               return <li key={project.id} className="min-w-0">
                 <div className={`group relative flex min-w-0 items-center rounded-md ${collapsed ? "" : "hover:bg-accent"}`}>
                   <a ref={index === 0 ? firstProjectRef : undefined} href={routeHash({ page: "project", id: project.id })} onClick={onCloseMobile} title={label}
                     aria-current={inProject && collapsed ? "page" : undefined}
                     onPointerEnter={() => onPrefetchProject(project.id)} onFocus={() => onPrefetchProject(project.id)}
-                    className={`flex items-center rounded-md text-sm ${inProject ? "font-medium" : ""} ${inProject && collapsed ? "bg-accent" : ""} ${collapsed ? `${RAIL_ROW} hover:bg-accent` : "min-h-9 min-w-0 flex-1 gap-2 px-2 pr-9"}`}>
-                    <span className={`flex shrink-0 items-center justify-center font-semibold ${collapsed ? `${RAIL_MARK} text-xs` : "size-5 rounded text-[10px]"} ${inProject && collapsed ? "bg-background text-foreground" : "bg-muted text-muted-foreground"}`}>{label.trim().slice(0, 1).toUpperCase() || "P"}</span>
+                    className={`flex items-center rounded-md text-[13px] ${inProject ? "font-medium" : ""} ${inProject && collapsed ? "bg-accent" : ""} ${collapsed ? `${RAIL_ROW} hover:bg-accent` : "h-8 min-w-0 flex-1 gap-2.5 px-2.5 pr-8"}`}>
+                    <span className={`flex shrink-0 items-center justify-center rounded-[5px] border border-border font-medium ${collapsed ? `${RAIL_MARK} text-xs` : "size-[18px] text-[10px]"} ${inProject && collapsed ? "bg-background text-foreground" : "bg-muted text-muted-foreground"}`}>{label.trim().slice(0, 1).toUpperCase() || "P"}</span>
                     <span className={collapsed ? "sr-only" : "min-w-0 flex-1 truncate"}>{label}</span>
-                    {!collapsed && <span className="shrink-0 text-[10px] text-muted-foreground">{runningSessionCounts.get(project.id) ?? 0} running</span>}
+                    {!collapsed && running > 0 && <Meta parts={[`${running} running`]} className="shrink-0" />}
                   </a>
                   {!collapsed && <button type="button" aria-expanded={open} aria-controls={pagesId} aria-label={open ? `Close ${label}` : `Open ${label}`} onClick={() => toggleProject(project.id)}
-                    className="absolute right-1 rounded p-1.5 text-muted-foreground hover:bg-background hover:text-foreground">
+                    className="absolute right-1 inline-flex size-6 items-center justify-center rounded-md text-muted-foreground hover:bg-background hover:text-foreground">
                     {open ? <ChevronDown className="size-3.5" /> : <ChevronRight className="size-3.5" />}
                   </button>}
                 </div>
-                {open && <ul id={pagesId} aria-label={`${label} pages`} className="mt-0.5 ml-4 space-y-0.5 border-l border-border pl-2">
+                {open && <ul id={pagesId} aria-label={`${label} pages`} className="mt-0.5 space-y-0.5">
                   {projectTabsFor(project).map((tab) => {
                     const current = inProject && currentTab === tab.id;
                     return <li key={tab.id}>
                       <a href={routeHash({ page: "project", id: project.id, tab: tab.id })} onClick={onCloseMobile} aria-current={current ? "page" : undefined}
                         onPointerEnter={tab.id === "work" ? () => onPrefetchProject(project.id) : undefined}
-                        className={`flex min-h-8 items-center rounded-md px-2 text-sm hover:bg-accent ${current ? "bg-accent font-medium" : "text-muted-foreground"}`}>
+                        className={`flex h-[30px] items-center rounded-md pr-1 pl-[38px] text-[13px] hover:bg-accent ${current ? "bg-accent font-medium text-foreground" : "text-muted-foreground"}`}>
                         {tab.label}
                       </a>
                     </li>;
                   })}
+                  <li aria-label={`${AUTOMATIONS_PROPOSAL_TAB.label}, proposal`}>
+                    <span className="flex h-[30px] items-center rounded-md pr-1 pl-[38px] text-[13px] text-muted-foreground">
+                      {AUTOMATIONS_PROPOSAL_TAB.label}<span className="ml-auto text-xs leading-4 text-faint">proposal</span>
+                    </span>
+                  </li>
                 </ul>}
               </li>;
             })}
@@ -198,10 +203,10 @@ function NavRow({ href, label, icon, current, collapsed, onNavigate, title, dot 
 }) {
   return (
     <a href={href} aria-current={current ? "page" : undefined} onClick={onNavigate} title={title ?? label}
-      className={`relative flex items-center rounded-md text-sm hover:bg-accent ${current ? "bg-accent font-medium" : ""} ${collapsed ? RAIL_ROW : "min-h-10 gap-3 px-3"}`}>
+      className={`relative flex h-8 items-center rounded-md gap-2.5 px-2.5 text-[13px] hover:bg-accent ${current ? "bg-accent font-medium text-foreground" : "text-muted-foreground"} ${collapsed ? RAIL_ROW : ""}`}>
       {collapsed
         ? <span aria-hidden="true" className={RAIL_MARK + " relative"}>{icon}{dot && <span className={RAIL_DOT + " bg-warn"} />}</span>
-        : <span aria-hidden="true" className="shrink-0">{icon}</span>}
+        : <span aria-hidden="true" className={`shrink-0 ${current ? "text-foreground" : "text-faint"}`}>{icon}</span>}
       <span className={collapsed ? "sr-only" : "flex-1"}>{label}</span>
       {badge}
     </a>
@@ -246,7 +251,7 @@ function AccountMenu({ accountName, collapsed, onSettings, onShortcuts, onSignOu
   }, [open]);
 
   return (
-    <div ref={wrapper} className="relative shrink-0 border-t border-border p-2">
+    <div ref={wrapper} className={`relative shrink-0 p-2 ${collapsed ? "" : "flex items-center gap-1"}`}>
       {open && <div role="menu" aria-label="Account menu" className="absolute bottom-full left-2 z-50 mb-2 w-60 rounded-lg border border-border bg-card p-1.5 shadow-xl">
         <button type="button" role="menuitem" onClick={() => { setOpen(false); onSettings(); }} className="flex min-h-10 w-full items-center gap-3 rounded-md px-2.5 text-left text-sm hover:bg-accent">
           <Settings className="size-4 text-muted-foreground" />Settings
@@ -268,10 +273,12 @@ function AccountMenu({ accountName, collapsed, onSettings, onShortcuts, onSignOu
         </button>
       </div>}
       <button type="button" aria-haspopup="menu" aria-expanded={open} aria-label={`Account menu for ${accountName}`} title={accountName} onClick={() => { setOpen((value) => !value); setShowThemes(false); }}
-        className={`flex items-center rounded-md hover:bg-accent ${collapsed ? RAIL_ROW : "min-h-10 w-full gap-3 px-2"}`}>
-        <span aria-hidden="true" className="flex size-7 shrink-0 items-center justify-center rounded-full bg-accent text-[11px] font-semibold">{initials}</span>
-        {!collapsed && <><span className="min-w-0 flex-1 truncate text-left text-sm font-medium">{accountName}</span><ChevronDown className="size-4 text-muted-foreground" /></>}
+        className={`flex min-w-0 items-center rounded-md hover:bg-accent ${collapsed ? RAIL_ROW : "h-10 min-w-0 flex-1 gap-2.5 px-2"}`}>
+        <Avatar kind="person" size="md" initials={initials} className="border border-border" />
+        {!collapsed && <span className="min-w-0 flex-1 truncate text-left text-[13px] font-medium">{accountName}</span>}
       </button>
+      {!collapsed && <button type="button" aria-label="Settings" title="Settings" onClick={() => { setOpen(false); onSettings(); }}
+        className="inline-flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground"><Settings className="size-4" /></button>}
     </div>
   );
 }

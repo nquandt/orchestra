@@ -1,6 +1,7 @@
 // My threads (`#/threads`): the person's threads across their projects. Its own chunk (React.lazy). From 1920 px a
 // thread opens as the second pane next to the list (`#/threads?project={id}&thread={thread}`).
 import type { OrchestraApi } from "./api.ts";
+import { Meta } from "@orchestra/ui-session/components/ui/meta.tsx";
 import { PageColumn, PageHeader } from "./layout.tsx";
 import { pageWidth } from "./layout-model.ts";
 import type { ChatViewHandle } from "./lead.tsx";
@@ -21,9 +22,11 @@ export function MyThreadsPage({ api, route, personId, threads, projectsError, on
 }) {
   const width = pageWidth("threads");
   const pane = useThreadPane(route);
+  const projectCount = new Set(threads.data.orderedThreads.map((thread) => thread.projectId)).size;
+  const headerMeta = <Meta parts={threads.data.loaded ? [`${threads.data.orderedThreads.length} ${threads.data.orderedThreads.length === 1 ? "thread" : "threads"}`, `${projectCount} ${projectCount === 1 ? "project" : "projects"}`] : []} />;
   return (
     <div className="flex flex-col">
-      <PageHeader width={width} title="My threads" />
+      <PageHeader width={width} title="My threads" meta={headerMeta} />
       <PageColumn width={width} className="flex flex-col gap-4 pt-6 pb-12">
         <Problem message={projectsError} />
         <ThreadList threads={threads.data.orderedThreads} context={threads} label="My threads" empty="No threads yet. Start one with New thread (N)." pane={pane.control} />
