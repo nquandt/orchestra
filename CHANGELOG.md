@@ -3,6 +3,9 @@
 Orchestra releases on a tag `v<version>`, the version in the root `package.json` (platform ADR 0008).
 
 ## Unreleased
+
+## 5.18.1
+
 - Web: the Start greeting no longer takes a one-word email handle (for example `mirachen@…`) as a first name; it names the person only when the login has a separator (`Mira Chen`, `mira.chen@…`). No API change.
 - Web: project settings use the list width, so the v4.4 section nav, label column and controls fit their 1000 px box; before, the 760 px reading width squeezed the option cards and cut repository names to one letter. No API change.
 
