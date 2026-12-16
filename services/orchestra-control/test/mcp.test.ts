@@ -299,6 +299,11 @@ describe("agent tools over the Sand relay", () => {
       expect((await get({ token: await e.sign({ azp: undefined, appid: SAND_APP }) })).status).toBe(200);
       expect((await get({ token: await e.sign({ roles: ["Other.Role"] }) })).status).toBe(401);
       expect((await get({ token: await e.sign({ idtyp: "user" }) })).status).toBe(401);
+      // Entra sends idtyp only as an optional claim: a managed identity's token without it has no scp and oid = sub.
+      expect((await get({ token: await e.sign({ idtyp: undefined, oid: "sand-mi", sub: "sand-mi" }) })).status).toBe(200);
+      expect((await get({ token: await e.sign({ idtyp: undefined, oid: "sand-mi", sub: "other" }) })).status).toBe(401);
+      expect((await get({ token: await e.sign({ idtyp: undefined, oid: "sand-mi" }) })).status).toBe(401);
+      expect((await get({ token: await e.sign({ idtyp: undefined, oid: "sand-mi", sub: "sand-mi", scp: "user_impersonation" }) })).status).toBe(401);
       expect((await get({ token: await e.sign({ tid: "55555555-5555-5555-5555-555555555555" }) })).status).toBe(401);
       expect((await get({ token: await e.sign({}, { issuer: "https://login.microsoftonline.com/55555555-5555-5555-5555-555555555555/v2.0" }) })).status).toBe(401);
       expect((await get({ token: "dev:alice" })).status).toBe(401);

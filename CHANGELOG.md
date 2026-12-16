@@ -4,6 +4,8 @@ Orchestra releases on a tag `v<version>`, the version in the root `package.json`
 
 ## Unreleased
 
+- Agent tools: the Sand relay sign-in (`POST /sand-relay/mcp`) accepted only tokens with `idtyp: app`. Entra sends `idtyp` only as an optional claim of the resource app, so the real token of Sand's managed identity had none, every relayed call got 401 ("the relay token is not an app token"), and the harness of a lead or child session dropped the `orchestra` MCP server (no `work_*`, `lead_*` or `memory_*` tools). A token with no `idtyp` is now an app token when it has no `scp` and its `oid` is its `sub`, the rule that Switchboard's relay uses; a token with `idtyp` is still judged by it alone. No configuration change.
+
 ## 5.15.0
 
 - Web: calmer layout for wide screens. Pages sit in a centred column of one of three widths: reading (760 px) for threads, the start page, settings and a work item; list (1120 px) for My threads, project Threads, the Work list, Inbox and Projects; wide (1600 px) for the board and the Overview. The work item flyout, the thread context column and a thread's child peek take their own column from 1440 px, and the page centres again next to them; below 1440 px the flyout and the peek cover the right side as before. From 1920 px the flyout is a second pane with a divider to drag, and its width is kept per person. The Work list and the thread lists draw plain rows with a hairline between them instead of a card per row. Page headers line up with the column under them, with one spacing and type scale (docs/architecture.md, Layout). No API change.

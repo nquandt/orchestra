@@ -8,7 +8,7 @@
  */
 import { EntraVerifier, IdentityError, type EntraSettings } from "@orchestra/entra";
 import { DEV_TOKEN_PREFIX, UserId } from "@orchestra/orchestra-contract";
-import { createRemoteJWKSet, jwtVerify, type JWTVerifyGetKey } from "jose";
+import { createRemoteJWKSet, jwtVerify, type JWTPayload, type JWTVerifyGetKey } from "jose";
 import type { Caller } from "./store.ts";
 
 export class AuthError extends Error {}
@@ -69,8 +69,20 @@ export interface SandRelaySettings {
 }
 
 /**
+ * An app-only token (no person in it). Entra sends `idtyp` only as an optional claim of the resource app, and the
+ * Orchestra API app does not have to configure it: with no `idtyp`, an app token has no `scp` and its `oid` is its `sub`
+ * (the token of a managed identity, for example). A token with `idtyp` is judged by it alone. The same rule as
+ * Switchboard's relay sign-in.
+ */
+export function isAppToken(claims: JWTPayload): boolean {
+  if (claims.idtyp !== undefined) return claims.idtyp === "app";
+  if (claims.scp !== undefined) return false;
+  return typeof claims.oid === "string" && claims.oid === claims.sub;
+}
+
+/**
  * The service sign-in of the Sand relay (`POST /sand-relay/mcp`). Sand calls with an app-only Entra token of its managed
- * identity: the configured tenant, aud = the relay audience, appid/azp = Sand's identity, idtyp = app, and the app role
+ * identity: the configured tenant, aud = the relay audience, appid/azp = Sand's identity, an app token (`isAppToken`), and the app role
  * Orchestra.SandRelay. The token names no person; the person is x-sand-user, checked against ORCHESTRA_ALLOWED_USERS.
  * This token has no `scp`, so the person sign-in (EntraVerifier) refuses it on /v1.
  */
@@ -104,7 +116,7 @@ export class SandRelayAuth {
     if (payload.tid !== tenantId) throw new AuthError("the relay token is from a different tenant");
     const app = typeof payload.azp === "string" ? payload.azp : typeof payload.appid === "string" ? payload.appid : null;
     if (!app || app.toLowerCase() !== callerAppId.toLowerCase()) throw new AuthError("the relay token is not from Sand");
-    if (payload.idtyp !== "app") throw new AuthError("the relay token is not an app token");
+    if (!isAppToken(payload)) throw new AuthError("the relay token is not an app token");
     const roles = Array.isArray(payload.roles) ? payload.roles : [];
     if (!roles.includes(SAND_RELAY_ROLE)) throw new AuthError(`the relay token does not have the role ${SAND_RELAY_ROLE}`);
   }
