@@ -39,9 +39,14 @@ const isRecordedWork = ({ name }: { name: string }) =>
   name === "work_submission_pull_requests" || name === "sqlite_autoindex_work_submission_pull_requests_1"
     // The preferences of a person: new since the fixture.
     || name === "person_preferences" || name === "sqlite_autoindex_person_preferences_1"
-    || name.startsWith("canvas") || name.startsWith("sqlite_autoindex_canvas");
-/** The canvas objects: six tables, two indexes, and the six indexes of their keys. */
-const CANVAS_OBJECTS = 14;
+    || name.startsWith("canvas") || name.startsWith("sqlite_autoindex_canvas")
+    // The context of a canvas thread of the lead (canvas-lead.ts).
+    || name.startsWith("lead_thread_contexts") || name === "sqlite_autoindex_lead_thread_contexts_1";
+/**
+ * The canvas objects: seven tables (with canvas_proposals), three indexes, and the seven indexes of their keys; and
+ * lead_thread_contexts with its index and the index of its key.
+ */
+const CANVAS_OBJECTS = 20;
 
 /** The schema (each table and index with its SQL) and every row of every table. */
 function snapshot(path: string): Snapshot {
@@ -232,8 +237,9 @@ test("a new store keeps earlier schema objects apart from the workspace, chat vi
   expect(now).toEqual(expect.arrayContaining(before.filter(({ type, name }) => !(type === "table" && (name === "projects" || name === "lead_threads")))));
   // The new objects: the index projects_workspace and the table work_submission_pull_requests.
   // And the table person_preferences, and the canvas tables (canvases with its two indexes, canvas_versions,
-  // canvas_choices, canvas_project_defaults, canvas_trust, canvas_state).
-  expect(now).toHaveLength(before.length + 3 + 8);
+  // canvas_choices, canvas_project_defaults, canvas_trust, canvas_state), and the lead edit of a canvas
+  // (lead_thread_contexts and canvas_proposals, each with an index).
+  expect(now).toHaveLength(before.length + 3 + 8 + 4);
   expect(now.find(({ type, name }) => type === "table" && name === "projects")?.sql).toContain("tracking_mode TEXT NOT NULL DEFAULT 'workflow'");
   expect(now.find(({ type, name }) => type === "table" && name === "person_preferences")).toBeDefined();
   expect(now.find(({ type, name }) => type === "table" && name === "projects")?.sql).toContain("kind TEXT NOT NULL DEFAULT 'project'");

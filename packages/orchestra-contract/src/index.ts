@@ -12,5 +12,6 @@ export * from "./lead-prompt.ts";
 export * from "./agent-tools.ts";
 export * from "./updates.ts";
 export * from "./canvas.ts";
+export * from "./canvas-lead.ts";
 
 export * from "./api.ts";

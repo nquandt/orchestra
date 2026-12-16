@@ -26,6 +26,7 @@ import { AgentMemoryStore } from "./agent-memory.ts";
 import { AuthError, type SandRelayAuth } from "./auth.ts";
 import { CapabilityError, parseRelayLabels, resolveCapability, type CapabilityRow } from "./capabilities.ts";
 import type { Db, Tx } from "./db.ts";
+import type { CanvasLead } from "./canvas-lead.ts";
 import type { LeadStore } from "./lead.ts";
 import { looksLikeSecret, OrchestraError, type Caller } from "./store.ts";
 import { addWorkComment } from "./work-comments.ts";
@@ -39,6 +40,8 @@ export interface RelayOptions {
   db: Db;
   work: WorkStore;
   lead: LeadStore;
+  /** The tool canvas_propose; without it the tool answers `unavailable`. */
+  canvasLead?: CanvasLead;
   version: string;
   now?: () => Date;
   log?: (line: string) => void;
@@ -198,6 +201,11 @@ export function createRelayHandler(options: RelayOptions): (request: Request) =>
       case "thread_rename": {
         const threadId = await leadThread(capability);
         return lead.renameThread(caller, threadId, { title: args.title });
+      }
+      case "canvas_propose": {
+        const threadId = await leadThread(capability);
+        if (!options.canvasLead) throw new OrchestraError("unavailable", "this deployment does not keep canvas proposals");
+        return options.canvasLead.propose(caller, projectId, threadId, { document: args.document, note: args.note });
       }
       default:
         throw new OrchestraError("invalid_input", "no such tool");

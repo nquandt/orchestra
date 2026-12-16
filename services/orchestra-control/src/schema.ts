@@ -231,6 +231,20 @@ const STATEMENTS = [
   `CREATE TABLE IF NOT EXISTS canvas_state (
     project_id TEXT NOT NULL, canvas_id TEXT NOT NULL, user_id TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL,
     updated_at TEXT NOT NULL, PRIMARY KEY (project_id, canvas_id, user_id, key))`,
+  // The context of a lead thread that a page started (canvas-lead.ts): `ref_kind` canvas and `ref_id` the canvas.
+  // `context` goes before the person's request in the first prompt; `document_hash` is the hash of the canvas document
+  // that the last request sent (a later request sends the document again only when it changed).
+  `CREATE TABLE IF NOT EXISTS lead_thread_contexts (
+    thread_id TEXT PRIMARY KEY, ref_kind TEXT NOT NULL, ref_id TEXT NOT NULL, context TEXT NOT NULL, document_hash TEXT NOT NULL,
+    created_at TEXT NOT NULL)`,
+  `CREATE INDEX IF NOT EXISTS lead_thread_contexts_ref ON lead_thread_contexts (ref_kind, ref_id, created_at)`,
+  // A canvas document that the lead proposed for one person (`user_id`, the owner of the lead) and one personal canvas.
+  // Not a version: the person accepts it into the code view and saves it, or rejects it. The newest 10 are kept.
+  `CREATE TABLE IF NOT EXISTS canvas_proposals (
+    id TEXT PRIMARY KEY, project_id TEXT NOT NULL, canvas_id TEXT NOT NULL, user_id TEXT NOT NULL, thread_id TEXT NOT NULL,
+    base_version INTEGER NOT NULL, note TEXT NOT NULL, state TEXT NOT NULL CHECK (state IN ('open', 'accepted', 'rejected')),
+    document TEXT NOT NULL, created_at TEXT NOT NULL, decided_at TEXT)`,
+  `CREATE INDEX IF NOT EXISTS canvas_proposals_owner ON canvas_proposals (canvas_id, user_id, created_at)`,
 ];
 
 /** The columns of lead_threads before thread kinds, in their order (the copy of LEAD_THREAD_KINDS). */

@@ -15,6 +15,7 @@ import {
   type Canvas,
   type CanvasDocument,
   type CanvasList,
+  type CanvasProposal,
   type CanvasQueryName,
   type CanvasSummary,
   type Me,
@@ -28,6 +29,7 @@ import { cn } from "@orchestra/ui-session/lib/utils.ts";
 import { describe, type OrchestraApi } from "./api.ts";
 import { BUILTIN_CANVAS, STARTER_CANVAS } from "./canvas/builtin.ts";
 import { CanvasFrame, type CanvasDialogs } from "./canvas/canvas-frame.tsx";
+import { LeadAside, ProposalReview, type CodeViewState } from "./canvas/lead-edit.tsx";
 import { activeCanvasId, exportCanvas, parseCanvasFile } from "./canvas/overview-model.ts";
 import { DelayedPending, Problem } from "./pending.tsx";
 import { personLabel } from "./project-tabs.tsx";
@@ -167,7 +169,7 @@ export function ProjectOverview({ api, project }: { api: OrchestraApi; project: 
           <TrustPrompt canvas={active.canvas} author={nameOf(active.canvas.authorId)}
             onRun={() => act(async () => { await api.trustCanvas(project.id, active.canvas!.id, active.canvas!.version); await refresh(); await templateQuery.refetch(); })} />
         ) : editing && personal ? (
-          <CanvasCodeView key={`${personal.id}:${personal.version}`} api={api} project={project} me={me.data ?? null} canvas={personal} dialogs={dialogs}
+          <CanvasLeadEditor key={`${personal.id}:${personal.version}`} api={api} project={project} me={me.data ?? null} canvas={personal} dialogs={dialogs}
             onSaved={async () => { await refresh(); }} />
         ) : (
           <CanvasFrame key={`${activeId}:${active.canvas?.version ?? 0}`} api={api} project={project} me={me.data ?? null} document={active.document}
@@ -297,12 +299,31 @@ function NewWorkItemDialog({ title, description, onCancel, onCreate }: { title: 
 }
 
 /**
- * The code view of a personal canvas: the markup, the script, the needs; a preview of the draft; save; the versions.
- *
- * Part 5 ("Edit with the lead") plugs in here: the lead proposes a document, the page sets it as the draft
- * (`initialDraft`), the preview shows it next to the saved version, and Save accepts it as a new version.
+ * The code view with the aside "Ask the lead" (canvas/lead-edit.tsx). An opened proposal takes the place of the preview;
+ * an accepted one becomes the draft (`initialDraft`), and Save makes the version as for any edit.
  */
-export function CanvasCodeView({ api, project, me, canvas, dialogs, onSaved, initialDraft, aside }: {
+function CanvasLeadEditor({ api, project, me, canvas, dialogs, onSaved }: {
+  api: OrchestraApi; project: Project; me: Me | null; canvas: Canvas; dialogs: CanvasDialogs; onSaved: () => Promise<void>;
+}) {
+  const [accepted, setAccepted] = useState<CanvasProposal | null>(null);
+  const [opened, setOpened] = useState<CanvasProposal | null>(null);
+  return (
+    <CanvasCodeView key={accepted?.id ?? "saved"} api={api} project={project} me={me} canvas={canvas} dialogs={dialogs} onSaved={onSaved}
+      initialDraft={accepted?.document}
+      aside={(view) => <LeadAside api={api} project={project} canvas={canvas} view={view} openId={opened?.id ?? null} onOpen={setOpened} />}
+      review={opened ? (view) => (
+        <ProposalReview key={opened.id} api={api} project={project} me={me} canvas={canvas} dialogs={dialogs} proposal={opened} view={view}
+          onAccepted={(proposal) => { setOpened(null); setAccepted(proposal); }} onClose={() => setOpened(null)} />
+      ) : undefined} />
+  );
+}
+
+/**
+ * The code view of a personal canvas: the markup, the script, the needs; a preview of the draft; save; the versions.
+ * `aside` goes under the editor and `review` (an opened proposal of the lead) in place of the preview; both get the
+ * draft as it is now. `initialDraft`: the draft to start from (an accepted proposal).
+ */
+export function CanvasCodeView({ api, project, me, canvas, dialogs, onSaved, initialDraft, aside, review }: {
   api: OrchestraApi;
   project: Project;
   me: Me | null;
@@ -310,7 +331,8 @@ export function CanvasCodeView({ api, project, me, canvas, dialogs, onSaved, ini
   dialogs: CanvasDialogs;
   onSaved: () => Promise<void>;
   initialDraft?: CanvasDocument;
-  aside?: ReactNode;
+  aside?: ReactNode | ((view: CodeViewState) => ReactNode);
+  review?: (view: CodeViewState) => ReactNode;
 }) {
   const [draft, setDraft] = useState<CanvasDocument>(initialDraft ?? canvas.document);
   const [preview, setPreview] = useState<CanvasDocument>(initialDraft ?? canvas.document);
@@ -328,6 +350,7 @@ export function CanvasCodeView({ api, project, me, canvas, dialogs, onSaved, ini
     if (check.ok) setPreview(check.document);
   };
   const onError = useCallback((message: string) => setFrameErrors((list) => (list.includes(message) ? list : [...list, message].slice(-20))), []);
+  const view: CodeViewState = { draft, valid: check.ok };
 
   return (
     <div className="grid gap-3 lg:grid-cols-2">
@@ -382,12 +405,16 @@ export function CanvasCodeView({ api, project, me, canvas, dialogs, onSaved, ini
             ))}
           </ul>
         )}
-        {aside}
+        {typeof aside === "function" ? aside(view) : aside}
       </div>
       <div className="flex min-w-0 flex-col gap-2">
-        <div className="text-xs text-muted-foreground">Preview (nothing is saved until you click Save; state is not kept)</div>
-        {frameErrors.length > 0 && <ul className="rounded-md border border-warn/50 p-2 font-mono text-xs text-warn">{frameErrors.map((error) => <li key={error}>{error}</li>)}</ul>}
-        <CanvasFrame key={JSON.stringify(preview)} api={api} project={project} me={me} document={preview} stateKey={null} dialogs={dialogs} onError={onError} label="Canvas preview" />
+        {review ? review(view) : (
+          <>
+            <div className="text-xs text-muted-foreground">Preview (nothing is saved until you click Save; state is not kept)</div>
+            {frameErrors.length > 0 && <ul className="rounded-md border border-warn/50 p-2 font-mono text-xs text-warn">{frameErrors.map((error) => <li key={error}>{error}</li>)}</ul>}
+            <CanvasFrame key={JSON.stringify(preview)} api={api} project={project} me={me} document={preview} stateKey={null} dialogs={dialogs} onError={onError} label="Canvas preview" />
+          </>
+        )}
       </div>
     </div>
   );

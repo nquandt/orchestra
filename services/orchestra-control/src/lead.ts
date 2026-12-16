@@ -55,6 +55,14 @@ interface LeadRow {
   id: string; project_id: string; owner_kind: string; owner_user_id: string; model: string | null;
   auto_start: number; max_live_per_thread: number; max_live: number; daily_limit: number; version: number;
 }
+/** The context of a thread that a page starts (lead_thread_contexts): the canvas of a canvas thread. */
+export interface LeadThreadContext {
+  refKind: "canvas";
+  refId: string;
+  text: string;
+  documentHash: string;
+}
+
 interface ThreadRow {
   id: string; lead_id: string; project_id: string; client_thread_id: string; title: string; session_id: string | null;
   sandbox_name: string | null; work_item_id: string | null; kind: string; state: string; visibility: string; model: string | null; initial_prompt: string;
@@ -326,7 +334,7 @@ export class LeadStore {
    * A new thread. Without a work item it is a `quick` thread: no work item is made (the lead makes one with its tools
    * when the person asks). With `workItemId` it is a `work` thread about that item; its lead session claims the item.
    */
-  async createThread(caller: Caller, projectId: string, input: LeadThreadCreateBody): Promise<LeadThreadView> {
+  async createThread(caller: Caller, projectId: string, input: LeadThreadCreateBody, context?: LeadThreadContext): Promise<LeadThreadView> {
     if (!this.sand) throw new OrchestraError("unavailable", "Project leads require a configured Sand connection");
     const lead = await this.db.tx((tx) => this.ensureLead(tx, caller, projectId, true));
     const id = threadIdFor(lead.id, input.clientThreadId);
@@ -349,6 +357,13 @@ export class LeadStore {
            VALUES (?, ?, ?, ?, ?, NULL, NULL, ?, ?, 'starting', ?, ?, NULL, NULL, ?, ?)`,
           id, currentLead.id, projectId, input.clientThreadId, title, workItemId, kind, currentLead.model, input.prompt, at, at,
         );
+        if (context) {
+          await tx.run(
+            `INSERT INTO lead_thread_contexts (thread_id, ref_kind, ref_id, context, document_hash, created_at) VALUES (?, ?, ?, ?, ?, ?)
+             ON CONFLICT (thread_id) DO NOTHING`,
+            id, context.refKind, context.refId, context.text, context.documentHash, at,
+          );
+        }
         await this.audit(tx, caller.id, "lead.thread.created", projectId, id, { kind, ...(workItemId ? { workItemId } : {}) });
       });
     }
@@ -569,6 +584,21 @@ export class LeadStore {
     return { delegationId: row.id, promptId };
   }
 
+  /**
+   * A further request of the owner in an open thread (the canvas aside sends it through the service). The same
+   * `clientId` again is the same Sand prompt.
+   */
+  async sendPrompt(caller: Caller, threadId: string, clientId: string, text: string): Promise<{ promptId: string }> {
+    this.checkClientId(clientId);
+    if (looksLikeSecret(text)) throw new OrchestraError("secret_detected", "the request looks like a secret");
+    if (!this.sand) throw new OrchestraError("unavailable", "Project leads require a configured Sand connection");
+    const { thread } = await this.openThread(caller, threadId);
+    const clientRequestId = `orchestra-ask-${digest(`${thread.session_id}\n${clientId}`).slice(0, 48)}`;
+    const promptId = await this.sand.sendPrompt(caller.id, thread.session_id, clientRequestId, text);
+    await this.db.run("UPDATE lead_threads SET last_activity_at = ? WHERE id = ?", this.time(), thread.id);
+    return { promptId };
+  }
+
   /** Renames a lead thread; only its owner may. */
   async renameThread(caller: Caller, threadId: string, input: ThreadTitleInput): Promise<LeadThreadView> {
     const parsed = ThreadTitleArgs.safeParse(input);
@@ -738,6 +768,8 @@ export class LeadStore {
         repo: repo.repo, ...(repo.baseBranch ? { baseBranch: repo.baseBranch } : {}),
       }));
       const clientRequestId = `orchestra-thread-${thread.id}`;
+      // A thread that a page started (a canvas) has its context before the request; the thread view shows the request only.
+      const context = await this.db.get<{ context: string }>("SELECT context FROM lead_thread_contexts WHERE thread_id = ?", thread.id);
       const capability = { kind: "lead" as const, refId: thread.id, attempt: clientRequestId };
       // A quick thread has no work item: no item is linked to its session, and no `orchestra.work` label.
       const itemId = thread.kind === "work" ? thread.work_item_id : null;
@@ -752,7 +784,7 @@ export class LeadStore {
         },
         title: thread.title, prompt: leadSessionPrompt({
           projectName: project.name, repos: repos.map((repo) => repo.repo), tools: this.options.agentTools === true,
-          title: thread.title, workItemId: itemId, initialPrompt: thread.initial_prompt,
+          title: thread.title, workItemId: itemId, initialPrompt: thread.initial_prompt, ...(context ? { context: context.context } : {}),
         }),
         ...(thread.model ?? lead.model ? { model: thread.model ?? lead.model! } : {}), backend: this.options.backend, harness: this.options.harness, repos,
         policy: leadPolicy(repos),

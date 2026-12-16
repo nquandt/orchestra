@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { CanvasDocument } from "./canvas.ts";
 import { LeadDelegateArgs, LeadSteerArgs, ThreadTitleArgs } from "./lead.ts";
 
 /**
@@ -59,6 +60,12 @@ export const LeadDelegateToolArgs = LeadDelegateArgs.extend(ClientIdField);
 export const LeadSteerToolArgs = LeadSteerArgs.extend(ClientIdField);
 export const LeadDelegationGetToolArgs = z.strictObject({ delegationId: z.string().trim().min(1).max(128) });
 export const ThreadRenameToolArgs = ThreadTitleArgs.extend(ClientIdField);
+/** The whole new document of the canvas of this thread; the service checks it as a save (64 KiB, markup, script). */
+export const CanvasProposeToolArgs = z.strictObject({
+  ...ClientIdField,
+  document: CanvasDocument,
+  note: z.string().trim().max(500).default("").describe("One or two sentences for the person: what changed."),
+});
 
 export interface AgentToolDefinition {
   name: string;
@@ -94,6 +101,8 @@ export const AGENT_TOOLS = [
     description: "Read a delegation of this thread: its state, result summary, brief and the pull requests that it opened." },
   { name: "thread_rename", kinds: LEAD, write: true, args: ThreadRenameToolArgs,
     description: "Rename this lead thread." },
+  { name: "canvas_propose", kinds: LEAD, write: true, args: CanvasProposeToolArgs,
+    description: "Propose a new version of the canvas of this canvas thread: the whole document. The person previews it and accepts or rejects it; nothing is saved." },
 ] as const satisfies readonly AgentToolDefinition[];
 
 export type AgentToolName = (typeof AGENT_TOOLS)[number]["name"];

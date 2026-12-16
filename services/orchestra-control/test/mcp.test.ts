@@ -41,6 +41,7 @@ describe("agent tools over the Sand relay", () => {
       const leadTools = (await e.mcp(session, { jsonrpc: "2.0", id: 6, method: "tools/list" })).body.result.tools;
       expect(leadTools.map((tool: { name: string }) => tool.name)).toEqual([
         "work_create", "work_update", "work_comment", "work_get", "memory_add", "memory_list", "lead_delegate", "lead_steer", "lead_delegation_get", "thread_rename",
+        "canvas_propose",
       ]);
       const create = leadTools.find((tool: { name: string }) => tool.name === "work_create");
       expect(create.inputSchema).toMatchObject({ type: "object", additionalProperties: false });

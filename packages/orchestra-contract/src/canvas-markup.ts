@@ -280,6 +280,9 @@ const HELPERS: Record<string, (args: unknown[], now: number) => unknown> = {
   $upper: ([v]) => String(v ?? "").toUpperCase(),
 };
 
+/** The names of the helpers, for the reference that the lead gets (canvas-lead.ts). */
+export const CANVAS_HELPER_NAMES: readonly string[] = Object.keys(HELPERS);
+
 /** A name of the scope: the state, the query results, the computed values, the `for` variables. */
 export type CanvasLookup = (name: string) => unknown;
 

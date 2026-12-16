@@ -99,6 +99,15 @@ version is kept, so the person can go back.
 
 The person can also open the code view and edit the markup and the script by hand.
 
+As built (part 5): "Ask the lead" is an aside of the code view of a personal canvas. A request starts a quick thread
+with the person's lead (or continues the open one for that canvas); its first prompt has the canvas reference (the
+format, the markup rules, the helpers, the script API, each query with its parameters and fields, the components) and
+the current draft, so no tool is needed to read the schema. The lead returns a whole document with the tool
+`canvas_propose`; the service checks it as a save and keeps it as a proposal for that person and canvas, not as a
+version. The page shows the diff against the draft and, after "Run the preview", the preview in the same sandbox.
+Accept makes it the draft and Save makes the version, so every accepted change is a version that the person can go
+back to. The lead cannot save, publish or change a canvas. See `docs/architecture.md`, "Overview canvases".
+
 ## Parts of the build
 
 1. The canvas document, its schema and the storage (personal, template, default; versions). Server and API.
@@ -106,7 +115,7 @@ The person can also open the code view and edit the markup and the script by han
    components. The built-in default canvas uses the same host, so the default Overview proves it.
 3. The first queries and metrics, with their schemas.
 4. The Overview page: the tab row of up to three canvases, pick a template, import and export, the code view.
-5. Edit with the lead: the lead tool that returns a canvas document, the preview, accept and reject.
+5. Edit with the lead: the lead tool that returns a canvas document, the preview, accept and reject. Built.
 
 ## Open questions
 
