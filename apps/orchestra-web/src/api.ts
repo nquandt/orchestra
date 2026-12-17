@@ -49,6 +49,7 @@ import {
   type LeadDelegation,
   type LeadDelegationDetail,
   type LeadSettingsBody,
+  type ProjectAgentState,
   type LeadThread,
   type LeadThreadCreateBody,
   type LeadThreadVisibilityBody,
@@ -354,6 +355,11 @@ export class OrchestraApi {
     this.call<{ items: LeadThread[] }>("GET", `/v1/projects/${encodeURIComponent(projectId)}/lead/threads?owner=${owner}`).then((r) => r.items);
   createLeadThread = (projectId: string, input: LeadThreadCreateBody) =>
     this.call<LeadThread>("POST", `/v1/projects/${encodeURIComponent(projectId)}/lead/threads`, input);
+  /** The team agent of the project (Agent Plane): `GET`, `PUT` (owner), `DELETE` (owner). */
+  projectAgent = (projectId: string) => this.call<ProjectAgentState>("GET", `/v1/projects/${encodeURIComponent(projectId)}/agent`);
+  setProjectAgent = (projectId: string, agentId: string) =>
+    this.call<ProjectAgentState>("PUT", `/v1/projects/${encodeURIComponent(projectId)}/agent`, { agentId });
+  removeProjectAgent = (projectId: string) => this.call<ProjectAgentState>("DELETE", `/v1/projects/${encodeURIComponent(projectId)}/agent`);
   saveLeadSettings = (projectId: string, settings: LeadSettingsBody) =>
     this.call<Lead>("PUT", `/v1/projects/${encodeURIComponent(projectId)}/lead/settings`, settings);
   leadTranscript = (threadId: string, after = 0) =>

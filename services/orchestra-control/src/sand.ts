@@ -134,6 +134,12 @@ export interface CreateSandSessionInput {
   policy: SandSessionPolicy;
   /** The session limits that Sand enforces (Sand 0.23.0 or later). At a limit Sand ends the session. */
   limits?: { timeoutSeconds?: number; maxTurns?: number };
+  /**
+   * The project's team agent (project-agents.ts): the MCP servers and the persona instructions of the sandbox layer.
+   * Sand takes them only with a new sandbox, and Orchestra always makes one.
+   */
+  mcp?: { servers: Record<string, { gateway: string; tools: string[] }> };
+  instructions?: string;
 }
 
 /**
@@ -325,6 +331,8 @@ export class HttpSandApi implements SandApi {
       // answer questions, so the person who started the work answers them in Sand. Older Sand ignores the field.
       questions: { route: "human" },
       ...(input.limits ? { limits: input.limits } : {}),
+      ...(input.mcp ? { mcp: input.mcp } : {}),
+      ...(input.instructions ? { instructions: input.instructions } : {}),
     });
     if (!response.session?.id) throw new Error("Sand did not return a session id");
     const snapshot = await this.request<{

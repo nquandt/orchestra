@@ -272,6 +272,10 @@ const STATEMENTS = [
   // none. The keys of existing shared projects come from their names after these statements (backfillProjectKeys).
   `ALTER TABLE projects ADD COLUMN key TEXT`,
   `CREATE UNIQUE INDEX IF NOT EXISTS projects_key ON projects (tenant_id, key) WHERE key IS NOT NULL`,
+  // The team agent of a project (project-agents.ts, docs/design/project-agents.md §5): the Agent Plane agent ID that
+  // the owner chose. The link is active only while the agent's registry entry names the project key.
+  `CREATE TABLE IF NOT EXISTS project_agents (
+    project_id TEXT PRIMARY KEY, agent_id TEXT NOT NULL, updated_by TEXT NOT NULL, updated_at TEXT NOT NULL)`,
 ];
 
 /** A shared project with no key yet: a row from before the keys, or one that an older image made. */

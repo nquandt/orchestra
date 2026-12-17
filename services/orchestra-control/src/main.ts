@@ -5,6 +5,8 @@
  *   ORCHESTRA_DEV_AUTH=1 ORCHESTRA_DB=.orchestra/dev.db bun services/orchestra-control/src/main.ts
  */
 import { existsSync, mkdirSync } from "node:fs";
+import { HttpAgentPlaneApi } from "./agentplane.ts";
+import { ProjectAgentStore } from "./project-agents.ts";
 import { dirname, join } from "node:path";
 import { createApp, VERSION } from "./app.ts";
 import { DevAuth, EntraAuth, SandRelayAuth, type Authenticator } from "./auth.ts";
@@ -133,19 +135,27 @@ if (import.meta.main) {
   const store = new OrchestraStore(db);
   const work = new WorkStore(db);
   const auth = authFor(settings.auth);
+  // One service credential for Sand and Agent Plane: a client secret, else the managed identity.
+  const serviceCredential = settings.sand.clientSecret && settings.sand.tenantId && settings.sand.clientId
+    ? new ClientSecretCredential(settings.sand.tenantId, settings.sand.clientId, settings.sand.clientSecret)
+    : new ManagedIdentityCredential(settings.sand.managedIdentityClientId ? { clientId: settings.sand.managedIdentityClientId } : {});
   const sandApi = settings.sand.url && settings.sand.scope
     ? new HttpSandApi({
         baseUrl: settings.sand.url,
-        tokenProvider: new CredentialTokenProvider(
-          settings.sand.clientSecret && settings.sand.tenantId && settings.sand.clientId
-            ? new ClientSecretCredential(settings.sand.tenantId, settings.sand.clientId, settings.sand.clientSecret)
-            : new ManagedIdentityCredential(settings.sand.managedIdentityClientId ? { clientId: settings.sand.managedIdentityClientId } : {}),
-          settings.sand.scope,
-        ),
+        tokenProvider: new CredentialTokenProvider(serviceCredential, settings.sand.scope),
       })
     : null;
-  const leads = new LeadStore(store, work, sandApi, { backend: settings.sand.backend, harness: settings.sand.harness, agentTools: settings.relay !== null });
-  const dispatch = new DispatchStore(store, work, sandApi, { backend: settings.sand.backend, harness: settings.sand.harness }, leads);
+  // The team agents of projects (project-agents.ts): off unless ORCHESTRA_AGENTPLANE_URL and _SCOPE are set.
+  const agentPlane = settings.agentPlane
+    ? new HttpAgentPlaneApi({
+        baseUrl: settings.agentPlane.url,
+        tokenProvider: new CredentialTokenProvider(serviceCredential, settings.agentPlane.scope),
+        log: (line) => console.error(line),
+      })
+    : null;
+  const projectAgents = new ProjectAgentStore(db, agentPlane, undefined, (line) => console.error(line));
+  const leads = new LeadStore(store, work, sandApi, { backend: settings.sand.backend, harness: settings.sand.harness, agentTools: settings.relay !== null, agents: projectAgents });
+  const dispatch = new DispatchStore(store, work, sandApi, { backend: settings.sand.backend, harness: settings.sand.harness, agents: projectAgents }, leads);
   const stopEventConsumer = dispatch.startEventConsumer();
   const webConfig = settings.auth.mode === "dev"
     ? ({ mode: "dev" } as const)
@@ -175,7 +185,7 @@ if (import.meta.main) {
     console.log(`orchestra-control: wake ${wake.targets.map((target) => target.name).join(" and ")}: at start, then every ${wake.intervalMs / 1000} s while active (idle after ${wake.idleMs / 1000} s)`);
   }
   const handle = createApp({
-    store, work, dispatch, lead: leads, sand: sandApi, auth, webConfig, sandWebConfig, webDir: settings.webDir, ready, log: (line) => console.error(line), relay,
+    store, work, dispatch, lead: leads, sand: sandApi, auth, webConfig, sandWebConfig, webDir: settings.webDir, ready, log: (line) => console.error(line), relay, projectAgents,
     onActivity: waker ? () => waker.activity() : undefined,
     beforeRead: () => reconciler.read(),
   });

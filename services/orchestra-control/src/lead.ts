@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import type { z } from "zod";
+import type { AgentSessionLayers } from "./project-agents.ts";
 import {
   LeadDelegateArgs,
   LeadSteerArgs,
@@ -137,6 +138,8 @@ export interface LeadOptions {
   harness: string;
   /** The Orchestra agent tools reach the sessions (the Sand relay is configured). The role prompt names them. */
   agentTools?: boolean;
+  /** The project's team agent: the MCP servers and persona instructions of new sessions (project-agents.ts). */
+  agents?: AgentSessionLayers;
   now?: () => Date;
 }
 
@@ -845,7 +848,9 @@ export class LeadStore {
       await this.db.tx((tx) => issueCapability(tx, {
         ...capability, projectId: thread.project_id, personId: caller.id, threadId: thread.id, itemId,
       }, this.time()));
+      const agentLayer = await this.options.agents?.sessionLayer(thread.project_id, "lead") ?? {};
       const created = await this.sand.createSession({
+        ...agentLayer,
         personId: caller.id, clientRequestId, projectId: thread.project_id, itemId, dispatchId: thread.id,
         labels: {
           "orchestra.project": thread.project_id, ...(itemId ? { "orchestra.work": itemId } : {}),
@@ -950,6 +955,7 @@ export class LeadStore {
       const created = delegation.child_session_id && delegation.child_prompt_id
         ? { sessionId: delegation.child_session_id, promptId: delegation.child_prompt_id }
         : await this.sand.createSession({
+          ...await this.options.agents?.sessionLayer(thread.project_id, "worker") ?? {},
           personId: caller.id, clientRequestId, projectId: thread.project_id, itemId: delegation.work_item_id, dispatchId: delegation.id,
           labels: { "orchestra.project": thread.project_id, "orchestra.work": delegation.work_item_id, "orchestra.thread": thread.id, "orchestra.delegation": delegation.id },
           title: delegation.title,

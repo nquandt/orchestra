@@ -117,6 +117,9 @@ export const sessionSnapshotQuery = (api: OrchestraApi, sessionId: string) =>
 export const memoryQuery = (api: OrchestraApi, projectId: string) =>
   queryOptions({ queryKey: keys.memory(projectId), queryFn: () => api.projectMemory(projectId) });
 
+export const projectAgentQuery = (api: OrchestraApi, projectId: string) =>
+  queryOptions({ queryKey: keys.projectAgent(projectId), queryFn: () => api.projectAgent(projectId) });
+
 export const leadSettingsQuery = (api: OrchestraApi, projectId: string) =>
   queryOptions({ queryKey: keys.leadSettings(projectId), queryFn: () => api.lead(projectId) });
 
@@ -394,6 +397,16 @@ export function useSaveLeadSettings(api: OrchestraApi, projectId: string) {
     mutationFn: (settings: LeadSettingsBody) => api.saveLeadSettings(projectId, settings),
     onSuccess: (lead) => qc.setQueryData(keys.leadSettings(projectId), lead),
     onError: () => qc.invalidateQueries({ queryKey: keys.leadSettings(projectId) }),
+  });
+}
+
+/** Choose (an agent ID) or remove (null) the team agent of a project. */
+export function useSetProjectAgent(api: OrchestraApi, projectId: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (agentId: string | null) => (agentId ? api.setProjectAgent(projectId, agentId) : api.removeProjectAgent(projectId)),
+    onSuccess: (state) => qc.setQueryData(keys.projectAgent(projectId), state),
+    onError: () => qc.invalidateQueries({ queryKey: keys.projectAgent(projectId) }),
   });
 }
 

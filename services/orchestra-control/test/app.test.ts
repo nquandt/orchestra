@@ -295,6 +295,15 @@ describe("settings", () => {
     expect(() => parseSettings({ ...entra, ORCHESTRA_DEV_AUTH: "true", ORCHESTRA_PRODUCTION: "true", ORCHESTRA_DB: "x.db" })).toThrow(ConfigError);
   });
 
+  test("Agent Plane is off unless its URL and scope are both set", () => {
+    expect(parseSettings({ ORCHESTRA_DEV_AUTH: "1" }).agentPlane).toBeNull();
+    expect(parseSettings({ ORCHESTRA_DEV_AUTH: "1", ORCHESTRA_AGENTPLANE_URL: "https://agentplane.test/", ORCHESTRA_AGENTPLANE_SCOPE: "api://agentplane/.default" }).agentPlane)
+      .toEqual({ url: "https://agentplane.test", scope: "api://agentplane/.default" });
+    expect(() => parseSettings({ ORCHESTRA_DEV_AUTH: "1", ORCHESTRA_AGENTPLANE_URL: "https://agentplane.test" })).toThrow("go together");
+    expect(() => parseSettings({ ORCHESTRA_DEV_AUTH: "1", ORCHESTRA_AGENTPLANE_SCOPE: "api://agentplane/.default" })).toThrow("go together");
+    expect(() => parseSettings({ ORCHESTRA_DEV_AUTH: "1", ORCHESTRA_AGENTPLANE_URL: "agentplane.test", ORCHESTRA_AGENTPLANE_SCOPE: "x" })).toThrow("http(s)");
+  });
+
   test("entra needs admitted people; production needs a database", () => {
     expect(() => parseSettings({ ...entra, ORCHESTRA_ALLOWED_USERS: "" })).toThrow(ConfigError);
     expect(() => parseSettings({ ...entra, ORCHESTRA_ALLOWED_USERS: '["nope"]' })).toThrow(ConfigError);

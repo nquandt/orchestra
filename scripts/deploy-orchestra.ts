@@ -171,6 +171,33 @@ function parseSand(value: unknown): OrchestraSandConnection {
   };
 }
 
+/** The team agents of projects (profile field `agentPlane`, no flag): the URL of Agent Plane and the scope of its API. */
+export interface OrchestraAgentPlaneConnection {
+  url: string;
+  scope: string;
+}
+
+function parseAgentPlane(value: unknown): OrchestraAgentPlaneConnection {
+  if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("agentPlane must be an object with url and scope");
+  const raw = value as Record<string, unknown>;
+  for (const key of Object.keys(raw)) if (key !== "url" && key !== "scope") throw new Error(`agentPlane has an unknown field "${key}"`);
+  let url: URL;
+  try {
+    if (typeof raw.url !== "string") throw new Error();
+    url = new URL(raw.url);
+  } catch {
+    throw new Error("agentPlane.url must be an HTTPS URL");
+  }
+  if (url.protocol !== "https:" || url.username || url.password || url.search || url.hash) {
+    throw new Error("agentPlane.url must be an HTTPS URL without credentials, query, or fragment");
+  }
+  const scope = raw.scope;
+  if (typeof scope !== "string" || !/^api:\/\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\/\.default$/i.test(scope)) {
+    throw new Error("agentPlane.scope must be api://<Agent Plane client ID>/.default");
+  }
+  return { url: raw.url as string, scope };
+}
+
 /** The URL of a sqliteless database: HTTPS, no credentials, query or fragment, a path that ends with "/". */
 function parseStore(value: unknown): string {
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error('store must be "sqlite" or an object { "url": "https://<host>/<db>/" }');
@@ -215,6 +242,7 @@ export interface OrchestraDeployment {
   skipEntra: boolean;
   dryRun: boolean;
   sand?: OrchestraSandConnection;
+  agentPlane?: OrchestraAgentPlaneConnection;
 }
 
 /**
@@ -308,6 +336,7 @@ export function parseDeployment(argv: string[], profileText?: string): Orchestra
   const explicit = new Set(argv.filter((a) => a.startsWith("--")).map((a) => a.slice(2).split("=")[0]));
   const merged: Record<string, string | boolean | undefined> = { ...flags };
   let storeUrl: string | undefined;
+  let agentPlane: OrchestraAgentPlaneConnection | undefined;
   if (profileText !== undefined) {
     const profile = JSON.parse(profileText) as Record<string, unknown>;
     if (typeof profile !== "object" || profile === null || Array.isArray(profile)) throw new Error("the profile must be a JSON object");
@@ -315,6 +344,10 @@ export function parseDeployment(argv: string[], profileText?: string): Orchestra
       // The image is in GHCR now (no registry of Azure): a profile that still has the old field is accepted, and it is ignored.
       if (key === "registry") continue;
       if (key === "dbSku") throw new Error(`the profile field dbSku is removed: ${POSTGRES_REMOVED}`);
+      if (key === "agentPlane") {
+        agentPlane = parseAgentPlane(value);
+        continue;
+      }
       const flag = (FIELDS as Record<string, string>)[key];
       if (!flag) throw new Error(`the profile has an unknown field "${key}"`);
       if (explicit.has(flag)) continue;
@@ -393,6 +426,7 @@ export function parseDeployment(argv: string[], profileText?: string): Orchestra
     skipEntra: merged["skip-entra"] === true,
     dryRun: merged["dry-run"] === true,
     ...(sand ? { sand } : {}),
+    ...(agentPlane ? { agentPlane } : {}),
   };
 }
 
@@ -509,6 +543,13 @@ export function appSpec(d: OrchestraDeployment, ids: AppIds, status: PlatformSta
         { name: "ORCHESTRA_SAND_RELAY_CALLER", value: d.sand.relayCaller },
       );
     }
+  }
+  // The team agents of projects: Orchestra's managed identity calls Agent Plane (app role AgentPlane.Invoke).
+  if (d.agentPlane) {
+    env.push(
+      { name: "ORCHESTRA_AGENTPLANE_URL", value: d.agentPlane.url },
+      { name: "ORCHESTRA_AGENTPLANE_SCOPE", value: d.agentPlane.scope },
+    );
   }
   const secrets: Secret[] = [];
   if (sqliteless) {

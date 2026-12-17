@@ -1,7 +1,8 @@
 # Project agents: a team agent works on Orchestra projects
 
-**Status:** Draft, 2026-12-17. Nothing in it is built. The owner agreed on the direction (registry link, project
-keys, service-to-service calls, the day-to-day model in §2).
+**Status:** Steps 1 to 3 of §9 are built (Orchestra 5.20.0 and the next release, Agent Plane 0.17.0). Steps 4 to 6
+are a draft. The owner agreed on the direction (registry link, project keys, service-to-service calls, the day-to-day
+model in §2).
 
 This design is the first step to [Orchestra 6 §3.3, §3.4 and §6.3](orchestra-6.md#33-running-agent-work-agent-plane-not-sand)
 that a person can use in Orchestra 5.x.
@@ -133,9 +134,9 @@ entries as pull requests, and prints the Entra Agent ID step for a tenant admin.
 
 ## 9. Build order
 
-1. Orchestra: project keys and unique shared names.
-2. Agent Plane: `orchestra.projects` in the registry and the service route.
-3. Orchestra: the Agent section, `project_agents`, and the persona settings on session start.
+1. Orchestra: project keys and unique shared names. Built (5.20.0).
+2. Agent Plane: `orchestra.projects` in the registry and the service route. Built (0.17.0).
+3. Orchestra: the Agent section, `project_agents`, and the persona settings on session start. Built (next release).
 4. Orchestra and Switchboard: `orchestra__*` for agent callers, scoped by the link (§6).
 5. Orchestra: runs as the agent through Agent Plane (Orchestra 6 executor), and `source` / `requestedBy`.
 6. Agent Plane: the new-agent flow (§8); Switchboard: `<agent>__ask`.

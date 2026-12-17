@@ -77,6 +77,8 @@ export const keys = {
   settingsAll: (projectId: string) => ["settings", projectId] as const,
   /** `GET /v1/projects/{id}/lead`: the person's lead of the project (auto start, model, limits). */
   leadSettings: (projectId: string) => ["settings", projectId, "lead"] as const,
+  /** `GET /v1/projects/{id}/agent`: the team agent of the project and the agents that name its key. */
+  projectAgent: (projectId: string) => ["settings", projectId, "agent"] as const,
   /** `GET /v1/projects/{id}/settings/dispatch`. */
   dispatchSettings: (projectId: string) => ["settings", projectId, "dispatch"] as const,
   /** `GET /v1/me/preferences`: the person's preferences (the defaults and the values per project). */

@@ -13,7 +13,7 @@ import { RepositoryPicker } from "@orchestra/ui-session/components/repository-pi
 import { ApiFailure, describe, type OrchestraApi } from "./api.ts";
 import { projectMemberLabel } from "./project-tabs.tsx";
 import { DelayedPending, Problem } from "./pending.tsx";
-import { availableReposQuery, dispatchSettingsQuery, leadSettingsQuery, membersQuery, meQuery, modelsQuery, reposQuery, useProjectChange, useRenameProject, useSaveLeadSettings } from "./queries.ts";
+import { availableReposQuery, dispatchSettingsQuery, leadSettingsQuery, membersQuery, meQuery, modelsQuery, projectAgentQuery, reposQuery, useProjectChange, useRenameProject, useSaveLeadSettings, useSetProjectAgent } from "./queries.ts";
 import { TrackingModeSection } from "./settings-layers.tsx";
 import { clearRouteLeaveGuard, registerRouteLeaveGuard } from "./route.ts";
 
@@ -90,6 +90,7 @@ export function ProjectSettings({ api, project: p }: { api: OrchestraApi; projec
   const sections = [
     { id: "tracking", label: "Tracking", visible: true },
     { id: "lead", label: "Lead", visible: true },
+    { id: "agent", label: "Agent", visible: p.kind !== "workspace" },
     { id: "repositories", label: "Repositories", visible: p.kind !== "workspace" },
     { id: "agent-runs", label: "Agent runs", visible: owner && open },
     { id: "members", label: "Members", visible: true },
@@ -240,6 +241,7 @@ export function ProjectSettings({ api, project: p }: { api: OrchestraApi; projec
             {lead.data && !canEditModel && canReadLead && <p className="text-xs text-muted-foreground">Only the lead owner can change its model.</p>}
             {leadSaveMessage && <p className="text-xs text-muted-foreground" role="status">{leadSaveMessage}</p>}
           </div>)}
+          {p.kind !== "workspace" && section("agent", "Agent", "The team agent from Agent Plane: its personas and MCP servers go into new sessions.", <ProjectAgentPanel api={api} projectId={id} editable={owner && open} />)}
           {p.kind !== "workspace" && section("repositories", "Repositories", "Agents clone these, in this order.", <ProjectRepositories api={api} projectId={id} editable={owner && open} />)}
           {leadDefaultsAvailable ? <div className="flex flex-wrap items-center gap-2 border-t border-border pt-3">
             <span className="min-w-0 flex-1 text-xs text-muted-foreground">Applies to everyone in {projectName}. Only owners can change it.</span>
@@ -452,6 +454,72 @@ function AddMember({ onAdd }: { onAdd: (ref: string, role: Role) => Promise<void
         <Button type="submit" disabled={!ref.trim()}>Add</Button>
       </div>
     </form>
+  );
+}
+
+function ProjectAgentPanel({ api, projectId, editable }: { api: OrchestraApi; projectId: string; editable: boolean }) {
+  const state = useQuery(projectAgentQuery(api, projectId));
+  const choose = useSetProjectAgent(api, projectId);
+  const [problem, setProblem] = useState<string | null>(null);
+  const value = state.data;
+  if (state.error && !value) return <Problem message={describe(state.error)} />;
+  if (!value) return <DelayedPending label="Loading the agent" />;
+  const change = async (agentId: string | null) => {
+    try {
+      await choose.mutateAsync(agentId);
+      setProblem(null);
+    } catch (error) {
+      setProblem(describe(error));
+    }
+  };
+  const shown = value.current ?? null;
+  return (
+    <div className="space-y-3">
+      <Problem message={problem} />
+      {!value.connected && (
+        <p className="text-xs text-muted-foreground">Agent Plane is not connected to this Orchestra. Sessions start with the project instructions only.</p>
+      )}
+      {value.agentId && !shown && value.connected && (
+        <p className="text-xs text-muted-foreground">
+          The agent <code>{value.agentId}</code> no longer names this project in its registry entry. Sessions start without it.
+        </p>
+      )}
+      {shown ? (
+        <div className="rounded-md border px-3 py-2 text-sm">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="font-semibold">{shown.displayName}</span>
+            {shown.team && <Badge tone="outline">{shown.team}</Badge>}
+          </div>
+          {shown.description && <p className="mt-1 text-xs text-muted-foreground">{shown.description}</p>}
+          <dl className="mt-2 grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 text-xs">
+            <dt className="text-muted-foreground">Lead persona</dt><dd>{shown.lead ?? "the agent's instructions"}</dd>
+            <dt className="text-muted-foreground">Worker persona</dt><dd>{shown.worker ?? "the agent's instructions"}</dd>
+            <dt className="text-muted-foreground">MCP servers</dt>
+            <dd>{shown.mcp.length > 0 ? shown.mcp.map((server) => server.name).join(", ") : "none"}</dd>
+          </dl>
+          {shown.instructionsPreview && <p className="mt-2 line-clamp-3 text-xs text-muted-foreground">{shown.instructionsPreview}</p>}
+        </div>
+      ) : (
+        !value.agentId && <p className="text-xs text-muted-foreground">No agent. Sessions start with the project instructions only.</p>
+      )}
+      {editable && value.connected && (
+        <Label>Team agent
+          <Select
+            value={value.agentId ?? ""}
+            disabled={choose.isPending}
+            onChange={(event) => void change(event.target.value || null)}
+          >
+            <option value="">No agent</option>
+            {value.available.map((agent) => <option key={agent.id} value={agent.id}>{agent.displayName}</option>)}
+          </Select>
+        </Label>
+      )}
+      {value.key && (
+        <p className="text-[11px] text-muted-foreground">
+          An agent is in this list when its registry entry names the project key <code>{value.key}</code> under <code>orchestra.projects</code>.
+        </p>
+      )}
+    </div>
   );
 }
 

@@ -213,3 +213,37 @@ export const AddProjectRepoBody = z.strictObject({
   baseBranch: RepoBaseBranch.optional(),
 });
 export type AddProjectRepoBody = z.infer<typeof AddProjectRepoBody>;
+
+/** An agent from Agent Plane whose registry entry names the project (docs/design/project-agents.md §5). */
+export const ProjectAgent = z.object({
+  id: z.string(),
+  displayName: z.string(),
+  description: z.string(),
+  team: z.string(),
+  /** The persona of lead threads; null for an agent with no personas. */
+  lead: z.string().nullable(),
+  /** The persona of delegated children and dispatched work; null for an agent with no personas. */
+  worker: z.string().nullable(),
+  /** The first characters of the lead persona's instructions. */
+  instructionsPreview: z.string().nullable(),
+  /** The agent's MCP servers and their tool patterns. */
+  mcp: z.array(z.object({ name: z.string(), tools: z.array(z.string()) })),
+});
+export type ProjectAgent = z.infer<typeof ProjectAgent>;
+
+/** `GET /v1/projects/{id}/agent`. */
+export const ProjectAgentState = z.object({
+  /** The project key that the agent's registry entry must name; null for a workspace. */
+  key: z.string().nullable(),
+  /** False when Agent Plane is not set up or did not answer. */
+  connected: z.boolean(),
+  /** The agent that the owner chose; it stays when the registry no longer names the project (then `current` is null). */
+  agentId: z.string().nullable(),
+  current: ProjectAgent.nullable(),
+  available: z.array(ProjectAgent),
+});
+export type ProjectAgentState = z.infer<typeof ProjectAgentState>;
+
+/** `PUT /v1/projects/{id}/agent`. */
+export const SetProjectAgentBody = z.strictObject({ agentId: z.string().min(1).max(64) });
+export type SetProjectAgentBody = z.infer<typeof SetProjectAgentBody>;
