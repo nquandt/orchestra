@@ -4,6 +4,8 @@ Orchestra releases on a tag `v<version>`, the version in the root `package.json`
 
 ## Unreleased
 
+## 5.19.0
+
 - Web: the sidebar "Projects" heading links to all projects, and a "+" button next to it opens "New project". Before, only the command menu (Ctrl+K) offered "New project".
 
 ## 5.18.2
