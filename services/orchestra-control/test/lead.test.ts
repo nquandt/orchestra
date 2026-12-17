@@ -27,6 +27,9 @@ import { SandApiError } from "../src/sand.ts";
 import { OrchestraError, type Caller, OrchestraStore } from "../src/store.ts";
 import { WorkStore } from "../src/work.ts";
 import { createApp } from "../src/app.ts";
+import type { Db } from "../src/db.ts";
+import type { AgentPlaneApi, ProjectAgentDefinition } from "../src/agentplane.ts";
+import { ProjectAgentStore, type AgentSessionLayers } from "../src/project-agents.ts";
 
 const START = Date.parse("2026-11-29T12:00:00.000Z");
 type ApiReply = { status: number; body: unknown };
@@ -144,7 +147,7 @@ class FakeSand implements SandApi {
   }
 }
 
-async function environment() {
+async function environment(options: { agents?: (db: Db) => AgentSessionLayers } = {}) {
   let clock = START;
   const now = () => new Date(clock);
   const db = openTestDb();
@@ -154,8 +157,9 @@ async function environment() {
   const owner: Caller = { id: "alice", tenant: "dev", login: "alice@dev.local" };
   const { project } = await store.createProject(owner, { name: "Project leads", clientProjectId: "lead-tests" });
   const sand = new FakeSand();
-  const lead = new LeadStore(store, work, sand, { backend: "azure", harness: "omp", now });
-  const dispatch = new DispatchStore(store, work, sand, { backend: "azure", harness: "omp", now }, lead);
+  const agents = options.agents?.(db);
+  const lead = new LeadStore(store, work, sand, { backend: "azure", harness: "omp", now, ...(agents ? { agents } : {}) });
+  const dispatch = new DispatchStore(store, work, sand, { backend: "azure", harness: "omp", now, ...(agents ? { agents } : {}) }, lead);
   const handle = createApp({ store, work, dispatch, lead, sand, auth: new DevAuth(), webConfig: { mode: "dev" } });
   const call = async (method: string, path: string, who: string, body?: unknown): Promise<ApiReply> => {
     const response = await handle(new Request(`http://localhost${path}`, {
@@ -196,6 +200,48 @@ function childEvent(cursor: number, thread: LeadThread, delegationId: string, se
 }
 
 describe("project leads", () => {
+  test("with a team agent, the lead gets the lead persona and the children and dispatch get the worker persona, with the agent's MCP servers", async () => {
+    const agent: ProjectAgentDefinition = {
+      id: "supply-chain", displayName: "Supply chain", description: "", team: "supply",
+      lead: { id: "planner", instructions: "Plan like the supply chain team." },
+      worker: { id: "builder", instructions: "Build like the supply chain team." },
+      instructions: null,
+      mcp: { servers: { ado: { gateway: "ado", tools: ["wit_*"] } } },
+    };
+    let answer: ProjectAgentDefinition[] | null = [agent];
+    const agentPlane: AgentPlaneApi = { projectAgents: async (key) => (key === "project-leads" ? answer : []) };
+    let agents: ProjectAgentStore | null = null;
+    const e = await environment({ agents: (db) => (agents = new ProjectAgentStore(db, agentPlane)) });
+    try {
+      // No agent is chosen yet: the session starts as before.
+      const before = await e.createThread("agent-thread-0000", "alice", "Before the agent");
+      const plain = e.sand.createCalls.find((call) => call.labels["orchestra.thread"] === before.id)!;
+      expect([plain.mcp, plain.instructions]).toEqual([undefined, undefined]);
+
+      await agents!.set(e.owner, e.project.id, "supply-chain");
+      const thread = await e.createThread("agent-thread-0001", "alice", "With the agent");
+      const leadCreate = e.sand.createCalls.find((call) => call.labels["orchestra.thread"] === thread.id && !call.labels["orchestra.delegation"])!;
+      expect(leadCreate.instructions).toBe("Plan like the supply chain team.");
+      expect(leadCreate.mcp).toEqual({ servers: { ado: { gateway: "ado", tools: ["wit_*"] } } });
+
+      const child = (await e.delegate(thread, "agent-child-0001", "Child", "Do the child task.")).view!;
+      await e.lead.tick();
+      const childCreate = e.sand.createCalls.find((call) => call.labels["orchestra.delegation"] === child.id)!;
+      expect(childCreate.instructions).toBe("Build like the supply chain team.");
+      expect(childCreate.mcp).toEqual(leadCreate.mcp);
+
+      // The registry no longer names the project, or Agent Plane does not answer: the session starts as before.
+      answer = [];
+      const unnamed = await e.createThread("agent-thread-0002", "alice", "Unnamed");
+      expect(e.sand.createCalls.find((call) => call.labels["orchestra.thread"] === unnamed.id)!.instructions).toBeUndefined();
+      answer = null;
+      const down = await e.createThread("agent-thread-0003", "alice", "Agent Plane down");
+      expect(e.sand.createCalls.find((call) => call.labels["orchestra.thread"] === down.id)!.mcp).toBeUndefined();
+    } finally {
+      await e.close();
+    }
+  });
+
   test("shows the open requests of the lead and its children, and a session limit fails a child with the reason", async () => {
     const e = await environment();
     try {

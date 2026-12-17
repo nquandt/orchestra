@@ -42,8 +42,9 @@ import {
   ThreadTitleArgs,
   PersonWorkCommentBody,
 } from "@orchestra/orchestra-contract";
-import { CreateSessionWorkItemBody, InboxUpdateQuery, LinkProjectSessionBody, ProjectMemoryQuery } from "@orchestra/orchestra-contract";
+import { CreateSessionWorkItemBody, InboxUpdateQuery, LinkProjectSessionBody, ProjectMemoryQuery, SetProjectAgentBody } from "@orchestra/orchestra-contract";
 import { AgentMemoryStore } from "./agent-memory.ts";
+import { ProjectAgentStore } from "./project-agents.ts";
 import {
   CanvasChoiceBody,
   CanvasLeadAskBody,
@@ -106,6 +107,8 @@ export interface AppOptions {
   relay?: { auth: SandRelayAuth; now?: () => Date } | null;
   /** The clock of the reads that depend on the time (`GET /v1/updates`); tests set it. */
   now?: () => Date;
+  /** The team agents of projects (project-agents.ts); absent: a store with no Agent Plane (not connected). */
+  projectAgents?: ProjectAgentStore;
 }
 
 class HttpError extends Error {
@@ -164,6 +167,7 @@ export function createApp(options: AppOptions): (request: Request) => Promise<Re
   const dispatch = options.dispatch ?? new DispatchStore(store, work, null, { backend: "azure", harness: "omp" });
   const sessionWork = new SessionWorkStore(store.db, work);
   const memory = new AgentMemoryStore(store.db);
+  const projectAgents = options.projectAgents ?? new ProjectAgentStore(store.db, null);
   const canvases = new CanvasStore(store.db);
   const canvasMetrics = new CanvasMetrics(store.db);
   const sand = options.sand ?? null;
@@ -329,6 +333,19 @@ export function createApp(options: AppOptions): (request: Request) => Promise<Re
     {
       method: "POST", pattern: new RegExp(`^/v1/lead/delegations/${P}/(approve|reject|stop)$`),
       handler: async (_r, caller, [id, action]) => json(action === "approve" ? await leads.approve(caller, id!) : action === "reject" ? await leads.reject(caller, id!) : await leads.stop(caller, id!)),
+    },
+    // The team agent of the project (project-agents.ts).
+    {
+      method: "GET", pattern: new RegExp(`^/v1/projects/${P}/agent$`),
+      handler: async (_r, caller, [id]) => json(await projectAgents.get(caller, id!)),
+    },
+    {
+      method: "PUT", pattern: new RegExp(`^/v1/projects/${P}/agent$`),
+      handler: async (request, caller, [id]) => json(await projectAgents.set(caller, id!, (await body(request, SetProjectAgentBody)).agentId)),
+    },
+    {
+      method: "DELETE", pattern: new RegExp(`^/v1/projects/${P}/agent$`),
+      handler: async (_r, caller, [id]) => json(await projectAgents.remove(caller, id!)),
     },
     {
       method: "GET", pattern: new RegExp(`^/v1/projects/${P}/memory$`),

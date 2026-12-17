@@ -139,6 +139,32 @@ Upgrade note: startup adds `projects.kind` with the default `project`. Existing 
 `GET /v1/me` after upgrade creates the workspace. No manual data migration is needed. The same migration runs on the file
 store and sqliteless.
 
+## The team agent of a project
+
+A shared project can have one team agent from Agent Plane (`src/project-agents.ts`, `src/agentplane.ts`,
+docs/design/project-agents.md). The link is active only when both sides agree: the agent's registry entry names the
+project key under `orchestra.projects`, and a project owner picks the agent in project settings (section Agent).
+
+- `GET /v1/projects/{id}/agent` (any member): `{ key, connected, agentId, current, available }`. `available` is the
+  agents that name the key. `connected` is false when Agent Plane is not set up or did not answer.
+- `PUT /v1/projects/{id}/agent` `{ agentId }` (owner): the agent must be in `available`; else 400. A workspace is 409
+  `invalid_state`; with no Agent Plane, 503 `unavailable`. `DELETE` (owner) removes the choice. Both write audit rows
+  (`project_agent.set`, `project_agent.removed`).
+- Session start: a lead thread gets the agent's lead persona instructions; a delegated child and a dispatch session get
+  the worker persona. Each also gets the agent's MCP servers. Orchestra sends them as Sand `instructions` and `mcp` with
+  the new sandbox. The session still runs on behalf of the person. The project instructions stay in the prompt.
+- Failure: when the registry no longer names the key, or Agent Plane fails, the session starts as before, with no agent
+  layer. The chosen agent stays stored, and the settings page says that it is not active.
+
+Orchestra calls Agent Plane as itself: an app-only token for `ORCHESTRA_AGENTPLANE_SCOPE` from the same credential as
+the Sand token (the managed identity). The identity needs the app role `AgentPlane.Invoke`, and Agent Plane must name it
+in `AGENTPLANE_ORCHESTRA_APP_ID`. Orchestra first checks that `GET /v1/version` lists the feature `orchestra.projects`.
+It keeps the agents of a key for 5 minutes, and a failure for 30 seconds. Both settings (`ORCHESTRA_AGENTPLANE_URL`,
+`ORCHESTRA_AGENTPLANE_SCOPE`) or neither; the deploy sets them from the profile field `agentPlane`.
+
+Upgrade note: startup adds the table `project_agents (project_id, agent_id, updated_by, updated_at)`. No data
+migration.
+
 ## Settings layers
 
 Project settings apply to every member and only owners change them. `Project.trackingMode` (column
@@ -493,6 +519,7 @@ A profile (all fields; `subscription`, `resourceGroup`, `entraApiClientId` and `
     "relayAudience": "<optional> api://<client ID of the registration with the app role Orchestra.SandRelay>",
     "relayCaller": "<optional> <client ID of Sand's managed identity>"
   },
+  "agentPlane": { "url": "<optional> https://<Agent Plane host>", "scope": "api://<Agent Plane client ID>/.default" },
   "store": { "url": "<optional; sqliteless> https://<host>/orchestra/" },
   "syncInterval": "1s",
   "minReplicas": 0,

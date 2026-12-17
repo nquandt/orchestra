@@ -4,6 +4,12 @@ Orchestra releases on a tag `v<version>`, the version in the root `package.json`
 
 ## Unreleased
 
+- API (additive): the team agent of a project (docs/design/project-agents.md, step 3). `GET /v1/projects/{id}/agent` shows the agents from Agent Plane whose registry entry names the project key, and the chosen one. `PUT` (owner) chooses an agent from that list, and `DELETE` (owner) removes it. A workspace has no agent.
+- Sessions: with a chosen agent, a new lead thread gets the agent's lead persona instructions, and a delegated child or a dispatch session gets the worker persona. Each also gets the agent's MCP servers. Orchestra sends them to Sand as `instructions` and `mcp` of the new sandbox. If Agent Plane fails, or the registry no longer names the project, the session starts as before.
+- Web: project settings have an Agent section: the chosen agent, its personas and MCP servers, and (for owners) a list to choose or remove it.
+- Config: `ORCHESTRA_AGENTPLANE_URL` and `ORCHESTRA_AGENTPLANE_SCOPE` (both or neither); the deploy sets them from the optional profile field `agentPlane` `{ url, scope }`. Orchestra calls Agent Plane 0.17.0 or later with its own identity, which needs the app role `AgentPlane.Invoke`.
+- Migration: the table `project_agents`.
+
 ## 5.20.1
 
 - The release files of 5.20.0. The tag `v5.20.0` was pushed on the commit before them: it has the same code, but its `package.json` says 5.19.1. Use 5.20.1.

@@ -41,6 +41,11 @@
  * - Wake pings (wake.ts): `GET <ORCHESTRA_SAND_URL>/healthz` at start and while people use Orchestra or a run is live.
  *   ORCHESTRA_WAKE=off turns them off. ORCHESTRA_WAKE_INTERVAL_SECONDS (240), ORCHESTRA_WAKE_IDLE_SECONDS (600),
  *   ORCHESTRA_WAKE_TIMEOUT_SECONDS (60), ORCHESTRA_WAKE_RUN_SECONDS (1800).
+ * - The team agents of projects (project-agents.ts, docs/design/project-agents.md); off unless both are set:
+ *   - ORCHESTRA_AGENTPLANE_URL: the base URL of Agent Plane (0.17.0 or later).
+ *   - ORCHESTRA_AGENTPLANE_SCOPE: the scope of Orchestra's app-only token for Agent Plane (`api://<app ID>/.default`).
+ *     Orchestra's identity needs the app role AgentPlane.Invoke, and Agent Plane must name it as Orchestra
+ *     (AGENTPLANE_ORCHESTRA_APP_ID). The token comes from the same credential as the Sand token.
  */
 import { parseObjectIds, type EntraSettings } from "@orchestra/entra";
 import { dirname, join } from "node:path";
@@ -102,6 +107,8 @@ export interface Settings {
   archive: ArchiveSettings | null;
   /** The wake pings, or null for none. */
   wake: WakeSettings | null;
+  /** Agent Plane, for the team agents of projects; null when off. */
+  agentPlane?: { url: string; scope: string } | null;
 }
 
 export class ConfigError extends Error {}
@@ -234,5 +241,10 @@ export function parseSettings(env: Record<string, string | undefined>, defaults:
   } else if (db.path !== ":memory:") archive = { kind: "folder", path: join(dirname(db.path), "archive") };
   const wake = wakeSettings(env);
   if (typeof wake === "string") throw new ConfigError(wake);
-  return { port, production, auth, db, webDir: env.ORCHESTRA_WEB_DIR || defaults.webDir || null, sand, relay, archive, wake };
+  const agentPlaneUrl = env.ORCHESTRA_AGENTPLANE_URL?.trim().replace(/\/+$/, "") || null;
+  const agentPlaneScope = env.ORCHESTRA_AGENTPLANE_SCOPE?.trim() || null;
+  if (!!agentPlaneUrl !== !!agentPlaneScope) throw new ConfigError("ORCHESTRA_AGENTPLANE_URL and ORCHESTRA_AGENTPLANE_SCOPE go together");
+  if (agentPlaneUrl && !/^https?:\/\//.test(agentPlaneUrl)) throw new ConfigError("ORCHESTRA_AGENTPLANE_URL must be an http(s) URL");
+  const agentPlane = agentPlaneUrl && agentPlaneScope ? { url: agentPlaneUrl, scope: agentPlaneScope } : null;
+  return { port, production, auth, db, webDir: env.ORCHESTRA_WEB_DIR || defaults.webDir || null, sand, relay, archive, wake, agentPlane };
 }

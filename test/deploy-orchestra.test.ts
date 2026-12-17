@@ -104,6 +104,22 @@ test("the Sand relay settings turn on the agent tools; without them the relay en
   expect(envOf(appSpec(without, ids)).some((item) => item.name.startsWith("ORCHESTRA_SAND_RELAY_"))).toBe(false);
 });
 
+test("the agentPlane profile field sets the Agent Plane env; a bad value stops before Azure use", () => {
+  const agentPlane = { url: "https://agentplane.example.test", scope: "api://eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee/.default" };
+  const withAgentPlane = parseDeployment(["--config", "p.json"], JSON.stringify({ ...JSON.parse(profile), agentPlane }));
+  expect(withAgentPlane.agentPlane).toEqual(agentPlane);
+  expect(envOf(appSpec(withAgentPlane, ids))).toEqual(expect.arrayContaining([
+    { name: "ORCHESTRA_AGENTPLANE_URL", value: agentPlane.url },
+    { name: "ORCHESTRA_AGENTPLANE_SCOPE", value: agentPlane.scope },
+  ]));
+  expect(envOf(appSpec(parseDeployment(["--config", "p.json"], profile), ids)).some((item) => item.name.startsWith("ORCHESTRA_AGENTPLANE_"))).toBe(false);
+  const bad = (value: unknown) => () => parseDeployment(["--config", "p.json"], JSON.stringify({ ...JSON.parse(profile), agentPlane: value }));
+  expect(bad({ ...agentPlane, url: "http://agentplane.example.test" })).toThrow(/HTTPS/);
+  expect(bad({ ...agentPlane, scope: "agentplane" })).toThrow(/\.default/);
+  expect(bad({ ...agentPlane, token: "never" })).toThrow('unknown field "token"');
+  expect(bad("https://agentplane.example.test")).toThrow(/object/);
+});
+
 const ids = {
   environmentId: "/env", identityId: "/id", identityClientId: "client", tenantId: "tenant", image: "ghcr.io/nquandt/orchestra-control:t",
 };

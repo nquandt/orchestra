@@ -8,6 +8,7 @@ import {
   type WorkItem,
 } from "@orchestra/orchestra-contract";
 import { allows } from "@orchestra/orchestra-contract";
+import type { AgentSessionLayers } from "./project-agents.ts";
 import type { Db, Statement, Tx } from "./db.ts";
 import { OrchestraError, type Caller, type OrchestraStore } from "./store.ts";
 import { WorkStore } from "./work.ts";
@@ -170,6 +171,8 @@ function failureCode(error: string | null): string {
 export interface DispatchOptions {
   backend: string;
   harness: string;
+  /** The project's team agent: the MCP servers and persona instructions of new sessions (project-agents.ts). */
+  agents?: AgentSessionLayers;
   now?: () => Date;
 }
 export interface LeadEventConsumer {
@@ -726,8 +729,10 @@ export class DispatchStore {
         const capability = { kind: "dispatch" as const, refId: row.id, attempt: clientRequestId };
         const issue = { ...capability, projectId: row.project_id, personId: row.requested_by, itemId: row.item_id };
         await this.db.tx((tx) => issueCapability(tx, issue, this.time()));
+        const agentLayer = await this.options.agents?.sessionLayer(row.project_id, "worker") ?? {};
         try {
           session = await this.sand.createSession({
+            ...agentLayer,
             personId: row.requested_by,
             clientRequestId,
             projectId: row.project_id,
