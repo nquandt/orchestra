@@ -62,7 +62,7 @@ export function RepositoryPicker({
           className="mt-1 h-10 text-[16px]"
           onChange={(event) => { setQuery(event.target.value); setOpen(true); }}
           onFocus={() => setOpen(true)}
-          placeholder="Search or type owner/name or URL"
+          placeholder="Search, or type owner/name or a URL"
           value={query}
         />
       </label>
@@ -99,10 +99,14 @@ export function RepositoryPicker({
                   type="button"
                 >
                   <FolderGit2 aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
-                  <span className="min-w-0 flex-1 truncate font-mono text-xs">{repository.key}</span>
-                  <span className="shrink-0 text-[11px] text-muted-foreground">
-                    {repository.bound ? "Already added" : repository.private ? "Private" : "Public"}
-                    {repository.pushedAt ? ` · ${repository.pushedAt.slice(0, 10)}` : ""}
+                  <span className="flex min-w-0 flex-1 flex-col">
+                    <span className="truncate font-mono text-xs" title={repository.key}>{repository.key}</span>
+                    {(repository.bound || repository.private !== undefined || repository.pushedAt) && (
+                      <span className="text-[11px] text-muted-foreground">
+                        {repository.bound ? "Already added" : repository.private ? "Private" : repository.private === false ? "Public" : ""}
+                        {repository.pushedAt ? `${repository.bound || repository.private !== undefined ? " · " : ""}Pushed ${repository.pushedAt.slice(0, 10)}` : ""}
+                      </span>
+                    )}
                   </span>
                 </button>
               </li>
