@@ -364,7 +364,7 @@ function ProjectRepositories({ api, projectId, editable }: { api: OrchestraApi; 
       </ul>
       {editable && !adding && <Button variant="ghost" size="sm" className="-ml-2 h-7 min-h-7 self-start" onClick={openAdd}><Plus aria-hidden="true" />Add a repository</Button>}
       {editable && adding && (
-        <form onSubmit={add} className="flex flex-wrap items-end gap-2 rounded-md border p-3">
+        <form onSubmit={add} className="flex flex-col gap-3 rounded-md border p-3">
           {available?.login === "missing" && (
             <p className="w-full text-xs text-muted-foreground" role="status">No Git login is configured in Sand. You can still type a public repository key or URL.</p>
           )}
@@ -372,7 +372,7 @@ function ProjectRepositories({ api, projectId, editable }: { api: OrchestraApi; 
             <p className="w-full text-xs text-muted-foreground" role="status">Repository list unavailable: {availableError} You can still type a public repository key or URL.</p>
           )}
           <RepositoryPicker
-            className="min-w-48 flex-1"
+            className="w-full"
             label="Repository"
             repositories={available?.repositories ?? []}
             selected={repo ? [repo] : []}
@@ -380,12 +380,14 @@ function ProjectRepositories({ api, projectId, editable }: { api: OrchestraApi; 
             multiple={false}
             loading={availableLoading}
           />
-          <label className="flex min-w-40 flex-1 flex-col gap-1 text-xs">
-            Base branch (optional)
-            <Input aria-label="Base branch (optional)" className="h-10 text-[16px]" placeholder="Repository default" value={baseBranch} onChange={(event) => setBaseBranch(event.target.value)} />
-          </label>
-          <Button type="submit" size="sm" className="min-h-10" disabled={busy || !repo.trim()}>Add repository</Button>
-          <Button type="button" size="sm" variant="ghost" className="min-h-10" disabled={busy} onClick={() => setAdding(false)}>Cancel</Button>
+          <div className="flex flex-wrap items-end gap-2">
+            <label className="flex min-w-40 flex-1 flex-col gap-1 text-xs font-medium text-muted-foreground">
+              Base branch (optional)
+              <Input aria-label="Base branch (optional)" className="h-10 text-[16px]" placeholder="Repository default" value={baseBranch} onChange={(event) => setBaseBranch(event.target.value)} />
+            </label>
+            <Button type="submit" size="sm" className="min-h-10" disabled={busy || !repo.trim()}>Add repository</Button>
+            <Button type="button" size="sm" variant="ghost" className="min-h-10" disabled={busy} onClick={() => setAdding(false)}>Cancel</Button>
+          </div>
         </form>
       )}
     </div>
