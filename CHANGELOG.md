@@ -4,6 +4,10 @@ Orchestra releases on a tag `v<version>`, the version in the root `package.json`
 
 ## Unreleased
 
+## 5.20.1
+
+- The release files of 5.20.0. The tag `v5.20.0` was pushed on the commit before them: it has the same code, but its `package.json` says 5.19.1. Use 5.20.1.
+
 ## 5.20.0
 
 - API (additive): project keys and unique shared names (docs/design/project-agents.md §4). A shared project has an immutable `key` (`^[a-z][a-z0-9-]{1,39}$`), unique in the deployment; `Project.key` is null for a workspace. `POST /v1/projects` takes an optional `key`; without one the server derives it from the name. A taken key is 409 `key_taken`; a name that another shared project has (case-insensitive) is 409 `name_taken`, at create and at rename. Workspaces have no key and their names are not checked. The same `clientProjectId` again still returns the same project.
