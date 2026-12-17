@@ -268,6 +268,7 @@ export function ProjectSettings({ api, project: p }: { api: OrchestraApi; projec
             <summary className="cursor-pointer text-xs text-muted-foreground">Project name and memory</summary>
             <div className="mt-3 space-y-4">
               {owner && open && p.kind !== "workspace" ? <Rename project={p} onRename={(name) => run(() => renameProject.mutateAsync(name))} /> : <p className="text-[13px]">{projectName}</p>}
+              {p.key && <p className="text-xs text-muted-foreground">Key <span className="font-mono text-foreground" title="The key of the project. It does not change.">{p.key}</span></p>}
               <Suspense fallback={<DelayedPending label="Loading project memory…" />}><ProjectMemory api={api} projectId={id} /></Suspense>
             </div>
           </details>

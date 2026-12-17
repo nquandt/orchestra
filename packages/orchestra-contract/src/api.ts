@@ -24,6 +24,9 @@ export const ERROR_CODES = [
   "claim_lost",
   "invalid_reason",
   "self_complete",
+  // Another shared project has this key or this name (project keys, docs/design/project-agents.md §4).
+  "key_taken",
+  "name_taken",
   "unavailable",
   "internal",
 ] as const;

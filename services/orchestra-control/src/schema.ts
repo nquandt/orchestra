@@ -6,6 +6,7 @@
  *
  * Orchestra has its own database. It holds no sand data: a sand session is, in later slices, an opaque id here.
  */
+import { deriveProjectKey, projectKeyWithSuffix } from "@orchestra/orchestra-contract";
 import type { Db } from "./db.ts";
 
 const STATEMENTS = [
@@ -267,7 +268,37 @@ const STATEMENTS = [
     default_thinking TEXT DEFAULT 'medium', instructions TEXT NOT NULL DEFAULT '', version INTEGER NOT NULL DEFAULT 1)`,
   // Thinking stays pending until the created Sand session confirms and accepts `config.thinking`.
   `ALTER TABLE lead_threads ADD COLUMN thinking TEXT`,
+  // Project keys (docs/design/project-agents.md §4): a shared project has a key, unique in the tenant; a workspace has
+  // none. The keys of existing shared projects come from their names after these statements (backfillProjectKeys).
+  `ALTER TABLE projects ADD COLUMN key TEXT`,
+  `CREATE UNIQUE INDEX IF NOT EXISTS projects_key ON projects (tenant_id, key) WHERE key IS NOT NULL`,
 ];
+
+/** A shared project with no key yet: a row from before the keys, or one that an older image made. */
+interface KeylessProject {
+  id: string;
+  tenant_id: string;
+  name: string;
+}
+
+/**
+ * The keys of keyless shared projects, in the order given (created time, then id): the key from the name, else with
+ * `-2`, `-3`, ... when the tenant already has it. `taken`: the keys that the tenants have. Names are not changed.
+ */
+export function backfillProjectKeys(rows: readonly KeylessProject[], taken: readonly { tenant_id: string; key: string }[]): { id: string; key: string }[] {
+  const used = new Set(taken.map(({ tenant_id, key }) => `${tenant_id}\n${key}`));
+  return rows.map(({ id, tenant_id, name }) => {
+    const base = deriveProjectKey(name);
+    let key = base;
+    for (let n = 2; used.has(`${tenant_id}\n${key}`); n++) key = projectKeyWithSuffix(base, n);
+    used.add(`${tenant_id}\n${key}`);
+    return { id, key };
+  });
+}
+
+const KEYLESS_PROJECTS = "SELECT id, tenant_id, name FROM projects WHERE kind = 'project' AND key IS NULL ORDER BY created_at, id";
+const PROJECT_KEYS = "SELECT tenant_id, key FROM projects WHERE key IS NOT NULL";
+const SET_PROJECT_KEY = "UPDATE projects SET key = ? WHERE id = ? AND key IS NULL";
 
 /** The columns of lead_threads before thread kinds, in their order (the copy of LEAD_THREAD_KINDS). */
 const THREAD_COLUMNS = "id, lead_id, project_id, client_thread_id, title, session_id, sandbox_name, work_item_id, state, model, "
@@ -348,6 +379,12 @@ export async function migrate(db: Db): Promise<void> {
       if (thinkingColumn) statements.push(thinkingColumn);
     }
     await tx.batch(statements.map((sql) => ({ sql })));
+    // Project keys: in the same transaction, after the column and its index. A start with no keyless project reads once.
+    const keyless = await tx.all<KeylessProject>(KEYLESS_PROJECTS);
+    if (keyless.length > 0) {
+      const keys = backfillProjectKeys(keyless, await tx.all<{ tenant_id: string; key: string }>(PROJECT_KEYS));
+      await tx.batch(keys.map(({ id, key }) => ({ sql: SET_PROJECT_KEY, params: [key, id] })));
+    }
   });
 }
 
@@ -355,6 +392,7 @@ export async function migrate(db: Db): Promise<void> {
 export interface SqliteMigrationDb {
   exec(statement: string): unknown;
   query(sql: string): { all(): unknown[] };
+  run(sql: string, params: string[]): unknown;
   transaction(run: () => void): () => void;
 }
 
@@ -376,6 +414,14 @@ export function migrateSqlite(db: SqliteMigrationDb): void {
     db.transaction(() => {
       for (const statement of LEAD_THREAD_KINDS) db.exec(statement);
       if (thinkingColumn) applySqlite(db, thinkingColumn);
+    })();
+  }
+  // Project keys, as in migrate. The write transaction only when a shared project has no key.
+  if (db.query(KEYLESS_PROJECTS).all().length > 0) {
+    db.transaction(() => {
+      const keyless = db.query(KEYLESS_PROJECTS).all() as KeylessProject[];
+      const keys = backfillProjectKeys(keyless, db.query(PROJECT_KEYS).all() as { tenant_id: string; key: string }[]);
+      for (const { id, key } of keys) db.run(SET_PROJECT_KEY, [key, id]);
     })();
   }
 }

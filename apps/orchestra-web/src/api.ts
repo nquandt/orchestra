@@ -303,7 +303,9 @@ export class OrchestraApi {
       throw error;
     }
   };
-  createProject = (name: string) => this.call<Project>("POST", "/v1/projects", { name, clientProjectId: crypto.randomUUID() });
+  /** `key`: the key of the new project; absent, the server derives it from the name. */
+  createProject = (name: string, key?: string) =>
+    this.call<Project>("POST", "/v1/projects", { name, ...(key ? { key } : {}), clientProjectId: crypto.randomUUID() });
   project = (id: string) => this.call<Project>("GET", `/v1/projects/${encodeURIComponent(id)}`);
   rename = (id: string, name: string) => this.call<Project>("PATCH", `/v1/projects/${encodeURIComponent(id)}`, { name });
   archive = (id: string) => this.call<Project>("POST", `/v1/projects/${encodeURIComponent(id)}/archive`, { reason: "owner_request" });
