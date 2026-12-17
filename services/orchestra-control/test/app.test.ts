@@ -150,6 +150,31 @@ describe("orchestra-control HTTP", () => {
     expect((await call("PUT", "/v1/me/preferences", "alice", { values: { focusRings: null } })).body.defaults).toEqual({});
   });
 
+  test("project keys and unique shared names over HTTP: 409 key_taken and name_taken", async () => {
+    const { call } = await app();
+    const created = await call("POST", "/v1/projects", "alice", { name: "Warehouse Management", clientProjectId: "w1" });
+    expect(created).toMatchObject({ status: 201, body: { key: "warehouse-management", kind: "project" } });
+    // The same client project id again: the same project, not a 409.
+    expect(await call("POST", "/v1/projects", "alice", { name: "Warehouse Management", clientProjectId: "w1" }))
+      .toMatchObject({ status: 200, body: { id: created.body.id, key: "warehouse-management" } });
+    expect(await call("POST", "/v1/projects", "bob", { name: "warehouse management" }))
+      .toMatchObject({ status: 409, body: { error: { code: "name_taken" } } });
+    expect(await call("POST", "/v1/projects", "bob", { name: "Stock", key: "warehouse-management" }))
+      .toMatchObject({ status: 409, body: { error: { code: "key_taken" } } });
+    expect(await call("POST", "/v1/projects", "bob", { name: "Stock", key: "Bad Key" }))
+      .toMatchObject({ status: 400, body: { error: { code: "invalid_input" } } });
+    const stock = await call("POST", "/v1/projects", "bob", { name: "Stock", key: "stock-2" });
+    expect(stock).toMatchObject({ status: 201, body: { key: "stock-2" } });
+    expect(await call("PATCH", `/v1/projects/${stock.body.id}`, "bob", { name: "WAREHOUSE MANAGEMENT" }))
+      .toMatchObject({ status: 409, body: { error: { code: "name_taken" } } });
+    expect(await call("PATCH", `/v1/projects/${stock.body.id}`, "bob", { name: "Stock room" }))
+      .toMatchObject({ status: 200, body: { name: "Stock room", key: "stock-2" } });
+    // The sign-in makes the workspace: it has no key.
+    await call("GET", "/v1/me", "bob");
+    expect((await call("GET", "/v1/projects", "bob")).body.items.map((p: { kind: string; key: string | null }) => [p.kind, p.key]))
+      .toEqual([["workspace", null], ["project", "stock-2"]]);
+  });
+
   test("the project flow and the owner-scoped rights over HTTP", async () => {
     const { call } = await app();
     const created = await call("POST", "/v1/projects", "alice", { name: "Shop", clientProjectId: "c1" });

@@ -561,7 +561,7 @@ export function useSubmitHeld(api: OrchestraApi) {
 export function useCreateProject(api: OrchestraApi) {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: (name: string) => api.createProject(name),
+    mutationFn: ({ name, key }: { name: string; key?: string }) => api.createProject(name, key),
     onSuccess: (project) => qc.setQueryData(keys.project(project.id), project),
     onSettled: () => qc.invalidateQueries({ queryKey: keys.allProjects() }),
   });

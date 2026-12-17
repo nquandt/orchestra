@@ -90,9 +90,9 @@ All bodies are JSON and are checked with the schemas of `@orchestra/orchestra-co
 | `GET /v1/config` | anyone | the version and the sign-in mode of the web app (`entra` with the public ids, or `dev`) |
 | `GET /v1/me` | signed in | the caller; creates the caller's workspace when it is missing |
 | `GET /v1/projects?state=active\|archived\|all` | signed in | the projects where the caller has a role, workspace first |
-| `POST /v1/projects` | signed in | `{ name, clientProjectId? }`: 201 new, 200 the same project again (same client id and name), 409 `conflict` (same client id, other name) |
-| `GET /v1/projects/{id}` | viewer | the project with the caller's role |
-| `PATCH /v1/projects/{id}` | owner | `{ name }`: rename |
+| `POST /v1/projects` | signed in | `{ name, clientProjectId?, key? }`: 201 new, 200 the same project again (same client id and name), 409 `conflict` (same client id, other name or other key). `key` (`^[a-z][a-z0-9-]{1,39}$`) is the immutable key of the shared project; when absent, the server derives it from the name (lowercase, each run of other characters a `-`, `p-` before a leading digit, at most 40 characters). 409 `key_taken`: another project of the deployment has the key; 409 `name_taken`: another shared project has the name (case-insensitive, archived projects too) |
+| `GET /v1/projects/{id}` | viewer | the project with the caller's role; `key` is the project key, null for a workspace (a server before keys sends none) |
+| `PATCH /v1/projects/{id}` | owner | `{ name }`: rename; the key does not change. 409 `name_taken` when another shared project has the name (case-insensitive). Shared projects made before keys keep duplicate names; their keys come from the names at the migration, with `-2`, `-3` for duplicates in created order |
 | `POST /v1/projects/{id}/archive` | owner | `{ reason: "owner_request" }` |
 | `GET /v1/projects/{id}/members` | viewer | the members |
 | `PUT /v1/projects/{id}/members/{user}` | owner | `{ role }`: add a member or change a role. `{user}` is a user id (an Entra object ID) or the sign-in name of a person who has signed in to Orchestra once |

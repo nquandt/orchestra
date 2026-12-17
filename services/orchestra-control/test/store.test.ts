@@ -82,10 +82,57 @@ describe("orchestra store", () => {
     expect(again.project.id).toBe(first.project.id);
     expect(await code(store.createProject(alice, { name: "Other", clientProjectId: "same" }))).toBe("conflict");
     // Another account with the same client id gets its own project (PC-04: the account is the caller's).
-    const theirs = await store.createProject(bob, { name: "Shop", clientProjectId: "same" });
+    const theirs = await store.createProject(bob, { name: "Bob's shop", clientProjectId: "same" });
     expect(theirs.project.id).not.toBe(first.project.id);
     expect(theirs.project.ownerId).toBe("bob");
     expect((await store.listProjects(alice)).length).toBe(1);
+  });
+
+  test("project keys: derived from the name, or given; a taken key is key_taken; the replay keeps the key", async () => {
+    const { alice, bob } = people();
+    expect((await store.createProject(alice, { name: "  Warehouse Management!  " })).project.key).toBe("warehouse-management");
+    expect((await store.createProject(alice, { name: "2026 Plan" })).project.key).toBe("p-2026-plan");
+    expect((await store.createProject(alice, { name: "Café Ops" })).project.key).toBe("cafe-ops");
+    expect((await store.createProject(alice, { name: "x" })).project.key).toBe("p-x");
+    expect((await store.createProject(alice, { name: "!!!" })).project.key).toBe("project");
+    expect((await store.createProject(alice, { name: "a".repeat(30) + " " + "b".repeat(30) })).project.key).toBe("a".repeat(30) + "-" + "b".repeat(9));
+    const given = await store.createProject(alice, { name: "Stock", key: "stock-room", clientProjectId: "stock" });
+    expect(given.project.key).toBe("stock-room");
+    // Replays: with no key, or the same key, give the same project; another key is another request.
+    expect(await store.createProject(alice, { name: "Stock", clientProjectId: "stock" })).toEqual({ project: given.project, created: false });
+    expect(await store.createProject(alice, { name: "Stock", key: "stock-room", clientProjectId: "stock" })).toEqual({ project: given.project, created: false });
+    expect(await code(store.createProject(alice, { name: "Stock", key: "stock-other", clientProjectId: "stock" }))).toBe("conflict");
+    // Another person of the tenant: the key is taken, given or derived.
+    expect(await code(store.createProject(bob, { name: "Bob stock", key: "stock-room" }))).toBe("key_taken");
+    expect(await code(store.createProject(bob, { name: "Stock Room" }))).toBe("key_taken");
+    expect(await code(store.createProject(bob, { name: "Bob stock", key: "Stock" }))).toBe("invalid_input");
+    expect(await code(store.createProject(bob, { name: "Bob stock", key: "s" }))).toBe("invalid_input");
+    // Another tenant has its own keys.
+    const other = people();
+    expect((await store.createProject(other.alice, { name: "Other stock", key: "stock-room" })).project.key).toBe("stock-room");
+    // The key never changes: a rename keeps it.
+    expect((await store.renameProject(alice, given.project.id, "Stock and parts")).key).toBe("stock-room");
+    expect((await store.getProject(alice, given.project.id)).key).toBe("stock-room");
+  });
+
+  test("shared project names are unique in the tenant, case-insensitive; workspaces are exempt", async () => {
+    const { alice, bob } = people();
+    const workspace = await store.ensureWorkspace(alice);
+    expect(workspace.key).toBeNull();
+    expect((await store.ensureWorkspace(bob)).key).toBeNull();
+    // A shared project may have the name of a workspace.
+    const shared = await store.createProject(alice, { name: "Workspace" });
+    expect(shared.project.key).toBe("workspace");
+    expect(await code(store.createProject(bob, { name: "WORKSPACE", key: "other-key" }))).toBe("name_taken");
+    expect(await code(store.createProject(alice, { name: "workspace", key: "other-key" }))).toBe("name_taken");
+    // Archived projects keep their names.
+    await store.archiveProject(alice, shared.project.id, "owner_request");
+    expect(await code(store.createProject(bob, { name: "Workspace", key: "other-key" }))).toBe("name_taken");
+    // Rename: another project's name is name_taken; a case change of its own name is not.
+    const shop = await store.createProject(bob, { name: "Shop" });
+    expect(await code(store.renameProject(bob, shop.project.id, "workSPACE"))).toBe("name_taken");
+    expect((await store.renameProject(bob, shop.project.id, "SHOP")).name).toBe("SHOP");
+    expect((await store.getProject(bob, shop.project.id)).key).toBe("shop");
   });
 
   test("PC-20/PC-21/PRJ-10: name rules and a name that looks like a secret", async () => {

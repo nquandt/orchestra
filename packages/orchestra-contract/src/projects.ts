@@ -76,9 +76,45 @@ export const UserId = z
   .max(128)
   .refine((id) => !CONTROL.test(id) && !/[\s/]/.test(id), "the user id is not valid");
 
+/**
+ * The key of a shared project (docs/design/project-agents.md §4): a lowercase letter, then 1 to 39 lowercase letters,
+ * digits or dashes. Unique in the deployment and never changed. A workspace has none.
+ */
+export const PROJECT_KEY_PATTERN = /^[a-z][a-z0-9-]{1,39}$/;
+export const PROJECT_KEY_MAX = 40;
+export const ProjectKey = z
+  .string()
+  .regex(PROJECT_KEY_PATTERN, "the key must start with a lowercase letter and have 2 to 40 lowercase letters, digits or dashes");
+export type ProjectKey = z.infer<typeof ProjectKey>;
+
+/**
+ * The key that Orchestra proposes for a name: lowercase, each run of other characters a dash, no dash at either end,
+ * `p-` before a leading digit, at most 40 characters. A name with no letter or digit gives `project`; a name of one
+ * letter gets the `p-` prefix too, so the result always matches PROJECT_KEY_PATTERN.
+ */
+export function deriveProjectKey(name: string): string {
+  const base = name
+    .normalize("NFKD")
+    .replace(/[̀-ͯ]/g, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+  if (!base) return "project";
+  const prefixed = /^[0-9]/.test(base) || base.length < 2 ? `p-${base}` : base;
+  return prefixed.slice(0, PROJECT_KEY_MAX).replace(/-+$/, "");
+}
+
+/** The key with a number at its end (`-2`, `-3`, ...), cut so that the whole stays at most 40 characters. */
+export function projectKeyWithSuffix(key: string, n: number): string {
+  const suffix = `-${n}`;
+  return key.slice(0, PROJECT_KEY_MAX - suffix.length).replace(/-+$/, "") + suffix;
+}
+
 export const CreateProjectBody = z.strictObject({
   name: ProjectName,
   clientProjectId: ClientProjectId.optional(),
+  /** The key of the new project. When absent, the server derives it from the name (deriveProjectKey). */
+  key: ProjectKey.optional(),
 });
 export type CreateProjectBody = z.infer<typeof CreateProjectBody>;
 
@@ -93,6 +129,8 @@ export type ArchiveProjectBody = z.infer<typeof ArchiveProjectBody>;
 export const Project = z.object({
   id: z.string(),
   name: z.string(),
+  /** The immutable key of a shared project (ProjectKey); null for a workspace. An older server sends none. */
+  key: z.string().nullable().optional(),
   kind: ProjectKind,
   state: ProjectState,
   /** Grows by one with each change (V4 `Project.Version`). */

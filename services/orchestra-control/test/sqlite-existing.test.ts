@@ -88,12 +88,13 @@ function snapshot(path: string): Snapshot {
   }
 }
 
-/** A projects row without the columns added since the fixture: kind and tracking_mode. */
+/** A projects row without the columns added since the fixture: kind, tracking_mode and key. */
 function withoutProjectKind(row: unknown): unknown {
   if (!row || typeof row !== "object" || Array.isArray(row) || !("kind" in row)) return row;
   const copy: Record<string, unknown> = { ...row };
   delete copy.kind;
   delete copy.tracking_mode;
+  delete copy.key;
   return copy;
 }
 
@@ -164,9 +165,12 @@ test("an existing SQLite store adds workspace and chat visibility without changi
     const after = snapshot(path);
     expect(after.objects.filter(({ type, name }) =>
       !(type === "table" && ["projects", "lead_threads", "work_items"].includes(name))
-        && !(type === "index" && name === "projects_workspace") && !isRecordedWork({ name })))
+        && !(type === "index" && ["projects_workspace", "projects_key"].includes(name)) && !isRecordedWork({ name })))
       .toEqual(before.objects.filter(({ type, name }) => !(type === "table" && ["projects", "lead_threads", "work_items"].includes(name))));
-    expect(after.objects).toHaveLength(before.objects.length + 5 + CANVAS_OBJECTS + 7 + 4 + 2);
+    expect(after.objects).toHaveLength(before.objects.length + 5 + CANVAS_OBJECTS + 7 + 4 + 2 + 1);
+    // The project key: from the name, and its unique index.
+    expect(after.rows.projects?.map((row) => row && typeof row === "object" && "key" in row ? row.key : null)).toEqual(["shop"]);
+    expect(after.objects.find(({ type, name }) => type === "index" && name === "projects_key")?.sql).toContain("WHERE key IS NOT NULL");
     expect(after.objects.find(({ type, name }) => type === "table" && name === "projects")?.sql).toContain("tracking_mode TEXT NOT NULL DEFAULT 'workflow'");
     expect(after.rows.projects?.map(trackingMode)).toEqual(["workflow"]);
     expect(after.rows.person_preferences).toEqual([]);
@@ -236,6 +240,72 @@ test("the selected store upgrades legacy projects and threads, and can migrate a
   }
 });
 
+/**
+ * Projects before keys: three shared projects of one tenant with the same key from their names (two with the same name),
+ * one of another tenant, and a workspace. Inserted out of created order: the order of the keys is the created time.
+ */
+const KEYLESS_PROJECTS = [
+  `CREATE TABLE projects (
+    id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, name TEXT NOT NULL, owner_user_id TEXT NOT NULL,
+    client_project_id TEXT NOT NULL, state TEXT NOT NULL, version INTEGER NOT NULL,
+    created_at TEXT NOT NULL, updated_at TEXT NOT NULL, archived_at TEXT, archive_reason TEXT)`,
+  ...[
+    ["third", "t1", "Shop!", "2026-03-01"],
+    ["first", "t1", "Shop", "2026-01-01"],
+    ["second", "t1", "shop", "2026-02-01"],
+    ["other-tenant", "t2", "Shop", "2026-04-01"],
+    ["digits", "t1", "42", "2026-05-01"],
+  ].map(([id, tenant, name, at]) => `INSERT INTO projects (id, tenant_id, name, owner_user_id, client_project_id, state, version, created_at, updated_at)
+    VALUES ('${id}', '${tenant}', '${name}', 'owner', '${id}', 'active', 1, '${at}', '${at}')`),
+];
+const WORKSPACE_ROW = `INSERT INTO projects (id, tenant_id, name, owner_user_id, client_project_id, kind, state, version, created_at, updated_at)
+  VALUES ('ws', 't1', 'Workspace', 'owner', '', 'workspace', 'active', 1, '2026-01-01', '2026-01-01')`;
+const BACKFILLED = [
+  { id: "digits", key: "p-42", name: "42" },
+  { id: "first", key: "shop", name: "Shop" },
+  { id: "other-tenant", key: "shop", name: "Shop" },
+  { id: "second", key: "shop-2", name: "shop" },
+  { id: "third", key: "shop-3", name: "Shop!" },
+  { id: "ws", key: null, name: "Workspace" },
+];
+
+test("the selected store backfills project keys from the names: duplicates get -2, -3 in created order; names stay", async () => {
+  const db = openTestDb();
+  try {
+    await db.batch(KEYLESS_PROJECTS.map((sql) => ({ sql })));
+    // The kind column first, so that a workspace exists before the keys (it gets none).
+    await db.run("ALTER TABLE projects ADD COLUMN kind TEXT NOT NULL DEFAULT 'project' CHECK (kind IN ('project', 'workspace'))");
+    await db.run(WORKSPACE_ROW);
+    await migrate(db);
+    await migrate(db);
+    expect(await db.all("SELECT id, key, name FROM projects ORDER BY id")).toEqual(BACKFILLED);
+    // The index: a key is unique in its tenant.
+    await expect(db.run("UPDATE projects SET key = 'shop' WHERE id = 'second'")).rejects.toThrow();
+    // A row that an older image makes after the migration has no key: the next start gives it one.
+    await db.run(`INSERT INTO projects (id, tenant_id, name, owner_user_id, client_project_id, state, version, created_at, updated_at)
+      VALUES ('late', 't1', 'Shop', 'owner', 'late', 'active', 1, '2026-06-01', '2026-06-01')`);
+    await migrate(db);
+    expect(await db.get("SELECT key FROM projects WHERE id = 'late'")).toEqual({ key: "shop-4" });
+  } finally {
+    await db.close();
+  }
+});
+
+test("the writer's migration (plain SQLite) backfills the same project keys", () => {
+  const db = new Database(":memory:", { strict: true });
+  try {
+    for (const sql of KEYLESS_PROJECTS) db.run(sql);
+    db.run("ALTER TABLE projects ADD COLUMN kind TEXT NOT NULL DEFAULT 'project' CHECK (kind IN ('project', 'workspace'))");
+    db.run(WORKSPACE_ROW);
+    migrateSqlite(db);
+    migrateSqlite(db);
+    expect(all(db, "SELECT id, key, name FROM projects ORDER BY id")).toEqual(BACKFILLED);
+    expect(() => db.run("UPDATE projects SET key = 'shop' WHERE id = 'second'")).toThrow();
+  } finally {
+    db.close();
+  }
+});
+
 test("the writer's migration (plain SQLite) makes thread kinds once and keeps the legacy thread", () => {
   const db = new Database(":memory:", { strict: true });
   try {
@@ -272,8 +342,8 @@ test("a new store keeps earlier schema objects apart from the workspace, chat vi
   // The new objects: the index projects_workspace and the table work_submission_pull_requests.
   // And the table person_preferences, and the canvas tables (canvases with its two indexes, canvas_versions,
   // canvas_choices, canvas_project_defaults, canvas_trust, canvas_state), and the lead edit of a canvas
-  // (lead_thread_contexts and canvas_proposals, each with an index), and project_lead_defaults.
-  expect(now).toHaveLength(before.length + 3 + 8 + 4 + 4 + 2 + 1);
+  // (lead_thread_contexts and canvas_proposals, each with an index), and project_lead_defaults, and projects_key.
+  expect(now).toHaveLength(before.length + 3 + 8 + 4 + 4 + 2 + 1 + 1);
   expect(now.find(({ type, name }) => type === "table" && name === "projects")?.sql).toContain("tracking_mode TEXT NOT NULL DEFAULT 'workflow'");
   expect(now.find(({ type, name }) => type === "table" && name === "person_preferences")).toBeDefined();
   expect(now.find(({ type, name }) => type === "table" && name === "projects")?.sql).toContain("kind TEXT NOT NULL DEFAULT 'project'");
@@ -343,9 +413,10 @@ test("the first handover migrates workspace kind and adds handoff_position", asy
     expect(now.objects.find(({ type, name }) => type === "table" && name === "work_items")?.sql).toContain("agent_assignee TEXT");
     expect(now.objects.filter(({ type, name }) =>
       !(type === "table" && ["projects", "lead_threads", "work_items", "handoff_position"].includes(name))
-        && !(type === "index" && name === "projects_workspace") && !isRecordedWork({ name })))
+        && !(type === "index" && ["projects_workspace", "projects_key"].includes(name)) && !isRecordedWork({ name })))
       .toEqual(before.objects.filter(({ type, name }) => !(type === "table" && ["projects", "lead_threads", "work_items"].includes(name))));
-    expect(now.objects).toHaveLength(before.objects.length + 6 + CANVAS_OBJECTS + 7 + 4 + 2);
+    expect(now.objects).toHaveLength(before.objects.length + 6 + CANVAS_OBJECTS + 7 + 4 + 2 + 1);
+    expect(now.rows.projects?.map((row) => row && typeof row === "object" && "key" in row ? row.key : null)).toEqual(["shop"]);
     expect(now.rows.projects?.map(trackingMode)).toEqual(["workflow"]);
     expect(now.rows.projects?.map(withoutProjectKind)).toEqual(before.rows.projects);
     expect(now.rows.projects?.map((row) => row && typeof row === "object" && "kind" in row ? row.kind : null)).toEqual(["project"]);

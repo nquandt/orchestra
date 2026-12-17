@@ -8,6 +8,9 @@
  * - PRJ-2: only a person (a signed-in user) makes a project, for their own account. The body never names the account.
  * - PRJ-3: the creator gets the role owner in the same transaction as the record; no project exists without an owner.
  * - PRJ-4, PRJ-9: the same client project id gives the same project; with another name it is a `conflict`.
+ * - Keys and names (docs/design/project-agents.md §4): a shared project has a key, unique in the tenant and never
+ *   changed (`key_taken`); a shared project name is unique in the tenant, case-insensitive (`name_taken`), checked at
+ *   create and rename. A workspace has no key and its name is not checked. Old duplicate names stay.
  * - PRJ-5: active to archived is the only move. An archived project takes no change (`invalid_state`).
  * - PRJ-6, PRJ-15: only an owner renames or archives. A rename to the same name writes nothing.
  * - PRJ-7: the archive reason is from a closed list.
@@ -20,7 +23,7 @@
  */
 import { createHash } from "node:crypto";
 import {
-  allows, PREFERENCE_KEYS, preferenceValue, TRACKING_MODES, validPreferences, type ArchiveReason, type Level, type Member,
+  allows, deriveProjectKey, PREFERENCE_KEYS, PROJECT_KEY_PATTERN, preferenceValue, TRACKING_MODES, validPreferences, type ArchiveReason, type Level, type Member,
   type PreferenceDocument, type Project, type ProjectRepo, type ProjectState, type Role, type SetPreferencesBody, type TrackingMode,
 } from "@orchestra/orchestra-contract";
 import { cleanRepoKey, isRepoKey, MAX_REPOS } from "@orchestra/repo-key";
@@ -56,6 +59,8 @@ export type ErrorCode =
   | "claim_lost"
   | "invalid_reason"
   | "self_complete"
+  | "key_taken"
+  | "name_taken"
   | "unavailable";
 
 const STATUS: Record<ErrorCode, number> = {
@@ -80,6 +85,8 @@ const STATUS: Record<ErrorCode, number> = {
   claim_lost: 409,
   invalid_reason: 400,
   self_complete: 409,
+  key_taken: 409,
+  name_taken: 409,
   unavailable: 503,
 };
 
@@ -116,6 +123,8 @@ interface ProjectRow {
   id: string;
   tenant_id: string;
   name: string;
+  /** Null for a workspace; missing only on a row read before the migration. */
+  key?: string | null;
   owner_user_id: string;
   client_project_id: string;
   kind: string;
@@ -154,6 +163,7 @@ interface ProjectRepoRow {
 const view = (row: ProjectRow, role: Role): Project => ({
   id: row.id,
   name: row.name,
+  key: row.key ?? null,
   kind: row.kind as Project["kind"],
   state: row.state as ProjectState,
   version: Number(row.version),
@@ -260,8 +270,21 @@ export class OrchestraStore {
     return found;
   }
 
-  async createProject(caller: Caller, input: { name: string; clientProjectId?: string }): Promise<{ project: Project; created: boolean }> {
+  /** `name_taken` when another shared project of the tenant has this name, case-insensitive. Workspaces do not count. */
+  private async checkNameFree(tx: Tx, tenant: string, name: string, exceptId: string | null): Promise<void> {
+    const wanted = name.toLowerCase();
+    const rows = await tx.all<{ id: string; name: string }>("SELECT id, name FROM projects WHERE tenant_id = ? AND kind = 'project'", tenant);
+    if (rows.some((row) => row.id !== exceptId && row.name.toLowerCase() === wanted)) {
+      throw new OrchestraError("name_taken", "another project has this name");
+    }
+  }
+
+  async createProject(caller: Caller, input: { name: string; clientProjectId?: string; key?: string }): Promise<{ project: Project; created: boolean }> {
     this.checkName(input.name);
+    const key = input.key ?? deriveProjectKey(input.name);
+    if (!PROJECT_KEY_PATTERN.test(key)) {
+      throw new OrchestraError("invalid_input", "the key must start with a lowercase letter and have 2 to 40 lowercase letters, digits or dashes");
+    }
     const client = input.clientProjectId ?? crypto.randomUUID();
     if (client === WORKSPACE_CLIENT_PROJECT_ID) throw new OrchestraError("conflict", "the client project id is reserved for the workspace");
     const id = projectId(caller.tenant, caller.id, client);
@@ -269,6 +292,8 @@ export class OrchestraStore {
       const existing = await tx.get<ProjectRow>("SELECT * FROM projects WHERE tenant_id = ? AND owner_user_id = ? AND client_project_id = ?", caller.tenant, caller.id, client);
       if (existing) {
         if (existing.kind !== "project" || existing.name !== input.name) throw new OrchestraError("conflict", "the client project id is in use with another name");
+        // A replay without a key gets the project with its key; a replay with another key is another request.
+        if (input.key !== undefined && (existing.key ?? null) !== input.key) throw new OrchestraError("conflict", "the client project id is in use with another key");
         const { role } = await this.access(tx, caller, existing.id);
         return { project: view(existing, role), created: false };
       }
@@ -280,11 +305,15 @@ export class OrchestraStore {
       if (Number(active?.n ?? 0) >= LIMITS.maxActivePerAccount) {
         throw new OrchestraError("limit_reached", `an account has at most ${LIMITS.maxActivePerAccount} active projects`);
       }
+      await this.checkNameFree(tx, caller.tenant, input.name, null);
+      if (await tx.get("SELECT id FROM projects WHERE tenant_id = ? AND key = ?", caller.tenant, key)) {
+        throw new OrchestraError("key_taken", `another project has the key ${key}`);
+      }
       const now = this.time();
       await tx.run(
-        `INSERT INTO projects (id, tenant_id, name, owner_user_id, client_project_id, kind, tracking_mode, state, version, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, 'project', 'simple', 'active', 1, ?, ?)`,
-        id, caller.tenant, input.name, caller.id, client, now, now,
+        `INSERT INTO projects (id, tenant_id, name, key, owner_user_id, client_project_id, kind, tracking_mode, state, version, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, 'project', 'simple', 'active', 1, ?, ?)`,
+        id, caller.tenant, input.name, key, caller.id, client, now, now,
       );
       await tx.run(
         "INSERT INTO project_members (project_id, user_id, role, added_by, added_at, updated_at) VALUES (?, ?, 'owner', ?, ?, ?)",
@@ -453,6 +482,8 @@ export class OrchestraStore {
       if (row.state !== "active") throw new OrchestraError("invalid_state", "the project is archived");
       if (row.kind === "workspace") throw new OrchestraError("invalid_state", "a workspace is always named Workspace");
       if (row.name === name) return view(row, role);
+      // The key stays: only the name changes.
+      await this.checkNameFree(tx, caller.tenant, name, id);
       const now = this.time();
       await tx.run("UPDATE projects SET name = ?, version = version + 1, updated_at = ? WHERE id = ?", name, now, id);
       await this.audit(tx, caller, "project.updated", "ok", id, null, { fields: "name" });

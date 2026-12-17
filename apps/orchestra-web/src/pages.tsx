@@ -1,6 +1,6 @@
 import { Suspense, lazy, useEffect, useRef, useState, type FormEvent } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { allows } from "@orchestra/orchestra-contract";
+import { allows, deriveProjectKey, PROJECT_KEY_PATTERN } from "@orchestra/orchestra-contract";
 import { ArrowLeft } from "lucide-react";
 import { Badge } from "@orchestra/ui-session/components/ui/badge.tsx";
 import { EmptyState } from "@orchestra/ui-session/components/app-state.tsx";
@@ -8,7 +8,7 @@ import { Button } from "@orchestra/ui-session/components/ui/button.tsx";
 import { Input } from "@orchestra/ui-session/components/ui/input.tsx";
 import { PageColumn, PageHeader, QuietProjectSkeleton } from "./layout.tsx";
 import { relTime } from "@orchestra/ui-session/lib/utils.ts";
-import { describe, type OrchestraApi } from "./api.ts";
+import { ApiFailure, describe, type OrchestraApi } from "./api.ts";
 import { go, type Route } from "./route.ts";
 import type { ChatViewHandle } from "./lead.tsx";
 import type { RegistryChat, RegistryCurrentChat } from "./shortcut-registry.ts";
@@ -45,6 +45,10 @@ export function ProjectsPage({ api, focusNewProjectRequest = null, onNewProjectF
   const error = archived.error ? describe(archived.error) : null;
   const createProject = useCreateProject(api);
   const [name, setName] = useState("");
+  // The key follows the name until the person edits it; it cannot change after the create.
+  const [keyDraft, setKeyDraft] = useState<string | null>(null);
+  const key = keyDraft ?? (name.trim() ? deriveProjectKey(name) : "");
+  const keyValid = PROJECT_KEY_PATTERN.test(key);
   const busy = createProject.isPending;
   const [createError, setCreateError] = useState<string | null>(null);
   const projectNameRef = useRef<HTMLInputElement>(null);
@@ -58,12 +62,15 @@ export function ProjectsPage({ api, focusNewProjectRequest = null, onNewProjectF
   const create = async (event: FormEvent) => {
     event.preventDefault();
     try {
-      const project = await createProject.mutateAsync(name.trim());
+      const project = await createProject.mutateAsync({ name: name.trim(), key });
       setName("");
+      setKeyDraft(null);
       setCreateError(null);
       go({ page: "project", id: project.id });
     } catch (e) {
-      setCreateError(describe(e));
+      setCreateError(e instanceof ApiFailure && e.code === "name_taken" ? "Another project has this name. Choose another name."
+        : e instanceof ApiFailure && e.code === "key_taken" ? "Another project has this key. Choose another key."
+        : describe(e));
     }
   };
 
@@ -73,9 +80,17 @@ export function ProjectsPage({ api, focusNewProjectRequest = null, onNewProjectF
       <PageColumn width="list" className="flex flex-col gap-8 pt-6">
         <section className="flex flex-col gap-3">
           <h2 className="type-section-title">New project</h2>
-          <form onSubmit={create} className="flex max-w-reading gap-2">
-            <Input ref={projectNameRef} aria-label="Project name" placeholder="New project name" maxLength={80} value={name} onChange={(e) => setName(e.target.value)} />
-            <Button type="submit" variant="default" disabled={busy || !name.trim()}>Create</Button>
+          <form onSubmit={create} className="flex max-w-reading flex-col gap-2">
+            <div className="flex gap-2">
+              <Input ref={projectNameRef} aria-label="Project name" placeholder="New project name" maxLength={80} value={name} onChange={(e) => { setName(e.target.value); setCreateError(null); }} />
+              <Button type="submit" variant="default" disabled={busy || !name.trim() || !keyValid}>Create</Button>
+            </div>
+            {name.trim() && <label className="flex items-center gap-2 text-xs text-muted-foreground">
+              <span className="shrink-0">Key</span>
+              <Input aria-label="Project key" aria-invalid={!keyValid} className="font-mono text-xs" maxLength={40} spellCheck={false} autoCapitalize="none"
+                value={key} onChange={(e) => { setKeyDraft(e.target.value); setCreateError(null); }} />
+            </label>}
+            {name.trim() && !keyValid && <p className="text-xs text-muted-foreground">A key starts with a lowercase letter and has 2 to 40 lowercase letters, digits or dashes. It cannot change later.</p>}
           </form>
           <Problem message={createError} />
         </section>
