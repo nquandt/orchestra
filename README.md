@@ -58,8 +58,9 @@ To run it locally, see `docs/architecture.md`, "Run it locally". To deploy it an
 | 5.18.x | 1 | 0.32.0 or later | 1 | not used |
 | 5.19.x | 1 | 0.32.0 or later | 1 | not used |
 | 5.20.x | 1 | 0.32.0 or later | 1 | not used |
+| 5.21.x | 1 | 0.32.0 or later | 1 | 0.17.0 or later (optional) |
 
-Orchestra 5.5.0 to 5.20.1 need Sand 0.32.0 or later: each session that Orchestra makes sends a session policy (S7) with
+Orchestra 5.5.0 to 5.21.0 need Sand 0.32.0 or later: each session that Orchestra makes sends a session policy (S7) with
 `policy.repositories`, and Sand 0.31.0 and older refuse that field. Orchestra also sends `questions: { route: "human" }`
 (Sand 0.33.0); older Sand ignores it. It reads the event feed with `include=requests` (Sand 0.33.0) to show when an
 agent waits for an answer; Sand 0.32.0 ignores the parameter, and then Orchestra shows no open requests. A dispatch try
@@ -67,13 +68,14 @@ and a delegated child send `limits.timeoutSeconds` (Sand 0.23.0).
 From 5.6.0, Orchestra reads `include=pull_requests` and `session.pullRequests` (Sand 0.36.0) to show the pull requests of a session; an older Sand gives none, and then Orchestra shows the branch search links.
 
 Orchestra calls Sand's public HTTP API only (sessions, session items, prompts, events, repositories) with its managed
-identity and the person's delegated token, and Sand's service relay calls Orchestra's `/sand-relay/mcp`. It does
-not call Agent Plane. From 5.1.0 it also sends `GET /healthz` (no auth) to Sand at start and while people use it,
+identity and the person's delegated token, and Sand's service relay calls Orchestra's `/sand-relay/mcp`. From 5.21.0,
+when `ORCHESTRA_AGENTPLANE_URL` is set, it also reads the team agents of a project from Agent Plane 0.17.0 or later
+(`GET /v1/services/orchestra/projects/{key}/agents`, feature `orchestra.projects`) with its managed identity. From 5.1.0 it also sends `GET /healthz` (no auth) to Sand at start and while people use it,
 so that Sand is awake (`docs/architecture.md`, "Wake pings and reconcile"). `GET /v1/version` (no sign-in) gives the deployed version, the API version of Orchestra and what
 it needs from Sand:
 
 ```json
-{ "version": "5.20.1", "api": 1, "requires": { "sand": { "version": ">=0.32.0", "api": 1 } } }
+{ "version": "5.21.0", "api": 1, "requires": { "sand": { "version": ">=0.32.0", "api": 1 } } }
 ```
 
 A breaking change of Sand's API follows platform `docs/releases.md` (ADR 0008): Sand's release notes name the break, and
