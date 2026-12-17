@@ -25,6 +25,15 @@ export interface AgentSessionLayers {
 }
 
 const PREVIEW = 280;
+/** Sand refuses `instructions` over 32 KiB (MAX_INSTRUCTIONS_BYTES); Agent Plane sets no maximum. */
+export const MAX_SESSION_INSTRUCTIONS_BYTES = 32 * 1024;
+
+/** The text cut to at most `max` UTF-8 bytes, on a character boundary. */
+export function cutToBytes(text: string, max: number): string {
+  const bytes = new TextEncoder().encode(text);
+  if (bytes.length <= max) return text;
+  return new TextDecoder().decode(bytes.slice(0, max)).replace(/\uFFFD$/, "");
+}
 
 function preview(text: string | null): string | null {
   if (!text) return null;
@@ -142,7 +151,9 @@ export class ProjectAgentStore implements AgentSessionLayers {
       // The registry no longer names the project: the link is not active, and the session starts as before.
       const agent = agents?.find((candidate) => candidate.id === row.agent_id);
       if (!agent) return {};
-      const instructions = (role === "lead" ? agent.lead : agent.worker)?.instructions ?? agent.instructions;
+      const full = (role === "lead" ? agent.lead : agent.worker)?.instructions ?? agent.instructions;
+      const instructions = full ? cutToBytes(full, MAX_SESSION_INSTRUCTIONS_BYTES) : null;
+      if (full && instructions !== full) this.log(`project agent: the instructions of ${agent.id} are over 32 KiB; the session gets the first 32 KiB`);
       return {
         ...(agent.mcp ? { mcp: agent.mcp } : {}),
         ...(instructions ? { instructions } : {}),

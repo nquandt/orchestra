@@ -161,3 +161,25 @@ describe("the agent of a project over HTTP", () => {
       .toMatchObject({ connected: true, agentId: "supply-chain", current: null, available: [] });
   });
 });
+
+describe("the session layer", () => {
+  test("instructions over the Sand limit are cut to 32 KiB on a character boundary", async () => {
+    const { cutToBytes, MAX_SESSION_INSTRUCTIONS_BYTES } = await import("../src/project-agents.ts");
+    expect(cutToBytes("abc", 10)).toBe("abc");
+    expect(cutToBytes("aé", 2)).toBe("a");
+    const long = "é".repeat(MAX_SESSION_INSTRUCTIONS_BYTES);
+    const db = openTestDb();
+    await migrate(db);
+    const store = new OrchestraStore(db);
+    const owner = { id: "alice", tenant: "dev", login: "alice@dev.local" };
+    const { project } = await store.createProject(owner, { name: "Stock", key: "stock" });
+    const lines: string[] = [];
+    const agents = new ProjectAgentStore(db, { projectAgents: async () => [{ ...SUPPLY, lead: { id: "planner", instructions: long } }] }, undefined, (line) => lines.push(line));
+    await agents.set(owner, project.id, "supply-chain");
+    const layer = await agents.sessionLayer(project.id, "lead");
+    expect(new TextEncoder().encode(layer.instructions!).length).toBe(MAX_SESSION_INSTRUCTIONS_BYTES);
+    expect(lines).toEqual(["project agent: the instructions of supply-chain are over 32 KiB; the session gets the first 32 KiB"]);
+    expect((await agents.sessionLayer(project.id, "worker")).instructions).toBe("Build.");
+    await db.close();
+  });
+});
