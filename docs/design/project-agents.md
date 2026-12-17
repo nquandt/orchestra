@@ -14,9 +14,9 @@ tools and what the person's Sand profile adds. The person cannot say "this proje
 agent", and a worker does not get the lead's instructions.
 
 Agent Plane already has what is missing ([registry schema](https://github.com/nquandt/agentplane/blob/main/src/registry/schema.ts)):
-an agent has a `team`, and each persona has a `switchboardProfile` (the MCP tools and the credentials behind them)
-and `instructions`. Sand already takes `switchboardProfile`, `instructions` and `mcp` in `POST /v1/sessions`.
-Only the link from an Orchestra project to an agent persona is missing.
+an agent has a `team`, MCP servers (Switchboard gateways with tool patterns) and personas with `instructions`.
+`GET /v1/agents/{id}` gives these to a person who may invoke the agent. Sand already takes `instructions` and `mcp`
+in `POST /v1/sessions`. Only the link from an Orchestra project to an agent persona is missing.
 
 ## 2. Concepts
 
@@ -51,32 +51,34 @@ project's instructions, then the session prompt.
 
 | Session | Runs as | Why |
 |---|---|---|
-| A lead thread a person starts | the person (`x-sand-on-behalf-of`), with the persona's Switchboard profile | It is the person's own work in the project. The audit shows the person. |
+| A lead thread a person starts | the person (`x-sand-on-behalf-of`), with the agent's MCP servers and the persona's instructions | It is the person's own work in the project. The audit shows the person. |
 | A delegated or dispatched worker | the person who approved or started it, with the worker persona | Same as today; the person's approval starts it. |
 | An automation (thread kind `run`, later) | the agent identity, through Agent Plane | Nobody presses Start; the work is the team's. ADR 0006. |
 
-With on-behalf-of sessions, Switchboard brokers credentials by the person (`per-user`, `entra` on-behalf-of) or
-by the agent (`managed-identity`, `github-app`), as the persona's profile says. The thread shows the agent, the
+With on-behalf-of sessions, Switchboard brokers the person's own credentials (`per-user`, `entra` on-behalf-of):
+the agent's MCP servers decide which tools the session sees, and the person's access decides what the tools can
+do. The agent's own credentials (`managed-identity`, `github-app`, the persona's Switchboard profile) apply only to
+sessions that run as the agent, through Agent Plane. The thread shows the agent, the
 persona and the person it runs as.
 
 ## 5. Contracts
 
 All changes are additive. Each product checks the other's capability before it uses a new field.
 
-- **Agent Plane** (small, additive): `GET /v1/agents` already lists the agents the caller may invoke, and
-  `GET /v1/agents/{id}` already gives `team`, `personas[]` with `instructions` (when the caller may invoke) and the
-  agent's `mcp` servers. Add `switchboardProfile` to each persona of `AgentDetail`, and the feature flag
-  `agent-personas` in `/v1/version`. Orchestra calls with the person's token (delegated), so Agent Plane checks
-  the person's invoke right.
+- **Agent Plane:** no change. `GET /v1/agents` lists the agents the caller may invoke, and `GET /v1/agents/{id}`
+  gives `team`, `personas[]` with `instructions` (when the caller may invoke) and the agent's `mcp` servers.
+  Agent Plane keeps the persona's `switchboardProfile` and the identities out of its API on purpose, so an
+  on-behalf-of session cannot borrow the agent's credentials. Orchestra calls with the person's token (delegated),
+  so Agent Plane checks the person's invoke right.
 - **Orchestra:** table `project_agents (project_id, agent_id, lead_persona, worker_persona, updated_by, updated_at)`;
   routes `GET` / `PUT` / `DELETE /v1/projects/{id}/agent` (owner to change, viewer to read). `PUT` checks with Agent
   Plane that the person may invoke the agent. On session start, Orchestra reads the persona (cached for 5 minutes)
-  and sends `switchboardProfile` and the joined `instructions` to Sand.
-- **Sand:** no change. `switchboardProfile` is fixed for the life of a session, so a persona change applies to
-  new sessions only.
-- **Switchboard:** no change. A persona's profile must exist; `agentplane check` already validates it.
+  and sends the agent's `mcp` and the joined `instructions` to Sand. A change to the agent applies to new sessions
+  only.
+- **Sand:** no change.
+- **Switchboard:** no change.
 
-Without Agent Plane, or without the `agent-personas` feature, the Agent section shows "Agent Plane is not
+Without Agent Plane (no `agentplane` setting, or `GET /v1/agents` fails), the Agent section shows "Agent Plane is not
 connected" and sessions start as today.
 
 ## 6. A new team agent
@@ -104,8 +106,7 @@ That flow is an Agent Plane item, not part of this Orchestra change.
 
 ## 8. Build order
 
-1. Agent Plane: `switchboardProfile` per persona in `GET /v1/agents/{id}`, feature `agent-personas`.
-2. Orchestra: `project_agents`, the routes, the Agent section in project settings, and the persona fields on the
+1. Orchestra: `project_agents`, the routes, the Agent section in project settings, and the persona fields on the
    Sand session start for lead, child and dispatch sessions.
-3. Agent Plane: the new-agent flow (§6).
-4. Switchboard: `<agent>__ask` (§7).
+2. Agent Plane: the new-agent flow (§6).
+3. Switchboard: `<agent>__ask` (§7).
