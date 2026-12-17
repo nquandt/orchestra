@@ -4,6 +4,8 @@ Orchestra releases on a tag `v<version>`, the version in the root `package.json`
 
 ## Unreleased
 
+## 5.19.1
+
 - Web: the add-repository form in project settings puts the repository search on its own full-width row, with the base branch and the buttons below it. Before, the open list pushed the base branch field down, and it cut the repository name and the placeholder. Each list row shows the full name first, and Private or Public and the push date on a second line. No API change.
 
 ## 5.19.0
