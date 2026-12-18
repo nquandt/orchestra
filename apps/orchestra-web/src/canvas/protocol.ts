@@ -54,6 +54,11 @@ export const FRAME_MAX_SUBSCRIPTIONS = 24;
 /** The host pings the frame every 2 seconds while the page is visible; no answer for 10 seconds stops the frame. */
 export const PING_EVERY_MS = 2_000;
 export const STALL_AFTER_MS = 10_000;
+/**
+ * A gap this long between two ticks means the page itself was paused (the computer slept, or a hidden tab ran its
+ * timers once a minute). The watchdog then starts again: the frame had no ping to answer.
+ */
+export const HOST_PAUSE_MS = 5_000;
 
 /** `</script` in a script body, and `<!--`, so that the text of a canvas cannot end the script element. */
 export const escapeScript = (code: string): string => code.replace(/<\/(script)/gi, "<\\/$1").replace(/<!--/g, "<\\!--");

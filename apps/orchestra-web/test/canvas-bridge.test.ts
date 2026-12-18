@@ -197,41 +197,77 @@ describe("the bridge host", () => {
     expect(h.calls.some((c) => c.name === "ready")).toBe(false);
   });
 
+  // The page calls tick once a second; `answer` makes the frame answer each ping at once.
+  const run = (h: ReturnType<typeof harness>, seconds: number, options: { visible?: boolean; answer?: boolean } = {}) => {
+    for (let i = 0; i < seconds; i++) {
+      h.advance(1000);
+      const before = h.posted.length;
+      h.host.tick(options.visible ?? true);
+      if (options.answer ?? true) for (const m of h.posted.slice(before)) if (m.t === "ping") h.send({ t: "pong", n: (m as { n: number }).n });
+    }
+  };
+
   test("the watchdog pings, and stops a frame that does not answer for 10 seconds while visible", () => {
     const h = harness(["inbox"]);
     h.send({ t: "subscribe", sub: 1, name: "inbox" });
-    h.host.tick(true);
-    const ping = h.posted.find((m) => m.t === "ping") as { n: number };
-    expect(ping.n).toBe(1);
-    h.advance(2000);
-    h.send({ t: "pong", n: 1 });
-    h.advance(9000);
-    h.host.tick(true);
+    run(h, 30);
+    expect(h.posted.filter((m) => m.t === "ping").length).toBe(15);
     expect(h.stopped()).toBeNull();
-    h.advance(2000);
-    h.host.tick(true);
+    run(h, 10, { answer: false });
+    expect(h.stopped()).toBeNull();
+    run(h, 2, { answer: false });
     expect(h.stopped()).toContain("did not answer");
     expect(h.watches[0]!.stopped).toBe(true);
   });
 
   test("a hidden page does not stop its frame", () => {
     const h = harness([]);
-    for (let i = 0; i < 30; i++) {
-      h.advance(1000);
-      h.host.tick(false);
-    }
-    h.host.tick(true);
+    run(h, 30, { visible: false, answer: false });
+    run(h, 1);
     expect(h.stopped()).toBeNull();
   });
 
-  test("a pong with an old number does not count", () => {
+  test("a pause of the page itself (the computer slept) does not stop the frame", () => {
     const h = harness([]);
+    run(h, 5);
+    h.advance(3_600_000);
     h.host.tick(true);
-    h.advance(2000);
+    expect(h.stopped()).toBeNull();
+    run(h, 30);
+    expect(h.stopped()).toBeNull();
+  });
+
+  test("a hidden page whose timers run once a minute does not stop its frame when it shows again", () => {
+    const h = harness([]);
+    run(h, 5);
+    for (let i = 0; i < 5; i++) {
+      h.advance(60_000);
+      h.host.tick(false);
+    }
+    h.advance(45_000);
     h.host.tick(true);
-    h.send({ t: "pong", n: 1 });
-    h.advance(9000);
+    expect(h.stopped()).toBeNull();
+    run(h, 30);
+    expect(h.stopped()).toBeNull();
+  });
+
+  test("after a pause, a frame that does not answer still stops", () => {
+    const h = harness([]);
+    run(h, 5);
+    h.advance(3_600_000);
     h.host.tick(true);
-    expect(h.stopped()).not.toBeNull();
+    run(h, 12, { answer: false });
+    expect(h.stopped()).toContain("did not answer");
+  });
+
+  test("a pong of a ping that was never sent does not count", () => {
+    const h = harness([]);
+    run(h, 3);
+    run(h, 6, { answer: false }); // pings 3, 4 and 5 wait; the first one since second 5
+    h.send({ t: "pong", n: 99 });
+    run(h, 6, { answer: false });
+    expect(h.stopped()).toBeNull();
+    run(h, 1, { answer: false }); // second 16: 11 seconds after ping 3
+    expect(h.stopped()).toContain("did not answer");
   });
 });
