@@ -4,6 +4,8 @@ Orchestra releases on a tag `v<version>`, the version in the root `package.json`
 
 ## Unreleased
 
+## 5.21.1
+
 - Web: a canvas no longer shows "This canvas stopped" after the computer slept or the tab was hidden for a time. The watchdog counted 10 seconds from the last answer, so the first check after a pause of the page's own timers stopped the frame before it had a ping to answer. Now it counts from the first unanswered ping, and a pause of the page starts it again. A frame that loops still stops.
 ## 5.21.0
 
