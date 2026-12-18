@@ -4,6 +4,7 @@ Orchestra releases on a tag `v<version>`, the version in the root `package.json`
 
 ## Unreleased
 
+- Web: a canvas no longer shows "This canvas stopped" after the computer slept or the tab was hidden for a time. The watchdog counted 10 seconds from the last answer, so the first check after a pause of the page's own timers stopped the frame before it had a ping to answer. Now it counts from the first unanswered ping, and a pause of the page starts it again. A frame that loops still stops.
 ## 5.21.0
 
 - API (additive): the team agent of a project (docs/design/project-agents.md, step 3). `GET /v1/projects/{id}/agent` shows the agents from Agent Plane whose registry entry names the project key, and the chosen one. `PUT` (owner) chooses an agent from that list, and `DELETE` (owner) removes it. A workspace has no agent.

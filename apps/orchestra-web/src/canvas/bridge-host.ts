@@ -9,8 +9,9 @@
  * - The calls are `askLead`, `navigate`, `createWorkItem` and `state.save`. Each other name is refused. `askLead` and
  *   `createWorkItem` only open a dialog; nothing is written until the person confirms it.
  * - Limits: 16 KiB a message, 60 messages a second (the third time over, the frame stops), 24 queries at once.
- * - The watchdog: a ping every 2 seconds while the page is visible; no answer for 10 seconds stops the frame
- *   ("This canvas stopped"). A frame that loops or runs out of memory stops answering.
+ * - The watchdog: a ping every 2 seconds while the page is visible; when the frame answers no ping for 10 seconds
+ *   after the first unanswered one, the frame stops ("This canvas stopped"). A frame that loops or runs out of memory
+ *   stops answering. A pause of the page itself (sleep, a hidden tab's slow timers) starts the watchdog again.
  */
 import {
   CANVAS_QUERY_NAMES,
@@ -28,6 +29,7 @@ import {
   FRAME_MAX_SUBSCRIPTIONS,
   FRAME_MESSAGE_MAX_BYTES,
   FRAME_MESSAGES_PER_SECOND,
+  HOST_PAUSE_MS,
   PING_EVERY_MS,
   STALL_AFTER_MS,
   type HostMessage,
@@ -68,9 +70,12 @@ export class CanvasBridgeHost {
   private windowStart: number;
   private windowCount = 0;
   private strikes = 0;
-  private lastPong: number;
+  /** When the first ping that has no answer yet was sent; null when the frame answered each ping. */
+  private waitingSince: number | null = null;
+  private lastTick: number;
   private lastPing = Number.NEGATIVE_INFINITY;
   private pingNumber = 0;
+  private answered = 0;
   private stoppedReason: string | null = null;
 
   constructor(
@@ -80,7 +85,7 @@ export class CanvasBridgeHost {
     private readonly now: () => number,
   ) {
     this.windowStart = now();
-    this.lastPong = now();
+    this.lastTick = now();
   }
 
   get stopped(): string | null {
@@ -119,8 +124,16 @@ export class CanvasBridgeHost {
     if (message.channel !== CANVAS_CHANNEL) return;
 
     switch (message.t) {
-      case "ready": this.lastPong = at; this.handlers.ready(); return;
-      case "pong": if (message.n === this.pingNumber) this.lastPong = at; return;
+      case "ready": this.waitingSince = null; this.handlers.ready(); return;
+      case "pong": {
+        // The frame answers in order: a pong of any ping sent since the last answer shows that it runs now.
+        const n = message.n;
+        if (typeof n === "number" && n > this.answered && n <= this.pingNumber) {
+          this.answered = n;
+          this.waitingSince = null;
+        }
+        return;
+      }
       case "height": if (typeof message.px === "number" && Number.isFinite(message.px)) this.handlers.height(Math.max(0, Math.min(message.px, 20_000))); return;
       case "error": if (typeof message.message === "string") this.handlers.error(message.message.slice(0, 2000)); return;
       case "subscribe": return this.subscribe(message.sub, message.name, message.params);
@@ -199,14 +212,19 @@ export class CanvasBridgeHost {
   tick(visible: boolean): void {
     if (this.stoppedReason !== null) return;
     const at = this.now();
-    if (!visible) {
-      this.lastPong = at;
-      return;
+    const paused = at - this.lastTick > HOST_PAUSE_MS;
+    this.lastTick = at;
+    if (!visible || paused) {
+      // Hidden: the frame does not have to answer. Paused: the frame had no ping to answer. Start again.
+      this.waitingSince = null;
+      this.lastPing = Number.NEGATIVE_INFINITY;
+      if (!visible) return;
     }
-    if (at - this.lastPong > STALL_AFTER_MS) return this.stop("it did not answer for 10 seconds (it may use too much CPU or memory)");
+    if (this.waitingSince !== null && at - this.waitingSince > STALL_AFTER_MS) return this.stop("it did not answer for 10 seconds (it may use too much CPU or memory)");
     if (at - this.lastPing >= PING_EVERY_MS) {
       this.lastPing = at;
       this.pingNumber++;
+      this.waitingSince ??= at;
       this.send({ t: "ping", n: this.pingNumber });
     }
   }
